@@ -1397,4 +1397,79 @@ describe("shared in-flight lock, connection loss, and notices", () => {
     expect(registry.get(mergeApprovalClosedNoticesAtom).has(keyB)).toBe(false);
     expect(registry.get(mergeApprovalOutcomesAtom).get(keyB)?.pendingSnapshots).not.toBeNull();
   });
+
+  it("keeps connection_lost lock on another thread snapshot and releases on same-thread or whole-computer snapshot", async () => {
+    const registry = AtomRegistry.make();
+    using _dispose = { [Symbol.dispose]: () => registry.dispose() };
+    const threadA = ThreadId.make("thread-conn-a");
+    const threadB = ThreadId.make("thread-conn-b");
+    const itemA1 = makeMergeItem({
+      id: "merge-approval:appr-conn-a1",
+      threadId: threadA,
+      mergeApproval: { approvalId: "appr-conn-a1" },
+    }) as MergeApprovalNeedsYouItem;
+    const itemA2 = makeMergeItem({
+      id: "merge-approval:appr-conn-a2",
+      threadId: threadA,
+      mergeApproval: { approvalId: "appr-conn-a2" },
+    }) as MergeApprovalNeedsYouItem;
+    const snapAInitial = makeSnapshot(1, [itemA1]);
+    const snapBOld = makeSnapshot(1, []);
+    const snapBNew = makeSnapshot(2, []);
+    const snapANew = makeSnapshot(3, [itemA1]);
+    const snapGlobalInitial = makeSnapshot(4, [itemA2]);
+    const snapGlobalNew = makeSnapshot(5, []);
+
+    // Pre-disconnect snapshot of thread B already exists in cache.
+    syncMergeApprovalsWithSnapshot(registry, ENV_A, snapBOld, { threadId: threadB });
+    syncMergeApprovalsWithSnapshot(registry, ENV_A, snapAInitial, { threadId: threadA });
+
+    const lost1 = await executeMergeApprovalDecision({
+      registry,
+      environmentId: ENV_A,
+      item: itemA1,
+      action: "approve",
+      resolveNeedsYou: async () => AsyncResult.failure(Cause.interrupt(0)),
+      getCurrentSnapshots: () => [snapAInitial],
+      formatError: () => "fallback",
+    });
+    expect(lost1).toEqual({ kind: "connection_lost" });
+    const keyA1 = mergeApprovalLockKey(ENV_A, "appr-conn-a1");
+    expect(registry.get(mergeApprovalInFlightAtom(keyA1))).toMatchObject({
+      kind: "connection_lost",
+      environmentId: ENV_A,
+      threadId: threadA,
+    });
+
+    // Old and new snapshots of thread B, and the pre-disconnect snapshot of thread A, all keep the lock.
+    syncMergeApprovalsWithSnapshot(registry, ENV_A, snapBOld, { threadId: threadB });
+    syncMergeApprovalsWithSnapshot(registry, ENV_A, snapBNew, { threadId: threadB });
+    syncMergeApprovalsWithSnapshot(registry, ENV_A, snapAInitial, { threadId: threadA });
+    expect(registry.get(mergeApprovalInFlightAtom(keyA1))?.kind).toBe("connection_lost");
+
+    // A fresh snapshot of thread A releases the lock.
+    syncMergeApprovalsWithSnapshot(registry, ENV_A, snapANew, { threadId: threadA });
+    expect(registry.get(mergeApprovalInFlightAtom(keyA1))).toBeNull();
+
+    // Second case: a fresh whole-computer snapshot (no threadId) also releases a thread A lock.
+    syncMergeApprovalsWithSnapshot(registry, ENV_A, snapGlobalInitial);
+    const lost2 = await executeMergeApprovalDecision({
+      registry,
+      environmentId: ENV_A,
+      item: itemA2,
+      action: "approve",
+      resolveNeedsYou: async () => AsyncResult.failure(Cause.interrupt(0)),
+      getCurrentSnapshots: () => [snapGlobalInitial],
+      formatError: () => "fallback",
+    });
+    expect(lost2).toEqual({ kind: "connection_lost" });
+    const keyA2 = mergeApprovalLockKey(ENV_A, "appr-conn-a2");
+
+    // Pre-disconnect global snapshot and thread B snapshots keep the lock; fresh global snapshot releases it.
+    syncMergeApprovalsWithSnapshot(registry, ENV_A, snapGlobalInitial);
+    syncMergeApprovalsWithSnapshot(registry, ENV_A, snapBNew, { threadId: threadB });
+    expect(registry.get(mergeApprovalInFlightAtom(keyA2))?.kind).toBe("connection_lost");
+    syncMergeApprovalsWithSnapshot(registry, ENV_A, snapGlobalNew);
+    expect(registry.get(mergeApprovalInFlightAtom(keyA2))).toBeNull();
+  });
 });

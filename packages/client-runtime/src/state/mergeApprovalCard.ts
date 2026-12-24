@@ -127,11 +127,13 @@ export type MergeApprovalInFlightEntry =
   | {
       readonly kind: "running";
       readonly environmentId: EnvironmentId;
+      readonly threadId?: ThreadId | undefined;
       readonly action: MergeApprovalInFlightAction;
     }
   | {
       readonly kind: "connection_lost";
       readonly environmentId: EnvironmentId;
+      readonly threadId?: ThreadId | undefined;
       readonly action: MergeApprovalInFlightAction;
       readonly seenSnapshots: ReadonlySet<CoordinatorQueueSnapshot>;
     };
@@ -1098,7 +1100,7 @@ export function dismissMergeApprovalClosedNotice(
   registry.set(mergeApprovalClosedNoticesAtom, next);
 }
 
-/** Releases connection-lost locks once a fresh server snapshot arrives after reconnect. */
+/** Releases connection-lost locks once a fresh server snapshot covering the thread arrives after reconnect. */
 export function releaseMergeApprovalsOnSnapshot(
   registry: AtomRegistry.AtomRegistry,
   environmentId: EnvironmentId,
@@ -1106,14 +1108,19 @@ export function releaseMergeApprovalsOnSnapshot(
   options?: { readonly threadId?: ThreadId },
 ): void {
   if (snapshot === null) return;
-  observeMergeSnapshot(registry, environmentId, snapshot, options?.threadId ?? null);
+  const snapshotThreadId = options?.threadId;
+  observeMergeSnapshot(registry, environmentId, snapshot, snapshotThreadId ?? null);
   const current = registry.get(mergeApprovalsInFlightAtom);
   let changed = false;
   const next = new Map(current);
   for (const [key, entry] of current) {
+    const coversEntry =
+      snapshotThreadId === undefined ||
+      (entry.threadId !== undefined && entry.threadId === snapshotThreadId);
     if (
       entry.kind === "connection_lost" &&
       entry.environmentId === environmentId &&
+      coversEntry &&
       !entry.seenSnapshots.has(snapshot)
     ) {
       next.delete(key);
@@ -1213,12 +1220,14 @@ export async function runMergeApprovalExclusive<A>(
   approvalId: string,
   action: MergeApprovalInFlightAction,
   work: () => Promise<ExclusiveMergeRunOutcome<A>>,
+  options?: { readonly threadId?: ThreadId },
 ): Promise<{ readonly executed: false } | { readonly executed: true; readonly result: A }> {
   const key = mergeApprovalLockKey(environmentId, approvalId);
   const current = registry.get(mergeApprovalsInFlightAtom);
   if (current.has(key)) return { executed: false };
+  const threadField = options?.threadId === undefined ? {} : { threadId: options.threadId };
   const running = new Map(current);
-  running.set(key, { kind: "running", environmentId, action });
+  running.set(key, { kind: "running", environmentId, ...threadField, action });
   registry.set(mergeApprovalsInFlightAtom, running);
   clearMergeApprovalOutcome(registry, key);
 
@@ -1233,6 +1242,7 @@ export async function runMergeApprovalExclusive<A>(
       latest.set(key, {
         kind: "connection_lost",
         environmentId,
+        ...threadField,
         action,
         seenSnapshots: new Set(keepConnectionLost),
       });
@@ -1401,6 +1411,7 @@ export async function executeMergeApprovalDecision(input: {
       });
       return { result: { kind: "refused_open" as const, cause } };
     },
+    { threadId: item.threadId },
   );
   return run.executed ? run.result : { kind: "skipped" };
 }
@@ -1453,6 +1464,7 @@ export async function executeMergeApprovalCustomAction(input: {
         },
       };
     },
+    { threadId: item.threadId },
   );
   return run.executed ? run.result : { kind: "skipped" };
 }
