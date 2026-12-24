@@ -38,6 +38,60 @@ const GITHUB_PR_URL_PATTERN =
 
 const MAX_RECORDED_OUTCOMES = 200;
 const MAX_OBSERVED_SNAPSHOTS_PER_ENV = 32;
+export const MERGE_ACTION_SETTLE_MS = 500;
+
+let mergeGuardClock: () => number = () => Date.now();
+
+export function nowForMergeGuard(): number {
+  return mergeGuardClock();
+}
+
+/** Overrides the clock used by the merge tap guard in tests. Returns a restore callback. */
+export function setMergeGuardClockForTesting(clock: (() => number) | null): () => void {
+  const previous = mergeGuardClock;
+  mergeGuardClock = clock ?? (() => Date.now());
+  return () => {
+    mergeGuardClock = previous;
+  };
+}
+
+export interface MergeActionTapGuard {
+  readonly bump: (now?: number) => void;
+  readonly isBlocked: (now?: number) => boolean;
+  readonly beginPress: (now?: number, externalBlocked?: boolean) => boolean;
+  readonly allowPressAction: (now?: number, externalBlocked?: boolean) => boolean;
+}
+
+/**
+ * Ignores decision presses for 500 ms after a card appears, moves, or shifts in its list.
+ * A press that starts during the window does nothing even if it finishes after 500 ms.
+ */
+export function createMergeActionTapGuard(
+  initialNow: number = nowForMergeGuard(),
+  windowMs: number = MERGE_ACTION_SETTLE_MS,
+): MergeActionTapGuard {
+  let blockedUntil = initialNow + windowMs;
+  let startedBlocked: boolean | null = null;
+  return {
+    bump(now = nowForMergeGuard()) {
+      blockedUntil = Math.max(blockedUntil, now + windowMs);
+    },
+    isBlocked(now = nowForMergeGuard()) {
+      return now < blockedUntil;
+    },
+    beginPress(now = nowForMergeGuard(), externalBlocked = false) {
+      const blocked = now < blockedUntil || externalBlocked;
+      startedBlocked = blocked;
+      return !blocked;
+    },
+    allowPressAction(now = nowForMergeGuard(), externalBlocked = false) {
+      const wasBlocked = startedBlocked;
+      startedBlocked = null;
+      if (wasBlocked === true) return false;
+      return now >= blockedUntil && !externalBlocked;
+    },
+  };
+}
 
 export const MERGE_RULES_BLOCK_CAUSE_CODES: ReadonlySet<MergeBlockCauseCode> = new Set([
   "main_merges_paused",
@@ -77,7 +131,8 @@ export interface MergeApprovalRecordedOutcome {
   readonly threadId: ThreadId;
   readonly outcome: MergeApprovalClosedOutcome;
   readonly cause: string | null;
-  readonly recordedAtSequence: number;
+  /** Snapshot objects already seen when a refusal arrived before the server's push. */
+  readonly pendingSnapshots?: ReadonlySet<CoordinatorQueueSnapshot> | null | undefined;
 }
 
 export interface MergeApprovalClosedNotice {
@@ -256,6 +311,16 @@ function closedOutcomeFromItem(item: CoordinatorNeedsYouItem): {
   return { outcome: "closed", note: null };
 }
 
+/** A resolved item with an approve choice or server note always overrides a recorded refusal. */
+export function resolvedItemWinsOverRefusal(
+  item: CoordinatorNeedsYouItem | null | undefined,
+): boolean {
+  if (item == null || item.status === "open") return false;
+  return (
+    item.chosenOptionId === MERGE_APPROVAL_APPROVE_OPTION_ID || Boolean(item.humanNote?.trim())
+  );
+}
+
 export function buildMergeApprovalCardModel(
   input: BuildMergeApprovalCardModelInput,
 ): MergeApprovalCardModel | null {
@@ -349,15 +414,19 @@ export function buildMergeApprovalCardModel(
 
   if (isClosed) {
     const derived = closedOutcomeFromItem(item);
+    const resolvedOverridesRefusal =
+      input.closedOutcome === "not_merged" && resolvedItemWinsOverRefusal(item);
     // Upgrade a generic "closed" outcome once the resolved item arrives with humanNote or chosenOptionId.
     const closedOutcome: MergeApprovalClosedOutcome =
+      resolvedOverridesRefusal ||
       input.closedOutcome == null ||
       (input.closedOutcome === "closed" && !input.closedCause?.trim() && item.status !== "open")
         ? derived.outcome
         : input.closedOutcome;
-    const closedErrorText =
-      input.closedCause?.trim() ||
-      (closedOutcome === "closed" || closedOutcome === "not_merged" ? derived.note : null);
+    const closedErrorText = resolvedOverridesRefusal
+      ? derived.note
+      : input.closedCause?.trim() ||
+        (closedOutcome === "closed" || closedOutcome === "not_merged" ? derived.note : null);
     return {
       ...baseFacts,
       state: "closed",
@@ -438,7 +507,9 @@ export function mergeApprovalFromLegacy(
   approval: GovernanceMergeApproval,
 ): MergeApprovalNeedsYouItem | null {
   const details = approval.mainRequest;
-  if (details === undefined || approval.status !== "pending") return null;
+  if (details === undefined || (approval.status !== "pending" && approval.status !== "approved")) {
+    return null;
+  }
   const match = GITHUB_PR_URL_PATTERN.exec(approval.prUrl.trim());
   const repository = match?.[1] ?? "";
   const prNumber = details.prNumber > 0 ? details.prNumber : Number(match?.[2] ?? 0);
@@ -549,6 +620,8 @@ export function reconcileMergeCardList(
     const flight = inFlight.get(prior.key);
     const listedLive = listedOpenByKey.get(prior.key);
     const unfilteredOpen = unfilteredOpenByKey.get(prior.key);
+    const resolvedItem = resolvedByKey.get(prior.key);
+    const recorded = outcomes.get(prior.key);
 
     if (flight !== undefined) {
       next.push({
@@ -558,6 +631,20 @@ export function reconcileMergeCardList(
         live: true,
         offline: false,
         closedOutcome: null,
+        closedCause: null,
+      });
+      continue;
+    }
+
+    // A confirmed merge or decline wins immediately even if the reply arrived before the snapshot push.
+    if (recorded?.outcome === "merged" || recorded?.outcome === "declined") {
+      next.push({
+        key: prior.key,
+        environmentId: prior.environmentId,
+        item: resolvedItem ?? listedLive?.item ?? prior.item,
+        live: false,
+        offline: false,
+        closedOutcome: recorded.outcome,
         closedCause: null,
       });
       continue;
@@ -576,17 +663,28 @@ export function reconcileMergeCardList(
       continue;
     }
 
-    const resolvedItem = resolvedByKey.get(prior.key);
-    const recorded = outcomes.get(prior.key);
+    const effectiveRecorded =
+      recorded?.outcome === "not_merged" && resolvedItemWinsOverRefusal(resolvedItem)
+        ? undefined
+        : recorded;
 
     if (!prior.live && prior.closedOutcome !== null) {
-      if (recorded !== undefined && prior.closedOutcome === "closed") {
+      if (prior.closedOutcome === "not_merged" && resolvedItemWinsOverRefusal(resolvedItem)) {
+        const derived = closedOutcomeFromItem(resolvedItem!);
+        next.push({
+          ...prior,
+          item: resolvedItem!,
+          offline: false,
+          closedOutcome: derived.outcome,
+          closedCause: derived.note,
+        });
+      } else if (effectiveRecorded !== undefined && prior.closedOutcome === "closed") {
         next.push({
           ...prior,
           item: resolvedItem ?? prior.item,
           offline: false,
-          closedOutcome: recorded.outcome,
-          closedCause: recorded.cause,
+          closedOutcome: effectiveRecorded.outcome,
+          closedCause: effectiveRecorded.cause,
         });
       } else if (resolvedItem !== undefined && prior.item !== resolvedItem) {
         const derived = closedOutcomeFromItem(resolvedItem);
@@ -636,9 +734,9 @@ export function reconcileMergeCardList(
 
     const derived = resolvedItem ? closedOutcomeFromItem(resolvedItem) : null;
     const closedOutcome: MergeApprovalClosedOutcome =
-      recorded?.outcome ?? derived?.outcome ?? "closed";
+      effectiveRecorded?.outcome ?? derived?.outcome ?? "closed";
     const closedCause =
-      recorded?.cause ?? (closedOutcome === "closed" ? (derived?.note ?? null) : null);
+      effectiveRecorded?.cause ?? (closedOutcome === "closed" ? (derived?.note ?? null) : null);
     next.push({
       key: prior.key,
       environmentId: prior.environmentId,
@@ -660,6 +758,23 @@ export function reconcileMergeCardList(
   }
   newcomers.sort(compareMergeApprovalOrder);
   for (const newcomer of newcomers) {
+    const recorded = outcomes.get(newcomer.key);
+    const flight = inFlight.get(newcomer.key);
+    if (
+      flight === undefined &&
+      (recorded?.outcome === "merged" || recorded?.outcome === "declined")
+    ) {
+      next.push({
+        key: newcomer.key,
+        environmentId: newcomer.environmentId,
+        item: newcomer.item,
+        live: false,
+        offline: false,
+        closedOutcome: recorded.outcome,
+        closedCause: null,
+      });
+      continue;
+    }
     next.push({
       key: newcomer.key,
       environmentId: newcomer.environmentId,
@@ -728,14 +843,9 @@ export const mergeApprovalOutcomesAtom = Atom.make<
   ReadonlyMap<string, MergeApprovalRecordedOutcome>
 >(new Map()).pipe(Atom.keepAlive, Atom.withLabel("merge-approval-outcomes"));
 
-interface MergeSnapshotWatermark {
-  readonly snapshots: ReadonlyArray<CoordinatorQueueSnapshot>;
-  readonly maxSequence: number;
-}
-
-const mergeObservedSnapshotsAtom = Atom.make<ReadonlyMap<EnvironmentId, MergeSnapshotWatermark>>(
-  new Map(),
-).pipe(Atom.keepAlive, Atom.withLabel("merge-observed-snapshots"));
+const mergeObservedSnapshotsAtom = Atom.make<
+  ReadonlyMap<EnvironmentId, ReadonlyArray<CoordinatorQueueSnapshot>>
+>(new Map()).pipe(Atom.keepAlive, Atom.withLabel("merge-observed-snapshots"));
 
 function observeMergeSnapshot(
   registry: AtomRegistry.AtomRegistry,
@@ -744,14 +854,10 @@ function observeMergeSnapshot(
 ): void {
   const current = registry.get(mergeObservedSnapshotsAtom);
   const existing = current.get(environmentId);
-  const alreadyHas = existing !== undefined && existing.snapshots.includes(snapshot);
-  const nextMax = Math.max(existing?.maxSequence ?? -1, snapshot.sequence);
-  if (alreadyHas && existing.maxSequence === nextMax) return;
-  const snapshots = alreadyHas
-    ? existing.snapshots
-    : [...(existing?.snapshots ?? []), snapshot].slice(-MAX_OBSERVED_SNAPSHOTS_PER_ENV);
+  if (existing !== undefined && existing.includes(snapshot)) return;
+  const snapshots = [...(existing ?? []), snapshot].slice(-MAX_OBSERVED_SNAPSHOTS_PER_ENV);
   const next = new Map(current);
-  next.set(environmentId, { snapshots, maxSequence: nextMax });
+  next.set(environmentId, snapshots);
   registry.set(mergeObservedSnapshotsAtom, next);
 }
 
@@ -759,18 +865,11 @@ function collectKnownSnapshots(
   registry: AtomRegistry.AtomRegistry,
   environmentId: EnvironmentId,
   directSnapshots: ReadonlyArray<CoordinatorQueueSnapshot>,
-): {
-  readonly snapshots: ReadonlySet<CoordinatorQueueSnapshot>;
-  readonly maxSequence: number;
-} {
-  const watermark = registry.get(mergeObservedSnapshotsAtom).get(environmentId);
-  const snapshots = new Set<CoordinatorQueueSnapshot>(watermark?.snapshots ?? []);
-  let maxSequence = watermark?.maxSequence ?? -1;
-  for (const snapshot of directSnapshots) {
-    snapshots.add(snapshot);
-    if (snapshot.sequence > maxSequence) maxSequence = snapshot.sequence;
-  }
-  return { snapshots, maxSequence };
+): ReadonlySet<CoordinatorQueueSnapshot> {
+  const observed = registry.get(mergeObservedSnapshotsAtom).get(environmentId);
+  const snapshots = new Set<CoordinatorQueueSnapshot>(observed ?? []);
+  for (const snapshot of directSnapshots) snapshots.add(snapshot);
+  return snapshots;
 }
 
 export function recordMergeApprovalOutcome(
@@ -844,7 +943,7 @@ export function releaseMergeApprovalsOnSnapshot(
 
 /**
  * Syncs a fresh server snapshot against connection-lost locks and pending refusal outcomes.
- * Only clears a recorded refusal when a snapshot with a higher sequence still lists the item open.
+ * Uses snapshot object identity and resolved item state rather than server sequence numbers.
  */
 export function syncMergeApprovalsWithSnapshot(
   registry: AtomRegistry.AtomRegistry,
@@ -856,26 +955,51 @@ export function syncMergeApprovalsWithSnapshot(
   releaseMergeApprovalsOnSnapshot(registry, environmentId, snapshot);
 
   const current = registry.get(mergeApprovalOutcomesAtom);
-  if (current.size === 0) return;
+  const notices = registry.get(mergeApprovalClosedNoticesAtom);
+  if (current.size === 0 && notices.size === 0) return;
 
   const openKeys = new Set<string>();
+  const resolvedOverrides = new Set<string>();
   for (const item of snapshot.needsYou) {
-    if (item.status !== "open" || !hasCompleteMergeApproval(item)) continue;
-    openKeys.add(mergeApprovalLockKey(environmentId, item.mergeApproval.approvalId));
+    if (!hasCompleteMergeApproval(item)) continue;
+    const key = mergeApprovalLockKey(environmentId, item.mergeApproval.approvalId);
+    if (item.status === "open") {
+      openKeys.add(key);
+    } else if (resolvedItemWinsOverRefusal(item)) {
+      resolvedOverrides.add(key);
+    }
   }
 
-  let changed = false;
-  const next = new Map(current);
+  let outcomesChanged = false;
+  const nextOutcomes = new Map(current);
   for (const [key, recorded] of current) {
     if (recorded.environmentId !== environmentId || recorded.outcome !== "not_merged") continue;
     if (options?.threadId !== undefined && recorded.threadId !== options.threadId) continue;
-    if (snapshot.sequence <= recorded.recordedAtSequence) continue;
+    if (resolvedOverrides.has(key)) {
+      nextOutcomes.delete(key);
+      outcomesChanged = true;
+      continue;
+    }
+    const pending = recorded.pendingSnapshots;
+    if (pending == null || pending.has(snapshot)) continue;
     if (openKeys.has(key)) {
-      next.delete(key);
-      changed = true;
+      nextOutcomes.delete(key);
+      outcomesChanged = true;
+    } else {
+      nextOutcomes.set(key, { ...recorded, pendingSnapshots: null });
+      outcomesChanged = true;
     }
   }
-  if (changed) registry.set(mergeApprovalOutcomesAtom, next);
+  if (outcomesChanged) registry.set(mergeApprovalOutcomesAtom, nextOutcomes);
+
+  if (resolvedOverrides.size > 0 && notices.size > 0) {
+    let noticesChanged = false;
+    const nextNotices = new Map(notices);
+    for (const key of resolvedOverrides) {
+      if (nextNotices.delete(key)) noticesChanged = true;
+    }
+    if (noticesChanged) registry.set(mergeApprovalClosedNoticesAtom, nextNotices);
+  }
 }
 
 export interface ExclusiveMergeRunOutcome<A> {
@@ -943,6 +1067,12 @@ export async function executeMergeApprovalDecision(input: {
   const { registry, environmentId, item, action } = input;
   const approvalId = item.mergeApproval.approvalId;
   const lockKey = mergeApprovalLockKey(environmentId, approvalId);
+  const tappedUpdatedAt = item.updatedAt;
+  const knownBeforeTap = collectKnownSnapshots(
+    registry,
+    environmentId,
+    input.getCurrentSnapshots(),
+  );
   const run = await runMergeApprovalExclusive<MergeApprovalDecisionResult>(
     registry,
     environmentId,
@@ -967,7 +1097,7 @@ export async function executeMergeApprovalDecision(input: {
           threadId: item.threadId,
           outcome,
           cause: null,
-          recordedAtSequence: -1,
+          pendingSnapshots: null,
         });
         dismissMergeApprovalClosedNotice(registry, lockKey);
         return {
@@ -986,30 +1116,59 @@ export async function executeMergeApprovalDecision(input: {
         const known = collectKnownSnapshots(registry, environmentId, input.getCurrentSnapshots());
         return {
           result: { kind: "connection_lost" as const },
-          connectionLost: { seenSnapshots: [...known.snapshots] },
+          connectionLost: { seenSnapshots: [...known] },
         };
       }
       const error = squashAtomCommandFailure(result);
       const cause = extractConflictReason(error) ?? input.formatError(error);
       const snapshotsNow = input.getCurrentSnapshots();
-      const known = collectKnownSnapshots(registry, environmentId, snapshotsNow);
+      const knownAfter = collectKnownSnapshots(registry, environmentId, snapshotsNow);
+      const newSnapshotsSinceTap = [...knownAfter].filter((snap) => !knownBeforeTap.has(snap));
+      const snapshotsToInspect = [...snapshotsNow, ...newSnapshotsSinceTap];
+
+      // Push arrived before reply and left the item open with a newer updatedAt: record nothing.
+      const leftOpenByServer = snapshotsToInspect.some((snap) =>
+        snap.needsYou.some(
+          (candidate) =>
+            candidate.id === item.id &&
+            candidate.status === "open" &&
+            candidate.updatedAt !== tappedUpdatedAt,
+        ),
+      );
+      if (leftOpenByServer) {
+        return { result: { kind: "refused_open" as const, cause } };
+      }
+
+      const closedMatch = snapshotsToInspect
+        .flatMap((snap) => snap.needsYou)
+        .find((candidate) => candidate.id === item.id && candidate.status !== "open");
+      if (resolvedItemWinsOverRefusal(closedMatch)) {
+        return { result: { kind: "refused_closed" as const, cause } };
+      }
+
+      const newestPostTapSnap = newSnapshotsSinceTap.at(-1);
       const alreadyGone =
         isCoordinatorQueueNotFoundError(error) ||
+        closedMatch !== undefined ||
         (snapshotsNow.length > 0 &&
           !snapshotsNow.some((snap) =>
             snap.needsYou.some(
               (candidate) => candidate.id === item.id && candidate.status === "open",
             ),
+          )) ||
+        (newestPostTapSnap !== undefined &&
+          !newestPostTapSnap.needsYou.some(
+            (candidate) => candidate.id === item.id && candidate.status === "open",
           ));
-      // Always record the refusal with the highest known sequence so old open/resolved snapshots never clear it.
-      recordMergeApprovalOutcome(registry, lockKey, {
-        environmentId,
-        threadId: item.threadId,
-        outcome: "not_merged",
-        cause,
-        recordedAtSequence: known.maxSequence,
-      });
+
       if (alreadyGone) {
+        recordMergeApprovalOutcome(registry, lockKey, {
+          environmentId,
+          threadId: item.threadId,
+          outcome: "not_merged",
+          cause,
+          pendingSnapshots: null,
+        });
         if (input.trackClosedNotice) {
           setMergeApprovalClosedNotice(registry, {
             key: lockKey,
@@ -1020,6 +1179,15 @@ export async function executeMergeApprovalDecision(input: {
         }
         return { result: { kind: "refused_closed" as const, cause } };
       }
+
+      // Reply arrived before the server's push: wait for the first unseen snapshot to decide.
+      recordMergeApprovalOutcome(registry, lockKey, {
+        environmentId,
+        threadId: item.threadId,
+        outcome: "not_merged",
+        cause,
+        pendingSnapshots: knownAfter,
+      });
       return { result: { kind: "refused_open" as const, cause } };
     },
   );
@@ -1059,7 +1227,7 @@ export async function executeMergeApprovalCustomAction(input: {
         threadId: item.threadId,
         outcome,
         cause: null,
-        recordedAtSequence: -1,
+        pendingSnapshots: null,
       });
       dismissMergeApprovalClosedNotice(registry, lockKey);
       return {

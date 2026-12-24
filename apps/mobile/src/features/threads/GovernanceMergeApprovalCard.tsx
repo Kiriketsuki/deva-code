@@ -1,12 +1,16 @@
 import {
   compareMergeApprovalOrder,
+  createMergeActionTapGuard,
   dismissMergeApprovalClosedNotice,
   hasCompleteMergeApproval,
+  MERGE_ACTION_SETTLE_MS,
   mergeApprovalClosedNoticesAtom,
   mergeApprovalFromLegacy,
   mergeApprovalLockKey,
   mergeApprovalOutcomesAtom,
   mergeApprovalsInFlightAtom,
+  nowForMergeGuard,
+  resolvedItemWinsOverRefusal,
   setMergeApprovalClosedNotice,
   syncMergeApprovalsWithSnapshot,
   type MergeApprovalNeedsYouItem,
@@ -26,7 +30,7 @@ import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { useNavigation } from "@react-navigation/native";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { useGT } from "gt-react-native";
-import { useContext, useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { View } from "react-native";
 
 import { Toast } from "../../components/ui/Toast";
@@ -95,7 +99,12 @@ export function GovernanceMergeApprovalCard({
   const snapshotResult = useAtomValue(queues.threadSnapshotAtom(environmentId, threadId));
   const snapshot = AsyncResult.isSuccess(snapshotResult) ? snapshotResult.value : null;
   const closedNotices = useAtomValue(mergeApprovalClosedNoticesAtom);
+  const outcomes = useAtomValue(mergeApprovalOutcomesAtom);
   const inFlightMap = useAtomValue(mergeApprovalsInFlightAtom);
+  const [listGuard] = useState(() =>
+    createMergeActionTapGuard(nowForMergeGuard() - MERGE_ACTION_SETTLE_MS),
+  );
+  const prevCardKeysRef = useRef<string | null>(null);
 
   const [legacyAtom] = useState(() =>
     isOwner
@@ -126,15 +135,20 @@ export function GovernanceMergeApprovalCard({
     const currentOutcomes = registry.get(mergeApprovalOutcomesAtom);
 
     const openNow = new Map<string, MergeApprovalNeedsYouItem>();
+    const closedByKey = new Map<string, (typeof snapshot.needsYou)[number]>();
     for (const item of snapshot.needsYou) {
-      if (item.threadId !== threadId || item.status !== "open" || !hasCompleteMergeApproval(item)) {
-        continue;
+      if (item.threadId !== threadId || !hasCompleteMergeApproval(item)) continue;
+      const key = mergeApprovalLockKey(environmentId, item.mergeApproval.approvalId);
+      if (item.status === "open") {
+        openNow.set(key, item);
+      } else {
+        closedByKey.set(key, item);
       }
-      openNow.set(mergeApprovalLockKey(environmentId, item.mergeApproval.approvalId), item);
     }
 
     for (const [key, priorItem] of prevOpenItemsRef.current) {
       if (openNow.has(key)) continue;
+      if (resolvedItemWinsOverRefusal(closedByKey.get(key))) continue;
       const recorded = currentOutcomes.get(key);
       if (recorded?.outcome === "not_merged" && recorded.cause !== null) {
         setMergeApprovalClosedNotice(registry, {
@@ -151,10 +165,20 @@ export function GovernanceMergeApprovalCard({
   const snapshotOpenItems: ReadonlyArray<MergeApprovalNeedsYouItem> =
     snapshot === null
       ? []
-      : snapshot.needsYou.filter(
-          (item): item is MergeApprovalNeedsYouItem =>
-            item.threadId === threadId && item.status === "open" && hasCompleteMergeApproval(item),
-        );
+      : snapshot.needsYou.filter((item): item is MergeApprovalNeedsYouItem => {
+          if (
+            item.threadId !== threadId ||
+            item.status !== "open" ||
+            !hasCompleteMergeApproval(item)
+          ) {
+            return false;
+          }
+          const key = mergeApprovalLockKey(environmentId, item.mergeApproval.approvalId);
+          if (inFlightMap.has(key)) return true;
+          const recorded = outcomes.get(key);
+          // A confirmed merge or decline removes the chat card right away even if the reply beats the push.
+          return recorded?.outcome !== "merged" && recorded?.outcome !== "declined";
+        });
   const snapshotOpenIds = new Set(snapshotOpenItems.map((item) => item.mergeApproval.approvalId));
   // Keep cards mounted while their approval lock is held so a snapshot arriving before the RPC reply does not drop them.
   const retainedInFlight = retainedOpen.filter(
@@ -194,17 +218,21 @@ export function GovernanceMergeApprovalCard({
 
   const openApprovalIds = new Set(openQueueItems.map((item) => item.mergeApproval.approvalId));
 
-  // Fallback for servers older than PR 397: show legacy Owner requests absent from the loaded queue.
+  // Fallback for servers older than PR 397: wait until the first queue snapshot has loaded.
   const legacyItems: ReadonlyArray<{
     readonly item: MergeApprovalNeedsYouItem;
     readonly approval: GovernanceMergeApproval;
   }> =
-    isOwner && canList
+    isOwner && canList && snapshot !== null
       ? legacyRequests.flatMap((approval) => {
+          const key = mergeApprovalLockKey(environmentId, approval.id);
+          const recorded = outcomes.get(key);
           if (
             approval.threadId !== threadId ||
             openApprovalIds.has(approval.id) ||
-            seenQueueIds.has(approval.id)
+            seenQueueIds.has(approval.id) ||
+            (!inFlightMap.has(key) &&
+              (recorded?.outcome === "merged" || recorded?.outcome === "declined"))
           ) {
             return [];
           }
@@ -219,6 +247,19 @@ export function GovernanceMergeApprovalCard({
       entry.item.threadId === threadId &&
       !openApprovalIds.has(entry.item.mergeApproval.approvalId),
   );
+
+  const cardKeysSignature = [
+    ...openQueueItems.map((item) => `q:${item.mergeApproval.approvalId}`),
+    ...legacyItems.map(({ approval }) => `l:${approval.id}`),
+    ...threadNotices.map((entry) => `n:${entry.key}`),
+  ].join("\n");
+
+  useLayoutEffect(() => {
+    if (prevCardKeysRef.current !== null && prevCardKeysRef.current !== cardKeysSignature) {
+      listGuard.bump();
+    }
+    prevCardKeysRef.current = cardKeysSignature;
+  }, [listGuard, cardKeysSignature]);
 
   const openPr = (url: string, projectId: string | null) => {
     if (onOpenPullRequest) {
@@ -274,6 +315,7 @@ export function GovernanceMergeApprovalCard({
           item={item}
           queues={queues}
           trackClosedNotice
+          layoutGuard={listGuard}
           onOpenPullRequest={(url) => openPr(url, item.projectId)}
           onOpenMergeRules={openMergeRules}
           onResult={showResult}
@@ -302,33 +344,40 @@ export function GovernanceMergeApprovalCard({
           environmentId={environmentId}
           item={item}
           queues={queues}
+          layoutGuard={listGuard}
           onOpenPullRequest={(url) => openPr(url, item.projectId)}
           onOpenMergeRules={openMergeRules}
           onResult={showResult}
           legacyActions={{
-            canApprove: canDecide && canMerge,
-            canDecline: canDecide,
+            canApprove: (approval.status === "approved" || canDecide) && canMerge,
+            canDecline: canDecide && approval.status === "pending",
             approve: async () => {
-              await actOnMainMerge(
-                registry,
-                environmentId,
-                approval,
-                "approve",
-                governance,
-                constitution,
-              );
-              registry.refresh(legacyAtom);
+              try {
+                await actOnMainMerge(
+                  registry,
+                  environmentId,
+                  approval,
+                  "approve",
+                  governance,
+                  constitution,
+                );
+              } finally {
+                registry.refresh(legacyAtom);
+              }
             },
             decline: async () => {
-              await actOnMainMerge(
-                registry,
-                environmentId,
-                approval,
-                "decline",
-                governance,
-                constitution,
-              );
-              registry.refresh(legacyAtom);
+              try {
+                await actOnMainMerge(
+                  registry,
+                  environmentId,
+                  approval,
+                  "decline",
+                  governance,
+                  constitution,
+                );
+              } finally {
+                registry.refresh(legacyAtom);
+              }
             },
           }}
           {...(showAutonomous
@@ -336,15 +385,18 @@ export function GovernanceMergeApprovalCard({
                 switchAutonomous: {
                   enabled: canEdit && canMerge,
                   onPress: async () => {
-                    await actOnMainMerge(
-                      registry,
-                      environmentId,
-                      approval,
-                      "autonomous",
-                      governance,
-                      constitution,
-                    );
-                    registry.refresh(legacyAtom);
+                    try {
+                      await actOnMainMerge(
+                        registry,
+                        environmentId,
+                        approval,
+                        "autonomous",
+                        governance,
+                        constitution,
+                      );
+                    } finally {
+                      registry.refresh(legacyAtom);
+                    }
                   },
                 },
               }

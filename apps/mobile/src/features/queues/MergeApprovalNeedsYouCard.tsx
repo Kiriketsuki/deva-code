@@ -1,11 +1,14 @@
 import { errorDisplayMessage } from "@deva/client-runtime/errors";
 import {
   buildMergeApprovalCardModel,
+  createMergeActionTapGuard,
   executeMergeApprovalCustomAction,
   executeMergeApprovalDecision,
   hasCompleteMergeApproval,
   mergeApprovalInFlightAtom,
   mergeApprovalLockKey,
+  nowForMergeGuard,
+  type MergeActionTapGuard,
   type MergeApprovalClosedOutcome,
   type MergeApprovalDecisionFeedback,
   type MergeApprovalNeedsYouItem,
@@ -18,7 +21,7 @@ import type {
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { part, plural, useGT, useMessages } from "gt-react-native";
-import { useContext, useState, type ReactNode } from "react";
+import { useContext, useRef, useState, type ReactNode } from "react";
 import { View } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
@@ -76,6 +79,7 @@ export interface MergeApprovalNeedsYouCardProps {
     readonly decline: () => Promise<void>;
   };
   readonly trackClosedNotice?: boolean;
+  readonly layoutGuard?: MergeActionTapGuard | undefined;
   readonly queues?: typeof coordinatorQueuesEnvironment;
 }
 
@@ -95,6 +99,7 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
     switchAutonomous,
     legacyActions,
     trackClosedNotice = false,
+    layoutGuard,
     queues = coordinatorQueuesEnvironment,
   } = props;
   const gt = useGT();
@@ -105,6 +110,10 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
   const approvalId = hasCompleteMergeApproval(item) ? item.mergeApproval.approvalId : "";
   const lockKey = mergeApprovalLockKey(environmentId, approvalId);
   const inFlight = useAtomValue(mergeApprovalInFlightAtom(lockKey));
+  const [cardGuard] = useState(() => createMergeActionTapGuard());
+  const lastGeometryRef = useRef<{ readonly height: number; readonly y: number | null } | null>(
+    null,
+  );
   const [rememberedSize, setRememberedSize] = useState<{
     readonly width: number;
     readonly height: number;
@@ -227,7 +236,18 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
     return snapshots;
   };
 
+  const beginActionPress = () => {
+    const now = nowForMergeGuard();
+    cardGuard.beginPress(now, layoutGuard?.isBlocked(now) ?? false);
+  };
+
+  const allowActionPress = () => {
+    const now = nowForMergeGuard();
+    return cardGuard.allowPressAction(now, layoutGuard?.isBlocked(now) ?? false);
+  };
+
   const runDecision = async (action: "approve" | "decline") => {
+    if (!allowActionPress()) return;
     if (legacyActions) {
       setLocalErrorState(null);
       const outcome = await executeMergeApprovalCustomAction({
@@ -278,6 +298,7 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
 
   const runSwitchAutonomous = async () => {
     if (!switchAutonomous || !switchAutonomous.enabled) return;
+    if (!allowActionPress()) return;
     setLocalErrorState(null);
     const outcome = await executeMergeApprovalCustomAction({
       registry,
@@ -348,10 +369,22 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
     <View
       onLayout={(event) => {
         const rawWidth = event.nativeEvent.layout.width;
+        const rawY = event.nativeEvent.layout.y;
         const width =
           typeof rawWidth === "number" && Number.isFinite(rawWidth) ? Math.round(rawWidth) : 0;
+        const y = typeof rawY === "number" && Number.isFinite(rawY) ? Math.round(rawY) : null;
         const height = Math.ceil(event.nativeEvent.layout.height);
         if (height <= 0) return;
+        const previousGeometry = lastGeometryRef.current;
+        if (
+          previousGeometry !== null &&
+          (Math.abs(previousGeometry.height - height) > 1 ||
+            (y !== null && previousGeometry.y !== null && Math.abs(previousGeometry.y - y) > 1))
+        ) {
+          cardGuard.bump();
+          layoutGuard?.bump();
+        }
+        lastGeometryRef.current = { height, y };
         setRememberedSize((current) => {
           if (!lockHeight) {
             const nextWidth = width > 0 ? width : current.width;
@@ -463,6 +496,7 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
             loading={model.primaryBusy}
             busyAppearance="active"
             disabled={primaryDisabled}
+            onPressIn={beginActionPress}
             onPress={() => void runDecision("approve")}
           />
           {model.showOpenMergeRules && onOpenMergeRules ? (
@@ -482,6 +516,7 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
               tone="secondary"
               fullWidth
               disabled={model.switchAutonomousDisabled}
+              onPressIn={beginActionPress}
               onPress={() => void runSwitchAutonomous()}
             />
           ) : null}
@@ -508,6 +543,7 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
               loading={model.declineBusy}
               busyAppearance="active"
               disabled={declineDisabled}
+              onPressIn={beginActionPress}
               onPress={() => void runDecision("decline")}
             />
           ) : null}

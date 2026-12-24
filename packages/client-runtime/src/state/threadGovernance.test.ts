@@ -460,6 +460,30 @@ describe("main merge request card state", () => {
       expect((caught as Error).message).toContain("Legacy merge block text.");
     }),
   );
+
+  it.effect("sends only executeMerge on retry when the approval is already approved", () =>
+    Effect.gen(function* () {
+      const approvedRequest = makeApproval({
+        threadId: OWNER_THREAD_ID,
+        cappingOwnerThreadIds: [],
+        status: "approved",
+        mainRequest: { prNumber: 7, prTitle: "Fix", changedLines: 3, reasons: ["Human only."] },
+      });
+      const calls: Array<string> = [];
+      const { atoms, registry } = yield* makeHarness({
+        scopes: [AuthOrchestrationReadScope, AuthOrchestrationOperateScope],
+        calls,
+      });
+      const constitution = {
+        get: { run: () => Effect.void },
+        update: { run: () => Effect.void },
+      } as unknown as Parameters<typeof actOnMainMerge>[5];
+      yield* Effect.promise(() =>
+        actOnMainMerge(registry, ENVIRONMENT_ID, approvedRequest, "approve", atoms, constitution),
+      );
+      expect(calls).toEqual([WS_METHODS.governanceMergeExecute]);
+    }),
+  );
 });
 
 describe("merge override switch", () => {

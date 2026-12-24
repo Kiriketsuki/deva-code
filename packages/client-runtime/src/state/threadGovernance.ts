@@ -403,7 +403,7 @@ export async function actOnMainMerge(
       );
       if (updated._tag !== "Success") throw squashAtomCommandFailure(updated);
     }
-  } else {
+  } else if (action === "decline" || approval.status !== "approved") {
     const decision = await runAtomCommand(
       registry,
       governance.decideApproval,
@@ -448,13 +448,17 @@ export function mainMergeRequestsAtom(
       void runAtomCommand(
         registry,
         governance.listApprovals,
-        { environmentId, input: { threadId, status: "pending" } },
+        { environmentId, input: { threadId } },
         { reportFailure: false },
       ).then((result) => {
         if (!active || result._tag !== "Success") return;
-        const pending = result.value.approvals.filter((item) => item.mainRequest !== undefined);
-        get.setSelf(pending);
-        if (pending.length)
+        const activeRequests = result.value.approvals.filter(
+          (item) =>
+            item.mainRequest !== undefined &&
+            (item.status === "pending" || item.status === "approved"),
+        );
+        get.setSelf(activeRequests);
+        if (activeRequests.length)
           void runAtomCommand(
             registry,
             constitution.get,

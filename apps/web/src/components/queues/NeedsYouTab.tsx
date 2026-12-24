@@ -1,6 +1,9 @@
 import {
+  createMergeActionTapGuard,
+  MERGE_ACTION_SETTLE_MS,
   mergeApprovalOutcomesAtom,
   mergeApprovalsInFlightAtom,
+  nowForMergeGuard,
   reconcileMergeCardList,
   splitNeedsYouListItems,
   syncMergeApprovalsWithSnapshot,
@@ -11,7 +14,7 @@ import type { ScopedThreadRef, ThreadId } from "@deva/contracts";
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { T, useGT } from "gt-react";
 import { CheckCircle2Icon } from "lucide-react";
-import { useContext, useEffect, useState } from "react";
+import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import {
   Empty,
@@ -65,6 +68,10 @@ export function NeedsYouTab(props: {
   const outcomes = useAtomValue(mergeApprovalOutcomesAtom);
   const inFlight = useAtomValue(mergeApprovalsInFlightAtom);
   const [mergeEntries, setMergeEntries] = useState<ReadonlyArray<MergeCardListEntry>>([]);
+  const [listGuard] = useState(() =>
+    createMergeActionTapGuard(nowForMergeGuard() - MERGE_ACTION_SETTLE_MS),
+  );
+  const prevMergeKeysRef = useRef<string | null>(null);
   const unfiltered = props.unfilteredSnapshots ?? props.snapshots ?? [];
 
   // oxlint-disable-next-line deva/no-unreasoned-state-sync -- Syncs fresh server snapshots into the registry lock and outcome stores.
@@ -95,6 +102,15 @@ export function NeedsYouTab(props: {
     nextMergeEntries,
     props.showResolved,
   );
+  const mergeKeysSignature = merges.map((entry) => entry.key).join("\n");
+
+  // Bump the shared settle window whenever a merge card appears or leaves the list.
+  useLayoutEffect(() => {
+    if (prevMergeKeysRef.current !== null && prevMergeKeysRef.current !== mergeKeysSignature) {
+      listGuard.bump();
+    }
+    prevMergeKeysRef.current = mergeKeysSignature;
+  }, [listGuard, mergeKeysSignature]);
 
   if (merges.length === 0 && others.length === 0) {
     return (
@@ -134,6 +150,7 @@ export function NeedsYouTab(props: {
               closedOutcome={entry.closedOutcome}
               closedCause={entry.closedCause}
               dismissible={false}
+              layoutGuard={listGuard}
               showThreadLink={props.showThreadLink === true}
               onOpenThread={props.onOpenThread}
               onNavigateAway={props.onNavigateAway}

@@ -14,6 +14,7 @@ import {
   type SupervisorConnectionState,
 } from "@deva/client-runtime/connection";
 import type { EnvironmentCatalogState } from "@deva/client-runtime/state/connections";
+import { setMergeGuardClockForTesting } from "@deva/client-runtime/state/merge-approval-card";
 import type { EnvironmentThreadShell } from "@deva/client-runtime/state/models";
 import { RegistryContext } from "@effect/atom-react";
 import * as Effect from "effect/Effect";
@@ -1447,6 +1448,9 @@ const mergeItem = (id: string, prNumber: number, createdAt: string, updatedAt = 
   }) as unknown as CoordinatorNeedsYouItem;
 
 it("groups merges above normal questions in createdAt order and keeps closed cards in place so a late tap never merges the next PR", async () => {
+  let guardNow = 1_000;
+  const restoreGuardClock = setMergeGuardClockForTesting(() => guardNow);
+  using _restoreGuard = { [Symbol.dispose]: restoreGuardClock };
   const first = mergeItem("m-1", 412, "2026-12-24T08:00:00.000Z");
   const second = mergeItem("m-2", 415, "2026-12-24T09:00:00.000Z");
   using screen = setup({ needsYou: [second, first, question] });
@@ -1464,6 +1468,7 @@ it("groups merges above normal questions in createdAt order and keeps closed car
   mocks.send.mockReturnValue(Effect.succeed({ items: [], decisions: [] }));
 
   await screen.render(screenFor("needs-you"));
+  guardNow += 600;
   expect(screen.text()).toContain("Merges (2)");
   expect(screen.text()).toContain("Questions (1)");
   expect(screen.text().indexOf("Merge #412")).toBeLessThan(screen.text().indexOf("Merge #415"));
@@ -1534,4 +1539,43 @@ it("keeps a merge card open as Not connected when its computer goes offline, and
   expect(screen.text()).not.toContain("Closed");
   expect(screen.text()).not.toContain("Not connected");
   expect(screen.button("Approve and merge #420 into main, shop-app")?.disabled).toBe(false);
+});
+
+it("blocks taps for 500 ms when a new merge arrives above a question and keeps Merged when reply beats push (F2, F4)", async () => {
+  let guardNow = 1_000;
+  const restoreGuardClock = setMergeGuardClockForTesting(() => guardNow);
+  using _restoreGuard = { [Symbol.dispose]: restoreGuardClock };
+  const arriving = mergeItem("m-arrive", 430, "2026-12-24T10:00:00.000Z");
+  using screen = setup({ needsYou: [question] });
+  mocks.resolveNeedsYou.mockReturnValue(
+    Effect.succeed({
+      item: { ...arriving, status: "resolved", steerStatus: "sent" },
+      decision: {},
+    }),
+  );
+
+  await screen.render(screenFor("needs-you"));
+  guardNow += 1_000;
+
+  // A new merge arrives above the normal question: press within 500 ms does nothing while button looks enabled.
+  await act(async () => {
+    screen.publish({ needsYou: [arriving, question] });
+  });
+  const approveBtn = screen.button("Approve and merge #430 into main, shop-app")!;
+  expect(approveBtn.disabled).toBe(false);
+  guardNow += 200;
+  await act(async () => {
+    approveBtn.click();
+  });
+  expect(mocks.resolveNeedsYou).not.toHaveBeenCalled();
+
+  // After 500 ms, a normal tap merges. Reply returns BEFORE snapshot removes the item: card immediately shows Merged.
+  guardNow += 300;
+  await act(async () => {
+    approveBtn.click();
+  });
+  expect(mocks.resolveNeedsYou).toHaveBeenCalledTimes(1);
+  expect(screen.text()).toContain("Merges (0)");
+  expect(screen.text()).toContain("Merged");
+  expect(screen.button("Approve and merge #430 into main, shop-app")).toBeUndefined();
 });
