@@ -18,6 +18,7 @@ import {
   ScheduledTaskId,
   ThreadId,
   TurnItemId,
+  type OrchestrationV2Command,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2ProjectedTurnItem,
   type OrchestrationV2ThreadShell,
@@ -25,12 +26,17 @@ import {
 } from "@deva/contracts";
 import * as McpProviderSessions from "@deva/provider-core/server/McpProviderSessions";
 import { htmlRenderFromToolItem } from "@deva/shared/toolOutput";
+import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import { FetchHttpClient } from "effect/http";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { McpSchema, McpServer } from "effect/ai";
 
@@ -41,12 +47,9 @@ import * as ServerConfig from "../../config.ts";
 import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as EffectWorker from "../../orchestration-v2/EffectWorker.ts";
 import * as EventSink from "../../orchestration-v2/EventSink.ts";
-import {
-  OrchestratorCommandRejectedError,
-  OrchestratorDispatchError,
-  OrchestratorProjectionError,
-  OrchestratorProviderSelectionBusyError,
-} from "../../orchestration-v2/Orchestrator.ts";
+import * as EventStore from "../../orchestration-v2/EventStore.ts";
+import * as OrchestrationEventBus from "../../orchestration-v2/OrchestrationEventBus.ts";
+import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as PriorityQuotaService from "../../orchestration-v2/PriorityQuotaService.ts";
 import * as ProviderAdapterRegistry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ThreadConstitutionService from "../../orchestration-v2/ThreadConstitutionService.ts";
@@ -334,15 +337,19 @@ it("maps a not-ready merge to a retryable code that names the reason", () => {
 it("bounds public command rejections and redacts internal dispatch causes", () => {
   const command = { commandId: CommandId.make("mcp-core-command"), commandType: "thread.settle" };
   expect(
-    dispatchFailure(new OrchestratorDispatchError({ ...command, cause: "🙂".repeat(1001) }))
-      .message,
+    dispatchFailure(
+      new Orchestrator.OrchestratorDispatchError({ ...command, cause: "🙂".repeat(1001) }),
+    ).message,
   ).toBe("🙂".repeat(1000));
   expect(
     dispatchFailure(
-      new OrchestratorCommandRejectedError({ ...command, cause: "Run is not queued." }),
+      new Orchestrator.OrchestratorCommandRejectedError({
+        ...command,
+        cause: "Run is not queued.",
+      }),
     ).message,
   ).toBe("Run is not queued.");
-  const busy = new OrchestratorProviderSelectionBusyError({
+  const busy = new Orchestrator.OrchestratorProviderSelectionBusyError({
     commandId: command.commandId,
     threadId,
   });
@@ -353,19 +360,23 @@ it("bounds public command rejections and redacts internal dispatch causes", () =
     new Error("private-storage-path"),
     { message: "private-storage-path" },
   ]) {
-    expect(dispatchFailure(new OrchestratorDispatchError({ ...command, cause }))).toMatchObject({
+    expect(
+      dispatchFailure(new Orchestrator.OrchestratorDispatchError({ ...command, cause })),
+    ).toMatchObject({
       code: "orchestration_error",
       message: "The operation could not be completed.",
     });
     expect(
-      dispatchFailure(new OrchestratorCommandRejectedError({ ...command, cause })),
+      dispatchFailure(new Orchestrator.OrchestratorCommandRejectedError({ ...command, cause })),
     ).toMatchObject({
       code: "orchestration_error",
       message: "The operation could not be completed.",
     });
   }
   expect(
-    dispatchFailure(new OrchestratorProjectionError({ threadId, cause: "private-storage-path" })),
+    dispatchFailure(
+      new Orchestrator.OrchestratorProjectionError({ threadId, cause: "private-storage-path" }),
+    ),
   ).toMatchObject({
     code: "orchestration_error",
     message: "The operation could not be completed.",
@@ -1562,3 +1573,362 @@ it.effect("replays an attachment send after the client loses the reply", () => {
     ),
   );
 });
+
+const settleBusTime = DateTime.makeUnsafe("2026-12-24T10:00:00.000Z");
+
+const makeSettleBusHarness = () => {
+  const parentId = ThreadId.make("mcp-settle-parent");
+  const childId = ThreadId.make("mcp-settle-child");
+  const observerId = ThreadId.make("mcp-settle-observer");
+  const turns: Array<McpToolkitSupport.ScriptedStartedTurn> = [];
+  const childShell: OrchestrationV2ThreadShell = {
+    ...McpToolAccessTestkit.liveThreadShell(childId, { activeRunId: null }),
+    hierarchyParentThreadId: parentId,
+  };
+  const layerSupport = layerCoreSupport({
+    seedThreads: [
+      McpToolAccessTestkit.liveThreadShell(parentId, { activeRunId: null }),
+      childShell,
+      McpToolAccessTestkit.liveThreadShell(observerId, { activeRunId: null }),
+    ],
+    adapterRegistry: ProviderAdapterRegistry.layerSingle(
+      McpToolkitSupport.makeScriptedProviderAdapter({
+        instanceId: ProviderInstanceId.make("codex"),
+        driver: ProviderDriverKind.make("codex"),
+        model: "gpt-5",
+        cwd: process.cwd(),
+        capabilities: CodexProviderCapabilities,
+        turns,
+      }),
+    ),
+  });
+  const layerFull = McpHttpServer.layerThreadToolkit.pipe(
+    Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+    Layer.provideMerge(layerSupport),
+  );
+
+  const scopeFor = (callerId: ThreadId): McpInvocationContext.McpInvocationScope => ({
+    ...scope,
+    requestNamespace: `mcp-settle:${callerId}`,
+    thread: {
+      threadId: callerId,
+      providerSessionId: `mcp-settle-session:${callerId}`,
+      providerInstanceId: ProviderInstanceId.make("codex"),
+    },
+  });
+
+  const run = <A, E, R>(
+    body: (helpers: {
+      readonly parentId: ThreadId;
+      readonly childId: ThreadId;
+      readonly observerId: ThreadId;
+      readonly childShell: OrchestrationV2ThreadShell;
+      readonly organize: (
+        callerId: ThreadId,
+        args: Record<string, unknown>,
+      ) => Effect.Effect<McpSchema.CallToolResult, never>;
+      readonly flush: Effect.Effect<void>;
+      readonly settleWakes: (targetId: ThreadId) => Effect.Effect<ReadonlyArray<string>>;
+      readonly settleSelf: (ordinal: number) => Effect.Effect<void>;
+    }) => Effect.Effect<A, E, R>,
+  ) =>
+    Effect.gen(function* () {
+      // Advance the test clock before building support layers so periodic fibers start at settleBusTime.
+      yield* TestClock.setTime(DateTime.toEpochMillis(settleBusTime));
+      return yield* Effect.gen(function* () {
+        const server = yield* McpServer.McpServer;
+        const bus = yield* OrchestrationEventBus.OrchestrationEventBus;
+        const eventSink = yield* EventSink.EventSinkV2;
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const threads = yield* ThreadManagement.ThreadManagementService;
+        // Start a real active run on the parent so it can both call MCP tools and queue bus wakes.
+        yield* orchestrator
+          .dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make("cmd:mcp-settle-parent-turn"),
+            threadId: parentId,
+            messageId: MessageId.make("msg:mcp-settle-parent-turn"),
+            text: "Parent active turn",
+            attachments: [],
+            dispatchMode: { type: "start_immediately" },
+            createdBy: "user",
+            creationSource: "web",
+            envelope: { origin: "human", channel: "web" },
+          })
+          .pipe(Effect.orDie);
+        const organize = (callerId: ThreadId, args: Record<string, unknown>) =>
+          server
+            .callTool({ name: "deva_thread_organize", arguments: args })
+            .pipe(
+              Effect.provideService(McpInvocationContext.McpInvocationContext, scopeFor(callerId)),
+              Effect.provideService(McpSchema.McpServerClient, client),
+              Effect.orDie,
+            );
+        const flush = Effect.gen(function* () {
+          yield* bus.drain;
+          yield* TestClock.adjust(Duration.millis(300));
+          yield* bus.drain;
+        }).pipe(Effect.orDie);
+        const settleWakes = (targetId: ThreadId) =>
+          threads.getThreadRecords(targetId, ["messages"]).pipe(
+            Effect.map(({ messages }) =>
+              messages
+                .filter(
+                  (message) =>
+                    message.envelope?.origin === "system_event" &&
+                    message.text.includes("[thread.settled]"),
+                )
+                .map((message) => message.text),
+            ),
+            Effect.orDie,
+          );
+        const settleSelf = (ordinal: number) =>
+          Effect.gen(function* () {
+            const runId = RunId.make(`run:mcp-settle-self:${ordinal}`);
+            const startAt = yield* DateTime.now;
+            const run = {
+              id: runId,
+              threadId: childId,
+              ordinal,
+              providerInstanceId: childShell.providerInstanceId,
+              modelSelection: childShell.modelSelection,
+              providerThreadId: null,
+              userMessageId: MessageId.make(`msg:mcp-settle-self:${ordinal}`),
+              rootNodeId: null,
+              activeAttemptId: null,
+              status: "running" as const,
+              requestedAt: startAt,
+              startedAt: startAt,
+              completedAt: null,
+              checkpointId: null,
+              contextHandoffId: null,
+            };
+            yield* eventSink.write({
+              commandId: CommandId.make(`cmd:mcp-settle-self-start:${ordinal}`),
+              events: [
+                {
+                  id: EventId.make(`event:mcp-settle-self-start:${ordinal}`),
+                  type: "run.created",
+                  threadId: childId,
+                  runId,
+                  occurredAt: startAt,
+                  payload: run,
+                },
+              ],
+            });
+            const afterSequence = yield* orchestrator.getThreadEventSequence(childId);
+            const settledEvent = yield* orchestrator
+              .streamStoredEventsFrom({
+                threadId: childId,
+                afterSequence,
+                eventType: "thread.settled",
+              })
+              .pipe(Stream.runHead, Effect.forkChild);
+            const requested = yield* organize(childId, { action: "settle" });
+            expect(requested.isError).toBe(false);
+            expect(requested.structuredContent).toEqual({ settlesWhenTurnEnds: true });
+            const endAt = yield* DateTime.now;
+            yield* eventSink.write({
+              commandId: CommandId.make(`cmd:mcp-settle-self-end:${ordinal}`),
+              events: [
+                {
+                  id: EventId.make(`event:mcp-settle-self-end:${ordinal}`),
+                  type: "run.updated",
+                  threadId: childId,
+                  runId,
+                  occurredAt: endAt,
+                  payload: { ...run, status: "completed", completedAt: endAt },
+                },
+              ],
+            });
+            yield* Fiber.join(settledEvent);
+          }).pipe(Effect.orDie);
+        return yield* body({
+          parentId,
+          childId,
+          observerId,
+          childShell,
+          organize,
+          flush,
+          settleWakes,
+          settleSelf,
+        });
+      }).pipe(Effect.scoped, Effect.provide(layerFull));
+    });
+
+  return { run };
+};
+
+it.effect(
+  "sends no settle wake to the parent that settled its child through deva_thread_organize, while another subscriber receives it",
+  () =>
+    makeSettleBusHarness().run(({ parentId, childId, observerId, organize, flush, settleWakes }) =>
+      Effect.gen(function* () {
+        const bus = yield* OrchestrationEventBus.OrchestrationEventBus;
+        const eventStore = yield* EventStore.EventStoreV2;
+        yield* bus.start();
+        yield* bus.subscribe({
+          subscriberThreadId: observerId,
+          sourceThreadId: childId,
+          eventTypes: ["thread.settled"],
+        });
+
+        const settled = yield* organize(parentId, { action: "settle", threadId: childId });
+        expect(settled.isError).toBe(false);
+        yield* flush;
+
+        expect(yield* settleWakes(parentId)).toHaveLength(0);
+        expect(yield* settleWakes(observerId)).toHaveLength(1);
+
+        // Confirm the stored event carries settledByThreadId after a SQLite round trip.
+        const storedEvents = yield* eventStore
+          .read({ threadId: childId, eventType: "thread.settled" })
+          .pipe(Stream.runCollect);
+        expect(storedEvents).toHaveLength(1);
+        expect(storedEvents[0]!.event).toMatchObject({
+          type: "thread.settled",
+          settledByThreadId: parentId,
+        });
+      }),
+    ),
+);
+
+it.effect(
+  "skips the parent's own one-shot subscription when the parent settles its child and keeps that subscription active",
+  () =>
+    makeSettleBusHarness().run(
+      ({ parentId, childId, observerId, organize, flush, settleWakes, settleSelf }) =>
+        Effect.gen(function* () {
+          const bus = yield* OrchestrationEventBus.OrchestrationEventBus;
+          yield* bus.start();
+          const parentSub = yield* bus.subscribe({
+            subscriberThreadId: parentId,
+            sourceThreadId: childId,
+            eventTypes: ["thread.settled"],
+            oneShot: true,
+          });
+          yield* bus.subscribe({
+            subscriberThreadId: observerId,
+            sourceThreadId: childId,
+            eventTypes: ["thread.settled"],
+          });
+
+          const firstSettle = yield* organize(parentId, { action: "settle", threadId: childId });
+          expect(firstSettle.isError).toBe(false);
+          yield* flush;
+
+          expect(yield* settleWakes(parentId)).toHaveLength(0);
+          expect(yield* settleWakes(observerId)).toHaveLength(1);
+          const subsAfterParentSettle = yield* bus.listSubscriptions({
+            subscriberThreadId: parentId,
+          });
+          expect(
+            subsAfterParentSettle.find((sub) => sub.subscriptionId === parentSub.subscriptionId)
+              ?.status,
+          ).toBe("active");
+
+          // Reopen the child and have it settle itself. The preserved one-shot subscription now fires.
+          yield* TestClock.adjust(Duration.seconds(1));
+          expect(
+            (yield* organize(parentId, { action: "unsettle", threadId: childId })).isError,
+          ).toBe(false);
+          yield* TestClock.adjust(Duration.seconds(1));
+          yield* settleSelf(1);
+          yield* flush;
+
+          expect(yield* settleWakes(parentId)).toHaveLength(1);
+          const subsAfterChildSettle = yield* bus.listSubscriptions({
+            subscriberThreadId: parentId,
+          });
+          expect(
+            subsAfterChildSettle.find((sub) => sub.subscriptionId === parentSub.subscriptionId)
+              ?.status,
+          ).toBe("fired");
+        }),
+    ),
+);
+
+it.effect(
+  "still notifies the parent when a child settles itself through deva_thread_organize",
+  () =>
+    makeSettleBusHarness().run(({ parentId, childId, flush, settleWakes, settleSelf }) =>
+      Effect.gen(function* () {
+        const bus = yield* OrchestrationEventBus.OrchestrationEventBus;
+        yield* bus.start();
+
+        yield* settleSelf(1);
+        yield* flush;
+
+        expect(yield* settleWakes(parentId)).toHaveLength(1);
+        expect((yield* settleWakes(parentId))[0]).toContain(childId);
+      }),
+    ),
+);
+
+it.effect("ignores a spoofed settledByThreadId sent by a WebSocket client command", () =>
+  makeSettleBusHarness().run(({ parentId, childId, flush, settleWakes }) =>
+    Effect.gen(function* () {
+      const bus = yield* OrchestrationEventBus.OrchestrationEventBus;
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      yield* bus.start();
+
+      const clientCommand: Extract<OrchestrationV2Command, { readonly type: "thread.settle" }> = {
+        type: "thread.settle",
+        commandId: CommandId.make("cmd:ws-spoof-settle"),
+        threadId: childId,
+        settledByThreadId: parentId,
+      };
+      const sanitized = ThreadManagement.withCreationProvenance(clientCommand, {
+        createdBy: "user",
+        creationSource: "web",
+        envelope: { origin: "human", channel: "web" },
+      });
+      expect(sanitized.type).toBe("thread.settle");
+      if (sanitized.type !== "thread.settle") return;
+      expect(sanitized.settledByThreadId).toBeUndefined();
+
+      yield* orchestrator.dispatch(sanitized);
+      yield* flush;
+
+      expect(yield* settleWakes(parentId)).toHaveLength(1);
+    }),
+  ),
+);
+
+it.effect("delivers an old stored thread.settled event with no settledByThreadId as before", () =>
+  makeSettleBusHarness().run(({ parentId, childId, childShell, flush, settleWakes }) =>
+    Effect.gen(function* () {
+      const bus = yield* OrchestrationEventBus.OrchestrationEventBus;
+      const sql = yield* SqlClient.SqlClient;
+      // Record the bus cursor after seeded thread.created events, then stop the bus.
+      yield* Effect.scoped(bus.start());
+
+      const settledIso = DateTime.formatIso(settleBusTime);
+      const oldThreadPayload = {
+        ...McpToolAccessTestkit.idleThreadProjection(childShell).thread,
+        createdAt: DateTime.formatIso(childShell.createdAt),
+        updatedAt: settledIso,
+        settledOverride: "settled",
+        settledAt: settledIso,
+      };
+      // Insert a legacy SQLite row whose metadata_json has no settledByThreadId.
+      yield* sql`
+        INSERT INTO orchestration_events (
+          event_id, aggregate_kind, stream_id, stream_version, event_type,
+          occurred_at, command_id, causation_event_id, correlation_id,
+          actor_kind, payload_json, metadata_json, application_event_version
+        ) VALUES (
+          'event:legacy-settled', 'thread', ${childId}, 99, 'thread.settled',
+          ${settledIso}, 'cmd:legacy-settled', NULL, 'cmd:legacy-settled',
+          'server', ${JSON.stringify(oldThreadPayload)}, '{}', 2
+        )
+      `;
+
+      // Restart the bus so it replays the old stored row through OrchestrationEventStore.
+      yield* bus.start();
+      yield* flush;
+
+      expect(yield* settleWakes(parentId)).toHaveLength(1);
+    }),
+  ),
+);

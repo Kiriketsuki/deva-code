@@ -433,6 +433,7 @@ export const OrchestrationBusEvent = Schema.Union([
     type: Schema.Literal("thread.settled"),
     sourceThreadId: ThreadId,
     runId: Schema.optional(RunId),
+    settledByThreadId: Schema.optional(ThreadId),
     title: Schema.optional(Schema.String),
     settledAt: IsoDateTime,
   }),
