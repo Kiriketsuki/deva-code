@@ -1381,15 +1381,20 @@ describe("merge rules copy alignment", () => {
       }
 
       for (const preset of ["human_only", "standard", "strict", "autonomous"] as const) {
+        const header = renderEffectiveAuthorityHeader({
+          threadRole: "owner",
+          standingAuthority: "autonomous",
+          stakeholders: [],
+          mainMergeGrant: buildMainMergeGrant(preset, stamp),
+          promptSnapshot: "",
+          threadDoc: "",
+        });
+        // Strip literal protected filename globs (such as `**/governance*`) so prose is checked.
         texts.push(
-          renderEffectiveAuthorityHeader({
-            threadRole: "owner",
-            standingAuthority: "autonomous",
-            stakeholders: [],
-            mainMergeGrant: buildMainMergeGrant(preset, stamp),
-            promptSnapshot: "",
-            threadDoc: "",
-          }),
+          header.replace(
+            /Protected paths: [^\n]+?\. Trusted CI apps:/,
+            "Protected paths: <globs>. Trusted CI apps:",
+          ),
         );
       }
 

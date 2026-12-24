@@ -157,6 +157,7 @@ export function OwnerMainMergePanel({
       ? describeAutonomousRequirements(grant, m)
       : describeMainMergePreset(preset, m);
 
+  // oxlint-disable-next-line deva/no-unreasoned-state-sync -- scrolls the DOM section into view when opened from Merge rules
   useEffect(() => {
     if (!focusOnMount) return;
     sectionRef.current?.scrollIntoView({ block: "start" });

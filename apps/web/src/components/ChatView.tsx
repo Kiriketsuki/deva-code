@@ -401,7 +401,6 @@ import type { ThreadConstitution } from "@deva/contracts";
 import {
   pendingThreadConstitutionOpenAtom,
   threadConstitutionEnvironment,
-  type ThreadConstitutionFocusSection,
 } from "../state/threadConstitution";
 import { DraftHeroHeadline } from "./chat/DraftHeroHeadline";
 import { ThreadConstitutionDrawer } from "./chat/ThreadConstitutionDrawer";
@@ -1378,9 +1377,6 @@ export default function ChatView(props: ChatViewProps) {
   const pendingConstitutionOpen = useAtomValue(pendingThreadConstitutionOpenAtom);
   const setPendingConstitutionOpen = useAtomSet(pendingThreadConstitutionOpenAtom);
   const [constitutionDrawerOpen, setConstitutionDrawerOpen] = useState(false);
-  const [constitutionFocusSection, setConstitutionFocusSection] = useState<
-    ThreadConstitutionFocusSection | undefined
-  >(undefined);
   const matchedPendingConstitutionOpen =
     isServerThread &&
     activeThreadRef !== null &&
@@ -1391,30 +1387,27 @@ export default function ChatView(props: ChatViewProps) {
       : null;
   const effectiveConstitutionOpen =
     constitutionDrawerOpen || matchedPendingConstitutionOpen !== null;
-  const effectiveConstitutionFocusSection =
-    matchedPendingConstitutionOpen?.focusSection ?? constitutionFocusSection;
-  // oxlint-disable-next-line deva/no-unreasoned-state-sync -- consumes a one-shot cross-route open request from Merge rules
+  const effectiveConstitutionFocusSection = matchedPendingConstitutionOpen?.focusSection;
+  // oxlint-disable-next-line deva/no-unreasoned-state-sync -- clears the cross-route open request atom when leaving the target thread
   useEffect(() => {
     if (matchedPendingConstitutionOpen === null) return;
-    if (activeThreadRef) {
-      useRightPanelStore.getState().setThreadPanelOpen(activeThreadRef, "popover", false);
-    }
-    setConstitutionDrawerOpen(true);
-    setConstitutionFocusSection(matchedPendingConstitutionOpen.focusSection);
-    setPendingConstitutionOpen(null);
-  }, [activeThreadRef, matchedPendingConstitutionOpen, setPendingConstitutionOpen]);
+    return () => {
+      setPendingConstitutionOpen((current) =>
+        current === matchedPendingConstitutionOpen ? null : current,
+      );
+    };
+  }, [matchedPendingConstitutionOpen, setPendingConstitutionOpen]);
   const handleConstitutionDrawerOpenChange = useStableCallback((nextOpen: boolean) => {
     setConstitutionDrawerOpen(nextOpen);
-    if (!nextOpen) {
-      setConstitutionFocusSection(undefined);
-      if (matchedPendingConstitutionOpen !== null) setPendingConstitutionOpen(null);
+    if (!nextOpen && matchedPendingConstitutionOpen !== null) {
+      setPendingConstitutionOpen(null);
     }
   });
   const openConstitutionDrawerStable = useStableCallback(() => {
     if (activeThreadRef) {
       useRightPanelStore.getState().setThreadPanelOpen(activeThreadRef, "popover", false);
     }
-    setConstitutionFocusSection(undefined);
+    if (matchedPendingConstitutionOpen !== null) setPendingConstitutionOpen(null);
     setConstitutionDrawerOpen(true);
   });
   const browserAvailable = isPreviewSupportedInRuntime();
