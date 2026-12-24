@@ -80,11 +80,11 @@ const content: ThreadRowItemContent = {
 };
 const layout = resolveSidebarRowLayout({}, MOBILE_DEFAULT_STORED_LAYOUT);
 
-it("lets the badges give way to the run status only at a large text size", async () => {
+it("lets the badges give way to the run status at each text size", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const container = document.createElement("div");
   const root = createRoot(container);
-  const slotClasses = async (fontScale: number) => {
+  for (const fontScale of [1, 2]) {
     screen.fontScale = fontScale;
     await act(async () =>
       root.render(
@@ -99,10 +99,7 @@ it("lets the badges give way to the run status only at a large text size", async
     );
     const slot = container.querySelector("b")!.parentElement!;
     expect(slot.textContent).toBe("Needs youInput");
-    return slot.className.split(" ");
-  };
-
-  expect(await slotClasses(1)).not.toContain("shrink");
-  expect(await slotClasses(2)).toContain("shrink");
+    expect(slot.className.split(" ")).toContain("shrink");
+  }
   await act(async () => root.unmount());
 });

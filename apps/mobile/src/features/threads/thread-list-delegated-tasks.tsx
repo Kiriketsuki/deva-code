@@ -42,23 +42,26 @@ const BUCKET_TONES: Record<DelegatedTaskStatusBucket, TaskTone> = {
 /** Each level of nesting moves a row right by this much. */
 const NESTED_INDENT = 14;
 
+export function delegatedTasksPillLabel(count: number, gt: ReturnType<typeof useGT>): string {
+  return gt`${plural(
+    { count },
+    { one: part`${{ count }} task`, other: part`${{ count }} tasks` },
+  )}`;
+}
+
 /** The task count pill on a parent row. It is static: no timer and no looping animation. */
 export function ThreadDelegatedTasksPill(props: {
   readonly pill: ThreadListDelegatedTaskPill;
   readonly selected?: boolean;
+  /** Shows the count without its word. The accessible name keeps both. */
+  readonly countOnly?: boolean;
   readonly onToggle: () => void;
 }) {
   const gt = useGT();
   const { summary, expanded } = props.pill;
   const tone: TaskTone =
     summary.attentionCount > 0 ? "attention" : summary.runningCount > 0 ? "running" : "done";
-  const label = gt`${plural(
-    { count: summary.totalCount },
-    {
-      one: part`${{ count: summary.totalCount }} task`,
-      other: part`${{ count: summary.totalCount }} tasks`,
-    },
-  )}`;
+  const label = delegatedTasksPillLabel(summary.totalCount, gt);
   const colors = TONE_CLASS_NAMES[tone];
   return (
     <Pressable
@@ -86,7 +89,7 @@ export function ThreadDelegatedTasksPill(props: {
         className={cn("shrink text-3xs font-t3-semibold tabular-nums", colors.text)}
         numberOfLines={1}
       >
-        {label}
+        {props.countOnly ? summary.totalCount : label}
       </Text>
     </Pressable>
   );

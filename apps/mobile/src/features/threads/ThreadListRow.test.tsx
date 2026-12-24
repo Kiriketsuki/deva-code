@@ -281,17 +281,19 @@ const menuIds = () =>
   state.menu.flatMap(({ id, subactions }) => [id, ...(subactions ?? []).map((item) => item.id)]);
 
 describe("the tablet sidebar row", () => {
+  const wide = { pane: "sidebar" as const, paneWidth: 640 };
+  const narrow = { pane: "sidebar" as const, paneWidth: 280 };
   it("still draws every badge, the pin and the time", async () => {
     const seen: string[] = [];
     for (const variant of ["card", "slim", "folder"] as const) {
       for (const sample of samples) {
-        seen.push(`${variant}: ${(await row(sample, { pane: "sidebar", variant })).text}`);
+        seen.push(`${variant}: ${(await row(sample, { ...wide, variant })).text}`);
       }
     }
     seen.push(
       (
         await row(withPullRequest, {
-          pane: "sidebar",
+          ...wide,
           pinned: true,
           hasQueuedMessages: true,
           coordination: waitsOnChildren,
@@ -300,8 +302,68 @@ describe("the tablet sidebar row", () => {
     );
     expect(menuIds()).not.toContain("open-pull-requests");
     state.questions.value = new Map([[`env:${quiet.thread.id}`, 2]]);
-    seen.push((await row(quiet, { pane: "sidebar" })).text);
+    seen.push((await row(quiet, wide)).text);
     expect(seen).toMatchSnapshot();
+  });
+
+  const working = samples.find(({ thread }) => thread.runtime?.status === "running")!;
+  const childWorks = coordination({
+    status: "working",
+    ownWorking: true,
+    directRunningCount: 1,
+    directActiveCount: 1,
+    runningChildCount: 1,
+    totalActiveChildCount: 1,
+  });
+
+  it("keeps its status on a narrow pane and drops the pin and the word of the child", async () => {
+    const props = { pinned: true, coordination: childWorks };
+    const { text, name } = await row(working, { ...narrow, ...props });
+    expect(text).toContain("[arrow.triangle.branch] 1 [circle.dashed] Working 4m");
+    expect(text).not.toContain("[pin]");
+    expect(name).toContain("Working · 1");
+    expect(name).toContain("Pinned");
+    const roomy = await row(working, { ...wide, ...props });
+    expect(roomy.text).toContain("Working · 1 [pin] [circle.dashed] Working 4m");
+    expect(roomy.name).not.toContain("Pinned");
+  });
+
+  it("keeps the icon and the count of a child that needs the user", async () => {
+    const child = coordination({ status: "child_needs_attention", attentionChildCount: 2 });
+    const { text, name } = await row(working, { ...narrow, coordination: child });
+    expect(text).toContain("[exclamationmark.circle.fill] 2 ");
+    expect(text).not.toContain("children need you");
+    expect(name).toContain("2 children need you");
+  });
+
+  it("moves a pull request that gives way into the name and the menu", async () => {
+    const top = resolveSidebarRowLayout({
+      top: ["title", "pullRequest", "time"],
+      hidden: ["projectIcon", "terminals"],
+    });
+    const props = {
+      ...narrow,
+      rowLayout: top,
+      coordination: childWorks,
+      hasQueuedMessages: true,
+    };
+    const number = String(withPullRequest.thread.pullRequests![0]!.number);
+    const sample = {
+      ...working,
+      thread: { ...working.thread, pullRequests: withPullRequest.thread.pullRequests },
+    };
+    const { text, name } = await row(sample, props);
+    expect(text).not.toContain(number);
+    expect(name).toContain(number);
+    expect(menuIds()).toContain("open-pull-requests");
+    expect((await row(sample, { ...props, paneWidth: 640 })).text).toContain(number);
+  });
+
+  it("gives way on a one-line row too", async () => {
+    const props = { variant: "folder" as const, pinned: true, coordination: childWorks };
+    const { text } = await row(working, { ...narrow, ...props });
+    expect(text).toContain("[arrow.triangle.branch] 1 [circle.dashed] Working 4m");
+    expect(text).not.toContain("[pin]");
   });
 });
 
