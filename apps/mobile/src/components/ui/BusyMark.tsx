@@ -1,12 +1,12 @@
 import { View } from "react-native";
-import { useReducedMotion } from "react-native-reanimated";
 
+import { useReduceMotionEnabled } from "../../lib/appState";
 import { AppActivityIndicator } from "./AppActivityIndicator";
 import { SymbolView } from "./AppSymbol";
 
 /** A small native spinner, or a still mark when the user reduces motion. The text says the state. */
 export function BusyMark(props: { readonly colorClassName: string }) {
-  const reducedMotion = useReducedMotion();
+  const reducedMotion = useReduceMotionEnabled();
   return (
     <View
       accessibilityElementsHidden

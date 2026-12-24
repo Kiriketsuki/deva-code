@@ -1,4 +1,5 @@
 import {
+  isQueueCommandLocked,
   QUEUE_ACTION_BUSY_LABELS,
   queueItemCommandView,
   type QueueItemCommand,
@@ -62,7 +63,7 @@ export function useQueueItemCommand(keys: readonly string[]): QueueItemCommand |
 export function useQueueItemsLocked(keys: readonly string[]): boolean {
   const held = useAtomValue(inFlightAtom, (all) => keys.some((key) => all.has(key)));
   const checking = useAtomValue(queueItemCommandsAtom, (commands) =>
-    keys.some((key) => (commands.get(key)?.phase ?? "unconfirmed") !== "unconfirmed"),
+    keys.some((key) => isQueueCommandLocked(commands.get(key)?.phase ?? "unconfirmed")),
   );
   return held || checking;
 }

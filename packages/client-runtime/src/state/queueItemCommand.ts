@@ -21,8 +21,13 @@ export type QueueItemAttempt =
 /**
  * `running` waits for the reply. `checking` lost the reply and waits for the state of the server.
  * `unconfirmed` read an open item, which is no proof: the first request can still wait there.
+ * `delivering` read that the server has the retry and that the agent did not get it yet.
  */
-export type QueueItemCommandPhase = "running" | "checking" | "unconfirmed";
+export type QueueItemCommandPhase = "running" | "checking" | "unconfirmed" | "delivering";
+
+/** A new tap is safe in the other phases, because the server refuses it when an older one won. */
+export const isQueueCommandLocked = (phase: QueueItemCommandPhase): boolean =>
+  phase === "running" || phase === "checking";
 
 export interface QueueItemCommand {
   readonly startedAt: number;
@@ -31,7 +36,7 @@ export interface QueueItemCommand {
   readonly attempts: readonly [...QueueItemAttempt[], QueueItemAttempt];
 }
 
-export const QUEUE_COMMAND_SLOW_MS = 5_000;
+const QUEUE_COMMAND_SLOW_MS = 5_000;
 
 /** Time until the card explains the wait. A clock that moved back cannot make it longer. */
 export function queueCommandSlowDelay(startedAt: number, now: number): number {
@@ -45,20 +50,20 @@ export const QUEUE_ACTION_BUSY_LABELS: Readonly<Record<QueueItemAction, string |
 };
 
 const SLOW_LINES: Readonly<Record<QueueItemAction, string>> = {
-  send: msg(
-    "Waiting for the server. Your answer is not lost: this card keeps it until the server confirms it.",
-  ),
+  send: msg("Your answer is not lost. This card still waits for the server to confirm it."),
   dismiss: msg("Waiting for the server. This card shows the result when it comes."),
   retry: msg("Waiting for the server. The saved text is not lost."),
 };
 
 const LOST_LINES: Readonly<Record<QueueItemAction, string>> = {
   send: msg(
-    "Connection lost. This card keeps your answer and checks with the server after it reconnects.",
+    "Connection lost. Your answer is not lost: this card checks with the server after it reconnects.",
   ),
   dismiss: msg("Connection lost. This card checks with the server after it reconnects."),
   retry: msg("Connection lost. This card checks with the server after it reconnects."),
 };
+
+const DELIVERING_LINE = msg("The server has your retry. The agent did not get it yet.");
 
 const CHECKING_LINE = msg("Checking with the server.");
 
@@ -88,6 +93,9 @@ export function queueItemCommandView(
   if (command.phase === "unconfirmed") {
     return { action, busy: false, locked: false, line: UNCONFIRMED_LINES[action] };
   }
+  if (command.phase === "delivering") {
+    return { action, busy: false, locked: false, line: DELIVERING_LINE };
+  }
   if (!connected) return { action, busy: false, locked: true, line: LOST_LINES[action] };
   if (command.phase === "checking") {
     return { action, busy: true, locked: true, line: CHECKING_LINE };
@@ -102,6 +110,8 @@ export type QueueItemResult = "saved" | "earlier" | "replaced" | "open";
 
 export type QueueItemOutcome =
   | { readonly kind: "open" }
+  /** The server has a retry, and its delivery is not over. */
+  | { readonly kind: "delivering" }
   | {
       readonly kind: "saved";
       readonly status: CoordinatorSteerStatus;
@@ -163,10 +173,14 @@ function needsYouResult(
   return { result: attempts.some(did) ? "earlier" : "replaced", item };
 }
 
-/** Reads the result of the taps whose reply was lost. `items` must include the resolved ones. */
+/**
+ * Reads the result of the taps whose reply was lost. `items` must include the resolved ones.
+ * `only` leaves out the items of a batch that a later tap took over.
+ */
 export function queueItemOutcome(
   attempts: QueueItemCommand["attempts"],
   items: Items,
+  only?: ReadonlySet<string>,
 ): QueueItemOutcome {
   const current = attempts.at(-1)!;
   if (current.action === "retry") {
@@ -174,13 +188,16 @@ export function queueItemOutcome(
     const status = deliveryStatus(target, items);
     if (status === undefined) return { kind: "replaced" };
     if (status === "failed") return { kind: "open" };
+    if (status === "pending") return { kind: "delivering" };
     const item =
       target.targetKind === "needs_you"
         ? (items.needsYou.find((entry) => entry.id === target.id) ?? null)
         : null;
     return { kind: "saved", status, item };
   }
-  const ids = current.action === "send" ? current.items.map(({ id }) => id) : [current.id];
+  const ids = (current.action === "send" ? current.items.map(({ id }) => id) : [current.id]).filter(
+    (id) => only?.has(id) ?? true,
+  );
   const results = ids.map((id) => needsYouResult(id, attempts, items));
   // The server saves a batch in one transaction, so one other closed item refuses all of it.
   if (results.every(({ result }) => result === "open")) return { kind: "open" };
@@ -248,7 +265,7 @@ export function queueItemOutcomeLines(
   if (outcome.kind === "replaced") return [REPLACED_LINES[action]];
   return [
     outcome.item.status === "dismissed"
-      ? msg("Not saved. The server dismissed this question before.")
+      ? msg("Not saved. An earlier tap dismissed this question.")
       : msg`Your earlier answer is saved: ${{ answer: answerText(outcome.item) }}. The last tap changed nothing.`,
   ];
 }

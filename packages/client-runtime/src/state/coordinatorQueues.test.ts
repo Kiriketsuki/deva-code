@@ -348,12 +348,16 @@ describe("coordinatorQueues client-runtime state", () => {
           _environmentId,
           stream,
         ) => Stream.provideService(stream, EnvironmentSupervisor.EnvironmentSupervisor, supervisor);
+        const entries = yield* SubscriptionRef.make<
+          ReadonlyMap<EnvironmentId, ConnectionCatalogEntry>
+        >(new Map([[ENV_PRIMARY, makeCatalogEntry(ENV_PRIMARY)]]));
         const queues = createCoordinatorQueuesEnvironmentAtoms(
           Atom.runtime(
             Layer.succeed(
               EnvironmentRegistry.EnvironmentRegistry,
               EnvironmentRegistry.EnvironmentRegistry.of({
                 followStream,
+                entries,
               } as unknown as EnvironmentRegistry.EnvironmentRegistry["Service"]),
             ),
           ),
@@ -382,6 +386,21 @@ describe("coordinatorQueues client-runtime state", () => {
           { threadId: THREAD_A, includeResolved: true },
           { threadId: THREAD_A, includeResolved: true },
         ]);
+
+        // A removed environment never answers, so the reader must not wait for it.
+        const waiting = yield* queues.followThreadQueue
+          .run(atoms, {
+            environmentId: ENV_PRIMARY,
+            threadId: THREAD_A,
+            until: ({ sequence }) => {
+              Queue.offerUnsafe(read, sequence);
+              return false;
+            },
+          })
+          .pipe(Effect.forkChild);
+        expect(yield* Queue.take(read)).toBe(1);
+        yield* SubscriptionRef.set(entries, new Map());
+        yield* Fiber.join(waiting);
       }),
   );
 

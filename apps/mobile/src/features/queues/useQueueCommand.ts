@@ -112,7 +112,7 @@ export function useQueueCommand(item: QueueItemIdentity) {
       delivery: retriedStatus,
     };
     const end = await runItemCommand({
-      keys: [key],
+      items: [{ id: item.target.id, key }],
       attempt: { action: "retry", target: item.target },
       execute: () => retrySteer({ environmentId: item.environmentId, input: item.target }),
       onDelivery: ({ steerStatus }) => announce(steerStatus, copy.done),

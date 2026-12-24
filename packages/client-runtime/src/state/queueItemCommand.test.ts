@@ -75,6 +75,7 @@ describe("queueItemCommandView", () => {
     expect(view("checking", false).line).toContain("Connection lost");
     expect(view("unconfirmed")).toMatchObject({ busy: false, locked: false });
     expect(view("unconfirmed").line).toContain("Not saved yet");
+    expect(view("delivering")).toMatchObject({ busy: false, locked: false });
   });
 });
 
@@ -132,6 +133,14 @@ describe("queueItemOutcome", () => {
     expect(queueItemOutcome([batch], items(item(A), item(B))).kind).toBe("open");
   });
 
+  it("reads only the items of a batch that no later tap took over", () => {
+    const only = new Set<string>([B]);
+    const read = (...entries: CoordinatorNeedsYouItem[]) =>
+      queueItemOutcome([send("red", A, B)], items(...entries), only).kind;
+    expect(read(item(A, { status: "dismissed" }), item(B))).toBe("open");
+    expect(read(answered(A, "red"), answered(B, "red"))).toBe("saved");
+  });
+
   it("gives each item of a split batch its own result", () => {
     const batch = send("red", A, B);
     const lines = (...entries: CoordinatorNeedsYouItem[]) => {
@@ -177,6 +186,6 @@ describe("queueItemOutcome", () => {
       queueItemOutcome([retry], items({ ...answered(A, "red"), steerStatus }));
     expect(delivery("failed").kind).toBe("open");
     expect(delivery("sent")).toMatchObject({ kind: "saved", status: "sent" });
-    expect(delivery("pending")).toMatchObject({ kind: "saved", status: "pending" });
+    expect(delivery("pending")).toEqual({ kind: "delivering" });
   });
 });

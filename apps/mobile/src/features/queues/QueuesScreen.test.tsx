@@ -116,7 +116,6 @@ vi.mock("../../native/useOpenPullRequest", () => ({
   },
 }));
 vi.mock("../../lib/openExternalUrl", () => ({ tryOpenExternalUrl: mocks.openUrl }));
-vi.mock("../../components/ui/BusyMark", () => ({ BusyMark: () => null }));
 vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
 vi.mock("../../components/ui/AppActivityIndicator", () => ({
   AppActivityIndicator: () => <i>spinner</i>,
@@ -1125,6 +1124,80 @@ it("leaves a conflict to the toast, so a screen reader hears it one time", async
   expect(mocks.speak.mock.calls.map(([text]) => text)).toEqual(["Sending"]);
 });
 
+it.each([0, 1])(
+  "goes on with the check of the other card after card %i is dismissed",
+  async (index) => {
+    const second = { ...question, id: "second", title: "Shape?" } as CoordinatorNeedsYouItem;
+    const pair = [question, second];
+    using screen = setup({ needsYou: pair });
+    const readers = new Set<(items: Items) => void>();
+    mocks.follow.mockImplementation(
+      (_registry: unknown, input: { until: (value: CoordinatorQueueSnapshot) => boolean }) =>
+        Effect.callback<void>((resume) => {
+          const read = (items: Items) => {
+            if (input.until(snapshot(items))) resume(Effect.void);
+          };
+          readers.add(read);
+          return Effect.sync(() => readers.delete(read));
+        }),
+    );
+    const read = (items: Items) => act(async () => readers.forEach((each) => each(items)));
+    mocks.send.mockReturnValue(Effect.interrupt);
+    await screen.render(
+      <>
+        <main>
+          <ThreadQuestionsCard
+            environmentId={environmentId}
+            threadId={threadId}
+            onInputFocusChange={() => {}}
+          />
+        </main>
+        <aside>{screenFor("needs-you")}</aside>
+      </>,
+    );
+    const press = (scope: string, label: string, at = 0) =>
+      act(async () =>
+        [...screen.container.querySelectorAll(`${scope} button`)]
+          .filter((el) => (el.getAttribute("aria-label") ?? el.textContent) === label)
+          .at(at)!
+          .dispatchEvent(new MouseEvent("click", { bubbles: true })),
+      );
+    await press("main", "Red");
+    await press("main", "Next");
+    await press("main", "Red");
+    await press("main", "Send answers");
+    await read({ needsYou: pair });
+    const queue = () => screen.container.querySelector("aside")!.textContent!;
+    expect(queue().split("Not saved yet")).toHaveLength(3);
+
+    const cards = [...screen.container.querySelectorAll("aside section")];
+    const gone = pair.find(({ title }) => cards[index]!.textContent!.includes(title))!;
+    const open = pair.find((item) => item !== gone)!;
+    mocks.dismiss.mockReturnValue(
+      Effect.sync(() => {
+        screen.publish({ needsYou: [open] });
+        return { item: gone };
+      }),
+    );
+    await press("aside", "Dismiss", index);
+    expect(queue().split("Not saved yet")).toHaveLength(2);
+
+    const answered = {
+      ...open,
+      status: "resolved",
+      steerStatus: "sent",
+      steerDelivery: "steered",
+      answers: [{ questionId: open.id, optionIds: ["red"] }],
+    } as CoordinatorNeedsYouItem;
+    await act(async () => screen.publish({}));
+    await read({ needsYou: [{ ...gone, status: "dismissed" }, answered] });
+    expect(queue()).toContain("All clear");
+    expect(screen.container.querySelector("main")!.textContent).toContain(
+      "Answers sent. Agent kept working.",
+    );
+  },
+);
+
 it("keeps the card of an item that leaves the list before the reply", async () => {
   using screen = setup({ needsYou: [question] });
   const reply = hold(mocks.send);
@@ -1162,6 +1235,9 @@ it("reads the result of a retry whose reply was lost", async () => {
   await act(async () => read({ decisions: [undelivered] }));
   expect(screen.text()).toContain("Not delivered yet");
   expect(screen.button("Retry steer")?.disabled).toBe(false);
+  await act(async () => read({ decisions: [overridden({ steerStatus: "pending" })] }));
+  expect(screen.text()).toContain("The server has your retry. The agent did not get it yet.");
+  expect(screen.text()).not.toContain("Steer retried");
   await act(async () => read({ decisions: [overridden()] }));
   expect(screen.text()).toContain("Steer retried");
   expect(mocks.retry).toHaveBeenCalledOnce();

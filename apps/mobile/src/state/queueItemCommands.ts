@@ -1,4 +1,5 @@
 import {
+  isQueueCommandLocked,
   queueCommandSlowDelay,
   queueItemDelivery,
   queueItemOutcome,
@@ -16,7 +17,9 @@ import { Atom, type AtomRegistry } from "effect/reactivity";
 import { runExclusive } from "./queueItemsInFlight";
 
 interface TrackedCommand extends QueueItemCommand {
-  /** Ends the check of a lost reply when a new tap takes its place. */
+  readonly id: number;
+  readonly itemKeys: readonly string[];
+  /** Ends the check of a lost reply when later taps took over all of its items. */
   readonly check: AbortController;
 }
 
@@ -37,9 +40,13 @@ export const queueCommandSlowAtom = Atom.family((startedAt: number) =>
   }).pipe(Atom.withLabel("mobile-queue-command-slow")),
 );
 
+let lastCommandId = 0;
+
 export interface QueueItemRun<A, E> {
   /** Every item that the command changes. */
-  readonly keys: readonly string[];
+  readonly items: ReadonlyArray<{ readonly id: string; readonly key: string }>;
+  /** Finds the command for a form after the server closed its items. */
+  readonly formKey?: string;
   readonly attempt: QueueItemAttempt;
   readonly execute: () => Promise<AtomCommandResult<A, E>>;
   /** Reads the queues of the thread from the server until `until` returns true. */
@@ -57,48 +64,73 @@ export type QueueItemRunResult<A, E> =
   | { readonly kind: "reply"; readonly result: AtomCommandResult<A, E> }
   | {
       readonly kind: "checked";
-      readonly outcome: Exclude<QueueItemOutcome, { readonly kind: "open" }>;
+      readonly outcome: Exclude<QueueItemOutcome, { readonly kind: "open" | "delivering" }>;
     };
 
 /**
  * Runs one command of an item and keeps its state for every card. When the reply is lost, the
- * server state decides the result. It never sends again. Returns null when other work holds an
- * item, or when a later tap took over.
+ * server state decides the result. It never sends again. A later tap takes over only its own
+ * items, and the check of the other ones goes on. Returns null when other work holds an item, or
+ * when later taps took over all of them.
  */
 export async function runQueueItemCommand<A, E>(
   registry: AtomRegistry.AtomRegistry,
   run: QueueItemRun<A, E>,
 ): Promise<QueueItemRunResult<A, E> | null> {
-  const before = registry.get(queueItemCommandsAtom);
-  const previous = [...new Set(run.keys.flatMap((key) => before.get(key) ?? []))];
-  if (previous.some((command) => command.phase !== "unconfirmed")) return null;
-  // The new command also takes over the other items of a batch whose result is still unknown.
+  const commands = () => registry.get(queueItemCommandsAtom);
+  const before = commands();
+  const itemKeys = run.items.map(({ key }) => key);
+  const runKeys = run.formKey === undefined ? itemKeys : [...itemKeys, run.formKey];
+  if (runKeys.some((key) => isQueueCommandLocked(before.get(key)?.phase ?? "unconfirmed"))) {
+    return null;
+  }
+  const previous = [
+    ...new Map(
+      itemKeys.flatMap((key) => {
+        const entry = before.get(key);
+        return entry ? [[entry.id, entry] as const] : [];
+      }),
+    ).values(),
+  ];
+  // A command without items of its own is over. The new one takes its form key too.
+  const replaced = previous.filter((entry) =>
+    entry.itemKeys.every((key) => itemKeys.includes(key) || before.get(key)?.id !== entry.id),
+  );
   const keys = [
     ...new Set([
-      ...run.keys,
-      ...[...before].flatMap(([key, command]) => (previous.includes(command) ? [key] : [])),
+      ...runKeys,
+      ...[...before].flatMap(([key, { id }]) =>
+        replaced.some((entry) => entry.id === id) ? [key] : [],
+      ),
     ]),
   ];
-  const check = new AbortController();
   const command: TrackedCommand = {
+    id: ++lastCommandId,
+    itemKeys,
     startedAt: Date.now(),
     phase: "running",
     attempts: [...previous.flatMap((entry) => entry.attempts), run.attempt],
-    check,
+    check: new AbortController(),
   };
-  const show = (phase: TrackedCommand["phase"] | null) => {
-    const next = new Map(registry.get(queueItemCommandsAtom));
-    for (const key of keys) {
-      if (phase === null) next.delete(key);
-      else next.set(key, { ...command, phase });
-    }
-    registry.set(queueItemCommandsAtom, next);
-  };
+  /** Changes only the entries that no later command took over. */
+  const show = (phase: TrackedCommand["phase"] | null) =>
+    registry.set(
+      queueItemCommandsAtom,
+      new Map(
+        [...commands()].flatMap(([key, entry]) => {
+          if (entry.id !== command.id) return [[key, entry] as const];
+          return phase === null ? [] : [[key, { ...entry, phase }] as const];
+        }),
+      ),
+    );
 
   let unknown = false;
   const result = await runExclusive(registry, keys, async () => {
-    for (const entry of previous) entry.check.abort();
-    show("running");
+    registry.set(
+      queueItemCommandsAtom,
+      new Map([...commands(), ...keys.map((key) => [key, command] as const)]),
+    );
+    for (const entry of replaced) entry.check.abort();
     let settled = false;
     try {
       const reply = await run.execute();
@@ -114,26 +146,33 @@ export async function runQueueItemCommand<A, E>(
   if (result === null) return null;
   if (!unknown) return { kind: "reply", result };
 
+  const ownIds = () =>
+    new Set(
+      run.items.flatMap(({ id, key }) => (commands().get(key)?.id === command.id ? [id] : [])),
+    );
   return new Promise((resolve) => {
-    let unconfirmed = false;
+    let shown: TrackedCommand["phase"] = "checking";
     let delivering: CoordinatorNeedsYouItem["id"] | null = null;
+    const wait = (phase: TrackedCommand["phase"]) => {
+      if (shown !== phase) show(phase);
+      shown = phase;
+      return false;
+    };
     void run
       .follow((snapshot) => {
-        if (check.signal.aborted) return true;
         if (delivering !== null) {
           const item = snapshot.needsYou.find((entry) => entry.id === delivering);
           if (item?.steerStatus === "pending") return false;
           if (item) run.onDelivery?.(item);
           return true;
         }
-        const outcome = queueItemOutcome(command.attempts, snapshot);
+        const own = ownIds();
+        if (own.size === 0) return true;
+        const outcome = queueItemOutcome(command.attempts, snapshot, own);
+        if (outcome.kind === "delivering") return wait("delivering");
         if (outcome.kind === "open") {
-          if (!unconfirmed) {
-            unconfirmed = true;
-            show("unconfirmed");
-            run.onUnconfirmed?.(result);
-          }
-          return false;
+          if (shown === "checking") run.onUnconfirmed?.(result);
+          return wait("unconfirmed");
         }
         show(null);
         resolve({ kind: "checked", outcome });
@@ -142,18 +181,13 @@ export async function runQueueItemCommand<A, E>(
         if (item?.steerStatus !== "pending") return true;
         delivering = item.id;
         return false;
-      }, check.signal)
+      }, command.check.signal)
       .then(() => {
-        // After a result these calls change nothing.
-        if (check.signal.aborted) return resolve(null);
-        if (
-          delivering === null &&
-          registry.get(queueItemCommandsAtom).get(keys[0]!)?.check === check
-        ) {
-          // The check itself failed, so only the failure of the command is known.
-          show(null);
-          resolve({ kind: "reply", result });
-        }
+        // The check itself ended, so only the failure of the command is known. After a result this
+        // changes nothing.
+        const left = ownIds().size > 0;
+        show(null);
+        resolve(left ? { kind: "reply", result } : null);
       });
   });
 }

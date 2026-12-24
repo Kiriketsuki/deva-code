@@ -213,7 +213,8 @@ export function useThreadQuestions({
     savedItem: (value: A) => CoordinatorNeedsYouItem | null,
   ): Promise<CoordinatorNeedsYouItem | null> => {
     const end = await run({
-      keys: [...itemIds.map(itemKey), ...(given ? [] : [key])],
+      items: itemIds.map((id) => ({ id, key: itemKey(id) })),
+      ...(given ? {} : { formKey: key }),
       attempt,
       execute: () => {
         setNotice(null);

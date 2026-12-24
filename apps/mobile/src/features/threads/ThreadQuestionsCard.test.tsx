@@ -50,7 +50,6 @@ vi.mock("react-native", () => ({
     </button>
   ),
 }));
-vi.mock("../../components/ui/BusyMark", () => ({ BusyMark: () => <i data-spinner /> }));
 vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
 vi.mock("../../components/ui/AppText", () => ({
   AppText: ({ children }: Children) => <span>{children}</span>,
@@ -333,7 +332,7 @@ it("gates mutations and dismisses only the current item without sending answers"
 });
 
 describe("the sign of a running command", () => {
-  const SLOW = "Waiting for the server. Your answer is not lost";
+  const SLOW = "Your answer is not lost. This card still waits";
   const UNCONFIRMED = "Not saved yet";
   const answers = (...optionIds: string[]) => [{ questionId: legacy.id, optionIds }];
   const colour = {
@@ -535,7 +534,7 @@ describe("the sign of a running command", () => {
     await tapSend(screen);
     await screen.connect(false);
     await screen.reply(Effect.interrupt);
-    expect(screen.text()).toContain("Connection lost. This card keeps your answer");
+    expect(screen.text()).toContain("Connection lost. Your answer is not lost");
     expect(screen.button("Send answers")?.disabled).toBe(true);
     await screen.connect(true);
     expect(screen.text()).toContain("Checking with the server.");
@@ -626,6 +625,38 @@ describe("the sign of a running command", () => {
     await screen.wait(60_000);
     expect(screen.button("Retry")?.disabled).toBe(false);
   });
+
+  it.each(["first", "last"])(
+    "goes on with the check of a batch after its %s question is dismissed",
+    async (which) => {
+      using screen = live();
+      screen.publish([colour, multi]);
+      await screen.render();
+      await screen.press("Red");
+      await screen.press("Next");
+      await screen.press("Web");
+      await screen.press("Send answers");
+      await screen.reply(Effect.interrupt);
+      await screen.read(colour, multi);
+      if (which === "first") await screen.press("Back");
+      await screen.press("Dismiss");
+      const [gone, open] = which === "first" ? [colour, multi] : [multi, colour];
+      await act(async () => screen.publish([open]));
+      await screen.reply(Effect.succeed({ item: gone }));
+      expect(screen.text()).toContain(UNCONFIRMED);
+      const answered = {
+        ...open,
+        status: "resolved",
+        steerStatus: "sent",
+        steerDelivery: "steered",
+        answers:
+          which === "first" ? [{ questionId: "clients", optionIds: ["web"] }] : answers("red"),
+      };
+      await act(async () => screen.publish([]));
+      await screen.read({ ...gone, status: "dismissed" }, answered);
+      expect(screen.text()).toBe("Answers sent. Agent kept working.");
+    },
+  );
 
   it("gives each item of a batch its own result after the reconnect", async () => {
     using screen = live();
