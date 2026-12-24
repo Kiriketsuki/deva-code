@@ -61,7 +61,7 @@ A person can choose a GitHub login for a repository in Settings, Source control.
 - With the switch on, an own variable replaces only the same name of the server. The chosen login then stays out.
 - A change of the switch ends the running sessions of the instance.
 - The managed Codex and Antigravity runtimes serve several instances. A version check of such a runtime gets no token in any case.
-- An update through a package manager gets the variables of the instance, its own token included. The own updater of a tool gets none of them. With the switch off and an own token, both names hold no value there.
+- An update through a package manager gets the variables of the instance, its own token included. `agy update` gets them too. The own updater of each other tool gets no token of the instance. With the switch off and an own token, both names hold no value there.
 - An install of an ACP Registry package from Settings starts without both variables. An install at the start of a session gets the variables of the instance.
 - This stops an accident, such as an agent that prints its environment. It does not stop an intent. An agent runs as the OS user, so it can still ask `gh`, `git`, or the key store of the system for a login.
 - The rule covers the processes that Deva Code starts. A first-party agent that starts an outside tool in its own shell passes its own variables on, the token included.
@@ -88,6 +88,7 @@ The server reads each text in a Deva Code tool call of an agent before the tool 
 - This stops an accident, not an intent. An agent that splits or encodes a value passes the check.
 - The check reads the parameters of a call only. The result of a tool can hold a credential, for example the text of another thread.
 - The check does not see a shell command. An agent can still put a token into the text of a `gh` command, for example for an issue or a comment.
+- A private key passes when a word stands before each of its lines, such as the name of a log.
 - The check does not see a tool of another MCP server, the output of a command, a file, or a password with no known form.
 - The provider of the calling agent already has the text, and the history of the calling thread keeps the refused call. Replace a credential that an agent put into a call.
 

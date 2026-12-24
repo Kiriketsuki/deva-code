@@ -239,13 +239,6 @@ export const AWS_SECRET_KEY_VALUE = "[A-Za-z0-9/+]{40}";
 export const PRIVATE_KEY_BLOCK =
   /^-----BEGIN ((?:[A-Z0-9]+ )*PRIVATE KEY)-----\r?\n(?:(?:[\w-]+:[ \t]*[^\r\n]+\r?\n)+\r?\n)?(?:[A-Za-z0-9+/]+={0,2}\r?\n)+-----END \1-----$/;
 
-// Between two lines of a key on one line: quotes, spaces or an escaped line end.
-const INLINE_GAP = "(?:\\\\{1,4}[nrt]|[\\s>|\"'`,+]){0,40}";
-const LINE_END = "(?:\\n|(?:\\\\{1,4}r)?\\\\{1,4}n)";
-const REST_OF_LINE = "[^\\n\\\\]";
-// A new line can start with anything short: a diff sign, a line number, a file name or a time.
-const NEXT_LINE = `${LINE_END}(?:|${REST_OF_LINE}{1,80}?(?<![A-Za-z0-9/]))`;
-
 /** Forms that only running text can hold. The composer has its own rules for these two. */
 const TEXT_FORMS: ReadonlyArray<CredentialForm> = [
   {
@@ -257,25 +250,31 @@ const TEXT_FORMS: ReadonlyArray<CredentialForm> = [
     // A path or a commit id can follow the name too, so the value must mix all kinds of characters.
     refused: (body) => looksRandom(body, "strict") && looksLive(body, null),
   },
-  // A real key fills a first line of 64 characters and goes on after it. Up to three lines, such
-  // as `Proc-Type`, can come first. The group is atomic (a lookahead and its reference), so a long
-  // line cannot make the match go back.
+  // The text after the header, up to the next dashes. The limit keeps a hostile text linear.
   {
     kind: "private key",
     name: "PRIVATE_KEY",
     prefix: "-----BEGIN (?:[A-Z0-9]{1,16} ){0,3}PRIVATE KEY(?: BLOCK)?-----",
-    rest:
-      `(?:${INLINE_GAP}|${REST_OF_LINE}{0,8}(?:${LINE_END}${REST_OF_LINE}{0,200}){0,3}${NEXT_LINE})` +
-      `(?=([A-Za-z0-9+/]{64,}))\\2={0,2}(?:${INLINE_GAP}|${REST_OF_LINE}{0,8}${NEXT_LINE})` +
-      `(?:-----END|[A-Za-z0-9+/]{40,})`,
+    rest: "((?:(?!-----)[^]){0,300})[A-Za-z0-9]*",
     body: null,
-    refused: (body) => {
-      const line = body.slice(0, 64);
-      // A hash in hex has at most 16 different characters.
-      return new Set(line).size >= 20 && !SAMPLE_WORD.test(line) && !walks(line, 1);
-    },
+    refused: holdsKeyBody,
   },
 ];
+
+// A key line starts after a prefix with no letters, such as a diff sign or a line number, or after
+// a file name with its line number, as `grep -n` prints it. A word before the run is other text.
+const KEY_LINE = /^(?:.*[:-]\d+[:-])?[^A-Za-z]{0,12}?([A-Za-z0-9+/]{48,})/;
+
+function holdsKeyBody(text: string) {
+  const run = text
+    .split(/\n|\\{1,4}n/)
+    .map((line) => KEY_LINE.exec(line)?.[1])
+    .find((found) => found !== undefined);
+  if (run === undefined) return false;
+  const start = run.slice(0, 64);
+  // A hash in hex has at most 16 different characters.
+  return new Set(start).size >= 20 && !SAMPLE_WORD.test(start) && !walks(start, 1);
+}
 
 const mixesCharacters = (body: string) =>
   !/(?:[A-Z]?[a-z]{3,}-){3}/.test(body) &&

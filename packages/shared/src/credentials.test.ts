@@ -34,6 +34,9 @@ const rsaPem = String(
     format: "pem",
   }),
 );
+const ed448Pem = String(
+  NodeCrypto.generateKeyPairSync("ed448").privateKey.export({ type: "pkcs8", format: "pem" }),
+);
 const encryptedPem = String(
   NodeCrypto.generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({
     type: "pkcs1",
@@ -42,6 +45,10 @@ const encryptedPem = String(
     passphrase: "made up",
   }),
 );
+const maskedBundle = [
+  "-----BEGIN PRIVATE KEY-----\n[REDACTED]\n-----END PRIVATE KEY-----",
+  `-----BEGIN CERTIFICATE-----\n${random(64)}\n${random(64)}\n-----END CERTIFICATE-----`,
+].join("\n");
 const numbered = (text: string, before: string, after: string) =>
   text
     .split("\n")
@@ -120,6 +127,7 @@ describe("findCredentialKinds", () => {
     ["a private key from grep", numbered(rsaPem, "certs/key.pem:", ":"), "private key"],
     ["a private key in a comment", rsaPem.replace(/^/gm, "// "), "private key"],
     ["a private key in a log", rsaPem.replace(/^/gm, "[12:00:01] "), "private key"],
+    ["an Ed448 private key", ed448Pem, "private key"],
     ["an encrypted private key in JSON", JSON.stringify({ key: encryptedPem }), "private key"],
     ["an encrypted private key in a diff", encryptedPem.replace(/^/gm, "-"), "private key"],
     ["a private key without its end", rsaPem.slice(0, 200), "private key"],
@@ -185,6 +193,16 @@ describe("findCredentialKinds", () => {
     [
       "a private key header above hashes",
       `-----BEGIN PRIVATE KEY-----\nsha256: ${random(64, HEX)}\nsha256: ${random(64, HEX)}`,
+    ],
+    ["a masked private key above a certificate", maskedBundle],
+    ["the same in a removed diff", maskedBundle.replace(/^/gm, "-")],
+    [
+      "a private key header above a constant",
+      `const HEADER = "-----BEGIN PRIVATE KEY-----";\nconst icon = "${random(64)}";`,
+    ],
+    [
+      "a private key header above a lock file",
+      `Find -----BEGIN PRIVATE KEY-----\n  integrity: sha512-${random(86)}==`,
     ],
     ["a commit id after the AWS name", `aws_secret_access_key ${random(40, HEX)}`],
     // Forms that are often public or expired.
