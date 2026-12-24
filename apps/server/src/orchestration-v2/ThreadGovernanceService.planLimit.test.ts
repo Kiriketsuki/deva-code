@@ -247,6 +247,7 @@ describe("other protection read failures keep the strict path", () => {
     if (reply === undefined) {
       forge.fail = new Set(["readBranchProtection"]);
       forge.failureDetail = "The GitHub CLI timed out after 60 seconds.";
+      forge.failureCauseCode = "github_timeout";
     } else {
       forge.protectionReplies = { [FEATURE_BASE]: reply, main: reply };
     }
@@ -284,7 +285,10 @@ describe("other protection read failures keep the strict path", () => {
           assert.strictEqual(error._tag, "GovernanceApprovalRequiredError");
           if (reply === NOT_FOUND) {
             // A bare 404 is unknown. A person can approve, and a retry does not help.
-            assert.match(error.message, /Deva Code could not read branch protection for main from GitHub/);
+            assert.match(
+              error.message,
+              /Deva Code could not read branch protection for main from GitHub/,
+            );
             assert.notMatch(error.message, /Try again|Try the merge again/);
           } else {
             assert.match(error.message, /Deva Code could not read branch protection/);

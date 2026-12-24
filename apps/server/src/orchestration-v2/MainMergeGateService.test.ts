@@ -162,8 +162,10 @@ describe("MainMergeGateService", () => {
           yield* checkReason(base);
           value.forge.failureDetail =
             "HTTP 403 Forbidden\nAuthorization: token secret https://private";
+          value.forge.failureCauseCode = "github_auth_failed";
           yield* checkReason(authReason);
           value.forge.failureDetail = "HTTP 502 Server Error";
+          value.forge.failureCauseCode = "github_request_failed";
           yield* checkReason(serverReason);
         }),
       );
@@ -580,7 +582,10 @@ describe("MainMergeGateService", () => {
           });
           const locked = yield* evaluate(value);
           assert.isFalse(locked.passed);
-          assert.match(locked.reasons.join(" "), /independent reviewer already rejected this commit/);
+          assert.match(
+            locked.reasons.join(" "),
+            /independent reviewer already rejected this commit/,
+          );
           assert.strictEqual(value.reviewer.prompts.length, 1);
           const newHead = "d".repeat(40);
           value.forge.pr = { ...value.forge.pr, headSha: newHead };

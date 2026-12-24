@@ -45,8 +45,12 @@ import * as MainMergeGateService from "./MainMergeGateService.ts";
 import {
   MAX_MERGE_FAILURE_CAUSE_CHARS,
   MERGE_BLOCK_CAUSE_CATALOG,
+  type MergeBlockCauseFactsMap,
   decodeStoredMergeError,
   encodeStoredMergeError,
+  fitMergeErrorForCard,
+  formatForgeFailure,
+  formatReviewErrorCause,
   renderMergeBlockCause,
 } from "./mergeBlockCauses.ts";
 import { ThreadConstitutionService } from "./ThreadConstitutionService.ts";
@@ -56,31 +60,119 @@ const FORBIDDEN_WORDS =
   /\b(?:governance|governed|policy|policies|grant|grants|granted|kill switch)\b/i;
 const CONTRACTION = /\b\w+'(?:t|re|ve|ll|d|m)\b/i;
 
-const SAMPLE_FACTS = {
-  baseRef: "main",
-  role: "worker",
-  owners: ["owner-1"],
-  preset: "standard" as const,
-  name: "ci",
-  files: ["CODEOWNERS"],
-  path: "src/app.test.ts",
-  base: 10,
-  head: 9,
-  state: "unstable",
-  count: 2,
-  changedLines: 500,
-  max: 400,
-  family: "claude",
-  findings: ["Missing null check"],
-  shortSha: "abcdef1",
-  actualSha: "1111111",
-  approvedSha: "2222222",
-  fact: "CI checks",
-  httpStatus: "HTTP 403",
-  quotedMessage: "Base branch was modified",
-  permanentStatus: false,
-  cappedByOwner: false,
+const SAMPLE_FACTS_BY_CODE: MergeBlockCauseFactsMap = {
+  main_merges_paused: undefined,
+  human_only_rule: undefined,
+  owner_required_for_main: { baseRef: "main" },
+  role_cannot_merge: { role: "worker" },
+  role_lost_merge_authority: { role: "worker" },
+  wrong_actor_thread: undefined,
+  orch_no_owner_approval: undefined,
+  capping_owner_approval: { owners: ["owner-1"] },
+  github_plan_limit: { preset: "standard" },
+  branch_protection_unknown: { baseRef: "main" },
+  checks_missing: undefined,
+  required_check_missing: { name: "ci" },
+  check_failed: { name: "ci" },
+  check_pending: { name: "ci" },
+  no_trusted_check_app: undefined,
+  no_required_checks: undefined,
+  check_untrusted_source: { name: "ci" },
+  check_first_run_failed: { name: "ci" },
+  check_run_failed: { name: "ci" },
+  protected_path_changed: { files: ["CODEOWNERS"] },
+  package_scripts_changed: { files: ["package.json"] },
+  test_files_deleted: { files: ["src/app.test.ts"] },
+  test_patch_omitted: { path: "src/app.test.ts" },
+  tests_muted: { path: "src/app.test.ts" },
+  test_metrics_missing: undefined,
+  test_count_dropped: { base: 10, head: 9 },
+  coverage_dropped: { base: 80, head: 79 },
+  tests_required: undefined,
+  pr_already_merged: undefined,
+  pr_closed: undefined,
+  pr_draft: undefined,
+  pr_mergeability_unknown: undefined,
+  pr_behind_base: { baseRef: "main" },
+  pr_has_conflicts: undefined,
+  pr_blocked_by_github: undefined,
+  pr_not_mergeable: { state: "unstable" },
+  open_review_threads: { count: 2 },
+  line_limit_exceeded: { changedLines: 500, max: 400 },
+  daily_merge_limit_reached: { max: 5 },
+  review_commit_locked: undefined,
+  review_not_independent: { family: "claude" },
+  review_wrong_commit: undefined,
+  review_rejected: { findings: ["Missing null check"] },
+  review_test_quality_rejected: undefined,
+  review_author_unknown: undefined,
+  review_no_independent_model: undefined,
+  review_unavailable: undefined,
+  review_skipped_other_failure: undefined,
+  merge_in_flight: undefined,
+  pr_head_changed: { shortSha: "abcdef1" },
+  pr_base_changed: { baseRef: "release" },
+  approval_not_valid_for_main: undefined,
+  pr_merged_other_commit: { actualSha: "1111111", approvedSha: "2222222" },
+  approval_mismatch: undefined,
+  approval_not_pending: undefined,
+  approval_not_found: undefined,
+  decision_forbidden: { cappedByOwner: false },
+  settings_unreadable: undefined,
+  pr_unreadable: undefined,
+  changed_files_unreadable: undefined,
+  checks_unreadable: undefined,
+  package_scripts_unreadable: undefined,
+  test_metrics_unreadable: undefined,
+  daily_usage_unreadable: undefined,
+  merge_outcome_unknown: undefined,
+  github_auth_failed: {
+    target: { kind: "read", fact: "CI checks" },
+    httpStatus: "HTTP 403",
+  },
+  github_cli_missing: { target: { kind: "read", fact: "CI checks" } },
+  github_timeout: { target: { kind: "read", fact: "CI checks" } },
+  github_invalid_response: { target: { kind: "read", fact: "CI checks" } },
+  github_merge_refused: {
+    httpStatus: "HTTP 409",
+    quotedMessage: "Base branch was modified",
+  },
+  github_request_failed: {
+    target: { kind: "read", fact: "CI checks" },
+    httpStatus: "HTTP 502",
+    permanentStatus: false,
+  },
+  unsupported_pr_url: undefined,
+  local_merge_guard_blocked: undefined,
 };
+
+function renderSampleCause(code: MergeBlockCauseCode) {
+  const entry = MERGE_BLOCK_CAUSE_CATALOG[code];
+  const facts = SAMPLE_FACTS_BY_CODE[code] as never;
+  const message = entry.message(facts);
+  const nextStep = entry.nextStep(facts);
+  return {
+    cause: { code, kind: entry.kind },
+    message,
+    nextStep,
+    reason: `${message} ${nextStep}`,
+  };
+}
+
+// Compile-time check: missing or unexpected facts fail type checking.
+function _assertStrictCauseFactTypes() {
+  // @ts-expect-error check_failed requires { name }
+  renderMergeBlockCause("check_failed");
+  // @ts-expect-error check_failed requires { name }
+  renderMergeBlockCause("check_failed", {});
+  // @ts-expect-error github_plan_limit requires { preset }
+  renderMergeBlockCause("github_plan_limit");
+  // @ts-expect-error line_limit_exceeded requires both changedLines and max
+  renderMergeBlockCause("line_limit_exceeded", { changedLines: 10 });
+  // @ts-expect-error main_merges_paused takes no facts
+  renderMergeBlockCause("main_merges_paused", { baseRef: "main" });
+}
+void _assertStrictCauseFactTypes;
 
 const approvalCount = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
@@ -130,7 +222,7 @@ describe("merge block causes table", () => {
     const allowedKinds = new Set<string>(MERGE_BLOCK_CAUSE_KINDS);
     for (const code of MERGE_BLOCK_CAUSE_CODES) {
       assert.isDefined(MERGE_BLOCK_CAUSE_CATALOG[code], `missing catalog entry for ${code}`);
-      const rendered = renderMergeBlockCause(code, SAMPLE_FACTS);
+      const rendered = renderSampleCause(code);
       assert.strictEqual(rendered.cause.code, code);
       assert.isTrue(allowedKinds.has(rendered.cause.kind), `invalid kind for ${code}`);
       assert.isNotEmpty(rendered.message.trim(), `empty message for ${code}`);
@@ -171,6 +263,25 @@ describe("merge block causes table", () => {
     }
   });
 
+  it(
+    "uses honest wording when optional facts are absent and writes agent-facing approval fallback",
+    () => {
+    const dailyWithoutMax = renderMergeBlockCause("daily_merge_limit_reached", {});
+    assert.strictEqual(
+      dailyWithoutMax.message,
+      "This Owner reached its daily limit of automatic main merges.",
+    );
+    assert.notInclude(dailyWithoutMax.message, "0");
+
+    const bareApproval = new GovernanceApprovalRequiredError({
+      threadId: OWNER,
+      prUrl: PR_URL,
+      approvalId: "a1",
+    });
+    assert.include(bareApproval.message, "needs the approval of the user");
+    assert.notInclude(bareApproval.message, "needs your approval");
+  });
+
   it("shares the local merge guard text with governanceShellGuard", () => {
     const rendered = renderMergeBlockCause("local_merge_guard_blocked");
     const guard = evaluateLocalShellMergeGuard({
@@ -183,21 +294,96 @@ describe("merge block causes table", () => {
     assert.strictEqual(guard.reason, rendered.reason);
   });
 
-  it("shortens long quoted replies without cutting the next step", () => {
-    const refused = renderMergeBlockCause("github_merge_refused", {
+  it(
+    "keeps full owner ids, check names, 10 files, and 1,000-char findings in reasons, and caps only last_merge_error",
+    () => {
+    const ownerId = `mcp:launch:${"a".repeat(64)}`;
+    assert.strictEqual(ownerId.length, 75);
+    const ownerRendered = renderMergeBlockCause("capping_owner_approval", { owners: [ownerId] });
+    assert.include(ownerRendered.reason, ownerId);
+
+    const checkName = `ci/${"long-check-segment-".repeat(4)}final-check`;
+    assert.strictEqual(checkName.length, 90);
+    const checkRendered = renderMergeBlockCause("check_failed", { name: checkName });
+    assert.include(checkRendered.reason, checkName);
+
+    const files = Array.from({ length: 14 }, (_, i) => `packages/mod-${i + 1}/src/protected.ts`);
+    const filesRendered = renderMergeBlockCause("protected_path_changed", { files });
+    for (const file of files.slice(0, 10)) {
+      assert.include(filesRendered.reason, file);
+    }
+    assert.notInclude(filesRendered.reason, files[10]!);
+    assert.include(filesRendered.reason, "and 4 more");
+
+    const mediumFinding = `Missing check ${"a".repeat(480)}`;
+    const mediumRejected = renderMergeBlockCause("review_rejected", { findings: [mediumFinding] });
+    assert.include(mediumRejected.reason, mediumFinding);
+
+    const longFinding = `Secret ghp_secret1234567890 ${"y".repeat(1200)}`;
+    const longRejected = renderMergeBlockCause("review_rejected", { findings: [longFinding] });
+    assert.isAbove(longRejected.message.length, 900);
+    assert.isAtMost(longRejected.message.length, 1060);
+    assert.notInclude(longRejected.reason, "ghp_secret");
+
+    const longRefusal = renderMergeBlockCause("github_merge_refused", {
       httpStatus: "HTTP 409",
       quotedMessage: `Base branch was modified ${"x".repeat(400)}`,
     });
-    assert.isAtMost(refused.reason.length, MAX_MERGE_FAILURE_CAUSE_CHARS);
-    assert.isTrue(refused.reason.endsWith(refused.nextStep));
-    assert.include(refused.reason, "HTTP 409");
+    assert.isAbove(longRefusal.reason.length, MAX_MERGE_FAILURE_CAUSE_CHARS);
+    const cardError = fitMergeErrorForCard(longRefusal.reason);
+    assert.isAtMost(cardError.length, MAX_MERGE_FAILURE_CAUSE_CHARS);
+    assert.isTrue(cardError.endsWith(longRefusal.nextStep));
+    assert.include(cardError, "HTTP 409");
 
-    const rejected = renderMergeBlockCause("review_rejected", {
-      findings: [`Secret ghp_secret1234567890 ${"y".repeat(400)}`],
+    const encoded = encodeStoredMergeError({
+      code: longRefusal.cause.code,
+      text: longRefusal.reason,
     });
-    assert.isAtMost(rejected.reason.length, MAX_MERGE_FAILURE_CAUSE_CHARS);
-    assert.isTrue(rejected.reason.endsWith(rejected.nextStep));
-    assert.notInclude(rejected.reason, "ghp_secret");
+    const decoded = decodeStoredMergeError(encoded, (raw) => raw);
+    assert.isNotNull(decoded);
+    assert.isAtMost(decoded!.text.length, MAX_MERGE_FAILURE_CAUSE_CHARS);
+    assert.isTrue(decoded!.text.endsWith(longRefusal.nextStep));
+  });
+
+  it(
+    "preserves CLI-like substrings inside check, file, and branch names while redacting tokens",
+    () => {
+    const check = renderMergeBlockCause("check_failed", { name: "gh pr merge check" });
+    assert.include(check.message, "gh pr merge check");
+    assert.include(check.nextStep, "gh pr merge check");
+
+    const file = renderMergeBlockCause("tests_muted", { path: "src/git merge helper.test.ts" });
+    assert.include(file.message, "src/git merge helper.test.ts");
+
+    const branch = renderMergeBlockCause("pr_behind_base", { baseRef: "feature/gh pr merge test" });
+    assert.include(branch.message, "feature/gh pr merge test");
+
+    const secretName = renderMergeBlockCause("check_failed", {
+      name: "ci ghp_secret1234567890",
+    });
+    assert.notInclude(secretName.reason, "ghp_secret");
+    assert.include(secretName.reason, "[redacted]");
+  });
+
+  it("never guesses cause codes from error text when causeCode is absent", () => {
+    const forgeNoCode = formatForgeFailure(
+      "checks_unreadable",
+      { kind: "read", fact: "CI checks" },
+      new GovernanceOperationError({
+        operation: "forge.listChecks",
+        detail:
+          "HTTP 403 The GitHub CLI timed out after 60 seconds. Could not start the GitHub CLI.",
+      }),
+    );
+    assert.strictEqual(forgeNoCode.cause.code, "checks_unreadable");
+
+    const reviewNoCode = formatReviewErrorCause(
+      new GovernanceOperationError({
+        operation: "gateReview.run",
+        detail: "No read-only reviewer outside every model family that wrote on the thread.",
+      }),
+    );
+    assert.strictEqual(reviewNoCode.cause.code, "review_unavailable");
   });
 
   it("round-trips stored merge errors and decodes legacy plain text", () => {
@@ -374,7 +560,7 @@ describe("forward and backward wire compatibility", () => {
   );
 });
 
-describe("real blocked merge paths and verdict parity", () => {
+describe("real blocked merge paths and verdict parity with 05ee999e175", () => {
   const planLimitReply = {
     stdout: JSON.stringify({
       message: "Upgrade to GitHub Pro or make this repository public to enable this feature.",
@@ -385,29 +571,51 @@ describe("real blocked merge paths and verdict parity", () => {
       "gh: Upgrade to GitHub Pro or make this repository public to enable this feature. (HTTP 403)",
   };
 
-  const cases: ReadonlyArray<{
+  // Hand-written expected verdicts matching the base behavior at 05ee999e175.
+  const verdictCases: ReadonlyArray<{
     readonly name: string;
     readonly preset?: MainMergeGrantInput;
     readonly paused?: boolean;
     readonly edit?: (forge: FakeForge) => void;
     readonly input?: Partial<typeof mergeInput>;
-    readonly expectedTag:
+    readonly expectedOutcome:
+      | "merged"
       | "GovernanceApprovalRequiredError"
       | "GovernanceMergeNotReadyError"
       | "GovernanceMergeDeniedError";
+    readonly expectedMerges: number;
     readonly expectedApprovals: number;
-    readonly expectedCode: MergeBlockCauseCode;
-    readonly mustMatch: RegExp;
+    readonly expectedCode?: MergeBlockCauseCode;
+    readonly mustMatch?: RegExp;
     readonly mustNotMatch?: RegExp;
   }> = [
     {
-      name: "GitHub plan limit under Standard",
+      name: "Autonomous green main PR merges",
+      preset: { preset: "autonomous" },
+      expectedOutcome: "merged",
+      expectedMerges: 1,
+      expectedApprovals: 0,
+    },
+    {
+      name: "GitHub plan limit under Autonomous merges",
+      preset: { preset: "autonomous" },
+      edit: (forge) => {
+        forge.protection = {};
+        forge.protectionReplies = { main: planLimitReply };
+      },
+      expectedOutcome: "merged",
+      expectedMerges: 1,
+      expectedApprovals: 0,
+    },
+    {
+      name: "GitHub plan limit under Standard opens approval",
       preset: { preset: "standard", allowedCheckAppIds: [CHECK_APP_ID] },
       edit: (forge) => {
         forge.protection = {};
         forge.protectionReplies = { main: planLimitReply };
       },
-      expectedTag: "GovernanceApprovalRequiredError",
+      expectedOutcome: "GovernanceApprovalRequiredError",
+      expectedMerges: 0,
       expectedApprovals: 1,
       expectedCode: "github_plan_limit",
       mustMatch:
@@ -415,132 +623,188 @@ describe("real blocked merge paths and verdict parity", () => {
       mustNotMatch: /Try again|Try the merge again|Upgrade to GitHub/i,
     },
     {
-      name: "HTTP 403 no access on branch protection",
+      name: "GitHub plan limit under Strict opens approval",
+      preset: { preset: "strict", allowedCheckAppIds: [CHECK_APP_ID] },
+      edit: (forge) => {
+        forge.protection = {};
+        forge.protectionReplies = { main: planLimitReply };
+      },
+      expectedOutcome: "GovernanceApprovalRequiredError",
+      expectedMerges: 0,
+      expectedApprovals: 1,
+      expectedCode: "github_plan_limit",
+      mustMatch: /Strict rule requires them.*The user approves or declines this merge/,
+      mustNotMatch: /Try again|Try the merge again|Upgrade to GitHub/i,
+    },
+    {
+      name: "HTTP 403 no access on branch protection opens approval",
       preset: { preset: "autonomous" },
       edit: (forge) => {
         forge.protection = {};
         forge.fail = new Set(["readBranchProtection"]);
         forge.failureDetail = "HTTP 403 Resource not accessible by integration";
+        forge.failureCauseCode = "github_auth_failed";
       },
-      expectedTag: "GovernanceApprovalRequiredError",
+      expectedOutcome: "GovernanceApprovalRequiredError",
+      expectedMerges: 0,
       expectedApprovals: 1,
       expectedCode: "github_auth_failed",
       mustMatch: /HTTP 403.*Settings > Source control & issues/,
       mustNotMatch: /Try again|Try the merge again/i,
     },
     {
-      name: "missing gh CLI on PR read",
+      name: "HTTP 403 no access on PR read denies with no approval",
+      preset: { preset: "autonomous" },
+      edit: (forge) => {
+        forge.fail = new Set(["readPullRequest"]);
+        forge.failureDetail = "HTTP 403 Resource not accessible by integration";
+        forge.failureCauseCode = "github_auth_failed";
+      },
+      expectedOutcome: "GovernanceMergeDeniedError",
+      expectedMerges: 0,
+      expectedApprovals: 0,
+      expectedCode: "github_auth_failed",
+      mustMatch: /could not read this pull request.*HTTP 403.*Settings > Source control & issues/,
+      mustNotMatch: /Try again|Try the merge again/i,
+    },
+    {
+      name: "missing gh CLI on PR read denies with no approval",
       preset: { preset: "autonomous" },
       edit: (forge) => {
         forge.fail = new Set(["readPullRequest"]);
         forge.failureDetail =
           "Could not start the GitHub CLI. Check that gh is installed on the server.";
+        forge.failureCauseCode = "github_cli_missing";
       },
-      expectedTag: "GovernanceMergeDeniedError",
+      expectedOutcome: "GovernanceMergeDeniedError",
+      expectedMerges: 0,
       expectedApprovals: 0,
       expectedCode: "github_cli_missing",
       mustMatch: /could not start the GitHub CLI.*Install gh on this server and sign in/,
       mustNotMatch: /Try again|Try the merge again/i,
     },
     {
-      name: "GitHub CLI timeout on PR read",
+      name: "GitHub CLI timeout on PR read denies with retry step",
       preset: { preset: "autonomous" },
       edit: (forge) => {
         forge.fail = new Set(["readPullRequest"]);
         forge.failureDetail = "The GitHub CLI timed out after 60 seconds.";
+        forge.failureCauseCode = "github_timeout";
       },
-      expectedTag: "GovernanceMergeDeniedError",
+      expectedOutcome: "GovernanceMergeDeniedError",
+      expectedMerges: 0,
       expectedApprovals: 0,
       expectedCode: "github_timeout",
       mustMatch: /timed out after 60 seconds.*Try the merge again/,
     },
     {
-      name: "failed check",
+      name: "failed check opens approval",
       preset: { preset: "autonomous" },
       edit: (forge) => {
         forge.checks = [{ ...forge.checks[0]!, conclusion: "failure" }];
       },
-      expectedTag: "GovernanceApprovalRequiredError",
+      expectedOutcome: "GovernanceApprovalRequiredError",
+      expectedMerges: 0,
       expectedApprovals: 1,
       expectedCode: "check_failed",
       mustMatch: /Check ci failed on this commit.*Fix the failure in ci and push a new commit/,
     },
     {
-      name: "running check",
+      name: "running check returns not_ready with no approval",
       preset: { preset: "autonomous" },
       edit: (forge) => {
         forge.checks = [{ ...forge.checks[0]!, status: "in_progress", conclusion: null }];
       },
-      expectedTag: "GovernanceMergeNotReadyError",
+      expectedOutcome: "GovernanceMergeNotReadyError",
+      expectedMerges: 0,
       expectedApprovals: 0,
       expectedCode: "check_pending",
       mustMatch:
         /Check ci still runs on this commit.*Wait for ci to finish, then try the merge again/,
     },
     {
-      name: "paused merges",
+      name: "paused merges denies with no approval",
       preset: { preset: "autonomous" },
       paused: true,
-      expectedTag: "GovernanceMergeDeniedError",
+      expectedOutcome: "GovernanceMergeDeniedError",
+      expectedMerges: 0,
       expectedApprovals: 0,
       expectedCode: "main_merges_paused",
       mustMatch:
         /Pause main merges is on.*Turn off Pause main merges under Merge rules in Settings/,
     },
     {
-      name: "Human only",
+      name: "Human only opens approval",
       preset: { preset: "human_only" },
-      expectedTag: "GovernanceApprovalRequiredError",
+      expectedOutcome: "GovernanceApprovalRequiredError",
+      expectedMerges: 0,
       expectedApprovals: 1,
       expectedCode: "human_only_rule",
       mustMatch: /Human only rule for main merges.*The user approves or declines this merge/,
     },
     {
-      name: "daily merge limit",
+      name: "daily merge limit opens approval",
       preset: { preset: "autonomous", maxAutoMergesPerDay: 0 },
-      expectedTag: "GovernanceApprovalRequiredError",
+      expectedOutcome: "GovernanceApprovalRequiredError",
+      expectedMerges: 0,
       expectedApprovals: 1,
       expectedCode: "daily_merge_limit_reached",
       mustMatch: /daily limit of 0 automatic main merges.*The user approves or declines this merge/,
     },
     {
-      name: "protected path",
+      name: "protected path opens approval",
       preset: { preset: "autonomous", protectedPaths: ["src/**"] },
-      expectedTag: "GovernanceApprovalRequiredError",
+      expectedOutcome: "GovernanceApprovalRequiredError",
+      expectedMerges: 0,
       expectedApprovals: 1,
       expectedCode: "protected_path_changed",
       mustMatch: /edits protected files: src\/cache\.ts.*The user approves or declines this merge/,
     },
     {
-      name: "new commit",
+      name: "new commit denies with no approval",
       preset: { preset: "autonomous" },
       input: { headSha: "d".repeat(40) },
-      expectedTag: "GovernanceMergeDeniedError",
+      expectedOutcome: "GovernanceMergeDeniedError",
+      expectedMerges: 0,
       expectedApprovals: 0,
       expectedCode: "pr_head_changed",
-      mustMatch: /New commits landed on this pull request.*Request the merge again for commit/,
+      mustMatch: /This pull request has new commits.*Request the merge again for commit/,
     },
     {
-      name: "closed pull request",
+      name: "closed pull request denies with no approval",
       preset: { preset: "autonomous" },
       edit: (forge) => {
         forge.pr = { ...forge.pr, state: "closed" };
       },
-      expectedTag: "GovernanceMergeDeniedError",
+      expectedOutcome: "GovernanceMergeDeniedError",
+      expectedMerges: 0,
       expectedApprovals: 0,
       expectedCode: "pr_closed",
       mustMatch: /pull request as closed.*Reopen this pull request on GitHub/,
     },
     {
-      name: "already merged pull request",
+      name: "already merged pull request denies with no approval",
       preset: { preset: "autonomous" },
       edit: (forge) => {
         forge.pr = { ...forge.pr, state: "merged" };
       },
-      expectedTag: "GovernanceMergeDeniedError",
+      expectedOutcome: "GovernanceMergeDeniedError",
+      expectedMerges: 0,
       expectedApprovals: 0,
       expectedCode: "pr_already_merged",
       mustMatch: /already merged this pull request.*No action is necessary/,
+    },
+    {
+      name: "unknown mergeable state returns not_ready and asks to wait a few seconds",
+      preset: { preset: "autonomous" },
+      edit: (forge) => {
+        forge.pr = { ...forge.pr, mergeableState: "unknown" };
+      },
+      expectedOutcome: "GovernanceMergeNotReadyError",
+      expectedMerges: 0,
+      expectedApprovals: 0,
+      expectedCode: "pr_mergeability_unknown",
+      mustMatch: /still computes whether this pull request can merge.*Wait a few seconds/,
     },
     {
       name: "merge conflict (dirty) does not tell user to retry in a few seconds",
@@ -548,7 +812,8 @@ describe("real blocked merge paths and verdict parity", () => {
       edit: (forge) => {
         forge.pr = { ...forge.pr, mergeableState: "dirty" };
       },
-      expectedTag: "GovernanceMergeNotReadyError",
+      expectedOutcome: "GovernanceMergeNotReadyError",
+      expectedMerges: 0,
       expectedApprovals: 0,
       expectedCode: "pr_has_conflicts",
       mustMatch: /merge conflicts on GitHub.*Resolve the merge conflicts and push a new commit/,
@@ -560,10 +825,11 @@ describe("real blocked merge paths and verdict parity", () => {
       edit: (forge) => {
         forge.pr = { ...forge.pr, mergeableState: "behind" };
       },
-      expectedTag: "GovernanceMergeNotReadyError",
+      expectedOutcome: "GovernanceMergeNotReadyError",
+      expectedMerges: 0,
       expectedApprovals: 0,
       expectedCode: "pr_behind_base",
-      mustMatch: /falls behind main.*Update this branch from main on GitHub/,
+      mustMatch: /is behind main.*Update this branch from main on GitHub/,
       mustNotMatch: /few seconds|Retry the merge later/i,
     },
     {
@@ -572,15 +838,28 @@ describe("real blocked merge paths and verdict parity", () => {
       edit: (forge) => {
         forge.pr = { ...forge.pr, mergeableState: "blocked" };
       },
-      expectedTag: "GovernanceMergeNotReadyError",
+      expectedOutcome: "GovernanceMergeNotReadyError",
+      expectedMerges: 0,
       expectedApprovals: 0,
       expectedCode: "pr_blocked_by_github",
       mustMatch: /GitHub branch protection blocks.*Meet the GitHub branch protection rules/,
       mustNotMatch: /few seconds|Retry the merge later/i,
     },
+    {
+      name: "unstable mergeable state opens approval",
+      preset: { preset: "autonomous" },
+      edit: (forge) => {
+        forge.pr = { ...forge.pr, mergeableState: "unstable" };
+      },
+      expectedOutcome: "GovernanceApprovalRequiredError",
+      expectedMerges: 0,
+      expectedApprovals: 1,
+      expectedCode: "pr_not_mergeable",
+      mustMatch: /as unstable instead of clean.*The user approves or declines this merge/,
+    },
   ];
 
-  it.effect.each(cases)("$name", (scenario) => {
+  it.effect.each(verdictCases)("$name", (scenario) => {
     const forge = makeFakeForge();
     scenario.edit?.(forge);
     return runStack(
@@ -588,23 +867,32 @@ describe("real blocked merge paths and verdict parity", () => {
       Effect.gen(function* () {
         const governance = yield* ThreadGovernanceService;
         yield* setOwnerGrant(scenario.preset);
+        if (scenario.expectedOutcome === "merged") {
+          const result = yield* governance.executeMerge(agent(OWNER), {
+            ...mergeInput,
+            ...scenario.input,
+          });
+          assert.isTrue(result.merged);
+          assert.strictEqual(forge.merges.length, scenario.expectedMerges);
+          assert.strictEqual(yield* approvalCount, scenario.expectedApprovals);
+          return;
+        }
         const error = yield* Effect.flip(
           governance.executeMerge(agent(OWNER), { ...mergeInput, ...scenario.input }),
         );
-        assert.strictEqual(error._tag, scenario.expectedTag);
+        assert.strictEqual(error._tag, scenario.expectedOutcome);
+        assert.strictEqual(forge.merges.length, scenario.expectedMerges);
         assert.strictEqual(yield* approvalCount, scenario.expectedApprovals);
-        assert.deepStrictEqual(forge.merges, []);
         if (
-          error._tag === "GovernanceApprovalRequiredError" ||
-          error._tag === "GovernanceMergeNotReadyError" ||
-          error._tag === "GovernanceMergeDeniedError"
+          scenario.expectedCode !== undefined &&
+          (error._tag === "GovernanceApprovalRequiredError" ||
+            error._tag === "GovernanceMergeNotReadyError" ||
+            error._tag === "GovernanceMergeDeniedError")
         ) {
           assert.strictEqual(error.causes?.[0]?.code, scenario.expectedCode);
         }
-        assert.match(error.message, scenario.mustMatch);
-        if (scenario.mustNotMatch) {
-          assert.notMatch(error.message, scenario.mustNotMatch);
-        }
+        if (scenario.mustMatch) assert.match(error.message, scenario.mustMatch);
+        if (scenario.mustNotMatch) assert.notMatch(error.message, scenario.mustNotMatch);
         const mcpFailure = governanceFailure(error);
         assert.strictEqual(mcpFailure.message, error.message);
       }),
@@ -615,39 +903,43 @@ describe("real blocked merge paths and verdict parity", () => {
   it.effect(
     "keeps review_skipped_other_failure in invariantResults and leaves it out of reasons",
     () => {
-    const forge = makeFakeForge();
-    forge.checks = [{ ...forge.checks[0]!, conclusion: "failure" }];
-    return runStack(
-      forge,
-      Effect.gen(function* () {
-        const governance = yield* ThreadGovernanceService;
-        yield* setOwnerGrant({ preset: "standard", allowedCheckAppIds: [CHECK_APP_ID] });
-        const result = yield* governance.authorizeMerge(agent(OWNER), {
-          ...mergeInput,
-          baseRef: "main",
-        });
-        assert.strictEqual(result.decision, "denied");
-        assert.strictEqual(result.reasons.length, 1);
-        assert.deepStrictEqual(result.causes, [{ code: "check_first_run_failed", kind: "fix_pr" }]);
-        const review = result.invariantResults?.find(
-          (entry) => entry.invariant === "independent_gate_review",
-        );
-        assert.strictEqual(review?.cause?.code, "review_skipped_other_failure");
-      }),
-    );
-  });
+      const forge = makeFakeForge();
+      forge.checks = [{ ...forge.checks[0]!, conclusion: "failure" }];
+      return runStack(
+        forge,
+        Effect.gen(function* () {
+          const governance = yield* ThreadGovernanceService;
+          yield* setOwnerGrant({ preset: "standard", allowedCheckAppIds: [CHECK_APP_ID] });
+          const result = yield* governance.authorizeMerge(agent(OWNER), {
+            ...mergeInput,
+            baseRef: "main",
+          });
+          assert.strictEqual(result.decision, "denied");
+          assert.strictEqual(result.reasons.length, 1);
+          assert.deepStrictEqual(result.causes, [
+            { code: "check_first_run_failed", kind: "fix_pr" },
+          ]);
+          const review = result.invariantResults?.find(
+            (entry) => entry.invariant === "independent_gate_review",
+          );
+          assert.strictEqual(review?.cause?.code, "review_skipped_other_failure");
+        }),
+      );
+    },
+  );
 
-  it.effect(
-    "reports missing independent reviewer with its own code and web Settings next step",
-    () => {
-    const forge = makeFakeForge();
+  const makeTextGeneratorGateLayer = (input: {
+    readonly forge: FakeForge;
+    readonly kind: "anthropic" | "openai-compatible";
+    readonly models: ReadonlyArray<{ readonly id: string; readonly name: string }>;
+  }) => {
     const reviewerLayer = layerTextGenerators.pipe(
       Layer.provide(
         Layer.mergeAll(
           ServerSettings.layerTest({
             textGenerators: {
               [ProviderInstanceId.make("gen")]: {
-                kind: "anthropic",
+                kind: input.kind,
                 baseUrl: "https://models.example.test/v1",
                 apiKey: "",
                 enabled: true,
@@ -658,18 +950,92 @@ describe("real blocked merge paths and verdict parity", () => {
             TextGenerators.TextGenerators,
             TextGenerators.TextGenerators.of({
               runner: () => Effect.undefined,
-              listModels: () =>
-                Effect.succeed({ models: [{ id: "claude-opus-5-5", name: "Claude" } as never] }),
+              listModels: () => Effect.succeed({ models: input.models as never }),
             }),
           ),
         ),
       ),
     );
-    const baseLayer = makeGovernanceLayer({ forge, reviewer: makeFakeReviewer() });
-    // Replace only GateReviewRunner with the real text-generator runner wired to same-family models.
-    const gateLayer = MainMergeGateService.layer.pipe(
-      Layer.provide(Layer.mergeAll(baseLayer, reviewerLayer)),
-    );
+    return makeGovernanceLayer({
+      forge: input.forge,
+      reviewer: makeFakeReviewer(),
+      reviewerLayer,
+    });
+  };
+
+  it.effect(
+    "reports missing independent reviewer with its own code and web Settings next step",
+    () => {
+      const forge = makeFakeForge();
+      const layer = makeTextGeneratorGateLayer({
+        forge,
+        kind: "anthropic",
+        models: [{ id: "claude-opus-5-5", name: "Claude" }],
+      });
+      return Effect.gen(function* () {
+        const gate = yield* MainMergeGateService.MainMergeGateService;
+        const result = yield* gate.evaluate({
+          ownerThreadId: OWNER,
+          grant: resolveMainMergeGrant(
+            { preset: "standard", allowedCheckAppIds: [CHECK_APP_ID] },
+            { updatedAt: "2026-12-24T00:00:00.000Z", updatedBy: "user" },
+          ),
+          pr: forge.pr,
+          authorFamilies: ["claude"],
+        });
+        assert.isFalse(result.passed);
+        assert.deepStrictEqual(result.causes, [
+          { code: "review_no_independent_model", kind: "change_rule" },
+        ]);
+        assert.match(
+          result.reasons[0]!,
+          /no independent reviewer model.*Add a text generator from another model family in Settings on the web/,
+        );
+      }).pipe(Effect.provide(layer));
+    },
+  );
+
+  it.effect(
+    "reports unknown author model family as review_author_unknown instead of asking to add a generator",
+    () => {
+      const forge = makeFakeForge();
+      const layer = makeTextGeneratorGateLayer({
+        forge,
+        kind: "openai-compatible",
+        models: [{ id: "gpt-5.5", name: "GPT" }],
+      });
+      return Effect.gen(function* () {
+        const gate = yield* MainMergeGateService.MainMergeGateService;
+        const result = yield* gate.evaluate({
+          ownerThreadId: OWNER,
+          grant: resolveMainMergeGrant(
+            { preset: "standard", allowedCheckAppIds: [CHECK_APP_ID] },
+            { updatedAt: "2026-12-24T00:00:00.000Z", updatedBy: "user" },
+          ),
+          pr: forge.pr,
+          authorFamilies: ["unknown"],
+        });
+        assert.isFalse(result.passed);
+        assert.deepStrictEqual(result.causes, [
+          { code: "review_author_unknown", kind: "user_must_decide" },
+        ]);
+        assert.strictEqual(
+          result.reasons[0],
+          "Deva Code does not know which model wrote this change, so no reviewer counts as independent. The user approves or declines this merge.",
+        );
+      }).pipe(Effect.provide(layer));
+    },
+  );
+
+  it.effect(
+    "reports a disappeared reviewer runner as review_unavailable so a retry can pick another",
+    () => {
+    const forge = makeFakeForge();
+    const layer = makeTextGeneratorGateLayer({
+      forge,
+      kind: "openai-compatible",
+      models: [{ id: "gpt-5.5", name: "GPT" }],
+    });
     return Effect.gen(function* () {
       const gate = yield* MainMergeGateService.MainMergeGateService;
       const result = yield* gate.evaluate({
@@ -683,41 +1049,92 @@ describe("real blocked merge paths and verdict parity", () => {
       });
       assert.isFalse(result.passed);
       assert.deepStrictEqual(result.causes, [
-        { code: "review_no_independent_model", kind: "change_rule" },
+        { code: "review_unavailable", kind: "unreadable_fact" },
       ]);
-      assert.match(
-        result.reasons[0]!,
-        /no independent reviewer model.*Add a text generator from another model family in Settings on the web/,
-      );
-    }).pipe(Effect.provide(gateLayer));
+      assert.include(result.reasons[0]!, "Try the merge again.");
+      assert.notInclude(result.reasons[0]!, "Add a text generator");
+    }).pipe(Effect.provide(layer));
   });
 
   it.effect(
-    "quotes sanitized GitHub refusal message and HTTP status on forge.merge failure",
+    "describes forge.merge failures as merge errors and keeps GitHub refusal quotes on 403 and 409",
     () => {
-    const forge = makeFakeForge();
-    forge.fail = new Set(["merge"]);
-    forge.failureDetail = "HTTP 409 Base branch was modified ghp_secret1234567890";
-    return runStack(
-      forge,
-      Effect.gen(function* () {
-        const governance = yield* ThreadGovernanceService;
-        yield* setOwnerGrant({ preset: "autonomous" });
-        const error = yield* Effect.flip(governance.executeMerge(agent(OWNER), mergeInput));
-        assert.strictEqual(error._tag, "GovernanceOperationError");
-        if (error._tag === "GovernanceOperationError") {
-          assert.strictEqual(error.causeCode, "github_merge_refused");
+      const refusalForge = makeFakeForge();
+      refusalForge.fail = new Set(["merge"]);
+      refusalForge.failureCauseCode = "github_merge_refused";
+      refusalForge.failureDetail = "HTTP 409 Base branch was modified ghp_secret1234567890";
+
+      const timeoutForge = makeFakeForge();
+      timeoutForge.fail = new Set(["merge"]);
+      timeoutForge.failureCauseCode = "github_timeout";
+      timeoutForge.failureDetail = "The GitHub CLI timed out after 60 seconds.";
+
+      const authForge = makeFakeForge();
+      authForge.fail = new Set(["merge"]);
+      authForge.failureCauseCode = "github_auth_failed";
+      authForge.failureDetail =
+        "HTTP 403 Protected branch update failed. Check the GitHub account override for acme in Settings → Source control & issues.";
+
+      return Effect.gen(function* () {
+        const refusalErr = yield* runStack(
+          refusalForge,
+          Effect.gen(function* () {
+            const governance = yield* ThreadGovernanceService;
+            yield* setOwnerGrant({ preset: "autonomous" });
+            return yield* Effect.flip(governance.executeMerge(agent(OWNER), mergeInput));
+          }),
+        );
+        assert.strictEqual(refusalErr._tag, "GovernanceOperationError");
+        if (refusalErr._tag === "GovernanceOperationError") {
+          assert.strictEqual(refusalErr.causeCode, "github_merge_refused");
           assert.include(
-            error.message,
+            refusalErr.message,
             "GitHub refused the merge (HTTP 409): Base branch was modified",
           );
           assert.include(
-            error.message,
+            refusalErr.message,
             "Open this pull request on GitHub and fix what blocks the merge.",
           );
-          assert.notInclude(error.message, "ghp_secret");
+          assert.notInclude(refusalErr.message, "ghp_secret");
         }
-      }),
-    );
-  });
+
+        const timeoutErr = yield* runStack(
+          timeoutForge,
+          Effect.gen(function* () {
+            const governance = yield* ThreadGovernanceService;
+            yield* setOwnerGrant({ preset: "autonomous" });
+            return yield* Effect.flip(governance.executeMerge(agent(OWNER), mergeInput));
+          }),
+        );
+        assert.strictEqual(timeoutErr._tag, "GovernanceOperationError");
+        if (timeoutErr._tag === "GovernanceOperationError") {
+          assert.strictEqual(timeoutErr.causeCode, "github_timeout");
+          assert.strictEqual(
+            timeoutErr.message,
+            "Deva Code could not merge this pull request because the GitHub CLI timed out after 60 seconds. Try the merge again.",
+          );
+          assert.notInclude(timeoutErr.message, "could not read");
+        }
+
+        const authErr = yield* runStack(
+          authForge,
+          Effect.gen(function* () {
+            const governance = yield* ThreadGovernanceService;
+            yield* setOwnerGrant({ preset: "autonomous" });
+            return yield* Effect.flip(governance.executeMerge(agent(OWNER), mergeInput));
+          }),
+        );
+        assert.strictEqual(authErr._tag, "GovernanceOperationError");
+        if (authErr._tag === "GovernanceOperationError") {
+          assert.strictEqual(authErr.causeCode, "github_auth_failed");
+          assert.strictEqual(
+            authErr.message,
+            "Deva Code could not merge this pull request because GitHub refused access (HTTP 403): Protected branch update failed. Check the GitHub login in Settings > Source control & issues.",
+          );
+          assert.notInclude(authErr.message, "could not read");
+          assert.notMatch(authErr.message, /Try again|Try the merge again/i);
+        }
+      });
+    },
+  );
 });

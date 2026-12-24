@@ -330,7 +330,9 @@ it("maps a not-ready merge to a retryable code that names the reason", () => {
     }),
   );
   expect(failure.code).toBe("not_ready");
-  expect(failure.message).toContain("GitHub still computes whether this pull request can merge cleanly.");
+  expect(failure.message).toContain(
+    "GitHub still computes whether this pull request can merge cleanly.",
+  );
   expect(failure.message).toContain("Wait a few seconds, then try the merge again.");
 });
 

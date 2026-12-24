@@ -767,6 +767,7 @@ describe("merge approval in Needs You", () => {
           forge.fail = new Set(["merge"]);
           forge.failureDetail =
             "HTTP 405 gh api PUT repos/acme/widgets/pulls/7/merge failed with ghp_secret1234567890abcde";
+          forge.failureCauseCode = "github_merge_refused";
           assert.isTrue(
             Exit.isFailure(
               yield* Effect.exit(
@@ -787,6 +788,7 @@ describe("merge approval in Needs You", () => {
 
           // Retry after fixing succeeds.
           forge.fail = new Set();
+          forge.failureCauseCode = undefined;
           const ok = yield* queues.resolveNeedsYou({
             maker: USER,
             id: itemId,
@@ -844,7 +846,10 @@ describe("merge approval in Needs You", () => {
           assert.include(err.message, "could not read GitHub again to confirm the result");
           const [stillOpen] = yield* queues.listNeedsYou({ status: "open" });
           assert.strictEqual(stillOpen?.id, mergeApprovalNeedsYouId(unknownId));
-          assert.include(stillOpen?.summary ?? "", "could not read GitHub again to confirm the result");
+          assert.include(
+            stillOpen?.summary ?? "",
+            "could not read GitHub again to confirm the result",
+          );
           assert.strictEqual(stillOpen?.mergeApproval?.lastErrorCode, "merge_outcome_unknown");
 
           // If the PR merged at a different head commit, expire the approval and fail.

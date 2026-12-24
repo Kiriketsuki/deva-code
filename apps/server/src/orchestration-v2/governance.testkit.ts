@@ -1,4 +1,4 @@
-import { GovernanceOperationError, ThreadId } from "@deva/contracts";
+import { GovernanceOperationError, type MergeBlockCauseCode, ThreadId } from "@deva/contracts";
 import * as NodeSqliteClient from "@deva/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -45,6 +45,7 @@ export interface FakeForge {
   metrics: Record<string, GovernanceTestMetrics | null>;
   fail: ReadonlySet<string>;
   failureDetail?: string;
+  failureCauseCode?: MergeBlockCauseCode;
   merges: Array<{ readonly prUrl: string; readonly headSha: string }>;
   reverts: Array<string>;
   prReads: number;
@@ -132,6 +133,7 @@ const fakeForgeLayer = (forge: FakeForge) => {
       new GovernanceOperationError({
         operation,
         detail: forge.failureDetail,
+        ...(forge.failureCauseCode === undefined ? {} : { causeCode: forge.failureCauseCode }),
         cause: new Error("forge down"),
       }),
     );
@@ -170,10 +172,13 @@ const fakeForgeLayer = (forge: FakeForge) => {
         if (classified !== null) return Effect.succeed(classified);
         const status = /HTTP (\d{3})/.exec(reply.stderr)?.[1] ?? "";
         const message = /^gh: (.+?) \(HTTP/m.exec(reply.stderr)?.[1] ?? reply.stderr;
+        const causeCode: MergeBlockCauseCode =
+          status === "401" || status === "403" ? "github_auth_failed" : "github_request_failed";
         return Effect.fail(
           new GovernanceOperationError({
             operation: "forge.readBranchProtection",
             detail: `HTTP ${status} ${message}`,
+            causeCode,
           }),
         );
       },
@@ -254,6 +259,7 @@ const fakeDirectoryLayer = (directory: FakeDirectory) =>
 export const makeGovernanceLayer = (input: {
   readonly forge: FakeForge;
   readonly reviewer: FakeReviewer;
+  readonly reviewerLayer?: Layer.Layer<GateReviewRunner>;
   readonly directory?: FakeDirectory;
   readonly settings?: Parameters<typeof ServerSettings.layerTest>[0];
 }) => {
@@ -264,7 +270,7 @@ export const makeGovernanceLayer = (input: {
     database,
     ServerSettings.layerTest(input.settings ?? {}),
     fakeForgeLayer(input.forge),
-    fakeReviewerLayer(input.reviewer),
+    input.reviewerLayer ?? fakeReviewerLayer(input.reviewer),
     fakeDirectoryLayer(input.directory ?? makeFakeDirectory()),
     GovernanceEventSink.layer,
   );
