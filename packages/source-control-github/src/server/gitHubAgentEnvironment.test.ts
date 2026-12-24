@@ -123,10 +123,11 @@ const makeDriver = Effect.fnUntraced(function* (owners: Record<string, string>) 
         run: (run) =>
           Effect.succeed({
             exitCode: ChildProcessSpawner.ExitCode(
-              run.args[0] === "config" ? 1 : state.remotes === "fails" ? 128 : 0,
+              run.args[0] === "config" ? 1 : state.remotes.startsWith("fatal:") ? 128 : 0,
             ),
-            stdout: run.args[0] === "remote" && state.remotes !== "fails" ? state.remotes : "",
-            stderr: "",
+            stdout:
+              run.args[0] === "remote" && !state.remotes.startsWith("fatal:") ? state.remotes : "",
+            stderr: state.remotes.startsWith("fatal:") ? state.remotes : "",
             stdoutTruncated: false,
             stderrTruncated: false,
           }),
@@ -209,12 +210,17 @@ describe("GitHubAgentEnvironment", () => {
     Effect.gen(function* () {
       const { state, turn } = yield* makeDriver({ acme: "work" });
       const { remotes } = state;
-      state.remotes = "fails";
-      // No earlier turn had a login, so nothing says that this checkout has one.
+      state.remotes = "fatal: unable to read the config file";
+      // As after a restart: no earlier turn knows this checkout, but a person chose a login.
+      expect(yield* turn).toBe("unreadable");
+      state.owners = {};
+      expect(yield* turn).toBe("no login");
+      state.owners = { acme: "work" };
+      state.remotes = "fatal: not a git repository (or any of the parent directories): .git";
       expect(yield* turn).toBe("no login");
       state.remotes = remotes;
       expect(yield* turn).toBe("work-token");
-      state.remotes = "fails";
+      state.remotes = "fatal: unable to read the config file";
       expect(yield* turn).toBe("work-token");
       state.read = notSignedIn;
       expect(yield* turn).toBe("unreadable");

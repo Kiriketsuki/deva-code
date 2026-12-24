@@ -3,7 +3,6 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
-import type { SourceControlProviderKind } from "@deva/contracts";
 
 import { WITHHELD_LOGIN } from "../provider/withheldLogin.ts";
 import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
@@ -35,8 +34,6 @@ export const isUnreadableLogin = (
   return token !== undefined && Redacted.value(token) === WITHHELD_LOGIN;
 };
 
-const CHECKOUT_LIMIT = 256;
-
 const NONE: Readonly<Record<string, Redacted.Redacted<string>>> = {};
 const none = AgentSourceControlEnvironment.of({
   forCheckout: Effect.fn("AgentSourceControlEnvironment.none")(function* () {
@@ -56,24 +53,21 @@ export const layer = Layer.effect(
     if (Option.isNone(identities) || Option.isNone(drivers)) {
       return none;
     }
-    /** The forge of each checkout that had a login, for a turn that cannot read the repository. */
-    const forges = new Map<string, SourceControlProviderKind>();
     return AgentSourceControlEnvironment.of({
       forCheckout: Effect.fn("AgentSourceControlEnvironment.forCheckout")(function* (cwd) {
         const identity = yield* identities.value
           .resolve(cwd)
           .pipe(Effect.orElseSucceed(() => null));
-        // Null also stands for a git that timed out, so the driver checks the checkout again.
-        const forge = identity === null ? forges.get(cwd) : identity.provider;
-        if (forge === undefined) return NONE;
-        const driver = yield* drivers.value.get(forge);
-        const environment = yield* driver?.agentEnvironment?.(cwd) ?? Effect.succeed(NONE);
-        forges.delete(cwd);
-        if (environment !== "unreadable" && Object.keys(environment).length === 0) return NONE;
-        forges.set(cwd, forge);
-        const oldest = forges.size > CHECKOUT_LIMIT ? forges.keys().next().value : undefined;
-        if (oldest !== undefined) forges.delete(oldest);
-        return environment === "unreadable" ? UNREADABLE_LOGIN : environment;
+        // Null also stands for a git that timed out, so each forge looks at the checkout itself.
+        const forges = identity === null ? drivers.value.kinds : [identity.provider];
+        for (const forge of forges) {
+          const driver = forge === undefined ? null : yield* drivers.value.get(forge);
+          if (driver?.agentEnvironment === undefined) continue;
+          const environment = yield* driver.agentEnvironment(cwd);
+          if (environment === "unreadable") return UNREADABLE_LOGIN;
+          if (Object.keys(environment).length > 0) return environment;
+        }
+        return NONE;
       }),
     });
   }),

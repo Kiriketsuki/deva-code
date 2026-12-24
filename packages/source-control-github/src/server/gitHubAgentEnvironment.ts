@@ -21,6 +21,9 @@ const NONE: Readonly<Record<string, Redacted.Redacted<string>>> = {};
 
 const MEMORY_LIMIT = 256;
 
+// Git names these cases in English, because the server runs it with LANGUAGE=C.
+const NOT_A_REPOSITORY = /^fatal: not (?:a git repository|in a git directory)/im;
+
 /** Keeps the newest entries, so a server that sees many checkouts does not grow without end. */
 const remember = <Value>(memory: Map<string, Value>, key: string, value: Value) => {
   memory.delete(key);
@@ -38,6 +41,8 @@ const remember = <Value>(memory: Map<string, Value>, key: string, value: Value) 
  * A read can fail or time out on a busy machine. That is not the same as "no login chosen", which
  * leaves the agent with the active login of the machine. So a failed read falls back to what the
  * last good read of the checkout and of the login gave, and else reports the login as unreadable.
+ * Many reads fail just after a restart, with nothing to fall back to. A choice for any repository
+ * then counts as a choice for this one.
  */
 export const make = Effect.gen(function* () {
   const sourceControlHost = yield* SourceControlHost.SourceControlHost;
@@ -48,7 +53,7 @@ export const make = Effect.gen(function* () {
   const choices = new Map<string, string>();
   const tokens = new Map<string, Redacted.Redacted<string>>();
 
-  /** `noMatchExit` is an exit code that means an empty answer. Undefined is a failed read. */
+  /** Undefined is a failed read. A folder without a repository gives a certain, empty answer. */
   const gitRead = (cwd: string, args: ReadonlyArray<string>, noMatchExit?: number) =>
     sourceControlHost.process
       .run({
@@ -63,7 +68,7 @@ export const make = Effect.gen(function* () {
         Effect.map((result) =>
           result.exitCode === 0
             ? result.stdout
-            : Number(result.exitCode) === noMatchExit
+            : Number(result.exitCode) === noMatchExit || NOT_A_REPOSITORY.test(result.stderr)
               ? ""
               : undefined,
         ),
@@ -80,18 +85,39 @@ export const make = Effect.gen(function* () {
       gitRead(cwd, ["remote", "-v"]),
       gitRead(cwd, ["config", "--get-regexp", "^remote\\..*\\.gh-resolved$"], 1),
     ]);
-    const known = repositories.get(cwd);
-    if ((remotes === undefined || resolved === undefined) && known !== undefined) return known;
+    if (remotes === undefined || resolved === undefined) {
+      return repositories.get(cwd) ?? ("unknown" as const);
+    }
     const { locator } = resolveGitHubRepository({
-      remotes: remotes ?? "",
-      resolved: resolved ?? "",
+      remotes,
+      resolved,
       hostHint: undefined,
       defaultHost,
     });
     if (locator === null) repositories.delete(cwd);
-    else if (remotes !== undefined && resolved !== undefined) remember(repositories, cwd, locator);
+    else remember(repositories, cwd, locator);
     return locator;
   });
+
+  /** Whether a person chose a login for any repository that `GH_TOKEN` reaches. */
+  const choosesAnyLogin = sourceControlHost.settings.get.pipe(
+    Effect.map((settings) =>
+      Object.entries(
+        readSourceControlHostSettings(
+          GitHubClient.settings,
+          settings.sourceControlHosts[GitHubClient.definition.kind],
+        ).hosts,
+      ).some(
+        ([host, choice]) =>
+          GitHubCredentials.isGitHubDotCom(host) &&
+          choice.enabled &&
+          (choice.account !== undefined ||
+            Object.keys(choice.owners ?? {}).length > 0 ||
+            Object.keys(choice.repositories ?? {}).length > 0),
+      ),
+    ),
+    Effect.orElseSucceed(() => false),
+  );
 
   /** The last good token of a choice, for a read that failed for `reason`. */
   const lastGood = Effect.fnUntraced(function* (host: string, choice: string, reason: string) {
@@ -106,6 +132,11 @@ export const make = Effect.gen(function* () {
 
   return Effect.fn("GitHubAgentEnvironment.forCheckout")(function* (cwd: string) {
     const locator = yield* repositoryOf(cwd);
+    if (locator === "unknown") {
+      if (!(yield* choosesAnyLogin)) return NONE;
+      yield* Effect.logWarning("Could not read the repository of a checkout for its GitHub login.");
+      return "unreadable" as const;
+    }
     if (locator === null || !GitHubCredentials.isGitHubDotCom(locator.host)) {
       choices.delete(cwd);
       return NONE;

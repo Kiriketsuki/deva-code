@@ -45,21 +45,18 @@ it.effect("never reads a failed look at the repository as no login chosen", () =
       GH_TOKEN: "withheld-by-deva-code",
       GITHUB_TOKEN: "withheld-by-deva-code",
     };
-    // No earlier turn had a login.
-    expect(yield* turn).toEqual({});
-    state.identity = { provider: github };
-    expect(yield* turn).toEqual({ GH_TOKEN: "made-up-token" });
-    state.identity = null;
+    // A resolver that timed out and one that found nothing both answer null, so the driver looks.
     expect(yield* turn).toEqual({ GH_TOKEN: "made-up-token" });
     state.login = "unreadable";
     expect(yield* turn).toEqual(fixedText);
-    expect(yield* turn).toEqual(fixedText);
-    // A person removed the choice, so a later failed look finds nothing to protect.
-    state.identity = { provider: github };
     state.login = {};
     expect(yield* turn).toEqual({});
-    state.identity = null;
+
+    state.identity = { provider: github };
     state.login = "unreadable";
+    expect(yield* turn).toEqual(fixedText);
+    // The resolver read this repository, and no known forge hosts it.
+    state.identity = {};
     expect(yield* turn).toEqual({});
   }).pipe(Effect.provide(layer));
 });

@@ -69,7 +69,7 @@ A person can choose a GitHub login for a repository in Settings, Source control.
 - Only these two names are withheld. A provider inherits each other variable of the server, such as `GH_ENTERPRISE_TOKEN` or the token of another forge. Deva Code never adds one of those itself.
 - The pull request tools and the merge tools of the server use their own login, not the environment of the agent.
 - If the server cannot read a chosen login, the process gets the last good token of that login. The server keeps it in memory only. With no such token, both variables hold the fixed text, and the thread shows a notice. The process never falls back to the active login of the machine.
-- After a restart of the server, a checkout whose repository the server cannot read counts as a checkout with no chosen login. No earlier read shows that it has one.
+- If the server cannot read the repository of a checkout, and a person chose a login for any repository, both variables hold the fixed text too. A folder without a repository, a repository without a remote, and settings without a chosen login keep the variables of the server.
 
 ## Where Enforcement Lives
 
