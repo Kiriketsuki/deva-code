@@ -5,6 +5,8 @@ import * as ProviderAdapter from "@deva/provider-core/server/ProviderAdapter";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Redacted from "effect/Redacted";
+import { UNREADABLE_LOGIN } from "../src/sourceControl/AgentSourceControlEnvironment.ts";
 import { Provider, Story, Thread } from "../testkit/story/Story.ts";
 
 describe("Spec: Provider turn startup", () => {
@@ -422,6 +424,35 @@ describe("Regressions: Provider turn startup", () => {
         thread,
         /^(?![\s\S]*MARKER_UPDATE_BODY)[\s\S]*deva_thread_read .*"itemId":"turn-item:message:/,
       ),
+    );
+  });
+
+  it.effect("shows one notice in a turn whose GitHub login is not readable", () => {
+    const state = { variables: UNREADABLE_LOGIN };
+    const loginStory = Story.make({
+      name: "provider-turn-start-login",
+      agentVariables: () => state.variables,
+    });
+    const thread = Thread.ref("login-unreadable");
+    const notices = (expected: number) =>
+      Story.projection(thread, (projection) =>
+        assert.lengthOf(
+          projection.turnItems.filter(
+            (item) => item.type === "system_notice" && item.title === "GitHub login not readable",
+          ),
+          expected,
+        ),
+      );
+    return loginStory(
+      Story.runningTurn(thread, "first"),
+      notices(1),
+      Story.emit(Provider.turnCompleted(thread)),
+      Story.projection(thread, () => {
+        state.variables = { GH_TOKEN: Redacted.make("made-up-token") };
+      }),
+      Story.when(Thread.send(thread, "second")),
+      Story.turnStarts(thread, "second"),
+      notices(1),
     );
   });
 });

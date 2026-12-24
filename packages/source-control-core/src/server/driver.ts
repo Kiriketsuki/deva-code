@@ -95,12 +95,14 @@ export interface SourceControlDriverInstance {
   >;
   /**
    * Variables an agent working in the checkout at `cwd` gets, so the host's CLI acts as the
-   * account Settings chose for the repository there. Empty when nothing was chosen.
+   * account Settings chose for the repository there. Empty when nothing was chosen. A chosen
+   * account whose login the driver cannot read is `unreadable`, never empty: the CLI would then
+   * act as the active account of the machine.
    */
-  readonly agentEnvironment?: (
-    cwd: string,
-  ) => Effect.Effect<Readonly<Record<string, Redacted.Redacted<string>>>>;
+  readonly agentEnvironment?: (cwd: string) => Effect.Effect<AgentEnvironment>;
 }
+
+export type AgentEnvironment = Readonly<Record<string, Redacted.Redacted<string>>> | "unreadable";
 
 /** What the server gives every driver. A driver builds anything else it needs itself. */
 export type SourceControlDriverServices =

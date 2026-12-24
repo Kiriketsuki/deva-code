@@ -22,6 +22,7 @@ import type { SqlError } from "effect/sql/SqlError";
 
 import { checkpointWorkspace } from "@deva/provider-testing/replayWorkspace";
 import * as McpProviderSessions from "@deva/provider-core/server/McpProviderSessions";
+import type * as ProviderAdapter from "@deva/provider-core/server/ProviderAdapter";
 import * as ProviderContinuationRequests from "@deva/provider-core/server/ProviderContinuationRequests";
 import * as TestSourceControlHost from "@deva/source-control-testing/TestSourceControlHost";
 import * as CheckpointStore from "../src/checkpointing/CheckpointStore.ts";
@@ -215,6 +216,8 @@ export interface ProviderReplayLayerOptions {
   readonly providerInstances?: Partial<
     ProviderInstanceRegistry.ProviderInstanceRegistry["Service"]
   >;
+  /** The login variables that each turn's policy carries, read again for each turn. */
+  readonly agentVariables?: () => ProviderAdapter.ProviderAdapterRuntimePolicy["environment"];
   /** Answers title generation; a test that queues one and leaves this out fails loudly. */
   readonly textGeneration?: Partial<TextGeneration.TextGeneration["Service"]>;
   /**
@@ -308,6 +311,9 @@ export function layerWithRegistry<Error>(
             runtimeMode: input.thread.runtimeMode,
             interactionMode: input.thread.interactionMode,
             cwd: input.thread.worktreePath ?? workspace,
+            ...(options.agentVariables === undefined
+              ? {}
+              : { environment: options.agentVariables() }),
           }),
       };
     }),

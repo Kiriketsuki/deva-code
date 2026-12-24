@@ -2,9 +2,11 @@ import { describe, expect, it } from "@effect/vitest";
 import { DEFAULT_SERVER_SETTINGS } from "@deva/contracts";
 import * as HostProcess from "@deva/shared/HostProcess";
 import { applyServerSettingsPatch } from "@deva/shared/serverSettings";
+import * as SourceControlHost from "@deva/source-control-core/server/SourceControlHost";
 import * as TestSourceControlHost from "@deva/source-control-testing/TestSourceControlHost";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
 import * as Redacted from "effect/Redacted";
 import { ChildProcessSpawner } from "effect/process";
 
@@ -22,6 +24,7 @@ const forCheckout = (input: {
   Effect.gen(function* () {
     const make = yield* GitHubAgentEnvironment.make;
     const environment = yield* make("/repo");
+    if (environment === "unreadable") return environment;
     return Object.fromEntries(
       Object.entries(environment).map(([name, value]) => [name, Redacted.value(value)]),
     );
@@ -66,7 +69,174 @@ const forCheckout = (input: {
     Effect.provideService(HostProcess.Environment, {}),
   );
 
+type Read = GitHubCredentials.GitHubCredentials["Service"]["get"];
+
+const credentialOf =
+  (token: string, account: string): Read =>
+  (host) =>
+    Effect.succeed({
+      host,
+      fingerprint: "fp",
+      token: Redacted.make(token),
+      source: "gh" as const,
+      account,
+    });
+const timesOut: Read = (host) =>
+  Effect.fail(
+    new GitHubCredentials.GitHubCliTimeoutError({ host, timeoutMs: 10_000, cause: "slow" }),
+  );
+const cliFails: Read = (host) =>
+  Effect.fail(new GitHubCredentials.GitHubCliFailedError({ host, cause: "broken" }));
+const notSignedIn: Read = (host) =>
+  Effect.fail(new GitHubCredentials.GitHubNotSignedInError({ host }));
+
+/** One driver over reads that a test can break between two turns. */
+const makeDriver = Effect.fnUntraced(function* (owners: Record<string, string>) {
+  const state = {
+    owners,
+    settingsFail: false,
+    remotes: "origin\thttps://github.com/acme/web.git (fetch)\n" as string,
+    read: credentialOf("work-token", "work"),
+    logged: [] as Array<unknown>,
+  };
+  const layerHost = Layer.effect(
+    SourceControlHost.SourceControlHost,
+    Effect.map(SourceControlHost.SourceControlHost, (host) => ({
+      ...host,
+      settings: {
+        ...host.settings,
+        get: Effect.suspend(() =>
+          state.settingsFail
+            ? Effect.fail(new Error("settings"))
+            : Effect.succeed(
+                applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
+                  sourceControlHosts: {
+                    github: {
+                      hosts: { "github.com": { enabled: true, owners: state.owners } },
+                    },
+                  },
+                }),
+              ),
+        ) as unknown as typeof host.settings.get,
+      },
+      process: {
+        run: (run) =>
+          Effect.succeed({
+            exitCode: ChildProcessSpawner.ExitCode(
+              run.args[0] === "config" ? 1 : state.remotes === "fails" ? 128 : 0,
+            ),
+            stdout: run.args[0] === "remote" && state.remotes !== "fails" ? state.remotes : "",
+            stderr: "",
+            stdoutTruncated: false,
+            stderrTruncated: false,
+          }),
+      },
+    })),
+  ).pipe(Layer.provide(TestSourceControlHost.layer()));
+  const forTurn = yield* GitHubAgentEnvironment.make.pipe(
+    Effect.provide(
+      Layer.merge(
+        layerHost,
+        Layer.succeed(
+          GitHubCredentials.GitHubCredentials,
+          GitHubCredentials.GitHubCredentials.of({
+            get: (host, repository) => state.read(host, repository),
+            saved: () => Effect.succeedNone,
+            fingerprint: () => Effect.succeed("fp"),
+            invalidate: () => Effect.void,
+          }),
+        ),
+      ),
+    ),
+    Effect.provideService(HostProcess.Environment, {}),
+  );
+  const logger = Logger.make(({ message }) => {
+    state.logged.push(message);
+  });
+  const turn = forTurn("/repo").pipe(
+    Effect.map((environment) =>
+      environment === "unreadable"
+        ? environment
+        : environment.GH_TOKEN === undefined
+          ? "no login"
+          : Redacted.value(environment.GH_TOKEN),
+    ),
+    Effect.provide(Logger.layer([logger], { mergeWithExisting: false })),
+  );
+  return { state, turn };
+});
+
 describe("GitHubAgentEnvironment", () => {
+  it.effect.each([
+    { reason: "times out", read: timesOut },
+    { reason: "fails", read: cliFails },
+  ])("keeps the last good token when the read of the login $reason", ({ read }) =>
+    Effect.gen(function* () {
+      const { state, turn } = yield* makeDriver({ acme: "work" });
+      state.read = read;
+      // Nothing is known yet, and the active login of the machine must not take its place.
+      expect(yield* turn).toBe("unreadable");
+      state.read = credentialOf("work-token", "work");
+      expect(yield* turn).toBe("work-token");
+      state.read = read;
+      expect(yield* turn).toBe("work-token");
+      const text = JSON.stringify(state.logged);
+      expect(state.logged).toHaveLength(2);
+      expect(text).toContain("usesLastToken");
+      expect(text).not.toContain("work-token");
+
+      // The token of one login never stands in for another login.
+      state.owners = { acme: "other" };
+      expect(yield* turn).toBe("unreadable");
+    }),
+  );
+
+  it.effect.each([
+    { reason: "gh answers with another login", read: credentialOf("personal-token", "personal") },
+    { reason: "gh holds no login", read: notSignedIn },
+  ])("forgets the token of a login that ended ($reason)", ({ read }) =>
+    Effect.gen(function* () {
+      const { state, turn } = yield* makeDriver({ acme: "work" });
+      expect(yield* turn).toBe("work-token");
+      state.read = read;
+      expect(yield* turn).toBe("unreadable");
+      state.read = timesOut;
+      expect(yield* turn).toBe("unreadable");
+    }),
+  );
+
+  it.effect("does not read a failed look at the checkout as no login chosen", () =>
+    Effect.gen(function* () {
+      const { state, turn } = yield* makeDriver({ acme: "work" });
+      const { remotes } = state;
+      state.remotes = "fails";
+      // No earlier turn had a login, so nothing says that this checkout has one.
+      expect(yield* turn).toBe("no login");
+      state.remotes = remotes;
+      expect(yield* turn).toBe("work-token");
+      state.remotes = "fails";
+      expect(yield* turn).toBe("work-token");
+      state.read = notSignedIn;
+      expect(yield* turn).toBe("unreadable");
+      // An answer without a remote is certain, and so is a choice that a person removed.
+      state.read = credentialOf("work-token", "work");
+      state.remotes = "";
+      expect(yield* turn).toBe("no login");
+      state.remotes = remotes;
+      state.owners = {};
+      expect(yield* turn).toBe("no login");
+    }),
+  );
+
+  it.effect("keeps the last good token when the settings are not readable", () =>
+    Effect.gen(function* () {
+      const { state, turn } = yield* makeDriver({ acme: "work" });
+      expect(yield* turn).toBe("work-token");
+      state.settingsFail = true;
+      expect(yield* turn).toBe("work-token");
+    }),
+  );
+
   it.effect("hands an agent the login Settings chose for the checkout's repository", () =>
     Effect.gen(function* () {
       const work = { token: Redacted.make("work-token"), source: "gh" as const, account: "work" };
@@ -86,14 +256,15 @@ describe("GitHubAgentEnvironment", () => {
           credential: work,
         }),
       ).toEqual({});
-      // A chosen login gh no longer holds fell back to the active one, which gh uses anyway.
+      // gh no longer holds the chosen login and answered with the active one. The agent must not
+      // act as that account.
       expect(
         yield* forCheckout({
           remote: "https://github.com/acme/web.git",
           hosts: owners,
           credential: { ...work, account: "personal" },
         }),
-      ).toEqual({});
+      ).toBe("unreadable");
       // A saved token outranks the choice for T3 Code and is never handed to an agent.
       expect(
         yield* forCheckout({

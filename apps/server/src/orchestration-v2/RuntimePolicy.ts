@@ -215,12 +215,14 @@ export const layerFromProjectStore: Layer.Layer<
         // that. A default instance without settings is named after its driver.
         const driver = instance?.driverKind ?? entry?.driver ?? instanceId;
         // The registry gives an instance without the project login the fixed text already.
-        // Unreadable settings can hide a withheld login, so they give nothing.
         const givesLogin =
-          Option.isSome(settings) &&
-          !instanceSetsToken &&
-          givesProjectLogin({ driver, projectLogin: entry?.projectLogin });
-        const environment = givesLogin ? yield* agentEnvironment.forCheckout(cwd) : {};
+          !instanceSetsToken && givesProjectLogin({ driver, projectLogin: entry?.projectLogin });
+        const chosen = givesLogin ? yield* agentEnvironment.forCheckout(cwd) : {};
+        // Unreadable settings can hide a withheld login, so they never give the real one.
+        const environment =
+          Option.isNone(settings) && Object.keys(chosen).length > 0
+            ? AgentSourceControlEnvironment.UNREADABLE_LOGIN
+            : chosen;
         return ProviderAdapter.ProviderAdapterRuntimePolicy.make({
           ...policy,
           ...(workspace === undefined || workspace.folders.length === 0 ? {} : { workspace }),

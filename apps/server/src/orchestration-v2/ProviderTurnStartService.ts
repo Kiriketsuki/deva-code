@@ -54,6 +54,7 @@ import * as EffectAcpErrors from "effect-acp/errors";
 
 import * as ServerConfig from "../config.ts";
 import { refusedBeforePrompt } from "./PromptRefusal.ts";
+import { isUnreadableLogin } from "../sourceControl/AgentSourceControlEnvironment.ts";
 import { withTurnStartLease, withTurnStartReservation } from "../workspace/workspaceLease.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import type * as ProjectService from "../project/ProjectService.ts";
@@ -3120,6 +3121,46 @@ export const layer: Layer.Layer<
                   error: null,
                   updatedAt: now,
                   consumedAt: now,
+                },
+              },
+            ]),
+        // Without this line, the refusals of `gh` look like a fault of the repository.
+        ...(!isUnreadableLogin(resolvedRuntimePolicy.environment)
+          ? []
+          : [
+              {
+                id: yield* idAllocator.allocate.event({ threadId: projection.thread.id }),
+                type: "turn-item.updated" as const,
+                threadId: projection.thread.id,
+                runId: run.id,
+                nodeId: rootNode.id,
+                providerInstanceId: run.providerInstanceId,
+                occurredAt: now,
+                payload: {
+                  id: idAllocator.derive.runSignalTurnItem({ runId, signal: "login-unreadable" }),
+                  threadId: projection.thread.id,
+                  runId,
+                  nodeId: rootNode.id,
+                  providerThreadId: providerThread.id,
+                  providerTurnId: null,
+                  nativeItemRef: null,
+                  parentItemId: null,
+                  ordinal:
+                    Math.max(
+                      0,
+                      ...projection.turnItems
+                        .filter((item) => item.runId === runId)
+                        .map((item) => item.ordinal),
+                    ) + 1,
+                  status: "completed" as const,
+                  title: "GitHub login not readable",
+                  startedAt: now,
+                  completedAt: now,
+                  updatedAt: now,
+                  type: "system_notice" as const,
+                  level: "warning" as const,
+                  message:
+                    "Deva Code could not read the GitHub login of this project. GitHub commands of the agent fail until it can.",
                 },
               },
             ]),
