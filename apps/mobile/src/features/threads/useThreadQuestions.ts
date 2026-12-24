@@ -1,4 +1,5 @@
 import { openThreadQuestions } from "@deva/client-runtime/state/coordinator-queues";
+import { openNormalThreadQuestions } from "@deva/client-runtime/state/merge-approval-card";
 import { atomCommandFailureMessage } from "@deva/client-runtime/state/runtime";
 import type {
   CoordinatorNeedsYouAnswer,
@@ -60,7 +61,9 @@ export function useThreadQuestions({
       ? snapshot.value.needsYou
       : null;
   const items = needsYou
-    ? openThreadQuestions(needsYou, threadId).filter((item) => !requestId || item.id === requestId)
+    ? requestId
+      ? openThreadQuestions(needsYou, threadId).filter((item) => item.id === requestId)
+      : openNormalThreadQuestions(needsYou, threadId)
     : null;
   const [previous, setDrafts] = useAtom(draftsByThread(key));
   const drafts = items ? reconcileDrafts(items, previous) : previous;

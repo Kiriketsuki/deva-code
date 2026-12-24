@@ -24,6 +24,7 @@ import { expect, it, vi } from "vite-plus/test";
 
 const mocks = vi.hoisted(() => ({
   send: vi.fn(),
+  resolveNeedsYou: vi.fn(),
   retry: vi.fn(),
   dismiss: vi.fn(),
   resolveWait: vi.fn(),
@@ -249,6 +250,7 @@ vi.mock("../../state/coordinatorQueues", async () => {
       globalSnapshotAtom,
       threadSnapshotAtom,
       answerNeedsYouBatch: command(mocks.send),
+      resolveNeedsYou: command(mocks.resolveNeedsYou),
       retrySteer: command(mocks.retry),
       dismissNeedsYou: command(mocks.dismiss),
       resolveWait: command(mocks.resolveWait),
@@ -1233,4 +1235,102 @@ it("keeps loading and offline apart from a group that is gone, and Back works", 
   expect(screen.text()).not.toContain(NOT_LISTED);
   await screen.press("Back");
   expect(mocks.goBack).toHaveBeenCalledOnce();
+});
+
+const mergeItem = (id: string, prNumber: number, createdAt: string, updatedAt = createdAt) =>
+  ({
+    id: `merge-approval:${id}`,
+    threadId,
+    projectId: null,
+    title: `Merge #${prNumber} into main, shop-app`,
+    summary: "",
+    category: "risk",
+    priority: "high",
+    options: [
+      { id: "approve_once", label: "Approve once", tone: "primary" },
+      { id: "decline", label: "Decline", tone: "danger" },
+    ],
+    allowCustomAnswer: false,
+    defaultTaken: null,
+    visualArtifact: null,
+    mergeApproval: {
+      approvalId: id,
+      prUrl: `https://github.com/acme/shop-app/pull/${prNumber}`,
+      repository: "acme/shop-app",
+      prNumber,
+      prTitle: `PR ${prNumber}`,
+      baseRef: "main",
+      headSha: `abcdef${prNumber}`,
+      changedLines: 12,
+      checksPassed: 4,
+      checksTotal: 4,
+      reasons: ["Human only."],
+      lastError: null,
+      lastErrorCode: null,
+    },
+    status: "open",
+    chosenOptionId: null,
+    humanNote: null,
+    steerStatus: "none",
+    steerError: null,
+    createdAt,
+    updatedAt,
+    resolvedAt: null,
+  }) as unknown as CoordinatorNeedsYouItem;
+
+it("groups merges above normal questions in createdAt order and keeps closed cards in place so a late tap never merges the next PR", async () => {
+  const first = mergeItem("m-1", 412, "2026-12-24T08:00:00.000Z");
+  const second = mergeItem("m-2", 415, "2026-12-24T09:00:00.000Z");
+  using screen = setup({ needsYou: [second, first, question] });
+  mocks.resolveNeedsYou.mockImplementation(() =>
+    Effect.sync(() => {
+      const merged = {
+        ...first,
+        status: "resolved",
+        steerStatus: "sent",
+      } as CoordinatorNeedsYouItem;
+      screen.publish({ needsYou: [merged, second, question] });
+      return { item: merged, decision: {} };
+    }),
+  );
+  mocks.send.mockReturnValue(Effect.succeed({ items: [], decisions: [] }));
+
+  await screen.render(screenFor("needs-you"));
+  expect(screen.text()).toContain("Merges (2)");
+  expect(screen.text()).toContain("Questions (1)");
+  expect(screen.text().indexOf("Merge #412")).toBeLessThan(screen.text().indexOf("Merge #415"));
+  expect(screen.text().indexOf("Merge #415")).toBeLessThan(screen.text().indexOf("Colour?"));
+
+  // Tap first merge, wait for its result, then tap the first card slot again: never merges the second PR.
+  const firstSlotButton = screen.button("Approve and merge #412 into main, shop-app")!;
+  await act(async () => {
+    firstSlotButton.click();
+  });
+  // First card stays in place as Merged with no merge or Dismiss button; second card stays in slot 1.
+  const sections = [...screen.container.querySelectorAll("section")];
+  const firstMergeSection = sections.find((el) => el.textContent?.includes("Merge #412"))!;
+  const secondMergeSection = sections.find((el) => el.textContent?.includes("Merge #415"))!;
+  expect(sections.indexOf(firstMergeSection)).toBeLessThan(sections.indexOf(secondMergeSection));
+  await act(async () => {
+    firstSlotButton.click();
+    firstMergeSection.querySelector("button")?.click();
+  });
+  expect(mocks.resolveNeedsYou).toHaveBeenCalledTimes(1);
+  expect(mocks.resolveNeedsYou.mock.calls[0]?.[1]).toEqual({
+    environmentId,
+    input: { id: "merge-approval:m-1", chosenOptionId: "approve_once", steerThread: true },
+  });
+  expect(screen.text()).toContain("Merges (1)");
+  expect(screen.text()).toContain("Merged");
+  expect(firstMergeSection.textContent).not.toContain("Dismiss");
+  expect(screen.button("Approve and merge #412 into main, shop-app")).toBeUndefined();
+  expect(screen.button("Approve and merge #415 into main, shop-app")).toBeDefined();
+
+  // Normal question submits only the question, never the remaining open merge.
+  await pressAnswer(screen, "Red");
+  await screen.press("Send answers");
+  expect(mocks.send.mock.calls[0]?.[1]).toMatchObject({
+    environmentId,
+    input: { threadId, items: [{ id: "question" }] },
+  });
 });

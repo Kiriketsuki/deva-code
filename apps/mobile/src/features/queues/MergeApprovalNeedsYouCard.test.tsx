@@ -1,0 +1,576 @@
+import {
+  CoordinatorNeedsYouId,
+  CoordinatorQueueConflictError,
+  EnvironmentId,
+  IsoDateTime,
+  NonNegativeInt,
+  PositiveInt,
+  ThreadId,
+  type CoordinatorNeedsYouItem,
+  type CoordinatorNeedsYouMergeApproval,
+  type CoordinatorQueueSnapshot,
+  type GovernanceMergeApproval,
+} from "@deva/contracts";
+import { EnvironmentRpcUnavailableError } from "@deva/client-runtime/rpc";
+import {
+  MERGE_APPROVAL_APPROVE_OPTION_ID,
+  MERGE_APPROVAL_DECLINE_OPTION_ID,
+  releaseMergeApprovalsOnSnapshot,
+} from "@deva/client-runtime/state/merge-approval-card";
+import { RegistryContext } from "@effect/atom-react";
+import * as Effect from "effect/Effect";
+import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
+import { act, type ReactNode } from "react";
+import { createRoot } from "react-dom/client";
+import { describe, expect, it, vi } from "vite-plus/test";
+
+const mocks = vi.hoisted(() => ({
+  resolveNeedsYou: vi.fn(),
+  announce: vi.fn(),
+  openPr: vi.fn(),
+  openMergeRules: vi.fn(),
+  navigate: vi.fn(),
+  listApprovals: vi.fn(),
+  decideApproval: vi.fn(),
+  executeMerge: vi.fn(),
+  constitutionGet: vi.fn(),
+  constitutionUpdate: vi.fn(),
+  fontScale: 1,
+}));
+
+type Children = { children?: ReactNode };
+
+/* oxlint-disable deva/no-mock-soup-in-tests -- jsdom needs substitutes for React Native views and native accessibility announcements. The registry and card state are real. */
+vi.mock("react-native", () => ({
+  Platform: { OS: "ios" },
+  AccessibilityInfo: { announceForAccessibility: mocks.announce },
+  useWindowDimensions: () => ({ width: 390, height: 844, scale: 2, fontScale: mocks.fontScale }),
+  View: ({ children, className }: Children & { className?: string }) => (
+    <div className={className}>{children}</div>
+  ),
+  Pressable: (
+    props: Children & {
+      className?: string;
+      disabled?: boolean;
+      accessibilityLabel?: string;
+      onPress: () => void;
+    },
+  ) => (
+    <button
+      type="button"
+      className={props.className}
+      disabled={props.disabled}
+      aria-label={props.accessibilityLabel}
+      onClick={props.onPress}
+    >
+      {props.children}
+    </button>
+  ),
+}));
+vi.mock("@react-navigation/native", () => ({
+  useNavigation: () => ({ navigate: mocks.navigate }),
+}));
+vi.mock("../../native/useOpenPullRequest", () => ({
+  useNavigateToPullRequest: () => mocks.openPr,
+}));
+vi.mock("../../state/entities", () => ({
+  useQuietThreadShell: () => ({ title: "Owner: Shop" }),
+  readThreadShell: () => ({ projectId: "proj-1" }),
+}));
+vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
+vi.mock("../../components/ui/AppActivityIndicator", () => ({
+  AppActivityIndicator: () => <i>spinner</i>,
+}));
+vi.mock("../../components/ui/AppText", () => ({
+  AppText: ({
+    children,
+    className,
+    numberOfLines,
+  }: Children & { className?: string; numberOfLines?: number }) => (
+    <span className={className} data-lines={numberOfLines ?? "unbounded"}>
+      {children}
+    </span>
+  ),
+}));
+vi.mock("../../components/ui/Toast", () => ({
+  Toast: (props: { message: string; description?: string; tone?: string }) => (
+    <output data-tone={props.tone}>
+      {props.message}
+      {props.description ? ` ${props.description}` : ""}
+    </output>
+  ),
+}));
+/* oxlint-enable deva/no-mock-soup-in-tests */
+
+import { GovernanceMergeApprovalCard } from "../threads/GovernanceMergeApprovalCard";
+import { MergeApprovalNeedsYouCard } from "./MergeApprovalNeedsYouCard";
+
+const ENV = EnvironmentId.make("env-1");
+const THREAD = ThreadId.make("thread-1");
+
+function makeMergeItem(
+  overrides: Omit<Partial<CoordinatorNeedsYouItem>, "mergeApproval"> & {
+    readonly mergeApproval?: Partial<CoordinatorNeedsYouMergeApproval>;
+  } = {},
+): CoordinatorNeedsYouItem {
+  const approvalId = overrides.mergeApproval?.approvalId ?? "appr-1";
+  return {
+    id: CoordinatorNeedsYouId.make(`merge-approval:${approvalId}`),
+    threadId: THREAD,
+    projectId: null,
+    title: "Merge #412 into main, shop-app",
+    summary: "",
+    category: "risk",
+    priority: "high",
+    options: [
+      { id: MERGE_APPROVAL_APPROVE_OPTION_ID, label: "Approve once", tone: "primary" },
+      { id: MERGE_APPROVAL_DECLINE_OPTION_ID, label: "Decline", tone: "danger" },
+    ],
+    revision: PositiveInt.make(1),
+    allowCustomAnswer: false,
+    defaultTaken: null,
+    visualArtifact: null,
+    mergeApproval: {
+      approvalId,
+      prUrl: "https://github.com/acme/shop-app/pull/412",
+      repository: "acme/shop-app",
+      prNumber: NonNegativeInt.make(412),
+      prTitle: "Fix the login timeout",
+      baseRef: "main",
+      headSha: "abcdef1234567890abcdef1234567890abcdef12",
+      changedLines: NonNegativeInt.make(84),
+      checksPassed: NonNegativeInt.make(12),
+      checksTotal: NonNegativeInt.make(12),
+      reasons: ["This thread uses the Human only rule for main merges."],
+      causes: [{ code: "human_only_rule", kind: "user_must_decide" }],
+      lastError: null,
+      lastErrorCode: null,
+      ...overrides.mergeApproval,
+    },
+    status: overrides.status ?? "open",
+    chosenOptionId: overrides.chosenOptionId ?? null,
+    humanNote: overrides.humanNote ?? null,
+    steerStatus: overrides.steerStatus ?? "none",
+    steerDelivery: null,
+    steerRunId: null,
+    steerError: null,
+    createdAt: IsoDateTime.make("2026-12-24T10:00:00.000Z"),
+    updatedAt: overrides.updatedAt ?? IsoDateTime.make("2026-12-24T10:00:00.000Z"),
+    resolvedAt: null,
+  };
+}
+
+function makeSnapshot(
+  sequence: number,
+  needsYou: ReadonlyArray<CoordinatorNeedsYouItem>,
+): CoordinatorQueueSnapshot {
+  return {
+    sequence: NonNegativeInt.make(sequence),
+    counts: {
+      openNeedsYou: NonNegativeInt.make(needsYou.filter((i) => i.status === "open").length),
+      openWaits: NonNegativeInt.make(0),
+      activeDecisions: NonNegativeInt.make(0),
+    },
+    waits: [],
+    needsYou,
+    decisions: [],
+  };
+}
+
+function createHarness(initialItems: ReadonlyArray<CoordinatorNeedsYouItem>) {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  for (const fn of Object.values(mocks)) {
+    if (typeof fn === "function") fn.mockReset();
+  }
+  mocks.fontScale = 1;
+  const registry = AtomRegistry.make();
+  const permission = Atom.make(true);
+  let seq = 1;
+  const globalAtom = Atom.make<AsyncResult.AsyncResult<CoordinatorQueueSnapshot, Error>>(
+    AsyncResult.success(makeSnapshot(seq, initialItems)),
+  );
+  const threadAtom = Atom.make<AsyncResult.AsyncResult<CoordinatorQueueSnapshot, Error>>(
+    AsyncResult.success(makeSnapshot(seq, initialItems)),
+  );
+  const queues = {
+    globalSnapshotAtom: () => globalAtom,
+    threadSnapshotAtom: () => threadAtom,
+    resolveNeedsYou: {
+      run: mocks.resolveNeedsYou,
+      permissionAtom: () => permission,
+    },
+  } as unknown as Parameters<typeof MergeApprovalNeedsYouCard>[0]["queues"];
+
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const buttons = () => [...container.querySelectorAll("button")];
+  const buttonByText = (text: string) => buttons().find((b) => b.textContent === text);
+  const buttonByAria = (label: string) =>
+    buttons().find((b) => b.getAttribute("aria-label") === label);
+
+  return {
+    registry,
+    permission,
+    queues,
+    container,
+    buttons,
+    buttonByText,
+    buttonByAria,
+    publish(items: ReadonlyArray<CoordinatorNeedsYouItem>) {
+      seq += 1;
+      const snap = makeSnapshot(seq, items);
+      registry.set(globalAtom, AsyncResult.success(snap));
+      registry.set(threadAtom, AsyncResult.success(snap));
+      releaseMergeApprovalsOnSnapshot(registry, ENV, snap);
+    },
+    render(element: ReactNode) {
+      return act(async () =>
+        root.render(
+          <RegistryContext.Provider value={registry}>{element}</RegistryContext.Provider>,
+        ),
+      );
+    },
+    [Symbol.dispose]() {
+      act(() => root.unmount());
+      registry.dispose();
+      vi.unstubAllGlobals();
+    },
+  };
+}
+
+describe("MergeApprovalNeedsYouCard (mobile)", () => {
+  it("sends one call on tap and double tap, disables both buttons while running, and announces once", async () => {
+    const item = makeMergeItem();
+    using h = createHarness([item]);
+    const deferred = Promise.withResolvers<{ item: CoordinatorNeedsYouItem; decision: unknown }>();
+    mocks.resolveNeedsYou.mockReturnValue(Effect.promise(() => deferred.promise));
+    const onResult = vi.fn();
+
+    await h.render(
+      <MergeApprovalNeedsYouCard
+        environmentId={ENV}
+        item={item}
+        queues={h.queues}
+        onOpenPullRequest={mocks.openPr}
+        onOpenMergeRules={mocks.openMergeRules}
+        onResult={onResult}
+      />,
+    );
+
+    expect(h.container.textContent).toContain("Merge #412 into main, shop-app");
+    expect(h.container.textContent).toContain("Fix the login timeout");
+    expect(h.container.textContent).toContain("84 lines, 12 of 12 checks");
+    expect(h.container.textContent).toContain("Commit abcdef1");
+    expect(h.container.textContent).toContain("Why you:");
+
+    const approveBtn = h.buttonByAria("Approve and merge #412 into main, shop-app")!;
+    const declineBtn = h.buttonByAria("Decline #412 into main, shop-app")!;
+    expect(approveBtn).toBeDefined();
+    expect(declineBtn).toBeDefined();
+
+    await act(async () => {
+      approveBtn.click();
+      approveBtn.click();
+    });
+
+    expect(mocks.resolveNeedsYou).toHaveBeenCalledTimes(1);
+    expect(mocks.resolveNeedsYou.mock.calls[0]?.[1]).toEqual({
+      environmentId: ENV,
+      input: {
+        id: item.id,
+        chosenOptionId: MERGE_APPROVAL_APPROVE_OPTION_ID,
+        steerThread: true,
+      },
+    });
+    expect(h.buttonByText("Merging...")?.disabled).toBe(true);
+    expect(h.buttonByText("Decline")?.disabled).toBe(true);
+    expect(mocks.announce).toHaveBeenCalledTimes(1);
+    expect(mocks.announce).toHaveBeenCalledWith("Merging #412 into main, shop-app.");
+
+    await act(async () => {
+      deferred.resolve({
+        item: { ...item, status: "resolved", steerStatus: "sent" },
+        decision: {},
+      });
+    });
+    expect(onResult).toHaveBeenCalledWith({
+      outcome: "merged",
+      steerStatus: "sent",
+      prNumber: 412,
+      baseRef: "main",
+    });
+  });
+
+  it("declines without merging and never labels the merge button as Merging", async () => {
+    const item = makeMergeItem();
+    using h = createHarness([item]);
+    const deferred = Promise.withResolvers<{ item: CoordinatorNeedsYouItem; decision: unknown }>();
+    mocks.resolveNeedsYou.mockReturnValue(Effect.promise(() => deferred.promise));
+
+    await h.render(
+      <MergeApprovalNeedsYouCard
+        environmentId={ENV}
+        item={item}
+        queues={h.queues}
+        onOpenPullRequest={mocks.openPr}
+      />,
+    );
+
+    await act(async () => {
+      h.buttonByText("Decline")!.click();
+    });
+
+    expect(mocks.resolveNeedsYou).toHaveBeenCalledTimes(1);
+    expect(mocks.resolveNeedsYou.mock.calls[0]?.[1]).toEqual({
+      environmentId: ENV,
+      input: {
+        id: item.id,
+        chosenOptionId: MERGE_APPROVAL_DECLINE_OPTION_ID,
+        steerThread: true,
+      },
+    });
+    expect(h.buttonByText("Declining...")?.disabled).toBe(true);
+    expect(h.buttonByText("Approve and merge")?.disabled).toBe(true);
+    expect(h.buttonByText("Merging...")).toBeUndefined();
+
+    await act(async () => {
+      deferred.resolve({
+        item: { ...item, status: "dismissed", steerStatus: "sent" },
+        decision: {},
+      });
+    });
+  });
+
+  it("shows failure cause, Try again, and Open Merge rules only from lastErrorCode", async () => {
+    const item = makeMergeItem();
+    using h = createHarness([item]);
+    mocks.resolveNeedsYou.mockReturnValue(
+      Effect.fail(
+        new CoordinatorQueueConflictError({
+          entity: "needs_you",
+          id: item.id,
+          reason: "Pause main merges is on.",
+        }),
+      ),
+    );
+
+    await h.render(
+      <MergeApprovalNeedsYouCard
+        environmentId={ENV}
+        item={item}
+        queues={h.queues}
+        onOpenMergeRules={mocks.openMergeRules}
+      />,
+    );
+
+    // Local error before snapshot: shows cause and Try again, but no Open Merge rules yet.
+    await act(async () => {
+      h.buttonByText("Approve and merge")!.click();
+    });
+    expect(h.container.textContent).toContain("Not merged: Pause main merges is on.");
+    expect(h.buttonByText("Try again")).toBeDefined();
+    expect(h.buttonByText("Open Merge rules")).toBeUndefined();
+
+    // New snapshot arrives with lastErrorCode: now Open Merge rules appears and navigates.
+    const paused = makeMergeItem({
+      updatedAt: IsoDateTime.make("2026-12-24T10:01:00.000Z"),
+      mergeApproval: {
+        lastError: "Pause main merges is on.",
+        lastErrorCode: "main_merges_paused",
+      },
+    });
+    await h.render(
+      <MergeApprovalNeedsYouCard
+        environmentId={ENV}
+        item={paused}
+        queues={h.queues}
+        onOpenMergeRules={mocks.openMergeRules}
+      />,
+    );
+    const rulesBtn = h.buttonByText("Open Merge rules")!;
+    expect(rulesBtn).toBeDefined();
+    await act(async () => {
+      rulesBtn.click();
+    });
+    expect(mocks.openMergeRules).toHaveBeenCalledOnce();
+  });
+
+  it("keeps both buttons off after connection loss until a fresh server snapshot arrives", async () => {
+    const item = makeMergeItem();
+    using h = createHarness([item]);
+    mocks.resolveNeedsYou.mockReturnValue(
+      Effect.fail(
+        new EnvironmentRpcUnavailableError({
+          environmentId: ENV,
+          method: "coordinatorQueues.resolveNeedsYou",
+          reason: "socket closed",
+          cause: "disconnect",
+        }),
+      ),
+    );
+
+    await h.render(<MergeApprovalNeedsYouCard environmentId={ENV} item={item} queues={h.queues} />);
+
+    await act(async () => {
+      h.buttonByText("Approve and merge")!.click();
+    });
+
+    expect(h.container.textContent).toContain("Connection lost. Deva Code checks the result.");
+    expect(h.buttonByText("Approve and merge")?.disabled).toBe(true);
+    expect(h.buttonByText("Decline")?.disabled).toBe(true);
+
+    // A second tap while disconnected sends nothing.
+    await act(async () => {
+      h.buttonByText("Approve and merge")!.click();
+    });
+    expect(mocks.resolveNeedsYou).toHaveBeenCalledTimes(1);
+
+    // Fresh snapshot after reconnect releases the card.
+    await act(async () => {
+      h.publish([item]);
+    });
+    expect(h.container.textContent).not.toContain("Connection lost. Deva Code checks the result.");
+    expect(h.buttonByText("Approve and merge")?.disabled).toBe(false);
+    expect(h.buttonByText("Decline")?.disabled).toBe(false);
+  });
+
+  it("turns off both cards of the same approval when one is tapped", async () => {
+    const item = makeMergeItem();
+    using h = createHarness([item]);
+    const deferred = Promise.withResolvers<{ item: CoordinatorNeedsYouItem; decision: unknown }>();
+    mocks.resolveNeedsYou.mockReturnValue(Effect.promise(() => deferred.promise));
+
+    const governance = {
+      listApprovals: { run: mocks.listApprovals, permissionAtom: () => Atom.make(false) },
+      decideApproval: { run: mocks.decideApproval, permissionAtom: () => Atom.make(true) },
+      executeMerge: { run: mocks.executeMerge, permissionAtom: () => Atom.make(true) },
+      approvalEvents: () => Atom.make(AsyncResult.initial()),
+    } as unknown as Parameters<typeof GovernanceMergeApprovalCard>[0]["governance"];
+    const constitution = {
+      get: { run: mocks.constitutionGet },
+      update: { run: mocks.constitutionUpdate, permissionAtom: () => Atom.make(true) },
+      cachedAtom: () => Atom.make(null),
+    } as unknown as Parameters<typeof GovernanceMergeApprovalCard>[0]["constitution"];
+
+    await h.render(
+      <>
+        <MergeApprovalNeedsYouCard environmentId={ENV} item={item} queues={h.queues} />
+        <GovernanceMergeApprovalCard
+          environmentId={ENV}
+          threadId={THREAD}
+          queues={h.queues}
+          governance={governance}
+          constitution={constitution}
+        />
+      </>,
+    );
+
+    const approveButtons = h.buttons().filter((b) => b.textContent === "Approve and merge");
+    expect(approveButtons).toHaveLength(2);
+    await act(async () => {
+      approveButtons[0]!.click();
+    });
+    const mergingButtons = h.buttons().filter((b) => b.textContent === "Merging...");
+    const declineButtons = h.buttons().filter((b) => b.textContent === "Decline");
+    expect(mergingButtons).toHaveLength(2);
+    expect(mergingButtons.every((b) => b.disabled)).toBe(true);
+    expect(declineButtons.every((b) => b.disabled)).toBe(true);
+
+    await act(async () => {
+      deferred.resolve({
+        item: { ...item, status: "resolved", steerStatus: "sent" },
+        decision: {},
+      });
+    });
+  });
+
+  it("shows read-only state without permission and keeps 48 dp buttons at font scales 1.0 and 1.5", async () => {
+    const item = makeMergeItem();
+    for (const scale of [1, 1.5]) {
+      using h = createHarness([item]);
+      mocks.fontScale = scale;
+      h.registry.set(h.permission, false);
+      await h.render(
+        <MergeApprovalNeedsYouCard
+          environmentId={ENV}
+          item={item}
+          queues={h.queues}
+          onOpenPullRequest={mocks.openPr}
+        />,
+      );
+      expect(h.container.textContent).toContain("This connection is read-only.");
+      const approveBtn = h.buttonByText("Approve and merge")!;
+      const declineBtn = h.buttonByText("Decline")!;
+      const openPrBtn = h.buttonByText("Open PR")!;
+      expect(approveBtn.disabled).toBe(true);
+      expect(declineBtn.disabled).toBe(true);
+      expect(openPrBtn.disabled).toBe(false);
+      expect(approveBtn.className).toContain("min-h-[48px]");
+      expect(declineBtn.className).toContain("min-h-[48px]");
+      expect(approveBtn.querySelector("span")?.getAttribute("data-lines")).toBe("unbounded");
+      expect(declineBtn.querySelector("span")?.getAttribute("data-lines")).toBe("unbounded");
+    }
+  });
+
+  it("falls back to the two-call path on older servers in GovernanceMergeApprovalCard", async () => {
+    const legacyApproval: GovernanceMergeApproval = {
+      id: "legacy-1",
+      threadId: THREAD,
+      prUrl: "https://github.com/acme/shop-app/pull/55",
+      headSha: "1234567890abcdef",
+      baseRef: "main",
+      cappingOwnerThreadIds: [],
+      ownerDecisions: {},
+      status: "pending",
+      decidedByActor: null,
+      decisionNote: null,
+      createdAt: IsoDateTime.make("2026-12-24T09:00:00.000Z"),
+      decidedAt: null,
+      mainRequest: {
+        prNumber: NonNegativeInt.make(55),
+        prTitle: "Older server PR",
+        changedLines: NonNegativeInt.make(20),
+        reasons: ["Human only."],
+      },
+    };
+    using h = createHarness([]);
+    mocks.listApprovals.mockReturnValue(Effect.succeed({ approvals: [legacyApproval] }));
+    mocks.decideApproval.mockReturnValue(
+      Effect.succeed({ approval: { ...legacyApproval, status: "approved" } }),
+    );
+    mocks.executeMerge.mockReturnValue(Effect.succeed({ merged: true, mergeCommitSha: "9999999" }));
+    mocks.constitutionGet.mockReturnValue(Effect.succeed({ constitution: null }));
+
+    const governance = {
+      listApprovals: { run: mocks.listApprovals, permissionAtom: () => Atom.make(true) },
+      decideApproval: { run: mocks.decideApproval, permissionAtom: () => Atom.make(true) },
+      executeMerge: { run: mocks.executeMerge, permissionAtom: () => Atom.make(true) },
+      approvalEvents: () => Atom.make(AsyncResult.initial()),
+    } as unknown as Parameters<typeof GovernanceMergeApprovalCard>[0]["governance"];
+    const constitution = {
+      get: { run: mocks.constitutionGet },
+      update: { run: mocks.constitutionUpdate, permissionAtom: () => Atom.make(true) },
+      cachedAtom: () => Atom.make(null),
+    } as unknown as Parameters<typeof GovernanceMergeApprovalCard>[0]["constitution"];
+
+    await h.render(
+      <GovernanceMergeApprovalCard
+        environmentId={ENV}
+        threadId={THREAD}
+        threadRole="owner"
+        queues={h.queues}
+        governance={governance}
+        constitution={constitution}
+      />,
+    );
+
+    expect(h.container.textContent).toContain("Merge #55 into main, shop-app");
+    await act(async () => {
+      h.buttonByText("Approve and merge")!.click();
+    });
+    expect(mocks.decideApproval).toHaveBeenCalledOnce();
+    expect(mocks.executeMerge).toHaveBeenCalledOnce();
+    expect(mocks.resolveNeedsYou).not.toHaveBeenCalled();
+    expect(h.container.querySelector("output")?.textContent).toContain("Merged #55 into main.");
+  });
+});

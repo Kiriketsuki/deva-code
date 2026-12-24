@@ -1,98 +1,353 @@
 import {
+  clearOutcomesForOpenMergeItems,
+  compareMergeApprovalOrder,
+  dismissMergeApprovalClosedNotice,
+  hasCompleteMergeApproval,
+  mergeApprovalClosedNoticesAtom,
+  mergeApprovalFromLegacy,
+  mergeApprovalLockKey,
+  mergeApprovalOutcomesAtom,
+  releaseMergeApprovalsOnSnapshot,
+  setMergeApprovalClosedNotice,
+  type MergeApprovalNeedsYouItem,
+} from "@deva/client-runtime/state/merge-approval-card";
+import {
   actOnMainMerge,
   mainMergeRequestsAtom,
-  type MainMergeAction,
 } from "@deva/client-runtime/state/thread-governance";
-
-import type { ScopedThreadRef, GovernanceMergeApproval } from "@deva/contracts";
+import { runAtomCommand } from "@deva/client-runtime/state/runtime";
+import {
+  IsoDateTime,
+  type GovernanceMergeApproval,
+  type GovernanceRoleId,
+  type ScopedThreadRef,
+} from "@deva/contracts";
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
-import { useContext, useState } from "react";
+import { useNavigation } from "@react-navigation/native";
+import { AsyncResult, Atom } from "effect/reactivity";
 import { useGT } from "gt-react-native";
-import { threadGovernanceEnvironment } from "../../state/threadGovernance";
-import { threadConstitutionEnvironment } from "../../state/threadConstitution";
+import { useContext, useEffect, useRef, useState } from "react";
 import { View } from "react-native";
-import { AppText as Text } from "../../components/ui/AppText";
-import { Button } from "../../components/ui/Button";
+
+import { Toast } from "../../components/ui/Toast";
+import { useNavigateToPullRequest } from "../../native/useOpenPullRequest";
+import { coordinatorQueuesEnvironment } from "../../state/coordinatorQueues";
+import { readThreadShell } from "../../state/entities";
+import { threadConstitutionEnvironment } from "../../state/threadConstitution";
+import { threadGovernanceEnvironment } from "../../state/threadGovernance";
+import {
+  formatMergeApprovalFeedback,
+  MergeApprovalNeedsYouCard,
+  type MergeApprovalActionFeedback,
+} from "../queues/MergeApprovalNeedsYouCard";
+
+const EMPTY_APPROVALS_ATOM = Atom.make<ReadonlyArray<GovernanceMergeApproval>>([]);
+const NOTICE_MS = 4500;
+
+function toAutonomousApproval(item: MergeApprovalNeedsYouItem): GovernanceMergeApproval {
+  const details = item.mergeApproval;
+  return {
+    id: details.approvalId,
+    threadId: item.threadId,
+    prUrl: details.prUrl,
+    headSha: details.headSha,
+    baseRef: details.baseRef,
+    cappingOwnerThreadIds: [],
+    ownerDecisions: {},
+    status: "pending",
+    decidedByActor: null,
+    decisionNote: null,
+    createdAt: IsoDateTime.make(item.createdAt),
+    decidedAt: null,
+  };
+}
+
 export function GovernanceMergeApprovalCard({
   environmentId,
   threadId,
+  threadRole,
   governance = threadGovernanceEnvironment,
   constitution = threadConstitutionEnvironment,
+  queues = coordinatorQueuesEnvironment,
+  onOpenPullRequest,
+  onOpenMergeRules,
 }: ScopedThreadRef & {
+  threadRole?: GovernanceRoleId | null | undefined;
   governance?: typeof threadGovernanceEnvironment;
   constitution?: typeof threadConstitutionEnvironment;
+  queues?: typeof coordinatorQueuesEnvironment;
+  onOpenPullRequest?: (url: string) => void;
+  onOpenMergeRules?: () => void;
 }) {
   const registry = useContext(RegistryContext);
   const gt = useGT();
+  const navigation = useNavigation();
+  const navigateToPullRequest = useNavigateToPullRequest();
 
   const canList = useAtomValue(governance.listApprovals.permissionAtom(environmentId));
   const canDecide = useAtomValue(governance.decideApproval.permissionAtom(environmentId));
   const canMerge = useAtomValue(governance.executeMerge.permissionAtom(environmentId));
   const canEdit = useAtomValue(constitution.update.permissionAtom(environmentId));
   const owner = useAtomValue(constitution.cachedAtom({ environmentId, threadId }));
-  const [pending] = useState(() =>
-    mainMergeRequestsAtom(environmentId, threadId, governance, constitution),
+  const isOwner = threadRole === "owner" || owner?.threadRole === "owner";
+
+  const snapshotResult = useAtomValue(queues.threadSnapshotAtom(environmentId, threadId));
+  const snapshot = AsyncResult.isSuccess(snapshotResult) ? snapshotResult.value : null;
+  const closedNotices = useAtomValue(mergeApprovalClosedNoticesAtom);
+  const outcomes = useAtomValue(mergeApprovalOutcomesAtom);
+
+  const [legacyAtom] = useState(() =>
+    isOwner
+      ? mainMergeRequestsAtom(environmentId, threadId, governance, constitution)
+      : EMPTY_APPROVALS_ATOM,
   );
-  const requests = useAtomValue(pending);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const act = async (approval: GovernanceMergeApproval, action: MainMergeAction) => {
-    setBusy(true);
-    setError(null);
-    try {
-      await actOnMainMerge(registry, environmentId, approval, action, governance, constitution);
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : gt`Could not complete the merge request.`);
+  const legacyRequests = useAtomValue(legacyAtom);
+  const seenQueueIdsRef = useRef<Set<string>>(new Set());
+  const prevOpenItemsRef = useRef<ReadonlyMap<string, MergeApprovalNeedsYouItem>>(new Map());
+  const [notice, setNotice] = useState<{
+    readonly message: string;
+    readonly description?: string;
+    readonly tone?: "danger";
+  } | null>(null);
+
+  // oxlint-disable-next-line deva/no-unreasoned-state-sync -- Expires the result toast timer outside React.
+  useEffect(() => {
+    if (notice === null) return;
+    const timer = setTimeout(() => setNotice(null), NOTICE_MS);
+    return () => clearTimeout(timer);
+  }, [notice]);
+
+  // oxlint-disable-next-line deva/no-unreasoned-state-sync -- Syncs fresh snapshots into lock release, outcome cleanup, and refused-card notices.
+  useEffect(() => {
+    if (snapshot === null) return;
+    releaseMergeApprovalsOnSnapshot(registry, environmentId, snapshot);
+    clearOutcomesForOpenMergeItems(registry, environmentId, snapshot.needsYou);
+
+    const openNow = new Map<string, MergeApprovalNeedsYouItem>();
+    for (const item of snapshot.needsYou) {
+      if (item.threadId !== threadId || item.status !== "open" || !hasCompleteMergeApproval(item)) {
+        continue;
+      }
+      const approvalId = item.mergeApproval.approvalId;
+      seenQueueIdsRef.current.add(approvalId);
+      openNow.set(mergeApprovalLockKey(environmentId, approvalId), item);
     }
-    // A failed action can mean the request expired, so the list reloads either way.
-    registry.refresh(pending);
-    setBusy(false);
+
+    for (const [key, priorItem] of prevOpenItemsRef.current) {
+      if (openNow.has(key)) continue;
+      const recorded = outcomes.get(key);
+      if (recorded?.outcome === "not_merged" && recorded.cause !== null) {
+        setMergeApprovalClosedNotice(registry, {
+          key,
+          environmentId,
+          item: priorItem,
+          cause: recorded.cause,
+        });
+      }
+    }
+    prevOpenItemsRef.current = openNow;
+  }, [registry, environmentId, threadId, snapshot, outcomes]);
+
+  const openQueueItems: ReadonlyArray<MergeApprovalNeedsYouItem> =
+    snapshot === null
+      ? []
+      : snapshot.needsYou
+          .filter(
+            (item): item is MergeApprovalNeedsYouItem =>
+              item.threadId === threadId &&
+              item.status === "open" &&
+              hasCompleteMergeApproval(item),
+          )
+          .toSorted((left, right) =>
+            compareMergeApprovalOrder(
+              { environmentId, item: left },
+              { environmentId, item: right },
+            ),
+          );
+
+  // oxlint-disable-next-line deva/no-unreasoned-state-sync -- Loads Owner constitution once so "Switch to Autonomous" reflects the live preset.
+  useEffect(() => {
+    if (!isOwner || owner !== null || openQueueItems.length === 0) return;
+    void runAtomCommand(
+      registry,
+      constitution.get,
+      { environmentId, input: { threadId } },
+      { reportFailure: false },
+    );
+  }, [isOwner, owner, openQueueItems.length, registry, constitution.get, environmentId, threadId]);
+
+  const openApprovalIds = new Set(openQueueItems.map((item) => item.mergeApproval.approvalId));
+
+  // Fallback for servers older than PR 397: show legacy Owner requests absent from the loaded queue.
+  const legacyItems: ReadonlyArray<{
+    readonly item: MergeApprovalNeedsYouItem;
+    readonly approval: GovernanceMergeApproval;
+  }> =
+    isOwner && canList && snapshot !== null
+      ? legacyRequests.flatMap((approval) => {
+          if (
+            approval.threadId !== threadId ||
+            openApprovalIds.has(approval.id) ||
+            seenQueueIdsRef.current.has(approval.id)
+          ) {
+            return [];
+          }
+          const adapted = mergeApprovalFromLegacy(approval);
+          return adapted === null ? [] : [{ item: adapted, approval }];
+        })
+      : [];
+
+  const threadNotices = [...closedNotices.values()].filter(
+    (entry) =>
+      entry.environmentId === environmentId &&
+      entry.item.threadId === threadId &&
+      !openApprovalIds.has(entry.item.mergeApproval.approvalId),
+  );
+
+  const openPr = (url: string, projectId: string | null) => {
+    if (onOpenPullRequest) {
+      onOpenPullRequest(url);
+      return;
+    }
+    const resolvedProjectId =
+      projectId ?? readThreadShell({ environmentId, threadId })?.projectId ?? null;
+    void navigateToPullRequest(
+      url,
+      resolvedProjectId === null
+        ? null
+        : { environmentId: String(environmentId), projectId: String(resolvedProjectId) },
+    );
   };
-  if (!canList) return null;
+  const openMergeRules = () => {
+    if (onOpenMergeRules) {
+      onOpenMergeRules();
+      return;
+    }
+    navigation.navigate("SettingsGovernance");
+  };
+  const showResult = (feedback: MergeApprovalActionFeedback) => {
+    setNotice(formatMergeApprovalFeedback(gt, feedback));
+  };
+
+  const showAutonomous =
+    owner?.threadRole === "owner" && owner.mainMergeGrant?.preset !== "autonomous";
+
+  if (
+    openQueueItems.length === 0 &&
+    legacyItems.length === 0 &&
+    threadNotices.length === 0 &&
+    notice === null
+  ) {
+    return null;
+  }
+
   return (
-    <>
-      {error ? <Text accessibilityRole="alert">{error}</Text> : null}
-      {requests.map((approval) => {
-        const details = approval.mainRequest;
-        if (!details || approval.threadId !== threadId) return null;
-        const heading = gt`Owner wants to merge PR #${{ number: String(details.prNumber) }} into ${{ branch: approval.baseRef }}`;
-        const stats =
-          details.checksTotal === undefined
-            ? gt`${{ lines: String(details.changedLines) }} changed lines`
-            : gt`${{ lines: String(details.changedLines) }} changed lines · ${{ passed: String(details.checksPassed) }}/${{ total: String(details.checksTotal) }} checks passing`;
-        const actions = [
-          { key: "approve", label: gt`Approve once`, enabled: canDecide && canMerge },
-          ...(owner?.threadRole === "owner" && owner.mainMergeGrant?.preset !== "autonomous"
-            ? [
-                {
-                  key: "autonomous" as const,
-                  label: gt`Switch to Autonomous`,
+    <View className="mx-3 gap-2">
+      {notice ? (
+        <Toast
+          message={notice.message}
+          {...(notice.description === undefined ? {} : { description: notice.description })}
+          tone={notice.tone ?? "success"}
+          onDismiss={() => setNotice(null)}
+        />
+      ) : null}
+      {openQueueItems.map((item) => (
+        <MergeApprovalNeedsYouCard
+          key={item.id}
+          environmentId={environmentId}
+          item={item}
+          queues={queues}
+          trackClosedNotice
+          onOpenPullRequest={(url) => openPr(url, item.projectId)}
+          onOpenMergeRules={openMergeRules}
+          onResult={showResult}
+          {...(showAutonomous
+            ? {
+                switchAutonomous: {
                   enabled: canEdit && canMerge,
+                  onPress: async () => {
+                    await actOnMainMerge(
+                      registry,
+                      environmentId,
+                      toAutonomousApproval(item),
+                      "autonomous",
+                      governance,
+                      constitution,
+                    );
+                  },
                 },
-              ]
-            : []),
-          { key: "decline", label: gt`Decline`, enabled: canDecide },
-        ] as const;
-        return (
-          <View key={approval.id} className="gap-2 rounded-2xl bg-grouped-card p-3">
-            <Text className="font-t3-semibold">{heading}</Text>
-            <Text>{details.prTitle}</Text>
-            <Text>{stats}</Text>
-            <Text>{details.reasons.join(" ")}</Text>
-            <View className="flex-row flex-wrap gap-2">
-              {actions.map((action) => (
-                <Button
-                  key={action.key}
-                  size="compact"
-                  label={action.label}
-                  disabled={busy || !action.enabled}
-                  onPress={() => void act(approval, action.key)}
-                />
-              ))}
-            </View>
-          </View>
-        );
-      })}
-    </>
+              }
+            : {})}
+        />
+      ))}
+      {legacyItems.map(({ item, approval }) => (
+        <MergeApprovalNeedsYouCard
+          key={approval.id}
+          environmentId={environmentId}
+          item={item}
+          queues={queues}
+          onOpenPullRequest={(url) => openPr(url, item.projectId)}
+          onOpenMergeRules={openMergeRules}
+          onResult={showResult}
+          legacyActions={{
+            canApprove: canDecide && canMerge,
+            canDecline: canDecide,
+            approve: async () => {
+              await actOnMainMerge(
+                registry,
+                environmentId,
+                approval,
+                "approve",
+                governance,
+                constitution,
+              );
+              registry.refresh(legacyAtom);
+            },
+            decline: async () => {
+              await actOnMainMerge(
+                registry,
+                environmentId,
+                approval,
+                "decline",
+                governance,
+                constitution,
+              );
+              registry.refresh(legacyAtom);
+            },
+          }}
+          {...(showAutonomous
+            ? {
+                switchAutonomous: {
+                  enabled: canEdit && canMerge,
+                  onPress: async () => {
+                    await actOnMainMerge(
+                      registry,
+                      environmentId,
+                      approval,
+                      "autonomous",
+                      governance,
+                      constitution,
+                    );
+                    registry.refresh(legacyAtom);
+                  },
+                },
+              }
+            : {})}
+        />
+      ))}
+      {threadNotices.map((entry) => (
+        <MergeApprovalNeedsYouCard
+          key={`notice:${entry.key}`}
+          environmentId={environmentId}
+          item={entry.item}
+          queues={queues}
+          closedOutcome="not_merged"
+          closedCause={entry.cause}
+          dismissible
+          onDismissNotice={() => dismissMergeApprovalClosedNotice(registry, entry.key)}
+          onOpenPullRequest={(url) => openPr(url, entry.item.projectId)}
+        />
+      ))}
+    </View>
   );
 }
