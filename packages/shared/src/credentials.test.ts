@@ -9,9 +9,10 @@ const URL_SAFE = `${BASE62}-_`;
 const HEX = "0123456789abcdef";
 const BASE32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 
+let calls = 0;
 /** Made-up random text, the same in each run. A complete value never stands in this file. */
 const random = (length: number, alphabet = BASE62) => {
-  let state = 366 + length;
+  let state = 366 + 7919 * calls++;
   return Array.from({ length }, () => {
     state = (Math.imul(state, 1_103_515_245) + 12_345) >>> 0;
     return alphabet[(state >>> 16) % alphabet.length];

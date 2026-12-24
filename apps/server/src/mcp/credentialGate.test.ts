@@ -159,7 +159,6 @@ it.layer(layerTest)("a tool call that holds a live credential", (it) => {
         [
           "deva_governance_merge_execute",
           {
-            threadId: sender,
             prUrl: `https://x-access-token:${token}@github.com/acme/app/pull/1`,
             headSha: "98ea2abe7f5d3c1b0a9f8e7d6c5b4a3928170655",
           },
