@@ -79,7 +79,6 @@ The server reads each text in a Deva Code tool call of an agent before the tool 
 | GitHub `gho_`, `ghu_`, `ghs_`, `ghr_` and npm                                                                                                                         | Refused when the checksum fits, or when the text looks random |
 | GitHub `github_pat_`, long `ghr_` and installation tokens. Keys of Anthropic, OpenAI, OpenRouter, Groq, xAI, Hugging Face, Perplexity, Replicate, Linear and SendGrid | Refused when the exact form fits and the text looks random    |
 | Slack `xoxb-` and `xoxp-` tokens, live Stripe keys, AWS key ids, an AWS secret key next to its name                                                                   | The same                                                      |
-| Private key blocks                                                                                                                                                    | Refused when the block has a real body                        |
 | Google keys, JSON Web Tokens, Stripe test keys                                                                                                                        | Passed. These forms are often public or expired               |
 | Samples, masked values and token patterns                                                                                                                             | Passed                                                        |
 
@@ -88,7 +87,7 @@ The server reads each text in a Deva Code tool call of an agent before the tool 
 - This stops an accident, not an intent. An agent that splits or encodes a value passes the check.
 - The check reads the parameters of a call only. The result of a tool can hold a credential, for example the text of another thread.
 - The check does not see a shell command. An agent can still put a token into the text of a `gh` command, for example for an issue or a comment.
-- A private key passes when a word stands before each of its lines, such as the name of a log.
+- The check does not see a private key block. It cannot yet tell a key from other text near a key header. Issue #394 holds this work.
 - The check does not see a tool of another MCP server, the output of a command, a file, or a password with no known form.
 - The provider of the calling agent already has the text, and the history of the calling thread keeps the refused call. Replace a credential that an agent put into a call.
 

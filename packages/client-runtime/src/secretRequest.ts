@@ -14,12 +14,7 @@ import {
   markdownLinkExclusionRanges,
   toComposerContextId,
 } from "@deva/shared/composerContextReferences";
-import {
-  AWS_SECRET_KEY_VALUE,
-  CREDENTIAL_FORMS,
-  looksRandom,
-  PRIVATE_KEY_BLOCK,
-} from "@deva/shared/credentials";
+import { AWS_SECRET_KEY_VALUE, CREDENTIAL_FORMS, looksRandom } from "@deva/shared/credentials";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { mSource, msg, type Msg } from "gt-i18n";
@@ -507,6 +502,8 @@ function highEntropy(value: string) {
   return entropy >= 4.3;
 }
 
+const PRIVATE_KEY =
+  /^-----BEGIN ((?:[A-Z0-9]+ )*PRIVATE KEY)-----\r?\n(?:(?:[\w-]+:[ \t]*[^\r\n]+\r?\n)+\r?\n)?(?:[A-Za-z0-9+/]+={0,2}\r?\n)+-----END \1-----$/;
 const AWS_SECRET_KEY = new RegExp(`^${AWS_SECRET_KEY_VALUE}$`);
 const SECRET_VARIABLE =
   /(?:^|_)(?:TOKEN|SECRET|KEY|PASSWORD|PASS|PASSWD|CREDENTIALS?|APIKEY)(?:_|$)/;
@@ -519,7 +516,7 @@ function detectLine(text: string, allowFallback: boolean): PastedSecret | null {
   if (trimmed.length === 0 || trimmed.length > 4096) return null;
   if (trimmed.startsWith("-----BEGIN ")) {
     const value = trimmed.replace(/^[ \t]+|[ \t]+$/gm, "");
-    if (PRIVATE_KEY_BLOCK.test(value)) return { name: "PRIVATE_KEY", value };
+    if (PRIVATE_KEY.test(value)) return { name: "PRIVATE_KEY", value };
   }
   const bearer = /^Authorization:[ \t]*Bearer[ \t]+([A-Za-z0-9._~+/-]{8,}=*)$/i.exec(trimmed);
   if (bearer) return { name: "BEARER_TOKEN", value: bearer[1]! };

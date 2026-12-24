@@ -235,46 +235,16 @@ export const CREDENTIAL_FORMS: ReadonlyArray<CredentialForm> = [
 /** The secret half of an AWS access key has no prefix, so only its name tells what it is. */
 export const AWS_SECRET_KEY_VALUE = "[A-Za-z0-9/+]{40}";
 
-/** One complete PEM private key, alone in the text. */
-export const PRIVATE_KEY_BLOCK =
-  /^-----BEGIN ((?:[A-Z0-9]+ )*PRIVATE KEY)-----\r?\n(?:(?:[\w-]+:[ \t]*[^\r\n]+\r?\n)+\r?\n)?(?:[A-Za-z0-9+/]+={0,2}\r?\n)+-----END \1-----$/;
-
-/** Forms that only running text can hold. The composer has its own rules for these two. */
-const TEXT_FORMS: ReadonlyArray<CredentialForm> = [
-  {
-    kind: "AWS secret access key",
-    name: "AWS_SECRET_ACCESS_KEY",
-    prefix: "(?:[Ss]ecret[ _]?[Aa]ccess[ _]?[Kk]ey|SECRET_ACCESS_KEY)",
-    rest: `["'\\\\\\s:=|]{1,12}(${AWS_SECRET_KEY_VALUE})(?![/+=])`,
-    body: "strict",
-    // A path or a commit id can follow the name too, so the value must mix all kinds of characters.
-    refused: (body) => looksRandom(body, "strict") && looksLive(body, null),
-  },
-  // The text after the header, up to the next dashes. The limit keeps a hostile text linear.
-  {
-    kind: "private key",
-    name: "PRIVATE_KEY",
-    prefix: "-----BEGIN (?:[A-Z0-9]{1,16} ){0,3}PRIVATE KEY(?: BLOCK)?-----",
-    rest: "((?:(?!-----)[^]){0,300})[A-Za-z0-9]*",
-    body: null,
-    refused: holdsKeyBody,
-  },
-];
-
-// A key line starts after a prefix with no letters, such as a diff sign or a line number, or after
-// a file name with its line number, as `grep -n` prints it. A word before the run is other text.
-const KEY_LINE = /^(?:.*[:-]\d+[:-])?[^A-Za-z]{0,12}?([A-Za-z0-9+/]{48,})/;
-
-function holdsKeyBody(text: string) {
-  const run = text
-    .split(/\n|\\{1,4}n/)
-    .map((line) => KEY_LINE.exec(line)?.[1])
-    .find((found) => found !== undefined);
-  if (run === undefined) return false;
-  const start = run.slice(0, 64);
-  // A hash in hex has at most 16 different characters.
-  return new Set(start).size >= 20 && !SAMPLE_WORD.test(start) && !walks(start, 1);
-}
+/** Only running text can hold this form. The composer has its own rule for it. */
+const AWS_SECRET_KEY_FORM: CredentialForm = {
+  kind: "AWS secret access key",
+  name: "AWS_SECRET_ACCESS_KEY",
+  prefix: "(?:[Ss]ecret[ _]?[Aa]ccess[ _]?[Kk]ey|SECRET_ACCESS_KEY)",
+  rest: `["'\\\\\\s:=|]{1,12}(${AWS_SECRET_KEY_VALUE})(?![/+=])`,
+  body: "strict",
+  // A path or a commit id can follow the name too, so the value must mix all kinds of characters.
+  refused: (body) => looksRandom(body, "strict") && looksLive(body, null),
+};
 
 const mixesCharacters = (body: string) =>
   !/(?:[A-Z]?[a-z]{3,}-){3}/.test(body) &&
@@ -316,7 +286,7 @@ const looksLive = (body: string, format: CredentialForm["body"]) =>
   !walks(body, 2) &&
   !repeats(body);
 
-const REFUSED_FORMS = [...CREDENTIAL_FORMS, ...TEXT_FORMS].flatMap(
+const REFUSED_FORMS = [...CREDENTIAL_FORMS, AWS_SECRET_KEY_FORM].flatMap(
   ({ kind, prefix, rest, body, refused }) =>
     refused === false
       ? []

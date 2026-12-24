@@ -1,6 +1,3 @@
-// oxlint-disable effecttsgo/node-builtin-import -- makes real private keys, synchronously, for the test table
-import * as NodeCrypto from "node:crypto";
-
 import { describe, expect, it } from "vite-plus/test";
 
 import { findCredentialKinds, githubTokenChecksum } from "./credentials.ts";
@@ -25,35 +22,6 @@ const wrongChecksum = (prefix: string, body = random(30)) =>
   prefix + body + (githubTokenChecksum(body) === "000000" ? "111111" : "000000");
 
 const jwtLike = `eyJ${random(24, URL_SAFE)}.eyJ${random(180, URL_SAFE)}.${random(342, URL_SAFE)}`;
-const pem = String(
-  NodeCrypto.generateKeyPairSync("ed25519").privateKey.export({ type: "pkcs8", format: "pem" }),
-);
-const rsaPem = String(
-  NodeCrypto.generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({
-    type: "pkcs1",
-    format: "pem",
-  }),
-);
-const ed448Pem = String(
-  NodeCrypto.generateKeyPairSync("ed448").privateKey.export({ type: "pkcs8", format: "pem" }),
-);
-const encryptedPem = String(
-  NodeCrypto.generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({
-    type: "pkcs1",
-    format: "pem",
-    cipher: "aes-256-cbc",
-    passphrase: "made up",
-  }),
-);
-const maskedBundle = [
-  "-----BEGIN PRIVATE KEY-----\n[REDACTED]\n-----END PRIVATE KEY-----",
-  `-----BEGIN CERTIFICATE-----\n${random(64)}\n${random(64)}\n-----END CERTIFICATE-----`,
-].join("\n");
-const numbered = (text: string, before: string, after: string) =>
-  text
-    .split("\n")
-    .map((line, index) => `${before}${index + 1}${after}${line}`)
-    .join("\n");
 
 describe("findCredentialKinds", () => {
   it("computes the checksum of a published and revoked GitHub token", () => {
@@ -118,19 +86,6 @@ describe("findCredentialKinds", () => {
     ["npm", withChecksum("npm_"), "npm token"],
     ["Linear", `lin_api_${random(40)}`, "Linear key"],
     ["SendGrid", `SG.${random(22, URL_SAFE)}.${random(43, URL_SAFE)}`, "SendGrid key"],
-    ["a short private key", pem, "private key"],
-    ["an RSA private key", rsaPem, "private key"],
-    ["a private key in JSON", JSON.stringify({ key: rsaPem }), "private key"],
-    ["a private key in a diff", rsaPem.replace(/^/gm, "+   "), "private key"],
-    ["a private key in a removed diff", rsaPem.replace(/^/gm, "-"), "private key"],
-    ["a private key with line numbers", numbered(rsaPem, "     ", "\t"), "private key"],
-    ["a private key from grep", numbered(rsaPem, "certs/key.pem:", ":"), "private key"],
-    ["a private key in a comment", rsaPem.replace(/^/gm, "// "), "private key"],
-    ["a private key in a log", rsaPem.replace(/^/gm, "[12:00:01] "), "private key"],
-    ["an Ed448 private key", ed448Pem, "private key"],
-    ["an encrypted private key in JSON", JSON.stringify({ key: encryptedPem }), "private key"],
-    ["an encrypted private key in a diff", encryptedPem.replace(/^/gm, "-"), "private key"],
-    ["a private key without its end", rsaPem.slice(0, 200), "private key"],
   ])("finds %s", (_name, value, kind) => {
     expect(findCredentialKinds(`Use ${value}\nfor the push.`)).toEqual([kind]);
   });
@@ -174,36 +129,6 @@ describe("findCredentialKinds", () => {
       "aws_secret_access_key = wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
     ],
     ["a Slack sample", `xoxb-${"123456789012-".repeat(2)}abcdefghijklmnopqrstuvwx`],
-    [
-      "a private key header in prose",
-      "It begins with -----BEGIN PRIVATE KEY----- and a real body.",
-    ],
-    [
-      "a private key with a cut body",
-      "-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA...\n-----END RSA PRIVATE KEY-----",
-    ],
-    [
-      "a private key with a filler body",
-      `-----BEGIN PRIVATE KEY-----\n${`${"abc123".repeat(11).slice(0, 64)}\n`.repeat(4)}-----END PRIVATE KEY-----`,
-    ],
-    [
-      "a public key",
-      `-----BEGIN PUBLIC KEY-----\n${random(64)}\n${random(64)}\n-----END PUBLIC KEY-----`,
-    ],
-    [
-      "a private key header above hashes",
-      `-----BEGIN PRIVATE KEY-----\nsha256: ${random(64, HEX)}\nsha256: ${random(64, HEX)}`,
-    ],
-    ["a masked private key above a certificate", maskedBundle],
-    ["the same in a removed diff", maskedBundle.replace(/^/gm, "-")],
-    [
-      "a private key header above a constant",
-      `const HEADER = "-----BEGIN PRIVATE KEY-----";\nconst icon = "${random(64)}";`,
-    ],
-    [
-      "a private key header above a lock file",
-      `Find -----BEGIN PRIVATE KEY-----\n  integrity: sha512-${random(86)}==`,
-    ],
     ["a commit id after the AWS name", `aws_secret_access_key ${random(40, HEX)}`],
     // Forms that are often public or expired.
     ["a Google key", `AIza${random(35, URL_SAFE)}`],
