@@ -2357,6 +2357,52 @@ it.layer(
     }),
   );
 
+  it.effect.each([
+    { driver: "acpRegistry", own: undefined, expected: ["withheld", "withheld"] },
+    { driver: "deepseekHarness", own: undefined, expected: ["withheld", "withheld"] },
+    { driver: "acpRegistry", own: "GITHUB_TOKEN", expected: [undefined, "made-up-own"] },
+    { driver: "codex", own: undefined, expected: ["made-up-server", "made-up-server"] },
+  ])(
+    "opens a $driver terminal with the login its agent gets ($own)",
+    ({ driver, own, expected }) => {
+      const providerInstanceId = ProviderInstanceId.make("login_terminal");
+      return Effect.gen(function* () {
+        const path = yield* Path.Path;
+        const serverSettings = yield* ServerSettings.ServerSettingsService;
+        const { manager, ptyAdapter } = yield* createManager(5, {
+          env: { GH_TOKEN: "made-up-server", GITHUB_TOKEN: "made-up-server" },
+          resolveProviderInstanceEnvironment: (rawProviderInstanceId, env) =>
+            TerminalManager.resolveProviderInstanceTerminalEnvironment({
+              deriveProviderInstanceConfigMap,
+              serverSettings,
+              path,
+              rawProviderInstanceId,
+              env,
+            }),
+        });
+
+        yield* manager.open(openInput({ providerInstanceId }));
+
+        const env = ptyAdapter.spawnInputs[0]?.env;
+        expect([env?.GH_TOKEN, env?.GITHUB_TOKEN]).toEqual(
+          expected.map((value) => (value === "withheld" ? "withheld-by-deva-code" : value)),
+        );
+      }).pipe(
+        Effect.provide(
+          ServerSettings.layerTest({
+            providerInstances: {
+              [providerInstanceId]: {
+                driver: ProviderDriverKind.make(driver),
+                environment:
+                  own === undefined ? [] : [{ name: own, value: "made-up-own", sensitive: true }],
+              },
+            },
+          }),
+        ),
+      );
+    },
+  );
+
   it.effect("keeps an inherited value out of a provider secret that did not resolve", () =>
     Effect.gen(function* () {
       const path = yield* Path.Path;

@@ -86,6 +86,7 @@ import {
 } from "@deva/provider-core/server/instanceEnvironment";
 import { resolveCodexHomeLayout } from "../provider/Drivers/CodexHomeLayout.ts";
 import { makeClaudeEnvironment } from "../provider/Drivers/ClaudeHome.ts";
+import { withheldLogin } from "../provider/withheldLogin.ts";
 import type { deriveProviderInstanceConfigMap } from "../provider/ProviderInstanceRegistryHydration.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { increment, terminalSessionsTotal } from "../observability/Metrics.ts";
@@ -2097,9 +2098,10 @@ export const resolveProviderInstanceTerminalEnvironment = Effect.fn(
     return yield* new TerminalProviderInstanceNotFoundError({ providerInstanceId });
   }
 
+  const login = withheldLogin(instance, yield* HostProcess.Platform);
   let resolved = yield* mergeProviderInstanceEnvironment(
     instance.environment,
-    input.env ?? {},
+    { ...login?.set, ...input.env },
     true,
   );
   let vendorCli = instance.driver === "antigravity";
@@ -2141,9 +2143,12 @@ export const resolveProviderInstanceTerminalEnvironment = Effect.fn(
     env: Object.fromEntries(
       Object.entries(resolved).filter((entry): entry is [string, string] => entry[1] !== undefined),
     ),
-    unset: (instance.environment ?? []).flatMap((variable) =>
-      typeof variable.value === "string" ? [] : [variable.name],
-    ),
+    unset: [
+      ...(instance.environment ?? []).flatMap((variable) =>
+        typeof variable.value === "string" ? [] : [variable.name],
+      ),
+      ...(login?.unset ?? []),
+    ],
   } satisfies ProviderInstanceTerminalEnvironment;
 });
 
