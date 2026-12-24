@@ -373,14 +373,16 @@ const reportAfterGap = (gap: number) =>
       model: "test",
       turnTokenUsage: { inputTokens: 1e6 },
     });
-    yield* sql`INSERT INTO orchestration_events VALUES (1,'provider-turn.updated','child','{"id":"changed"}')`;
-    expect(yield* Stream.runHead(manager.watch())).toMatchObject({ value: { total: 11 } });
+    yield* addTurn("grown", "attempt", { model: "test", turnTokenUsage: { inputTokens: 1e6 } });
+    yield* sql`INSERT INTO orchestration_events VALUES (1,'provider-turn.updated','child','{"id":"changed"}'),(2,'provider-turn.updated','child','{"id":"grown"}')`;
+    expect(yield* Stream.runHead(manager.watch())).toMatchObject({ value: { total: 12 } });
 
     // From here "pi" is a subscription, and the thread has another model. The turn of the start
-    // has no billing record and no model of its own, so it must keep its first values.
+    // has no billing record and no model of its own, so it must keep its first values. The turn
+    // "grown" has no billing record either, so its new tokens must still cost money.
     yield* settings.updateProviderInstance(pi("antigravity"));
     yield* sql`UPDATE orchestration_v2_projection_threads SET payload_json=json_set(payload_json,'$.modelSelection.model','deepseek-chat') WHERE thread_id='child'`;
-    yield* sql`UPDATE orchestration_v2_projection_provider_turns SET payload_json=json_set(payload_json,'$.turnTokenUsage.inputTokens',3000000) WHERE provider_turn_id='changed'`;
+    yield* sql`UPDATE orchestration_v2_projection_provider_turns SET payload_json=json_set(payload_json,'$.turnTokenUsage.inputTokens',3000000) WHERE provider_turn_id IN ('changed','grown')`;
     yield* addTurn("billed", "billed", { turnTokenUsage: { inputTokens: 5e6 } });
     yield* addTurn("unbilled", "unbilled", { turnTokenUsage: { inputTokens: 5e6 } });
     yield* addTurn("legacy", "attempt", { turnTokenUsage: { inputTokens: 7e6 } });
@@ -388,14 +390,15 @@ const reportAfterGap = (gap: number) =>
     yield* sql`INSERT INTO orchestration_v2_projection_run_attempts VALUES ('late','run4','harness','{"metered":true}')`;
     yield* sql`INSERT INTO orchestration_v2_projection_provider_turns VALUES ('late','late','late',NULL,NULL,'{"model":"test","turnTokenUsage":{"inputTokens":2000000}}')`;
     yield* sql`INSERT INTO orchestration_events VALUES
-      (2,'thread.metadata-updated','child','{}'),
-      (3,'provider-turn.updated','child','{"id":"changed"}'),
-      (4,'provider-turn.updated','child','{"id":"billed"}'),
-      (5,'provider-turn.updated','child','{"id":"unbilled"}'),
-      (6,'provider-turn.updated','child','{"id":"legacy"}'),
-      (7,'thread.created','late','{}'),
-      (8,'provider-turn.updated','late','{"id":"late"}'),
-      (${1 + gap},'run.updated','child','{}')`;
+      (3,'thread.metadata-updated','child','{}'),
+      (4,'provider-turn.updated','child','{"id":"changed"}'),
+      (5,'provider-turn.updated','child','{"id":"grown"}'),
+      (6,'provider-turn.updated','child','{"id":"billed"}'),
+      (7,'provider-turn.updated','child','{"id":"unbilled"}'),
+      (8,'provider-turn.updated','child','{"id":"legacy"}'),
+      (9,'thread.created','late','{}'),
+      (10,'provider-turn.updated','late','{"id":"late"}'),
+      (${2 + gap},'run.updated','child','{}')`;
     const queries: string[] = [];
     const summaries = yield* Effect.forEach([undefined, "root", "child", "late"], (thread) =>
       Stream.runHead(manager.watch(thread)),
@@ -416,9 +419,9 @@ it.effect("reports the same costs from the events and from a new load after a la
     const load = yield* reportAfterGap(MoneyManager.MAX_EVENT_GAP + 1);
     expect(events.ranges).toBe(1);
     expect(load.ranges).toBe(0);
-    // 10 of the start, 3 changed, 5 billed and 2 late. The subscription turns cost nothing.
-    expect(events.summaries[0]).toMatchObject({ value: { total: 20, unpriced: 0 } });
-    expect(events.denials.map((denial) => denial?.spent)).toEqual([20, 20, 20]);
+    // 10 of the start, 3 changed, 3 grown, 5 billed, 2 late. The subscription turns cost nothing.
+    expect(events.summaries[0]).toMatchObject({ value: { total: 23, unpriced: 0 } });
+    expect(events.denials.map((denial) => denial?.spent)).toEqual([23, 23, 23]);
     expect(load.summaries).toEqual(events.summaries);
     expect(load.denials).toEqual(events.denials);
   }),
