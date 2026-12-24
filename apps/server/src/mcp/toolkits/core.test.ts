@@ -1641,6 +1641,21 @@ const makeSettleBusHarness = () => {
         const eventSink = yield* EventSink.EventSinkV2;
         const orchestrator = yield* Orchestrator.OrchestratorV2;
         const threads = yield* ThreadManagement.ThreadManagementService;
+        // Start a real active run on the parent so it can both call MCP tools and queue bus wakes.
+        yield* orchestrator
+          .dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make("cmd:mcp-settle-parent-turn"),
+            threadId: parentId,
+            messageId: MessageId.make("msg:mcp-settle-parent-turn"),
+            text: "Parent active turn",
+            attachments: [],
+            dispatchMode: { type: "start_immediately" },
+            createdBy: "user",
+            creationSource: "web",
+            envelope: { origin: "human", channel: "web" },
+          })
+          .pipe(Effect.orDie);
         const organize = (callerId: ThreadId, args: Record<string, unknown>) =>
           server
             .callTool({ name: "deva_thread_organize", arguments: args })
