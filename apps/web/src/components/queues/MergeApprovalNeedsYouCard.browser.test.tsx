@@ -237,9 +237,7 @@ describe("MergeApprovalNeedsYouCard (web)", () => {
           return Effect.fail(
             new EnvironmentRpcUnavailableError({
               environmentId: envId,
-              method: "coordinatorQueues.resolveNeedsYou",
-              reason: "socket closed",
-              cause: "disconnect",
+              message: "Not connected",
             }),
           );
         }

@@ -637,7 +637,11 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
           });
         }
         return yield* threads
-          .settleThread({ ...common, byOwnAgent: caller?.id === projection.thread.id })
+          .settleThread({
+            ...common,
+            byOwnAgent: caller?.id === projection.thread.id,
+            ...(caller === undefined ? {} : { settledByThreadId: caller.id }),
+          })
           .pipe(Effect.mapError(dispatchFailure));
       }
       let command: OrchestrationV2Command;

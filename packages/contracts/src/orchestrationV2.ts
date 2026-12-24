@@ -2488,11 +2488,16 @@ export const OrchestrationV2DomainEvent = Schema.Union([
   }),
   Schema.Struct({
     ...OrchestrationV2EventBase.fields,
+    type: Schema.Literal("thread.settled"),
+    settledByThreadId: Schema.optional(ThreadId),
+    payload: OrchestrationV2AppThread,
+  }),
+  Schema.Struct({
+    ...OrchestrationV2EventBase.fields,
     type: Schema.Literals([
       "thread.archived",
       "thread.unarchived",
       "thread.deleted",
-      "thread.settled",
       "thread.unsettled",
       "thread.snoozed",
       "thread.unsnoozed",
@@ -3389,11 +3394,16 @@ export const OrchestrationV2DomainEventJson = Schema.Union([
   }),
   Schema.Struct({
     ...OrchestrationV2JsonEventBaseFields,
+    type: Schema.Literal("thread.settled"),
+    settledByThreadId: Schema.optional(ThreadId),
+    payload: OrchestrationV2AppThreadJson,
+  }),
+  Schema.Struct({
+    ...OrchestrationV2JsonEventBaseFields,
     type: Schema.Literals([
       "thread.archived",
       "thread.unarchived",
       "thread.deleted",
-      "thread.settled",
       "thread.unsettled",
       "thread.snoozed",
       "thread.unsnoozed",
@@ -3641,6 +3651,8 @@ export const OrchestrationV2Command = Schema.Union([
     threadId: ThreadId,
     expectedLatestRunId: Schema.optional(RunId),
     settledAt: Schema.optional(Schema.DateTimeUtc),
+    /** Only the server sets this, from the authenticated calling thread. */
+    settledByThreadId: Schema.optional(ThreadId),
   }),
   /** Rejects changes since snapshotAt to preserve user actions. */
   Schema.Struct({

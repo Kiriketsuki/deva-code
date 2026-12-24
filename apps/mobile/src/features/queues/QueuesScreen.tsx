@@ -1,6 +1,7 @@
 import {
   formatQueueBadgeCount,
   mergeScopedSnapshots,
+  sortNeedsYouItems,
   type CoordinatorQueuesTab,
   type ScopedCoordinatorDecisionItem,
   type ScopedCoordinatorNeedsYouItem,
@@ -38,6 +39,8 @@ import { useNavigateToPullRequest } from "../../native/useOpenPullRequest";
 import { queueViewAtom, threadGroupNameAtom } from "../../state/coordinatorQueues";
 import { readThreadShell } from "../../state/entities";
 import { useWorkspaceEnvironments } from "../../state/workspace";
+import { queueItemCommandsAtom } from "../../state/queueItemCommands";
+import { queueItemKey } from "../../state/queueItemsInFlight";
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
 import { MadeDecisionCard, type OverrideDraft } from "./MadeDecisionCard";
 import {
@@ -139,6 +142,29 @@ function QueueRowVisuals(props: {
       {props.children}
     </VisualLoadingContext>
   );
+}
+
+const needsYouKey = ({ environmentId, item }: ScopedCoordinatorNeedsYouItem) =>
+  queueItemKey(environmentId, { targetKind: "needs_you", id: item.id });
+
+/** Keeps an item that leaves the list while its command still runs, so its card gives the result. */
+function useWorkingItems(
+  listed: ReadonlyArray<ScopedCoordinatorNeedsYouItem>,
+): ReadonlyArray<ScopedCoordinatorNeedsYouItem> {
+  const commands = useAtomValue(queueItemCommandsAtom);
+  const [seen, setSeen] = useState<ReadonlyArray<ScopedCoordinatorNeedsYouItem>>([]);
+  const listedKeys = new Set(listed.map(needsYouKey));
+  const gone = seen.filter(
+    (entry) => !listedKeys.has(needsYouKey(entry)) && commands.has(needsYouKey(entry)),
+  );
+  const next = [...listed.filter((entry) => commands.has(needsYouKey(entry))), ...gone];
+  if (
+    next.length !== seen.length ||
+    next.some((entry, index) => entry.item !== seen[index]?.item)
+  ) {
+    setSeen(next);
+  }
+  return gone.length === 0 ? listed : sortNeedsYouItems([...listed, ...gone]);
 }
 
 export function QueuesScreen({ route }: StaticScreenProps<QueuesRouteParams>) {
@@ -307,7 +333,8 @@ function Queues(props: {
   const environments = useWorkspaceEnvironments().filter(
     (environment) => thread === null || environment.environmentId === thread.environmentId,
   );
-  const { counts, needsYou, waits, decisions } = mergeScopedSnapshots(snapshots);
+  const { counts, needsYou: listedNeedsYou, waits, decisions } = mergeScopedSnapshots(snapshots);
+  const needsYou = useWorkingItems(listedNeedsYou);
   const nextMergeEntries =
     section === "needs-you" ? reconcileMergeCardList(mergeEntries, needsYou, outcomes) : [];
   if (!mergeEntriesEqual(mergeEntries, nextMergeEntries)) {

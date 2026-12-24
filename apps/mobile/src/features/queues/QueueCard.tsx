@@ -1,3 +1,4 @@
+import { QUEUE_ACTION_BUSY_LABELS } from "@deva/client-runtime/state/queue-item-command";
 import {
   STEER_STATUS_LABELS,
   steerStatusPresentation,
@@ -12,6 +13,8 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { PillAction } from "../../components/ui/PillAction";
 import { cn } from "../../lib/cn";
 import { useQuietThreadShell } from "../../state/entities";
+import { QueueCommandSign } from "./QueueCommandSign";
+import type { QueueItemSign } from "./useQueueItemCommand";
 
 const BADGE_TONES = {
   muted: "bg-subtle-strong text-foreground-muted",
@@ -84,12 +87,15 @@ export function QueueSteerStatus(props: {
   readonly error: string | null;
   readonly allowRetry: boolean;
   readonly pending: boolean;
+  readonly sign: QueueItemSign | null;
   readonly onRetry: () => void;
 }) {
   const gt = useGT();
   const m = useMessages();
   const presentation = steerStatusPresentation(props.status);
   if (!presentation.showBadge) return null;
+  const sign = props.sign?.action === "retry" ? props.sign : null;
+  const showRetry = presentation.canRetry && props.allowRetry;
   const tone =
     presentation.variant === "error"
       ? "danger"
@@ -104,13 +110,20 @@ export function QueueSteerStatus(props: {
           {props.error}
         </Text>
       ) : null}
-      {presentation.canRetry && props.allowRetry ? (
+      {showRetry ? (
         <PillAction
           icon="arrow.clockwise"
           label={gt`Retry steer`}
+          busyLabel={m(QUEUE_ACTION_BUSY_LABELS.retry)}
+          busy={sign?.busy === true}
           disabled={props.pending}
           onPress={props.onRetry}
         />
+      ) : null}
+      {sign ? (
+        <View className="w-full">
+          <QueueCommandSign sign={sign} showBusy={!showRetry} />
+        </View>
       ) : null}
     </View>
   );

@@ -402,9 +402,7 @@ describe("MergeApprovalNeedsYouCard (mobile)", () => {
       Effect.fail(
         new EnvironmentRpcUnavailableError({
           environmentId: ENV,
-          method: "coordinatorQueues.resolveNeedsYou",
-          reason: "socket closed",
-          cause: "disconnect",
+          message: "Not connected",
         }),
       ),
     );
