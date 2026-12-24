@@ -60,6 +60,16 @@ const FORBIDDEN_WORDS =
   /\b(?:governance|governed|policy|policies|grant|grants|granted|kill switch)\b/i;
 const CONTRACTION = /\b\w+'(?:t|re|ve|ll|d|m)\b/i;
 
+const decodeNeedsYouUnknown = Schema.decodeUnknownEffect(CoordinatorNeedsYouItem);
+const decodeDeniedUnknown = Schema.decodeUnknownEffect(GovernanceMergeDeniedError);
+const decodeOperation = Schema.decodeEffect(GovernanceOperationError);
+const decodeAuthorizedUnknown = Schema.decodeUnknownEffect(GovernanceMergeAuthorizeResult);
+const decodeApprovalUnknown = Schema.decodeUnknownEffect(GovernanceMergeApproval);
+const decodeEventUnknown = Schema.decodeUnknownEffect(GovernanceEvent);
+const decodeDenied = Schema.decodeEffect(GovernanceMergeDeniedError);
+const decodeApprovalRequired = Schema.decodeEffect(GovernanceApprovalRequiredError);
+const decodeNotReady = Schema.decodeEffect(GovernanceMergeNotReadyError);
+
 const SAMPLE_FACTS_BY_CODE: MergeBlockCauseFactsMap = {
   main_merges_paused: undefined,
   human_only_rule: undefined,
@@ -192,7 +202,7 @@ const runStack = <A, E>(
     | MainMergeGateService.MainMergeGateService
     | SqlClient.SqlClient
   >,
-  options?: { readonly paused?: boolean },
+  options?: { readonly paused?: boolean | undefined },
 ) =>
   effect.pipe(
     Effect.provide(
@@ -398,7 +408,7 @@ describe("merge block causes table", () => {
 describe("forward and backward wire compatibility", () => {
   it.effect("decodes an unknown future cause code without breaking the whole item or error", () =>
     Effect.gen(function* () {
-      const needsYou = yield* Schema.decodeUnknownEffect(CoordinatorNeedsYouItem)({
+      const needsYou = yield* decodeNeedsYouUnknown({
         id: CoordinatorNeedsYouId.make("merge-approval:a1"),
         threadId: OWNER,
         projectId: null,
@@ -444,7 +454,7 @@ describe("forward and backward wire compatibility", () => {
       assert.isNull(needsYou.mergeApproval?.lastErrorCode);
       assert.strictEqual(needsYou.mergeApproval?.lastError, "Future merge error.");
 
-      const denied = yield* Schema.decodeUnknownEffect(GovernanceMergeDeniedError)({
+      const denied = yield* decodeDeniedUnknown({
         _tag: "GovernanceMergeDeniedError",
         threadId: OWNER,
         prUrl: PR_URL,
@@ -454,7 +464,7 @@ describe("forward and backward wire compatibility", () => {
       assert.deepStrictEqual(denied.causes, []);
       assert.include(denied.message, "Future cause.");
 
-      const operation = yield* Schema.decodeUnknownEffect(GovernanceOperationError)({
+      const operation = yield* decodeOperation({
         _tag: "GovernanceOperationError",
         operation: "forge.merge",
         detail: "Future error detail.",
@@ -463,7 +473,7 @@ describe("forward and backward wire compatibility", () => {
       assert.isUndefined(operation.causeCode);
       assert.strictEqual(operation.message, "Future error detail.");
 
-      const authorized = yield* Schema.decodeUnknownEffect(GovernanceMergeAuthorizeResult)({
+      const authorized = yield* decodeAuthorizedUnknown({
         decision: "denied",
         reasons: ["Future cause."],
         causes: [{ code: "future_2027_code", kind: "wait" }],
@@ -480,7 +490,7 @@ describe("forward and backward wire compatibility", () => {
       assert.deepStrictEqual(authorized.causes, []);
       assert.isUndefined(authorized.invariantResults?.[0]?.cause);
 
-      const approval = yield* Schema.decodeUnknownEffect(GovernanceMergeApproval)({
+      const approval = yield* decodeApprovalUnknown({
         id: "a1",
         threadId: OWNER,
         prUrl: PR_URL,
@@ -503,7 +513,7 @@ describe("forward and backward wire compatibility", () => {
       });
       assert.deepStrictEqual(approval.mainRequest?.causes, []);
 
-      const event = yield* Schema.decodeUnknownEffect(GovernanceEvent)({
+      const event = yield* decodeEventUnknown({
         type: "governance.merge.denied",
         occurredAt: IsoDateTime.make("2026-12-24T00:00:00.000Z"),
         actor: "user",
@@ -521,7 +531,7 @@ describe("forward and backward wire compatibility", () => {
 
   it.effect("decodes legacy errors without causes and preserves their text", () =>
     Effect.gen(function* () {
-      const denied = yield* Schema.decodeUnknownEffect(GovernanceMergeDeniedError)({
+      const denied = yield* decodeDenied({
         _tag: "GovernanceMergeDeniedError",
         threadId: OWNER,
         prUrl: PR_URL,
@@ -530,7 +540,7 @@ describe("forward and backward wire compatibility", () => {
       assert.isUndefined(denied.causes);
       assert.strictEqual(denied.message, `Not merged: ${PR_URL}. Legacy refusal text.`);
 
-      const approvalReq = yield* Schema.decodeUnknownEffect(GovernanceApprovalRequiredError)({
+      const approvalReq = yield* decodeApprovalRequired({
         _tag: "GovernanceApprovalRequiredError",
         threadId: OWNER,
         prUrl: PR_URL,
@@ -540,7 +550,7 @@ describe("forward and backward wire compatibility", () => {
       assert.isUndefined(approvalReq.causes);
       assert.include(approvalReq.message, "Legacy approval reason.");
 
-      const notReady = yield* Schema.decodeUnknownEffect(GovernanceMergeNotReadyError)({
+      const notReady = yield* decodeNotReady({
         _tag: "GovernanceMergeNotReadyError",
         threadId: OWNER,
         prUrl: PR_URL,
@@ -922,7 +932,7 @@ describe("real blocked merge paths and verdict parity with 05ee999e175", () => {
 
   const makeTextGeneratorGateLayer = (input: {
     readonly forge: FakeForge;
-    readonly kind: "anthropic" | "openai-compatible";
+    readonly kind: "anthropic" | "openaiCompatible";
     readonly models: ReadonlyArray<{ readonly id: string; readonly name: string }>;
   }) => {
     const reviewerLayer = layerTextGenerators.pipe(
@@ -947,6 +957,7 @@ describe("real blocked merge paths and verdict parity with 05ee999e175", () => {
           ),
         ),
       ),
+      Layer.orDie,
     );
     return makeGovernanceLayer({
       forge: input.forge,
@@ -993,7 +1004,7 @@ describe("real blocked merge paths and verdict parity with 05ee999e175", () => {
       const forge = makeFakeForge();
       const layer = makeTextGeneratorGateLayer({
         forge,
-        kind: "openai-compatible",
+        kind: "openaiCompatible",
         models: [{ id: "gpt-5.5", name: "GPT" }],
       });
       return Effect.gen(function* () {
@@ -1025,7 +1036,7 @@ describe("real blocked merge paths and verdict parity with 05ee999e175", () => {
       const forge = makeFakeForge();
       const layer = makeTextGeneratorGateLayer({
         forge,
-        kind: "openai-compatible",
+        kind: "openaiCompatible",
         models: [{ id: "gpt-5.5", name: "GPT" }],
       });
       return Effect.gen(function* () {

@@ -367,8 +367,8 @@ const make = Effect.gen(function* () {
           maxAutoMergesPerDay: grant.maxAutoMergesPerDay,
         }),
       ),
-      Effect.catch(() =>
-        Effect.succeed(failed("pr_hygiene", renderMergeBlockCause("daily_usage_unreadable"))),
+      Effect.orElseSucceed(() =>
+        failed("pr_hygiene", renderMergeBlockCause("daily_usage_unreadable")),
       ),
     );
 

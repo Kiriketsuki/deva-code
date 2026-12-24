@@ -45,7 +45,7 @@ export interface FakeForge {
   metrics: Record<string, GovernanceTestMetrics | null>;
   fail: ReadonlySet<string>;
   failureDetail?: string;
-  failureCauseCode?: MergeBlockCauseCode;
+  failureCauseCode?: MergeBlockCauseCode | undefined;
   merges: Array<{ readonly prUrl: string; readonly headSha: string }>;
   reverts: Array<string>;
   prReads: number;

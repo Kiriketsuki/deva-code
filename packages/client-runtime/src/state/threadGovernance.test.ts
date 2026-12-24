@@ -114,7 +114,7 @@ const makeHarness = Effect.fn("TestThreadGovernance.makeHarness")(function* (opt
   readonly calls: Array<string>;
   readonly approvals?: () => ReadonlyArray<GovernanceMergeApproval>;
   readonly events?: Queue.Queue<GovernanceEvent>;
-  readonly executeMerge?: () => Effect.Effect<unknown, unknown>;
+  readonly executeMerge?: () => Effect.Effect<never, GovernanceMergeDeniedError>;
 }) {
   const record = (method: string, result: unknown) =>
     Effect.sync(() => {
@@ -450,12 +450,11 @@ describe("main merge request card state", () => {
         get: { run: () => Effect.void },
         update: { run: () => Effect.void },
       } as unknown as Parameters<typeof actOnMainMerge>[5];
-      const caught = yield* Effect.flip(
-        Effect.tryPromise({
-          try: () =>
-            actOnMainMerge(registry, ENVIRONMENT_ID, request, "approve", atoms, constitution),
-          catch: (error) => error,
-        }),
+      const caught = yield* Effect.promise(() =>
+        actOnMainMerge(registry, ENVIRONMENT_ID, request, "approve", atoms, constitution).then(
+          () => undefined,
+          (error: unknown) => error,
+        ),
       );
       expect(caught).toBeInstanceOf(Error);
       expect((caught as Error).message).toContain("Legacy merge block text.");
