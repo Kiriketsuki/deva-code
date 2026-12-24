@@ -915,6 +915,76 @@ describe("overlapping Saves of one thread", () => {
     expect(refusedTexts()).toEqual([]);
   });
 
+  it.each<{
+    readonly control: string;
+    readonly initial?: Partial<ThreadConstitution>;
+    readonly press: () => Promise<void>;
+    /** Ends the write that waits behind the second Save. */
+    readonly finish?: (server: Server) => Promise<void>;
+  }>([
+    {
+      control: "Reload",
+      press: async () => {
+        await button("Reload").click();
+        await expect.element(button("Reload")).toBeEnabled();
+      },
+    },
+    {
+      control: "Revert",
+      press: async () => {
+        await button("Revert").click();
+        await expect.element(instructions()).toHaveValue(SAVED_DOC);
+      },
+    },
+    {
+      control: "a merge setting",
+      initial: roles.owner,
+      press: async () => {
+        await button("Standard").click();
+        await expect.element(button("Saving…")).toBeVisible();
+      },
+      finish: async (server) => {
+        await server.reply("saves", 2);
+        await expect.element(button("Saving…")).not.toBeInTheDocument();
+      },
+    },
+    {
+      control: "Sync from default",
+      initial: { promptSnapshot: "Old Worker prompt." },
+      press: async () => {
+        await button("Sync from default").click();
+        await button("Sync").click();
+        await expect.element(button("Syncing…")).toBeVisible();
+      },
+      finish: async (server) => {
+        server.replyToSync("saves");
+        await expect.element(button("Syncing…")).not.toBeInTheDocument();
+      },
+    },
+  ])("shows a second refusal that follows $control", async ({ initial, press, finish }) => {
+    using server = await createServer(initial);
+    await using screen = await render(app(server));
+    await saveInstructions(server, EDIT);
+    await server.reply("server error");
+    await expect.element(text(SAVE_FAILED)).toBeVisible();
+    await button("Save").click();
+    await server.writesSent(2);
+    await showOther(screen, server);
+    await show(screen, server);
+    await expect.element(instructions()).toHaveValue(EDIT);
+    await expect.element(text(SAVE_FAILED)).not.toBeInTheDocument();
+
+    await press();
+    await server.reply("server error", 1);
+    await finish?.(server);
+    await expect.element(instructions()).toHaveValue(EDIT);
+    await expect.element(text("Unsaved changes")).toBeVisible();
+    await expect.element(text(SAVE_FAILED)).toBeVisible();
+    await expect
+      .element(text(`Failed to update thread constitution for thread ${THREAD_ID}.`))
+      .toBeVisible();
+  });
+
   it("closes the notice when a second Save of the same text succeeds", async () => {
     using server = await createServer();
     await using screen = await render(app(server));

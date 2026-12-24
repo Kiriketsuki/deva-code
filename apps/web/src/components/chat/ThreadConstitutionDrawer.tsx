@@ -332,10 +332,15 @@ export function ThreadConstitutionDrawer({
     return latest === null ? state : reconcileConstitution(state, constitutionDraftFrom(latest));
   };
 
+  /** A Save on its way shows no alert yet. Its refusal keeps the id, so that id stays visible. */
+  const hideFailure = () => {
+    if (refused !== null && refused.failure.kind !== "pending") setHiddenFailureId(refused.id);
+  };
+
   const clearWriteAlerts = () => {
     setSaveError(null);
     setConflict(null);
-    setHiddenFailureId(refused?.id ?? null);
+    hideFailure();
   };
 
   const customRole = findCustomRoleDefinition(settings, draft.customRoleId) ?? null;
@@ -383,7 +388,7 @@ export function ThreadConstitutionDrawer({
       // The cache already holds the new revision, and the draft follows it.
       setLoadError(null);
       setSaveError(null);
-      if (failure !== null && failure.kind !== "conflict") setHiddenFailureId(refused?.id ?? null);
+      if (failure !== null && failure.kind !== "conflict") hideFailure();
       return;
     }
     if (!isAtomCommandInterrupted(result)) {
