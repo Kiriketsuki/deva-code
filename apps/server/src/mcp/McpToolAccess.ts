@@ -29,6 +29,7 @@ import {
 import * as ThreadConstitutionService from "../orchestration-v2/ThreadConstitutionService.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { credentialRefusal } from "./credentialGate.ts";
 import { governanceToolRefusal } from "./governanceToolGate.ts";
 import {
   assertFullAccessNamingLink,
@@ -525,6 +526,9 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
     ) => Effect.Effect<unknown, Tool.Failure<Tools[keyof Tools]>>;
     handlers[name] = ({ environmentId, ...params }: { readonly environmentId?: EnvironmentId }) =>
       Effect.gen(function* () {
+        // The gate never sees this field, and an error of the link would repeat it.
+        const refused = credentialRefusal(name, { environmentId });
+        if (refused !== undefined) return yield* refused;
         const scope = yield* McpInvocationContext.McpInvocationContext;
         const target = PeerForwarding.remoteTarget(scope, environmentId);
         if (target === undefined) return yield* here(params);
@@ -543,34 +547,35 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
   return handlers as Toolkit.HandlersFrom<Tools>;
 });
 
-/** The gate when no constitution service runs, as in toolkit tests that never govern. */
-const ungated = (
-  _toolName: string,
-  _params: unknown,
-  _remote: boolean,
-): Effect.Effect<void, OrchestratorMcpFailure, McpInvocationContext.McpInvocationContext> =>
-  Effect.void;
+/** Refuses a call the caller's role does not allow. "queue" sends the message as a queued one. */
+type RoleCheck = (
+  toolName: string,
+  params: unknown,
+  remote: boolean,
+) => Effect.Effect<
+  "queue" | undefined,
+  OrchestratorMcpFailure,
+  McpInvocationContext.McpInvocationContext
+>;
 
-/**
- * Checks the calling thread's role before every handler, so the authority header's
- * server-enforced limits hold for every tool. Outside clients have no thread role. `routed` also
- * runs the gate before it forwards a call to a linked environment.
- */
-const governedHandlers = Effect.fn("McpToolAccess.governedHandlers")(function* <
+/** The role check when no constitution service runs, as in toolkit tests that never govern. */
+const ungoverned: RoleCheck = () => Effect.undefined;
+
+/** The authority header's server-enforced limits. Outside clients have no thread role. */
+const roleGate = Effect.fn("McpToolAccess.roleGate")(function* <
   Tools extends Record<string, Tool.Any>,
-  Handlers,
->(toolkit: Toolkit.Toolkit<Tools>, checked: Handlers) {
+>(toolkit: Toolkit.Toolkit<Tools>) {
   const constitutions = yield* Effect.serviceOption(
     ThreadConstitutionService.ThreadConstitutionService,
   );
   const settings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
-  if (Option.isNone(constitutions)) return { handlers: checked, gate: ungated };
+  if (Option.isNone(constitutions)) return ungoverned;
   const readOnlyTool = (toolName: string) => {
     const tool = toolkit.tools[toolName];
     // An unknown tool counts as a write tool, so the gate fails closed.
     return tool === undefined ? false : Context.get(tool.annotations, Tool.Readonly);
   };
-  const gate = Effect.fn("McpToolAccess.gate")(function* (
+  const govern: RoleCheck = Effect.fn("McpToolAccess.govern")(function* (
     toolName: string,
     params: unknown,
     remote: boolean,
@@ -620,6 +625,28 @@ const governedHandlers = Effect.fn("McpToolAccess.governedHandlers")(function* <
       }
       return "queue" as const;
     }
+  });
+  return govern;
+});
+
+/**
+ * Checks each call before its handler: first that no text in it holds a live credential, for every
+ * caller, then the calling thread's role. `routed` also runs the gate before it forwards a call to
+ * a linked environment.
+ */
+const governedHandlers = Effect.fn("McpToolAccess.governedHandlers")(function* <
+  Tools extends Record<string, Tool.Any>,
+  Handlers,
+>(toolkit: Toolkit.Toolkit<Tools>, checked: Handlers) {
+  const govern = yield* roleGate(toolkit);
+  const gate = Effect.fn("McpToolAccess.gate")(function* (
+    toolName: string,
+    params: unknown,
+    remote: boolean,
+  ) {
+    const refused = credentialRefusal(toolName, params);
+    if (refused !== undefined) return yield* refused;
+    return yield* govern(toolName, params, remote);
   });
   const wrapped: Record<string, unknown> = {};
   for (const [name, handler] of Object.entries(checked as Record<string, unknown>)) {

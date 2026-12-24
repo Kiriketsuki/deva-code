@@ -28,6 +28,7 @@ import {
   ThreadId,
   type ProviderInstanceConfigMap,
 } from "@deva/contracts";
+import { findCredentialKinds } from "@deva/shared/credentials";
 import {
   hasAnyVisibleDevaToolkit,
   roleEagerDevaToolkits,
@@ -577,7 +578,12 @@ const advertisedArgumentsOnly = (tool: Tool.Any) => {
       if (unknown.length === 0) return undefined;
       const named = unknown
         .slice(0, MAX_NAMED_ARGUMENTS)
-        .map((key) => JSON.stringify(cutText(key, MAX_ARGUMENT_NAME_CHARS)));
+        // The error reaches logs and traces, so it must not repeat a credential.
+        .map((key) =>
+          findCredentialKinds(key).length > 0
+            ? "(a live credential)"
+            : JSON.stringify(cutText(key, MAX_ARGUMENT_NAME_CHARS)),
+        );
       const more =
         unknown.length > named.length ? ` and ${unknown.length - named.length} more` : "";
       return `Unknown argument${unknown.length === 1 ? "" : "s"} ${named.join(", ")}${more}. Accepted arguments: ${acceptedText}.`;
