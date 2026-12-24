@@ -20,6 +20,7 @@ import {
   ThreadId,
   WS_METHODS,
   type GovernanceMergeApproval,
+  type ServerConfig,
   type ThreadConstitution,
   type ThreadConstitutionUpdateInput,
 } from "@deva/contracts";
@@ -40,6 +41,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import { scopeThreadRef } from "@deva/client-runtime/environment";
+import type { EnvironmentThreadShell } from "@deva/client-runtime/state/shell";
 import {
   createPendingThreadConstitutionOpen,
   pendingThreadConstitutionOpenAtom,
@@ -2930,6 +2932,104 @@ describe("Thread constitution UI", () => {
       revision: NonNegativeInt.make(1),
     });
     using env = await createConstitutionHarness({
+      onGet: () => Effect.never,
+    });
+    env.registry.set(
+      env.constitutionEnvironment.cachedAtom(scopeThreadRef(ENVIRONMENT_ID, THREAD_ID)),
+      staleOwner,
+    );
+
+    await using _screen = await render(
+      <RegistryContext.Provider value={env.registry}>
+        <ToastProvider timeout={0}>
+          <ThreadConstitutionDrawer
+            open
+            onOpenChange={() => {}}
+            environmentId={ENVIRONMENT_ID}
+            threadId={THREAD_ID}
+            shellRevision={2}
+            constitutionEnvironment={env.constitutionEnvironment}
+            governanceEnvironment={env.governanceEnvironment}
+            roleSettings={{}}
+          />
+        </ToastProvider>
+      </RegistryContext.Provider>,
+    );
+
+    const panel = page.getByRole("region", { name: "Main merges" });
+    await expect.element(panel.getByText("Loading merge rule…")).toBeVisible();
+    await expect.element(panel.getByRole("group", { name: /Human only/ })).not.toBeInTheDocument();
+  });
+
+  it("shows Rule not reported instead of Human only when cache is stale on an older server", async () => {
+    const staleOwner = makeConstitution({
+      threadRole: "owner",
+      mainMergeGrant: null,
+      revision: NonNegativeInt.make(1),
+    });
+    const staleShell = {
+      constitutionSummary: {
+        threadRole: "owner",
+        revision: NonNegativeInt.make(2),
+        promptRevision: NonNegativeInt.make(1),
+        hasThreadDoc: false,
+      },
+    } as unknown as EnvironmentThreadShell;
+    using env = await createConstitutionHarness({
+      shell: staleShell,
+      serverConfig: { environment: {} } as unknown as ServerConfig,
+      onGet: () => Effect.never,
+    });
+    env.registry.set(
+      env.constitutionEnvironment.cachedAtom(scopeThreadRef(ENVIRONMENT_ID, THREAD_ID)),
+      staleOwner,
+    );
+
+    await using _screen = await render(
+      <RegistryContext.Provider value={env.registry}>
+        <ToastProvider timeout={0}>
+          <ThreadConstitutionDrawer
+            open
+            onOpenChange={() => {}}
+            environmentId={ENVIRONMENT_ID}
+            threadId={THREAD_ID}
+            shellRevision={2}
+            constitutionEnvironment={env.constitutionEnvironment}
+            governanceEnvironment={env.governanceEnvironment}
+            roleSettings={{}}
+          />
+        </ToastProvider>
+      </RegistryContext.Provider>,
+    );
+
+    const panel = page.getByRole("region", { name: "Main merges" });
+    const appliesNow = panel.getByRole("group", { name: /^Applies now\./ });
+    await expect
+      .element(appliesNow)
+      .toHaveAttribute(
+        "aria-label",
+        "Applies now. Rule not reported. This server does not report the merge rule here. Open this thread to check it. Older server.",
+      );
+    await expect.element(panel.getByRole("group", { name: /Human only/ })).not.toBeInTheDocument();
+  });
+
+  it("holds Applies now in loading when cache is stale on a summary before server config loads", async () => {
+    const staleOwner = makeConstitution({
+      threadRole: "owner",
+      mainMergeGrant: null,
+      revision: NonNegativeInt.make(1),
+    });
+    const staleShell = {
+      constitutionSummary: {
+        threadRole: "owner",
+        revision: NonNegativeInt.make(2),
+        promptRevision: NonNegativeInt.make(1),
+        hasThreadDoc: false,
+      },
+    } as unknown as EnvironmentThreadShell;
+    using env = await createConstitutionHarness({
+      shell: staleShell,
+      serverConfig: null,
       onGet: () => Effect.never,
     });
     env.registry.set(

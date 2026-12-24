@@ -14,6 +14,7 @@ import {
   MERGE_RULES_COPY,
   MERGE_RULES_PRESETS,
   resolveOwnerMergeRule,
+  type ServerPresetSupport,
 } from "@deva/client-runtime/state/merge-rules";
 import {
   isAtomCommandInterrupted,
@@ -107,6 +108,8 @@ export interface OwnerMainMergePanelProps {
   readonly savedGrant?: MainMergeGrant | null | undefined;
   /** Newer shell summary preset when cached constitution is stale. */
   readonly savedPreset?: string | null | undefined;
+  /** Whether the server reports `mainMergePreset` in thread summaries. */
+  readonly serverPresetSupport?: ServerPresetSupport | undefined;
   readonly machinePaused?: boolean | undefined;
   readonly settingsLoading?: boolean | undefined;
   readonly customRoleDeniedMerge?: boolean | undefined;
@@ -126,6 +129,7 @@ export function OwnerMainMergePanel({
   grant,
   savedGrant,
   savedPreset,
+  serverPresetSupport,
   machinePaused = false,
   settingsLoading = false,
   customRoleDeniedMerge = false,
@@ -148,7 +152,7 @@ export function OwnerMainMergePanel({
   const effectiveRule = resolveOwnerMergeRule(
     {
       ...(savedPreset !== undefined
-        ? { preset: savedPreset }
+        ? { preset: savedPreset, serverPresetSupport }
         : { savedGrant: savedGrant === undefined ? grant : savedGrant }),
       loading: settingsLoading,
       machinePaused,

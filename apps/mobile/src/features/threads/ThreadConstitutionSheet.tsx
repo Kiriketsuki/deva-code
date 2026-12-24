@@ -8,6 +8,7 @@ import {
   MERGE_RULES_PRESETS,
   resolveOwnerCustomRoleMergeStatus,
   resolveOwnerMergeRule,
+  resolveServerPresetSupport,
   selectFreshCachedConstitution,
 } from "@deva/client-runtime/state/merge-rules";
 import { runAtomCommand, squashAtomCommandFailure } from "@deva/client-runtime/state/runtime";
@@ -89,6 +90,7 @@ function ConstitutionEditor({
   const cached = useAtomValue(threadConstitutionEnvironment.cachedAtom(ref));
   const summary = useQuietThreadShell(ref)?.constitutionSummary;
   const settings = useAtomValue(serverEnvironment.settingsValueAtom(environmentId));
+  const serverConfig = useAtomValue(serverEnvironment.configValueAtom(environmentId));
   const canEdit = useAtomValue(threadConstitutionEnvironment.update.permissionAtom(environmentId));
   const update = useAtomCommand(threadConstitutionEnvironment.update, { reportFailure: false });
   const [edits, setEdits] = useState<{
@@ -157,6 +159,7 @@ function ConstitutionEditor({
         ? resolveOwnerMergeRule(
             {
               preset: summary.mainMergePreset,
+              serverPresetSupport: resolveServerPresetSupport(serverConfig?.environment),
               loading: settings === null,
               machinePaused: settings?.governanceMainAutoMergePaused ?? false,
               ...resolveOwnerCustomRoleMergeStatus(

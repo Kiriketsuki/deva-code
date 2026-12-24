@@ -12,6 +12,7 @@ import {
   type HierarchyPolicyRevisionConflict,
   type HierarchyRequestError,
   type AuthSessionState,
+  type ServerConfig,
   type ThreadConstitution,
   type ThreadConstitutionError,
   type ThreadConstitutionGetInput,
@@ -43,6 +44,7 @@ import * as SubscriptionRef from "effect/SubscriptionRef";
 import { Atom, AtomRegistry } from "effect/reactivity";
 import { expect } from "vite-plus/test";
 import type { EnvironmentThreadShell } from "@deva/client-runtime/state/shell";
+import { serverEnvironment } from "~/state/server";
 import { environmentThreadShells } from "~/state/threads";
 
 export const ENVIRONMENT_ID = EnvironmentId.make("env-web-constitution");
@@ -96,6 +98,7 @@ function makeSessionState(scopes: ReadonlyArray<AuthEnvironmentScope>): AuthSess
 
 export async function createConstitutionHarness(options: {
   readonly shell?: EnvironmentThreadShell;
+  readonly serverConfig?: ServerConfig | null;
   readonly canEdit?: boolean;
   readonly initial?: ThreadConstitution | null;
   readonly onGet?: (
@@ -199,10 +202,17 @@ export async function createConstitutionHarness(options: {
     ),
   );
   const shellAtom = environmentThreadShells.quietThreadShellAtom(THREAD_REF);
+  const configAtom = serverEnvironment.configValueAtom(ENVIRONMENT_ID);
   const registry = AtomRegistry.make({
-    initialValues: [Atom.initialValue(shellAtom, options.shell ?? null, { skipInitialRun: true })],
+    initialValues: [
+      Atom.initialValue(shellAtom, options.shell ?? null, { skipInitialRun: true }),
+      ...(options.serverConfig !== undefined
+        ? [Atom.initialValue(configAtom, options.serverConfig, { skipInitialRun: true })]
+        : []),
+    ],
   });
   const unmountShell = registry.mount(shellAtom);
+  const unmountConfig = options.serverConfig !== undefined ? registry.mount(configAtom) : undefined;
   const sessionAtom = createEnvironmentSessionAtoms(runtime).sessionStateAtom(ENVIRONMENT_ID);
   const unmountSession = registry.mount(sessionAtom);
   const sessionResult = await executeAtomQuery(registry, sessionAtom);
@@ -220,6 +230,7 @@ export async function createConstitutionHarness(options: {
     hierarchyEnvironment: createHierarchyEnvironmentAtoms(runtime),
     governanceEnvironment: createThreadGovernanceEnvironmentAtoms(runtime),
     [Symbol.dispose]: () => {
+      unmountConfig?.();
       unmountShell();
       unmountSession();
       registry.dispose();

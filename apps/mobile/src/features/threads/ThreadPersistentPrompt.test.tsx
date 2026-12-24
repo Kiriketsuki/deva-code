@@ -103,7 +103,12 @@ vi.mock("../../components/ui/AppText", () => ({
   ),
 }));
 vi.mock("../../state/entities", () => ({ useQuietThreadShell: commands.shell }));
-vi.mock("../../state/server", () => ({ serverEnvironment: { settingsValueAtom: () => settings } }));
+vi.mock("../../state/server", () => ({
+  serverEnvironment: {
+    settingsValueAtom: () => settings,
+    configValueAtom: () => serverConfigAtom,
+  },
+}));
 vi.mock("../../state/threadConstitution", () => ({
   threadConstitutionEnvironment: {
     cachedAtom: () => cached,
@@ -120,6 +125,9 @@ import { ThreadConstitutionSheet } from "./ThreadConstitutionSheet";
 import { ThreadPersistentPromptCard } from "./ThreadPersistentPromptCard";
 
 const settings = Atom.make<ServerSettings | null>(null);
+const serverConfigAtom = Atom.make<{
+  readonly environment: { readonly databaseMigration?: number | null };
+} | null>(null);
 const cached = Atom.make<ThreadConstitution | null>(null);
 const permission = Atom.make(true);
 const params = { environmentId: EnvironmentId.make("env"), threadId: ThreadId.make("thread") };
@@ -141,10 +149,14 @@ function setup(
   initial: ThreadConstitution | null,
   canEdit = true,
   initialSettings: ServerSettings | null = DEFAULT_SERVER_SETTINGS,
+  initialServerConfig: {
+    readonly environment: { readonly databaseMigration?: number | null };
+  } | null = { environment: { databaseMigration: 175 } },
 ) {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const registry = AtomRegistry.make();
   registry.set(settings, initialSettings);
+  registry.set(serverConfigAtom, initialServerConfig);
   registry.set(cached, initial);
   registry.set(permission, canEdit);
   const respond = (constitution: ThreadConstitution) =>
@@ -348,6 +360,58 @@ describe("ThreadConstitutionSheet", () => {
         "Applies now. Standard. At most 400 changed lines and 3 automatic merges a day. CI, coverage, and independent review must pass. Set in: this thread.",
       ),
     ).toBeDefined();
+    expect(
+      screen.named("Applies now. Human only. You approve each merge into main. Default."),
+    ).toBeUndefined();
+  });
+
+  it("shows Rule not reported instead of Human only when cache is stale on an older server", async () => {
+    const staleCached: ThreadConstitution = {
+      ...original,
+      threadRole: "owner",
+      mainMergeGrant: null,
+      revision: NonNegativeInt.make(1),
+    };
+    using screen = setup(staleCached, true, DEFAULT_SERVER_SETTINGS, { environment: {} });
+    commands.get.mockReturnValue(Effect.never);
+    commands.shell.mockReturnValue({
+      constitutionSummary: {
+        threadRole: "owner",
+        revision: NonNegativeInt.make(2),
+        promptRevision: NonNegativeInt.make(1),
+        hasThreadDoc: false,
+      },
+    });
+    await screen.sheet();
+    expect(
+      screen.named(
+        "Applies now. Rule not reported. This server does not report the merge rule here. Open this thread to check it. Older server.",
+      ),
+    ).toBeDefined();
+    expect(
+      screen.named("Applies now. Human only. You approve each merge into main. Default."),
+    ).toBeUndefined();
+  });
+
+  it("holds Applies now in loading when cache is stale and server config is not loaded yet", async () => {
+    const staleCached: ThreadConstitution = {
+      ...original,
+      threadRole: "owner",
+      mainMergeGrant: null,
+      revision: NonNegativeInt.make(1),
+    };
+    using screen = setup(staleCached, true, DEFAULT_SERVER_SETTINGS, null);
+    commands.get.mockReturnValue(Effect.never);
+    commands.shell.mockReturnValue({
+      constitutionSummary: {
+        threadRole: "owner",
+        revision: NonNegativeInt.make(2),
+        promptRevision: NonNegativeInt.make(1),
+        hasThreadDoc: false,
+      },
+    });
+    await screen.sheet();
+    expect(screen.container.textContent).toContain("Loading merge rule…");
     expect(
       screen.named("Applies now. Human only. You approve each merge into main. Default."),
     ).toBeUndefined();

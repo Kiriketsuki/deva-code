@@ -13,6 +13,7 @@ import {
 } from "@deva/contracts";
 import {
   resolveOwnerCustomRoleMergeStatus,
+  resolveServerPresetSupport,
   selectFreshCachedConstitution,
 } from "@deva/client-runtime/state/merge-rules";
 import { scopedThreadKey, scopeThreadRef } from "@deva/client-runtime/environment";
@@ -54,7 +55,7 @@ import { useMediaQuery } from "~/hooks/useMediaQuery";
 import { useStableCallback } from "~/hooks/useStableCallback";
 import { OwnerWindowContext } from "~/lib/ownerWindow";
 import { useNativeTitlebarHeight } from "~/lib/windowControlsOverlay";
-import { useThreadShell } from "~/state/entities";
+import { useQuietThreadShell } from "~/state/entities";
 import { serverEnvironment } from "~/state/server";
 import {
   threadConstitutionEnvironment,
@@ -186,7 +187,7 @@ export function ThreadConstitutionDrawer({
   const threadKey = scopedThreadKey(threadRef);
   const navigate = useNavigate();
   const cachedConstitution = useAtomValue(constitutionEnvironment.cachedAtom(threadRef));
-  const shellSummary = useThreadShell(threadRef)?.constitutionSummary;
+  const shellSummary = useQuietThreadShell(threadRef)?.constitutionSummary;
   const effectiveSummary =
     shellSummary ?? (shellRevision !== undefined ? { revision: shellRevision } : undefined);
   const freshSavedConstitution = selectFreshCachedConstitution(
@@ -196,6 +197,7 @@ export function ThreadConstitutionDrawer({
   const staleWithoutSummary =
     cachedConstitution !== null && freshSavedConstitution === null && shellSummary === undefined;
   const environmentSettings = useAtomValue(serverEnvironment.settingsValueAtom(environmentId));
+  const environmentConfig = useAtomValue(serverEnvironment.configValueAtom(environmentId));
   const settings: ThreadRoleSettings | null = roleSettings ?? environmentSettings;
   const mergeSettingsLoading =
     staleWithoutSummary ||
@@ -946,7 +948,12 @@ export function ThreadConstitutionDrawer({
                       {...(freshSavedConstitution !== null
                         ? { savedGrant: freshSavedConstitution.mainMergeGrant }
                         : shellSummary !== undefined
-                          ? { savedPreset: shellSummary.mainMergePreset ?? null }
+                          ? {
+                              savedPreset: shellSummary.mainMergePreset ?? null,
+                              serverPresetSupport: resolveServerPresetSupport(
+                                environmentConfig?.environment,
+                              ),
+                            }
                           : { savedGrant: null })}
                       machinePaused={effectiveMachinePaused}
                       settingsLoading={mergeSettingsLoading}
