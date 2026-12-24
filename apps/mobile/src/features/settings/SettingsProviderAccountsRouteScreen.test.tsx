@@ -355,6 +355,19 @@ it.each([
   });
 });
 
+it("says when an older server drops the choice of the GitHub login", async () => {
+  configure([]);
+  mocks.mutate = vi.fn<Mutate>(async () =>
+    AsyncResult.success({ providerInstances: { claude_proxy: { driver: "claudeAgent", config } } }),
+  );
+  await show();
+  await press("Environment variables of Proxy");
+  await press("GitHub login of the project for Proxy");
+  expect(element.querySelector("[role=alert]")?.textContent).toContain(
+    "This environment does not support this setting.",
+  );
+});
+
 it("lists the variables of a read-only connection with no edit control", async () => {
   mocks.readOnly = true;
   configure([savedSecret, { name: "OPEN", value: "shown", sensitive: false }]);
