@@ -199,14 +199,28 @@ it.layer(layerTest)("a tool call that holds a live credential", (it) => {
       const logger = Logger.make((entry) => {
         recorded.push([entry.message, entry.cause]);
       });
-      yield* call(agent(sender), "deva_thread_send", { threadId: sender, message: text }).pipe(
+      yield* Effect.forEach(
+        [
+          { threadId: sender, message: text },
+          { threadId: sender, message: "Go.", environmentId: token },
+          // An unknown argument fails before the gate.
+          { threadId: sender, message: "Go.", [token]: "" },
+        ],
+        (args) =>
+          call(agent(sender), "deva_thread_send", args).pipe(
+            Effect.exit,
+            Effect.tap((exit) => Effect.sync(() => recorded.push(exit))),
+          ),
+      ).pipe(
         Effect.withTracer(tracer),
         Effect.provide(Logger.layer([logger], { mergeWithExisting: false })),
         Effect.provideService(References.MinimumLogLevel, "All"),
       );
       const everything = NodeUtil.inspect(recorded, { depth: 8, maxStringLength: null });
       assert.include(everything, "McpToolAccess.gate");
-      assert.include(everything, "holds a live credential");
+      assert.include(everything, "The field `message` holds a live credential");
+      assert.include(everything, "The field `environmentId` holds a live credential");
+      assert.include(everything, "Unknown argument (a live credential)");
       assert.notInclude(everything, body);
     }),
   );

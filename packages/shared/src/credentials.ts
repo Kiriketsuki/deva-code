@@ -47,7 +47,9 @@ const hasChecksum = (body: string) =>
   githubTokenChecksum(body.slice(0, -CHECKSUM_CHARS)) === body.slice(-CHECKSUM_CHARS);
 
 // Nobody outside GitHub and npm has proof of the checksum for these, so random text is enough too.
-const hasChecksumOrLooksLive = (body: string) => hasChecksum(body) || looksLive(body, "fixed");
+// The samples in the GitHub documentation are hexadecimal, which random base 62 never is.
+const hasChecksumOrLooksLive = (body: string) =>
+  hasChecksum(body) || (!/^[0-9a-f]+$/i.test(body) && looksLive(body, "fixed"));
 
 export const CREDENTIAL_FORMS: ReadonlyArray<CredentialForm> = [
   {
@@ -237,9 +239,12 @@ export const AWS_SECRET_KEY_VALUE = "[A-Za-z0-9/+]{40}";
 export const PRIVATE_KEY_BLOCK =
   /^-----BEGIN ((?:[A-Z0-9]+ )*PRIVATE KEY)-----\r?\n(?:(?:[\w-]+:[ \t]*[^\r\n]+\r?\n)+\r?\n)?(?:[A-Za-z0-9+/]+={0,2}\r?\n)+-----END \1-----$/;
 
-// What stands between two lines of a key that is quoted, escaped, in a diff or in source code.
-const LINE_GAP = "(?:\\\\{1,4}[nrt]|[\\s>|\"'`,+])";
+// Between two lines of a key on one line: quotes, spaces or an escaped line end.
+const INLINE_GAP = "(?:\\\\{1,4}[nrt]|[\\s>|\"'`,+]){0,40}";
 const LINE_END = "(?:\\n|(?:\\\\{1,4}r)?\\\\{1,4}n)";
+const REST_OF_LINE = "[^\\n\\\\]";
+// A new line can start with anything short: a diff sign, a line number, a file name or a time.
+const NEXT_LINE = `${LINE_END}(?:|${REST_OF_LINE}{1,80}?(?<![A-Za-z0-9/]))`;
 
 /** Forms that only running text can hold. The composer has its own rules for these two. */
 const TEXT_FORMS: ReadonlyArray<CredentialForm> = [
@@ -247,22 +252,27 @@ const TEXT_FORMS: ReadonlyArray<CredentialForm> = [
     kind: "AWS secret access key",
     name: "AWS_SECRET_ACCESS_KEY",
     prefix: "(?:[Ss]ecret[ _]?[Aa]ccess[ _]?[Kk]ey|SECRET_ACCESS_KEY)",
-    rest: `["'\\\\]{0,3}\\s{0,4}[:=]\\s{0,4}["'\\\\]{0,3}(${AWS_SECRET_KEY_VALUE})(?![/+=])`,
+    rest: `["'\\\\\\s:=|]{1,12}(${AWS_SECRET_KEY_VALUE})(?![/+=])`,
     body: "strict",
+    // A path or a commit id can follow the name too, so the value must mix all kinds of characters.
+    refused: (body) => looksRandom(body, "strict") && looksLive(body, null),
   },
-  // A real key fills a first line of 64 characters and goes on after it. The group is atomic (a
-  // lookahead and its reference), so a long line cannot make the match go back.
+  // A real key fills a first line of 64 characters and goes on after it. Up to three lines, such
+  // as `Proc-Type`, can come first. The group is atomic (a lookahead and its reference), so a long
+  // line cannot make the match go back.
   {
     kind: "private key",
     name: "PRIVATE_KEY",
     prefix: "-----BEGIN (?:[A-Z0-9]{1,16} ){0,3}PRIVATE KEY(?: BLOCK)?-----",
     rest:
-      `${LINE_GAP}{0,40}(?:[\\w-]{1,32}: [^\\n\\\\]{0,200}${LINE_END}${LINE_GAP}{0,40}){0,6}` +
-      `(?=([A-Za-z0-9+/]{64,}))\\2={0,2}${LINE_GAP}{0,40}(?:-----END|[A-Za-z0-9+/]{4,})`,
+      `(?:${INLINE_GAP}|${REST_OF_LINE}{0,8}(?:${LINE_END}${REST_OF_LINE}{0,200}){0,3}${NEXT_LINE})` +
+      `(?=([A-Za-z0-9+/]{64,}))\\2={0,2}(?:${INLINE_GAP}|${REST_OF_LINE}{0,8}${NEXT_LINE})` +
+      `(?:-----END|[A-Za-z0-9+/]{40,})`,
     body: null,
     refused: (body) => {
       const line = body.slice(0, 64);
-      return new Set(line).size >= 16 && !SAMPLE_WORD.test(line) && !walks(line, 1);
+      // A hash in hex has at most 16 different characters.
+      return new Set(line).size >= 20 && !SAMPLE_WORD.test(line) && !walks(line, 1);
     },
   },
 ];

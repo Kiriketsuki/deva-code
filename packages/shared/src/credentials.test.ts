@@ -34,6 +34,19 @@ const rsaPem = String(
     format: "pem",
   }),
 );
+const encryptedPem = String(
+  NodeCrypto.generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({
+    type: "pkcs1",
+    format: "pem",
+    cipher: "aes-256-cbc",
+    passphrase: "made up",
+  }),
+);
+const numbered = (text: string, before: string, after: string) =>
+  text
+    .split("\n")
+    .map((line, index) => `${before}${index + 1}${after}${line}`)
+    .join("\n");
 
 describe("findCredentialKinds", () => {
   it("computes the checksum of a published and revoked GitHub token", () => {
@@ -70,6 +83,11 @@ describe("findCredentialKinds", () => {
       "AWS secret access key",
     ],
     [
+      "an AWS secret key in a command",
+      `aws configure set aws_secret_access_key ${random(40)}`,
+      "AWS secret access key",
+    ],
+    [
       "an AWS secret key in JSON",
       JSON.stringify({ SecretAccessKey: random(40) }),
       "AWS secret access key",
@@ -97,6 +115,13 @@ describe("findCredentialKinds", () => {
     ["an RSA private key", rsaPem, "private key"],
     ["a private key in JSON", JSON.stringify({ key: rsaPem }), "private key"],
     ["a private key in a diff", rsaPem.replace(/^/gm, "+   "), "private key"],
+    ["a private key in a removed diff", rsaPem.replace(/^/gm, "-"), "private key"],
+    ["a private key with line numbers", numbered(rsaPem, "     ", "\t"), "private key"],
+    ["a private key from grep", numbered(rsaPem, "certs/key.pem:", ":"), "private key"],
+    ["a private key in a comment", rsaPem.replace(/^/gm, "// "), "private key"],
+    ["a private key in a log", rsaPem.replace(/^/gm, "[12:00:01] "), "private key"],
+    ["an encrypted private key in JSON", JSON.stringify({ key: encryptedPem }), "private key"],
+    ["an encrypted private key in a diff", encryptedPem.replace(/^/gm, "-"), "private key"],
     ["a private key without its end", rsaPem.slice(0, 200), "private key"],
   ])("finds %s", (_name, value, kind) => {
     expect(findCredentialKinds(`Use ${value}\nfor the push.`)).toEqual([kind]);
@@ -122,6 +147,7 @@ describe("findCredentialKinds", () => {
 
   it.each([
     ["a ghp_ sample with a wrong checksum", wrongChecksum("ghp_")],
+    ["the GitHub documentation sample", "gho_16C7e42F292c6912E7710c838347Ae178B4a"],
     ["a masked token", `ghp_${"x".repeat(36)} and gho_${"*".repeat(36)}`],
     ["a cut token", `${withChecksum("ghp_").slice(0, 12)}...`],
     ["prefixes in prose", "The forms are ghp_, gho_, github_pat_, sk-ant-api03-, AKIA and xoxb-."],
@@ -156,6 +182,11 @@ describe("findCredentialKinds", () => {
       "a public key",
       `-----BEGIN PUBLIC KEY-----\n${random(64)}\n${random(64)}\n-----END PUBLIC KEY-----`,
     ],
+    [
+      "a private key header above hashes",
+      `-----BEGIN PRIVATE KEY-----\nsha256: ${random(64, HEX)}\nsha256: ${random(64, HEX)}`,
+    ],
+    ["a commit id after the AWS name", `aws_secret_access_key ${random(40, HEX)}`],
     // Forms that are often public or expired.
     ["a Google key", `AIza${random(35, URL_SAFE)}`],
     ["a JWT", jwtLike],

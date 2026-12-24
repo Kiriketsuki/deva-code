@@ -82,6 +82,7 @@ The server reads each text in a Deva Code tool call of an agent before the tool 
 - The check covers each Deva Code tool, each caller and each call to a linked machine. An outside MCP client gets the same result. The one exception is the field `value` of `request_secret`, which takes a secret on purpose.
 - A message that a person types stays allowed.
 - This stops an accident, not an intent. An agent that splits or encodes a value passes the check.
+- The check reads the parameters of a call only. The result of a tool can hold a credential, for example the text of another thread.
 - The check does not see a shell command. An agent can still put a token into the text of a `gh` command, for example for an issue or a comment.
 - The check does not see a tool of another MCP server, the output of a command, a file, or a password with no known form.
 - The provider of the calling agent already has the text, and the history of the calling thread keeps the refused call. Replace a credential that an agent put into a call.

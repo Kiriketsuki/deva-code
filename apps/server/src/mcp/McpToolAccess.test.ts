@@ -837,6 +837,10 @@ it.layer(makeGovernedLinkedServer(forwardedCalls))("H1 governed linked tool acce
         threadId: madeUpToken,
       });
       expect(outcome).toBe("invalid_request");
+      const byEnvironment = yield* call("deva_project_delete", scope, {
+        environmentId: madeUpToken,
+      });
+      expect(byEnvironment).toBe("invalid_request");
       expect(forwardedCalls).toEqual([]);
     }),
   );
