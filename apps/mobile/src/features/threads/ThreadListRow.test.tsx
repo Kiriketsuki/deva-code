@@ -25,14 +25,17 @@ const state = vi.hoisted(() => ({
   pending: { value: new Set<string>() },
   stale: { value: new Set<string>() },
   menu: [] as MenuItem[],
+  clocks: 0,
   press: (_id: string) => {},
 }));
 
 /* oxlint-disable deva/no-mock-soup-in-tests -- jsdom cannot load native views. Keep the real row, its layout, status and menu. */
 vi.mock("react-native", () => ({
   Platform: { OS: "android", select: () => undefined },
-  View: ({ children, style }: NativeProps) => (
-    <div style={{ opacity: style?.opacity }}>{children}</div>
+  View: ({ children, className, style }: NativeProps) => (
+    <div className={className} style={{ opacity: style?.opacity }}>
+      {children}
+    </div>
   ),
   Text: ({ children }: NativeProps) => <span>{children}</span>,
   Pressable: ({ children, onPress }: NativeProps) => (
@@ -113,9 +116,15 @@ vi.mock("../home/thread-swipe-actions", () => ({
 vi.mock("../home/swipe-row-activation", () => ({ useSwipeRowDormant: () => false }));
 vi.mock("../home/threadArchive", () => ({ threadCanArchive: () => true }));
 vi.mock("../settings/appearance/useScaledTextRole", () => ({
-  useScaledTextRole: () => ({ lineHeight: 20, fontSize: 16 }),
+  useScaledTextRole: (role: string) =>
+    role === "label" ? { lineHeight: 17, fontSize: 13 } : { lineHeight: 20, fontSize: 16 },
 }));
-vi.mock("./use-visible-second-clock", () => ({ useVisibleSecondClock: () => 240_000 }));
+vi.mock("./use-visible-second-clock", () => ({
+  useVisibleSecondClock: () => {
+    state.clocks += 1;
+    return 240_000;
+  },
+}));
 vi.mock("./CustomSnoozeSheet", () => ({}));
 vi.mock("./PriorityQuota", () => ({
   ThreadPriorityBadge: () => null,
@@ -205,11 +214,13 @@ beforeEach(() => {
   state.pending.value = new Set();
   state.stale.value = new Set();
   state.menu = [];
+  state.clocks = 0;
   container = document.createElement("div");
   root = createRoot(container);
 });
 afterEach(async () => {
   await act(async () => root.unmount());
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -229,6 +240,7 @@ async function row(sample: (typeof samples)[number], props: Partial<RowProps>) {
       <ThreadListRow
         key={JSON.stringify([sample.thread.id, Object.keys(props)])}
         thread={sample.thread}
+        paneWidth={360}
         variant="card"
         pinned={sample.pinned}
         wokeAt={sample.wokeAt}
@@ -281,17 +293,20 @@ const menuIds = () =>
   state.menu.flatMap(({ id, subactions }) => [id, ...(subactions ?? []).map((item) => item.id)]);
 
 describe("the tablet sidebar row", () => {
+  const wide = { pane: "sidebar" as const, paneWidth: 640 };
+  // The tests load the iOS insets, so this line is as long as in an Android pane of 280 dp.
+  const narrow = { pane: "sidebar" as const, paneWidth: 256 };
   it("still draws every badge, the pin and the time", async () => {
     const seen: string[] = [];
     for (const variant of ["card", "slim", "folder"] as const) {
       for (const sample of samples) {
-        seen.push(`${variant}: ${(await row(sample, { pane: "sidebar", variant })).text}`);
+        seen.push(`${variant}: ${(await row(sample, { ...wide, variant })).text}`);
       }
     }
     seen.push(
       (
         await row(withPullRequest, {
-          pane: "sidebar",
+          ...wide,
           pinned: true,
           hasQueuedMessages: true,
           coordination: waitsOnChildren,
@@ -300,8 +315,185 @@ describe("the tablet sidebar row", () => {
     );
     expect(menuIds()).not.toContain("open-pull-requests");
     state.questions.value = new Map([[`env:${quiet.thread.id}`, 2]]);
-    seen.push((await row(quiet, { pane: "sidebar" })).text);
+    seen.push((await row(quiet, wide)).text);
     expect(seen).toMatchSnapshot();
+  });
+
+  const working = samples.find(({ thread }) => thread.runtime?.status === "running")!;
+  const childWorks = coordination({
+    status: "working",
+    ownWorking: true,
+    directRunningCount: 1,
+    directActiveCount: 1,
+    runningChildCount: 1,
+    totalActiveChildCount: 1,
+  });
+
+  /** The working sample, `minutes` into its run. */
+  const workingFor = (minutes: number, thread: Partial<typeof working.thread> = {}) => {
+    const now = Date.parse("2026-12-20T12:00:00Z");
+    vi.useFakeTimers({ now });
+    const activityStartedAt = new Date(now - minutes * 60_000).toISOString();
+    const runtime = { ...working.thread.runtime!, activityStartedAt };
+    return { ...working, thread: { ...working.thread, runtime, ...thread } };
+  };
+
+  it("keeps the ring and the time when the word has no space, from the hour on", async () => {
+    const { text, name } = await row(workingFor(59.9), { ...narrow, coordination: childWorks });
+    expect(text).toContain("1 [circle.dashed] Working 4m");
+    await act(async () => vi.advanceTimersByTime(10_000));
+    expect(read(container)).toContain("1 [circle.dashed] 4m");
+    expect(read(container)).not.toContain("Working");
+    expect(name).toContain("Working");
+  });
+
+  it("keeps the word of a goal and of a workspace that is set up", async () => {
+    const long = { ...narrow, coordination: childWorks };
+    expect((await row(workingFor(700), long)).text).not.toContain("Working");
+    const goal = { ...working.thread.goal, status: "active" } as typeof working.thread.goal;
+    expect((await row(workingFor(700, { goal }), long)).text).toContain("[circle.dashed] Goal 4m");
+    const sample = workingFor(700);
+    const runtime = { ...sample.thread.runtime, status: "preparing" as const };
+    const preparing = { ...sample, thread: { ...sample.thread, runtime } } as typeof sample;
+    expect((await row(preparing, long)).text).toContain("[circle.dashed] Setting up 4m");
+  });
+
+  it("ends the word of a goal early when the ring and the time leave little space", async () => {
+    const many = { ...childWorks, directActiveCount: 12, totalActiveChildCount: 12 };
+    const goal = { ...working.thread.goal, status: "active" } as typeof working.thread.goal;
+    const { text } = await row(workingFor(700, { goal, branch: "sample-branch" }), {
+      pane: "sidebar",
+      paneWidth: 249,
+      coordination: many,
+      rowLayout: layoutOf({
+        top: ["title", "branch:wide", "time"],
+        middle: [],
+        bottom: [],
+        hidden: ["projectIcon", "projectName", "environment", "pullRequest", "issues", "agents"],
+        keep: [],
+      }),
+    });
+    expect(text).toContain("12 [circle.dashed] Goal 4m");
+    // Each level from the word to the line shrinks, and the branch keeps only its icon.
+    const word = [...container.querySelectorAll("span")].find((x) => x.textContent === "Goal")!;
+    expect(word.classList).toContain("shrink");
+    expect(word.parentElement!.classList).toContain("shrink");
+    expect(word.parentElement!.parentElement!.classList).toContain("shrink");
+    const branch = [...container.querySelectorAll("span")].find(
+      (x) => x.textContent === "sample-branch",
+    )!;
+    expect(branch.closest(".gap-2 > *")!.classList).toContain("shrink-0");
+  });
+
+  it("counts only what stands on the line of the title", async () => {
+    const hidden = ["projectIcon", "projectName", "environment", "pullRequest", "issues", "agents"];
+    const lines = (top: string[], bottom: string[]) =>
+      layoutOf({ top, middle: [], bottom, hidden, keep: [] } as unknown as Parameters<
+        typeof layoutOf
+      >[0]);
+    const pin = async (sample: typeof working, props: Partial<RowProps>) =>
+      (await row(sample, { pane: "sidebar", pinned: true, ...props })).text.includes("[pin]");
+
+    // A status on another line leaves the space to the pin.
+    const status = { paneWidth: 230, coordination: childWorks };
+    expect(await pin(workingFor(700), { ...status, rowLayout: lines(["title"], ["time"]) })).toBe(
+      true,
+    );
+    expect(await pin(workingFor(700), { ...status, rowLayout: lines(["title", "time"], []) })).toBe(
+      false,
+    );
+    // The icon of a branch and the badge of a priority take space.
+    const branch = { ...quiet, thread: { ...quiet.thread, branch: "sample-branch" } };
+    const withBranch = lines(["title", "branch:wide", "time"], []);
+    expect(await pin(branch, { paneWidth: 124, rowLayout: withBranch })).toBe(false);
+    const noBranch = { ...quiet, thread: { ...quiet.thread, branch: null } };
+    expect(await pin(noBranch, { paneWidth: 124, rowLayout: withBranch })).toBe(true);
+    const first = { ...quiet, thread: { ...quiet.thread, priority: "P0" as const } };
+    expect(await pin(first, { paneWidth: 160, variant: "slim" })).toBe(false);
+    expect(await pin(quiet, { paneWidth: 160, variant: "slim" })).toBe(true);
+  });
+
+  it("keeps the count of the questions and of the tasks", async () => {
+    state.questions.value = new Map([[`env:${working.thread.id}`, 2]]);
+    const asks = await row(workingFor(1), narrow);
+    expect(asks.text).toContain("[exclamationmark.circle.fill] 2 [circle.dashed] Working");
+    expect(asks.name).toContain("Needs you · 2");
+    state.questions.value = new Map();
+    const delegatedTasks = {
+      summary: { totalCount: 3, runningCount: 1, attentionCount: 0 },
+      expanded: false,
+    } as unknown as RowProps["delegatedTasks"];
+    const props = { delegatedTasks, onToggleDelegatedTasks: noop };
+    expect((await row(workingFor(1), { ...narrow, ...props })).text).toContain(
+      "[chevron.right] 3 [circle.dashed] Working",
+    );
+    expect((await row(workingFor(1), { ...wide, ...props })).text).toContain("3 tasks");
+  });
+
+  it("keeps a least width for the title of each kind of row", async () => {
+    for (const variant of ["card", "slim", "folder"] as const) {
+      await row(quiet, { ...narrow, variant });
+      const title = [...container.querySelectorAll("span")].find((text) =>
+        text.textContent?.includes(quiet.thread.title),
+      )!;
+      expect(title.closest(".min-w-12"), variant).not.toBeNull();
+    }
+  });
+
+  it("reads the ticking clock only for the time that it shows", async () => {
+    await row(quiet, narrow);
+    expect(state.clocks).toBe(0);
+    await row(workingFor(1), narrow);
+    expect(state.clocks).toBe(1);
+  });
+
+  it("keeps its status on a narrow pane and drops the pin and the word of the child", async () => {
+    const props = { pinned: true, coordination: childWorks };
+    const { text, name } = await row(workingFor(4), { ...narrow, ...props });
+    expect(text).toContain("[arrow.triangle.branch] 1 [circle.dashed] Working 4m");
+    expect(text).not.toContain("[pin]");
+    expect(name).toContain("Working · 1");
+    expect(name).toContain("Pinned");
+    const roomy = await row(workingFor(4), { ...wide, ...props });
+    expect(roomy.text).toContain("Working · 1 [pin] [circle.dashed] Working 4m");
+    expect(roomy.name).not.toContain("Pinned");
+  });
+
+  it("keeps the icon and the count of a child that needs the user", async () => {
+    const child = coordination({ status: "child_needs_attention", attentionChildCount: 2 });
+    const { text, name } = await row(workingFor(4), { ...narrow, coordination: child });
+    expect(text).toContain("[exclamationmark.circle.fill] 2 ");
+    expect(text).not.toContain("children need you");
+    expect(name).toContain("2 children need you");
+  });
+
+  it("moves a pull request that gives way into the name and the menu", async () => {
+    const top = resolveSidebarRowLayout({
+      top: ["title", "pullRequest", "time"],
+      hidden: ["projectIcon", "terminals"],
+    });
+    const props = {
+      ...narrow,
+      rowLayout: top,
+      coordination: childWorks,
+      hasQueuedMessages: true,
+    };
+    const number = String(withPullRequest.thread.pullRequests![0]!.number);
+    const sample = {
+      ...workingFor(4, { pullRequests: withPullRequest.thread.pullRequests }),
+    };
+    const { text, name } = await row(sample, props);
+    expect(text).not.toContain(number);
+    expect(name).toContain(number);
+    expect(menuIds()).toContain("open-pull-requests");
+    expect((await row(sample, { ...props, paneWidth: 640 })).text).toContain(number);
+  });
+
+  it("gives way on a one-line row too", async () => {
+    const props = { variant: "folder" as const, pinned: true, coordination: childWorks };
+    const { text } = await row(workingFor(4), { ...narrow, ...props });
+    expect(text).toContain("[arrow.triangle.branch] 1 [circle.dashed] Working 4m");
+    expect(text).not.toContain("[pin]");
   });
 });
 

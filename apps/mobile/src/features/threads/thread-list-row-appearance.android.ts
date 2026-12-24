@@ -7,6 +7,10 @@ import type { MobileThemeVariables } from "../../lib/mobileTheme";
 export const THREAD_LIST_ROW_CONTENT_CLASS_NAME = "px-3 py-2.5";
 export const THREAD_LIST_FOLDER_ROW_CONTENT_CLASS_NAME = "pl-[37px] pr-3";
 export const THREAD_LIST_SIDEBAR_FOLDER_ROW_CONTENT_CLASS_NAME = "pl-[30px] pr-3";
+/** The width that a row's insets take from its pane, with the rounded card around the sidebar. */
+export const THREAD_LIST_ROW_INSET = { sidebar: 48, screen: 37 };
+/** What a one-line row in a project folder takes besides. */
+export const THREAD_LIST_FOLDER_ROW_INDENT = { sidebar: 16.5, screen: 26.5 };
 export const THREAD_LIST_ROW_DIVIDERS = false;
 export const THREAD_LIST_SIDEBAR_ROW_STYLE = {
   borderRadius: 20,

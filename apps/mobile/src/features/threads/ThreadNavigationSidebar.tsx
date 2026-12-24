@@ -673,6 +673,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
             }
             searchQuery={threadSearch.query}
             pane="sidebar"
+            paneWidth={props.width}
             selected={
               !activeNewTask &&
               scopedThreadKey(thread.environmentId, thread.id) === selectedThreadKey

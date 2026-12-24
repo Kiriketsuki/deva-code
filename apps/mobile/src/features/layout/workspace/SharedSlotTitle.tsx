@@ -31,7 +31,7 @@ export function SharedSlotTitle(props: { readonly tab: SharedSlotTab }) {
       allowFontScaling={Platform.OS === "ios"}
       maxFontSizeMultiplier={1.4}
       numberOfLines={1}
-      className="font-t3-bold text-foreground"
+      className="shrink font-t3-bold text-foreground"
       style={{ fontSize: 20 * scale, letterSpacing: -0.4 * scale }}
     >
       {messages(TITLES[props.tab])}
@@ -40,6 +40,7 @@ export function SharedSlotTitle(props: { readonly tab: SharedSlotTab }) {
   if (hidden.includes(props.tab === "issues" ? "pullRequests" : "issues")) return title;
   return (
     <Menu
+      style={{ flexShrink: 1 }}
       actions={Object.entries(TITLES)
         .filter(([id]) => !hidden.includes(id))
         .map(([id, title]) => ({

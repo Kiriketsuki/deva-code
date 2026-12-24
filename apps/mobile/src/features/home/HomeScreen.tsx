@@ -338,6 +338,8 @@ export function HomeScreen(props: HomeScreenProps) {
           minimumPadding: 0,
         })
       : 0;
+  const listWidth =
+    primaryColumn && columnMetrics ? columnMetrics.width : windowWidth - 2 * androidListGutter;
   const iosBottomClearance = Math.max(
     columnMetrics?.safeArea.bottom ?? insets.bottom,
     24,
@@ -913,6 +915,7 @@ export function HomeScreen(props: HomeScreenProps) {
         threadSwipes={threadSwipes}
         rowLayout={rowLayout}
         pane={sidebarSurface ? "sidebar" : "screen"}
+        paneWidth={listWidth}
         selected={threadKey === selectedThreadKey}
         selectionMode={selectionMode}
         multiSelected={selectedThreadKeys.has(threadKey)}

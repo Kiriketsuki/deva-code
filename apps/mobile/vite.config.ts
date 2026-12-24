@@ -51,6 +51,7 @@ const reactTests = [
   "src/features/threads/ComposerMergeChip.test.tsx",
   "src/features/threads/ComposerCommandPopover.test.tsx",
   "src/features/home/WorkspaceOverview.test.tsx",
+  "src/components/CompactBrandTitle.test.tsx",
   "src/features/threads/ThreadRowLines.test.tsx",
   "src/features/threads/ThreadListRow.test.tsx",
   "src/features/home/ThreadGroupTiles.test.tsx",
