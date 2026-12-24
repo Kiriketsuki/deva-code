@@ -184,6 +184,7 @@ export function createPanelTestHarness(options: {
   readonly deferResolveNeedsYou?: boolean;
   readonly conflictOnce?: boolean;
   readonly failDelivery?: boolean;
+  readonly onResolveNeedsYou?: (payload: unknown) => Effect.Effect<unknown, unknown>;
   /** The host's queues, which `publish` replaces while the subscription stays open. */
   readonly snapshot?: CoordinatorQueueSnapshot;
   /** The client lists the host, so the global queues and the group counts read it. */
@@ -253,6 +254,7 @@ export function createPanelTestHarness(options: {
         liveSnapshot === null ? Stream.make(snapshot) : SubscriptionRef.changes(liveSnapshot),
       [WS_METHODS.coordinatorQueuesResolveNeedsYou]: (payload: unknown) => {
         resolveCalls.push(payload);
+        if (options.onResolveNeedsYou) return options.onResolveNeedsYou(payload);
         return Effect.succeed({ item: snapshot.needsYou[0]!, decision: snapshot.decisions[0]! });
       },
       [WS_METHODS.coordinatorQueuesAnswerNeedsYouBatch]: (payload: unknown) => {

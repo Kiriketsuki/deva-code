@@ -89,7 +89,8 @@ export function GovernanceMergeApprovalCard({
   const canMerge = useAtomValue(governance.executeMerge.permissionAtom(environmentId));
   const canEdit = useAtomValue(constitution.update.permissionAtom(environmentId));
   const owner = useAtomValue(constitution.cachedAtom({ environmentId, threadId }));
-  const isOwner = threadRole === "owner" || owner?.threadRole === "owner";
+  const isOwner =
+    threadRole === undefined || threadRole === "owner" || owner?.threadRole === "owner";
 
   const snapshotResult = useAtomValue(queues.threadSnapshotAtom(environmentId, threadId));
   const snapshot = AsyncResult.isSuccess(snapshotResult) ? snapshotResult.value : null;
@@ -183,7 +184,7 @@ export function GovernanceMergeApprovalCard({
     readonly item: MergeApprovalNeedsYouItem;
     readonly approval: GovernanceMergeApproval;
   }> =
-    isOwner && canList && snapshot !== null
+    isOwner && canList
       ? legacyRequests.flatMap((approval) => {
           if (
             approval.threadId !== threadId ||
@@ -253,7 +254,7 @@ export function GovernanceMergeApprovalCard({
       ) : null}
       {openQueueItems.map((item) => (
         <MergeApprovalNeedsYouCard
-          key={item.id}
+          key={item.mergeApproval.approvalId}
           environmentId={environmentId}
           item={item}
           queues={queues}

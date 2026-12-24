@@ -147,9 +147,11 @@ function CoordinatorQueuesPanelView(props: {
           {activeTab === "needs-you" ? (
             <NeedsYouTab
               items={merged.needsYou}
+              snapshots={snapshots}
               showResolved={showResolved}
               showThreadLink={isGlobal}
               onOpenThread={openThread}
+              onNavigateAway={onNavigateAway}
             />
           ) : activeTab === "waiting-for" ? (
             <WaitingForTab

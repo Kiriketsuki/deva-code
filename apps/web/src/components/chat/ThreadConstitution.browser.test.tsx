@@ -2701,7 +2701,7 @@ describe("Thread constitution UI", () => {
     }
     await screen
       .getByRole("button", {
-        name: action === "approve" ? "Approve once" : "Switch to Autonomous",
+        name: action === "approve" ? "Approve and merge" : "Switch to Autonomous",
       })
       .click();
     if (action === "lost ownership") {
