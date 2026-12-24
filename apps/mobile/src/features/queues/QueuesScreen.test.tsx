@@ -1502,3 +1502,36 @@ it("groups merges above normal questions in createdAt order and keeps closed car
     input: { threadId, items: [{ id: "question" }] },
   });
 });
+
+it("keeps a merge card open as Not connected when its computer goes offline, and unchanged when its thread leaves a group filter", async () => {
+  const first = mergeItem("m-offline", 420, "2026-12-24T08:00:00.000Z");
+  using screen = setup({ needsYou: [first] });
+  screen.registry.set(alwaysOn, false);
+  await setGroup(screen, MOBILE);
+
+  await screen.render(groupScreenFor("needs-you"));
+  expect(screen.text()).toContain("Merge #420 into main, shop-app");
+  expect(screen.button("Approve and merge #420 into main, shop-app")?.disabled).toBe(false);
+
+  // (a) Computer with alwaysOn === false goes offline: card stays in place, buttons off, says Not connected, never Closed.
+  await act(async () => {
+    screen.registry.set(phase(environmentId), "reconnecting");
+  });
+  expect(screen.text()).toContain("Merge #420 into main, shop-app");
+  expect(screen.text()).toContain("Not connected");
+  expect(screen.text()).not.toContain("Closed");
+  expect(screen.button("Approve and merge #420 into main, shop-app")?.disabled).toBe(true);
+  expect(screen.button("Decline #420 into main, shop-app")?.disabled).toBe(true);
+
+  // Computer comes back online, then (b) thread moves out of the group filter: card stays open and enabled.
+  await act(async () => {
+    screen.registry.set(phase(environmentId), "connected");
+    screen.registry.set(groupThreads, [
+      groupThread("thread", { ...MOBILE, id: "other-group", name: "Other" }),
+    ]);
+  });
+  expect(screen.text()).toContain("Merge #420 into main, shop-app");
+  expect(screen.text()).not.toContain("Closed");
+  expect(screen.text()).not.toContain("Not connected");
+  expect(screen.button("Approve and merge #420 into main, shop-app")?.disabled).toBe(false);
+});

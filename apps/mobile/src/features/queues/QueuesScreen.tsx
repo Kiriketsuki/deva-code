@@ -9,11 +9,11 @@ import {
   type ScopedCoordinatorWaitItem,
 } from "@deva/client-runtime/state/coordinator-queue-items";
 import {
-  clearOutcomesForOpenMergeItems,
   mergeApprovalOutcomesAtom,
+  mergeApprovalsInFlightAtom,
   reconcileMergeCardList,
-  releaseMergeApprovalsOnSnapshot,
   splitNeedsYouListItems,
+  syncMergeApprovalsWithSnapshot,
   type MergeCardListEntry,
 } from "@deva/client-runtime/state/merge-approval-card";
 import type { EnvironmentId, ScopedThreadRef, ThreadGroup, ThreadId } from "@deva/contracts";
@@ -103,6 +103,7 @@ function mergeEntriesEqual(
       a.key !== b.key ||
       a.item !== b.item ||
       a.live !== b.live ||
+      a.offline !== b.offline ||
       a.closedOutcome !== b.closedOutcome ||
       a.closedCause !== b.closedCause
     ) {
@@ -321,23 +322,36 @@ function Queues(props: {
   const [onScreenAtom] = useState<RowKeysAtom>(() => Atom.make<ReadonlyArray<string>>([]));
   const setOnScreen = useAtomSet(onScreenAtom);
   const outcomes = useAtomValue(mergeApprovalOutcomesAtom);
+  const inFlight = useAtomValue(mergeApprovalsInFlightAtom);
   const { snapshots, unfilteredSnapshots, listed, loaded, failed } = useAtomValue(
     queueViewAtom(thread, showResolved, group?.id ?? null),
   );
   // oxlint-disable-next-line deva/no-unreasoned-state-sync -- Syncs fresh server snapshots into the registry lock and outcome stores.
   useEffect(() => {
-    for (const { environmentId, snapshot } of snapshots) {
-      releaseMergeApprovalsOnSnapshot(registry, environmentId, snapshot);
-      clearOutcomesForOpenMergeItems(registry, environmentId, snapshot.needsYou);
+    for (const { environmentId, snapshot } of unfilteredSnapshots) {
+      syncMergeApprovalsWithSnapshot(
+        registry,
+        environmentId,
+        snapshot,
+        thread ? { threadId: thread.threadId } : undefined,
+      );
     }
-  }, [registry, snapshots]);
+  }, [registry, unfilteredSnapshots, thread]);
   const environments = useWorkspaceEnvironments().filter(
     (environment) => thread === null || environment.environmentId === thread.environmentId,
   );
   const { counts, needsYou: listedNeedsYou, waits, decisions } = mergeScopedSnapshots(snapshots);
   const needsYou = useWorkingItems(listedNeedsYou);
   const nextMergeEntries =
-    section === "needs-you" ? reconcileMergeCardList(mergeEntries, needsYou, outcomes) : [];
+    section === "needs-you"
+      ? reconcileMergeCardList({
+          previous: mergeEntries,
+          items: needsYou,
+          unfilteredSnapshots,
+          outcomes,
+          inFlight,
+        })
+      : [];
   if (!mergeEntriesEqual(mergeEntries, nextMergeEntries)) {
     setMergeEntries(nextMergeEntries);
   }
@@ -571,6 +585,7 @@ function Queues(props: {
                 <MergeApprovalNeedsYouCard
                   environmentId={row.entry.environmentId}
                   item={row.entry.item}
+                  offline={row.entry.offline}
                   closedOutcome={row.entry.closedOutcome}
                   closedCause={row.entry.closedCause}
                   dismissible={false}

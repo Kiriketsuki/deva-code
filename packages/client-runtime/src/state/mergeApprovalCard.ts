@@ -8,6 +8,7 @@ import {
   type CoordinatorNeedsYouItem,
   type CoordinatorNeedsYouMergeApproval,
   type CoordinatorQueueSnapshot,
+  type CoordinatorSteerStatus,
   type EnvironmentId,
   type GovernanceMergeApproval,
   type MergeBlockCauseCode,
@@ -17,7 +18,16 @@ import * as Schema from "effect/Schema";
 import { Atom, type AtomRegistry } from "effect/reactivity";
 
 import { isSafeExternalUrl, type ScopedCoordinatorNeedsYouItem } from "./coordinatorQueueItems.ts";
-import { openThreadQuestions } from "./coordinatorQueues.ts";
+import {
+  openThreadQuestions,
+  type CoordinatorQueuesEnvironmentSnapshot,
+} from "./coordinatorQueues.ts";
+import {
+  isAtomCommandInterrupted,
+  isAtomCommandOutcomeUnknown,
+  squashAtomCommandFailure,
+  type AtomCommandResult,
+} from "./runtime.ts";
 
 const MERGE_APPROVAL_NEEDS_YOU_PREFIX = "merge-approval:";
 export const MERGE_APPROVAL_APPROVE_OPTION_ID = "approve_once";
@@ -62,8 +72,11 @@ export type MergeApprovalClosedOutcome =
   | "closed";
 
 export interface MergeApprovalRecordedOutcome {
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
   readonly outcome: MergeApprovalClosedOutcome;
   readonly cause: string | null;
+  readonly seenSnapshots: ReadonlySet<CoordinatorQueueSnapshot>;
 }
 
 export interface MergeApprovalClosedNotice {
@@ -78,6 +91,7 @@ export type MergeApprovalCardState =
   | "running"
   | "connection_lost"
   | "not_merged"
+  | "offline"
   | "closed";
 
 export interface MergeApprovalCardModel {
@@ -99,6 +113,7 @@ export interface MergeApprovalCardModel {
   readonly state: MergeApprovalCardState;
   readonly runningAction: MergeApprovalInFlightAction | null;
   readonly connectionLost: boolean;
+  readonly offline: boolean;
   readonly errorText: string | null;
   readonly closedOutcome: MergeApprovalClosedOutcome | null;
   readonly readOnly: boolean;
@@ -109,6 +124,7 @@ export interface MergeApprovalCardModel {
   readonly declineBusy: boolean;
   readonly declineDisabled: boolean;
   readonly showOpenMergeRules: boolean;
+  readonly openMergeRulesDisabled: boolean;
   readonly showOpenPr: boolean;
   readonly showSwitchAutonomous: boolean;
   readonly switchAutonomousDisabled: boolean;
@@ -120,6 +136,7 @@ export interface BuildMergeApprovalCardModelInput {
   readonly inFlight?: MergeApprovalInFlightEntry | null | undefined;
   readonly canDecide: boolean;
   readonly canSwitchAutonomous?: boolean | undefined;
+  readonly offline?: boolean | undefined;
   readonly localError?: string | null | undefined;
   readonly closedOutcome?: MergeApprovalClosedOutcome | null | undefined;
   readonly closedCause?: string | null | undefined;
@@ -131,9 +148,37 @@ export interface MergeCardListEntry {
   readonly environmentId: EnvironmentId;
   readonly item: MergeApprovalNeedsYouItem;
   readonly live: boolean;
+  readonly offline: boolean;
   readonly closedOutcome: MergeApprovalClosedOutcome | null;
   readonly closedCause: string | null;
 }
+
+export interface ReconcileMergeCardListInput {
+  readonly previous: ReadonlyArray<MergeCardListEntry>;
+  readonly items: ReadonlyArray<ScopedCoordinatorNeedsYouItem>;
+  readonly unfilteredSnapshots: ReadonlyArray<CoordinatorQueuesEnvironmentSnapshot>;
+  readonly outcomes: ReadonlyMap<string, MergeApprovalRecordedOutcome>;
+  readonly inFlight: ReadonlyMap<string, MergeApprovalInFlightEntry>;
+}
+
+export interface MergeApprovalDecisionFeedback {
+  readonly outcome: "merged" | "declined";
+  readonly steerStatus: CoordinatorSteerStatus;
+  readonly prNumber: number;
+  readonly baseRef: string;
+}
+
+export type MergeApprovalDecisionResult =
+  | { readonly kind: "skipped" }
+  | { readonly kind: "succeeded"; readonly feedback: MergeApprovalDecisionFeedback }
+  | { readonly kind: "connection_lost" }
+  | { readonly kind: "refused_closed"; readonly cause: string }
+  | { readonly kind: "refused_open"; readonly cause: string };
+
+export type MergeApprovalCustomActionResult =
+  | { readonly kind: "skipped" }
+  | { readonly kind: "succeeded"; readonly feedback: MergeApprovalDecisionFeedback }
+  | { readonly kind: "failed"; readonly cause: string };
 
 const isConflictError = Schema.is(CoordinatorQueueConflictError);
 const isNotFoundError = Schema.is(CoordinatorQueueNotFoundError);
@@ -194,6 +239,22 @@ export function isCoordinatorQueueNotFoundError(error: unknown): boolean {
   return isNotFoundError(error);
 }
 
+function closedOutcomeFromItem(item: CoordinatorNeedsYouItem): {
+  readonly outcome: MergeApprovalClosedOutcome;
+  readonly note: string | null;
+} {
+  const note = item.humanNote?.trim() || null;
+  // Only a confirmed success from this app may report "merged". Server "resolved" also covers "approved".
+  if (note !== null) return { outcome: "closed", note };
+  if (item.chosenOptionId === MERGE_APPROVAL_APPROVE_OPTION_ID) {
+    return { outcome: "approved", note: null };
+  }
+  if (item.chosenOptionId === MERGE_APPROVAL_DECLINE_OPTION_ID) {
+    return { outcome: "declined", note: null };
+  }
+  return { outcome: "closed", note: null };
+}
+
 export function buildMergeApprovalCardModel(
   input: BuildMergeApprovalCardModelInput,
 ): MergeApprovalCardModel | null {
@@ -221,53 +282,16 @@ export function buildMergeApprovalCardModel(
 
   const trimmedLocalError = input.localError?.trim() || null;
   const serverError = details.lastError?.trim() || null;
-  const hasExplicitClosed = input.closedOutcome != null;
-  const isClosed = hasExplicitClosed || item.status !== "open";
-
-  if (isClosed) {
-    const note = item.humanNote?.trim() || null;
-    // Only a confirmed success from this app may report "merged". Server "resolved" also covers "approved".
-    const closedOutcome: MergeApprovalClosedOutcome =
-      input.closedOutcome ??
-      (note !== null
-        ? "closed"
-        : item.chosenOptionId === MERGE_APPROVAL_APPROVE_OPTION_ID
-          ? "approved"
-          : item.chosenOptionId === MERGE_APPROVAL_DECLINE_OPTION_ID
-            ? "declined"
-            : "closed");
-    const closedErrorText =
-      input.closedCause?.trim() ||
-      (closedOutcome === "closed" || closedOutcome === "not_merged" ? note : null);
-    return {
-      ...baseFacts,
-      state: "closed",
-      runningAction: null,
-      connectionLost: false,
-      errorText: closedErrorText,
-      closedOutcome,
-      readOnly: false,
-      primaryAction: null,
-      primaryBusy: false,
-      primaryDisabled: true,
-      showDecline: false,
-      declineBusy: false,
-      declineDisabled: true,
-      showOpenMergeRules: false,
-      showOpenPr: canOpenPr,
-      showSwitchAutonomous: false,
-      switchAutonomousDisabled: true,
-      showDismissNotice: input.dismissible === true,
-    };
-  }
-
   const effectiveErrorText = trimmedLocalError ?? serverError;
   // A local error arrives before the snapshot, so it carries no structured error code yet.
   const effectiveErrorCode = trimmedLocalError !== null ? null : (details.lastErrorCode ?? null);
   const primaryAction: "approve_merge" | "try_again" =
     effectiveErrorText !== null ? "try_again" : "approve_merge";
   const showSwitchAutonomous = input.canSwitchAutonomous !== undefined;
+  const keepMergeRulesSlot =
+    effectiveErrorText !== null && showsOpenMergeRulesAction(effectiveErrorCode);
 
+  // While the approval lock is held, keep running or connection-lost state even if the snapshot removed the item.
   if (input.inFlight?.kind === "running") {
     const action = input.inFlight.action;
     return {
@@ -275,6 +299,7 @@ export function buildMergeApprovalCardModel(
       state: "running",
       runningAction: action,
       connectionLost: false,
+      offline: false,
       errorText: effectiveErrorText,
       closedOutcome: null,
       readOnly: false,
@@ -284,7 +309,8 @@ export function buildMergeApprovalCardModel(
       showDecline: true,
       declineBusy: action === "decline",
       declineDisabled: true,
-      showOpenMergeRules: false,
+      showOpenMergeRules: keepMergeRulesSlot,
+      openMergeRulesDisabled: true,
       showOpenPr: canOpenPr,
       showSwitchAutonomous,
       switchAutonomousDisabled: true,
@@ -298,6 +324,7 @@ export function buildMergeApprovalCardModel(
       state: "connection_lost",
       runningAction: input.inFlight.action,
       connectionLost: true,
+      offline: false,
       errorText: null,
       closedOutcome: null,
       readOnly: false,
@@ -307,7 +334,71 @@ export function buildMergeApprovalCardModel(
       showDecline: true,
       declineBusy: false,
       declineDisabled: true,
+      showOpenMergeRules: keepMergeRulesSlot,
+      openMergeRulesDisabled: true,
+      showOpenPr: canOpenPr,
+      showSwitchAutonomous,
+      switchAutonomousDisabled: true,
+      showDismissNotice: false,
+    };
+  }
+
+  const hasExplicitClosed = input.closedOutcome != null;
+  const isClosed = hasExplicitClosed || item.status !== "open";
+
+  if (isClosed) {
+    const derived = closedOutcomeFromItem(item);
+    // Upgrade a generic "closed" outcome once the resolved item arrives with humanNote or chosenOptionId.
+    const closedOutcome: MergeApprovalClosedOutcome =
+      input.closedOutcome == null ||
+      (input.closedOutcome === "closed" && !input.closedCause?.trim() && item.status !== "open")
+        ? derived.outcome
+        : input.closedOutcome;
+    const closedErrorText =
+      input.closedCause?.trim() ||
+      (closedOutcome === "closed" || closedOutcome === "not_merged" ? derived.note : null);
+    return {
+      ...baseFacts,
+      state: "closed",
+      runningAction: null,
+      connectionLost: false,
+      offline: false,
+      errorText: closedErrorText,
+      closedOutcome,
+      readOnly: false,
+      primaryAction: null,
+      primaryBusy: false,
+      primaryDisabled: true,
+      showDecline: false,
+      declineBusy: false,
+      declineDisabled: true,
       showOpenMergeRules: false,
+      openMergeRulesDisabled: true,
+      showOpenPr: canOpenPr,
+      showSwitchAutonomous: false,
+      switchAutonomousDisabled: true,
+      showDismissNotice: input.dismissible === true,
+    };
+  }
+
+  if (input.offline === true) {
+    return {
+      ...baseFacts,
+      state: "offline",
+      runningAction: null,
+      connectionLost: false,
+      offline: true,
+      errorText: effectiveErrorText,
+      closedOutcome: null,
+      readOnly: false,
+      primaryAction,
+      primaryBusy: false,
+      primaryDisabled: true,
+      showDecline: true,
+      declineBusy: false,
+      declineDisabled: true,
+      showOpenMergeRules: keepMergeRulesSlot,
+      openMergeRulesDisabled: true,
       showOpenPr: canOpenPr,
       showSwitchAutonomous,
       switchAutonomousDisabled: true,
@@ -322,6 +413,7 @@ export function buildMergeApprovalCardModel(
     state: isNotMerged ? "not_merged" : "ready",
     runningAction: null,
     connectionLost: false,
+    offline: false,
     errorText: effectiveErrorText,
     closedOutcome: null,
     readOnly,
@@ -332,6 +424,7 @@ export function buildMergeApprovalCardModel(
     declineBusy: false,
     declineDisabled: readOnly,
     showOpenMergeRules: isNotMerged && showsOpenMergeRulesAction(effectiveErrorCode),
+    openMergeRulesDisabled: false,
     showOpenPr: canOpenPr,
     showSwitchAutonomous,
     switchAutonomousDisabled: input.canSwitchAutonomous !== true,
@@ -410,26 +503,40 @@ export function compareMergeApprovalOrder(
 
 /**
  * Keeps every shown merge card in its slot until the user leaves the list.
- * Closed items stay in place with their result. New open merges append at the end.
+ * Closes a card only when its computer's unfiltered snapshot is present and no longer lists it open.
  */
 export function reconcileMergeCardList(
-  previous: ReadonlyArray<MergeCardListEntry>,
-  allItems: ReadonlyArray<ScopedCoordinatorNeedsYouItem>,
-  outcomes: ReadonlyMap<string, MergeApprovalRecordedOutcome>,
+  input: ReconcileMergeCardListInput,
 ): ReadonlyArray<MergeCardListEntry> {
-  const liveOpenByKey = new Map<
+  const { previous, items, unfilteredSnapshots, outcomes, inFlight } = input;
+  const listedOpenByKey = new Map<
     string,
     { readonly environmentId: EnvironmentId; readonly item: MergeApprovalNeedsYouItem }
   >();
   const resolvedByKey = new Map<string, MergeApprovalNeedsYouItem>();
 
-  for (const entry of allItems) {
+  for (const entry of items) {
     if (!hasCompleteMergeApproval(entry.item)) continue;
     const key = mergeApprovalLockKey(entry.environmentId, entry.item.mergeApproval.approvalId);
     if (entry.item.status === "open") {
-      liveOpenByKey.set(key, { environmentId: entry.environmentId, item: entry.item });
+      listedOpenByKey.set(key, { environmentId: entry.environmentId, item: entry.item });
     } else {
       resolvedByKey.set(key, entry.item);
+    }
+  }
+
+  const onlineEnvs = new Set<EnvironmentId>();
+  const unfilteredOpenByKey = new Map<string, MergeApprovalNeedsYouItem>();
+  for (const { environmentId, snapshot } of unfilteredSnapshots) {
+    onlineEnvs.add(environmentId);
+    for (const item of snapshot.needsYou) {
+      if (!hasCompleteMergeApproval(item)) continue;
+      const key = mergeApprovalLockKey(environmentId, item.mergeApproval.approvalId);
+      if (item.status === "open") {
+        unfilteredOpenByKey.set(key, item);
+      } else if (!resolvedByKey.has(key)) {
+        resolvedByKey.set(key, item);
+      }
     }
   }
 
@@ -438,49 +545,105 @@ export function reconcileMergeCardList(
 
   for (const prior of previous) {
     seenKeys.add(prior.key);
-    const live = liveOpenByKey.get(prior.key);
-    if (live !== undefined) {
+    const flight = inFlight.get(prior.key);
+    const listedLive = listedOpenByKey.get(prior.key);
+    const unfilteredOpen = unfilteredOpenByKey.get(prior.key);
+
+    if (flight !== undefined) {
       next.push({
         key: prior.key,
-        environmentId: live.environmentId,
-        item: live.item,
+        environmentId: prior.environmentId,
+        item: listedLive?.item ?? unfilteredOpen ?? prior.item,
         live: true,
+        offline: false,
         closedOutcome: null,
         closedCause: null,
       });
       continue;
     }
-    const resolvedItem = resolvedByKey.get(prior.key);
-    const recorded = outcomes.get(prior.key);
-    if (!prior.live && prior.closedOutcome !== null) {
-      next.push(
-        recorded !== undefined && prior.closedOutcome === "closed"
-          ? {
-              ...prior,
-              item: resolvedItem ?? prior.item,
-              closedOutcome: recorded.outcome,
-              closedCause: recorded.cause,
-            }
-          : prior,
-      );
+
+    if (listedLive !== undefined) {
+      next.push({
+        key: prior.key,
+        environmentId: listedLive.environmentId,
+        item: listedLive.item,
+        live: true,
+        offline: false,
+        closedOutcome: null,
+        closedCause: null,
+      });
       continue;
     }
-    const resolvedNote = resolvedItem?.humanNote?.trim() || null;
+
+    const resolvedItem = resolvedByKey.get(prior.key);
+    const recorded = outcomes.get(prior.key);
+
+    if (!prior.live && prior.closedOutcome !== null) {
+      if (recorded !== undefined && prior.closedOutcome === "closed") {
+        next.push({
+          ...prior,
+          item: resolvedItem ?? prior.item,
+          offline: false,
+          closedOutcome: recorded.outcome,
+          closedCause: recorded.cause,
+        });
+      } else if (resolvedItem !== undefined && prior.item !== resolvedItem) {
+        const derived = closedOutcomeFromItem(resolvedItem);
+        next.push({
+          ...prior,
+          item: resolvedItem,
+          offline: false,
+          closedOutcome: prior.closedOutcome === "closed" ? derived.outcome : prior.closedOutcome,
+          closedCause:
+            prior.closedOutcome === "closed"
+              ? (prior.closedCause ?? derived.note)
+              : prior.closedCause,
+        });
+      } else {
+        next.push(prior);
+      }
+      continue;
+    }
+
+    // Computer went offline: keep the card in place, disabled, showing "Not connected".
+    if (!onlineEnvs.has(prior.environmentId)) {
+      next.push({
+        key: prior.key,
+        environmentId: prior.environmentId,
+        item: prior.item,
+        live: true,
+        offline: true,
+        closedOutcome: null,
+        closedCause: null,
+      });
+      continue;
+    }
+
+    // Thread left the current group filter while the approval is still open on its computer.
+    if (unfilteredOpen !== undefined) {
+      next.push({
+        key: prior.key,
+        environmentId: prior.environmentId,
+        item: unfilteredOpen,
+        live: true,
+        offline: false,
+        closedOutcome: null,
+        closedCause: null,
+      });
+      continue;
+    }
+
+    const derived = resolvedItem ? closedOutcomeFromItem(resolvedItem) : null;
     const closedOutcome: MergeApprovalClosedOutcome =
-      recorded?.outcome ??
-      (resolvedNote !== null
-        ? "closed"
-        : resolvedItem?.chosenOptionId === MERGE_APPROVAL_APPROVE_OPTION_ID
-          ? "approved"
-          : resolvedItem?.chosenOptionId === MERGE_APPROVAL_DECLINE_OPTION_ID
-            ? "declined"
-            : "closed");
-    const closedCause = recorded?.cause ?? (closedOutcome === "closed" ? resolvedNote : null);
+      recorded?.outcome ?? derived?.outcome ?? "closed";
+    const closedCause =
+      recorded?.cause ?? (closedOutcome === "closed" ? (derived?.note ?? null) : null);
     next.push({
       key: prior.key,
       environmentId: prior.environmentId,
       item: resolvedItem ?? prior.item,
       live: false,
+      offline: false,
       closedOutcome,
       closedCause,
     });
@@ -491,7 +654,7 @@ export function reconcileMergeCardList(
     readonly environmentId: EnvironmentId;
     readonly item: MergeApprovalNeedsYouItem;
   }> = [];
-  for (const [key, entry] of liveOpenByKey) {
+  for (const [key, entry] of listedOpenByKey) {
     if (!seenKeys.has(key)) newcomers.push({ key, ...entry });
   }
   newcomers.sort(compareMergeApprovalOrder);
@@ -501,6 +664,7 @@ export function reconcileMergeCardList(
       environmentId: newcomer.environmentId,
       item: newcomer.item,
       live: true,
+      offline: false,
       closedOutcome: null,
       closedCause: null,
     });
@@ -588,27 +752,6 @@ export function clearMergeApprovalOutcome(registry: AtomRegistry.AtomRegistry, k
   registry.set(mergeApprovalOutcomesAtom, next);
 }
 
-/** Clears stale recorded outcomes when those approvals appear open again in a snapshot. */
-export function clearOutcomesForOpenMergeItems(
-  registry: AtomRegistry.AtomRegistry,
-  environmentId: EnvironmentId,
-  items: ReadonlyArray<CoordinatorNeedsYouItem>,
-): void {
-  const current = registry.get(mergeApprovalOutcomesAtom);
-  if (current.size === 0) return;
-  let changed = false;
-  const next = new Map(current);
-  for (const item of items) {
-    if (item.status !== "open" || !hasCompleteMergeApproval(item)) continue;
-    const key = mergeApprovalLockKey(environmentId, item.mergeApproval.approvalId);
-    if (next.get(key)?.outcome === "not_merged") {
-      next.delete(key);
-      changed = true;
-    }
-  }
-  if (changed) registry.set(mergeApprovalOutcomesAtom, next);
-}
-
 export function setMergeApprovalClosedNotice(
   registry: AtomRegistry.AtomRegistry,
   notice: MergeApprovalClosedNotice,
@@ -650,6 +793,42 @@ export function releaseMergeApprovalsOnSnapshot(
     }
   }
   if (changed) registry.set(mergeApprovalsInFlightAtom, next);
+}
+
+/**
+ * Syncs a fresh server snapshot against connection-lost locks and pending refusal outcomes.
+ * Only clears a recorded refusal when a snapshot newer than the refusal still lists the item open.
+ */
+export function syncMergeApprovalsWithSnapshot(
+  registry: AtomRegistry.AtomRegistry,
+  environmentId: EnvironmentId,
+  snapshot: CoordinatorQueueSnapshot | null,
+  options?: { readonly threadId?: ThreadId },
+): void {
+  if (snapshot === null) return;
+  releaseMergeApprovalsOnSnapshot(registry, environmentId, snapshot);
+
+  const current = registry.get(mergeApprovalOutcomesAtom);
+  if (current.size === 0) return;
+
+  const openKeys = new Set<string>();
+  for (const item of snapshot.needsYou) {
+    if (item.status !== "open" || !hasCompleteMergeApproval(item)) continue;
+    openKeys.add(mergeApprovalLockKey(environmentId, item.mergeApproval.approvalId));
+  }
+
+  let changed = false;
+  const next = new Map(current);
+  for (const [key, recorded] of current) {
+    if (recorded.environmentId !== environmentId || recorded.outcome !== "not_merged") continue;
+    if (options?.threadId !== undefined && recorded.threadId !== options.threadId) continue;
+    if (recorded.seenSnapshots.has(snapshot)) continue;
+    if (openKeys.has(key)) {
+      next.delete(key);
+      changed = true;
+    }
+  }
+  if (changed) registry.set(mergeApprovalOutcomesAtom, next);
 }
 
 export interface ExclusiveMergeRunOutcome<A> {
@@ -694,4 +873,158 @@ export async function runMergeApprovalExclusive<A>(
     }
     registry.set(mergeApprovalsInFlightAtom, latest);
   }
+}
+
+/** Shared one-call merge/decline decision flow used by both phone and web cards. */
+export async function executeMergeApprovalDecision(input: {
+  readonly registry: AtomRegistry.AtomRegistry;
+  readonly environmentId: EnvironmentId;
+  readonly item: MergeApprovalNeedsYouItem;
+  readonly action: "approve" | "decline";
+  readonly resolveNeedsYou: (payload: {
+    readonly environmentId: EnvironmentId;
+    readonly input: {
+      readonly id: CoordinatorNeedsYouId;
+      readonly chosenOptionId: string;
+      readonly steerThread: boolean;
+    };
+  }) => Promise<AtomCommandResult<{ readonly item: CoordinatorNeedsYouItem }, unknown>>;
+  readonly getCurrentSnapshots: () => ReadonlyArray<CoordinatorQueueSnapshot>;
+  readonly formatError: (error: unknown) => string;
+  readonly trackClosedNotice?: boolean;
+}): Promise<MergeApprovalDecisionResult> {
+  const { registry, environmentId, item, action } = input;
+  const approvalId = item.mergeApproval.approvalId;
+  const lockKey = mergeApprovalLockKey(environmentId, approvalId);
+  const run = await runMergeApprovalExclusive(
+    registry,
+    environmentId,
+    approvalId,
+    action,
+    async () => {
+      const result = await input.resolveNeedsYou({
+        environmentId,
+        input: {
+          id: item.id,
+          chosenOptionId:
+            action === "approve"
+              ? MERGE_APPROVAL_APPROVE_OPTION_ID
+              : MERGE_APPROVAL_DECLINE_OPTION_ID,
+          steerThread: true,
+        },
+      });
+      if (result._tag === "Success") {
+        const outcome = action === "approve" ? ("merged" as const) : ("declined" as const);
+        recordMergeApprovalOutcome(registry, lockKey, {
+          environmentId,
+          threadId: item.threadId,
+          outcome,
+          cause: null,
+          seenSnapshots: new Set(),
+        });
+        dismissMergeApprovalClosedNotice(registry, lockKey);
+        return {
+          result: {
+            kind: "succeeded" as const,
+            feedback: {
+              outcome,
+              steerStatus: result.value.item.steerStatus,
+              prNumber: item.mergeApproval.prNumber,
+              baseRef: item.mergeApproval.baseRef,
+            },
+          },
+        };
+      }
+      if (isAtomCommandOutcomeUnknown(result) || isAtomCommandInterrupted(result)) {
+        return {
+          result: { kind: "connection_lost" as const },
+          connectionLost: { seenSnapshots: input.getCurrentSnapshots() },
+        };
+      }
+      const error = squashAtomCommandFailure(result);
+      const cause = extractConflictReason(error) ?? input.formatError(error);
+      const snapshotsNow = input.getCurrentSnapshots();
+      const alreadyGone =
+        isCoordinatorQueueNotFoundError(error) ||
+        (snapshotsNow.length > 0 &&
+          !snapshotsNow.some((snap) =>
+            snap.needsYou.some(
+              (candidate) => candidate.id === item.id && candidate.status === "open",
+            ),
+          ));
+      // Always record the refusal with present snapshots so error-before-snapshot keeps the cause.
+      recordMergeApprovalOutcome(registry, lockKey, {
+        environmentId,
+        threadId: item.threadId,
+        outcome: "not_merged",
+        cause,
+        seenSnapshots: new Set(snapshotsNow),
+      });
+      if (alreadyGone) {
+        if (input.trackClosedNotice) {
+          setMergeApprovalClosedNotice(registry, {
+            key: lockKey,
+            environmentId,
+            item,
+            cause,
+          });
+        }
+        return { result: { kind: "refused_closed" as const, cause } };
+      }
+      return { result: { kind: "refused_open" as const, cause } };
+    },
+  );
+  return run.executed ? run.result : { kind: "skipped" };
+}
+
+/** Shared runner for legacy two-call approvals and "Switch to Autonomous". */
+export async function executeMergeApprovalCustomAction(input: {
+  readonly registry: AtomRegistry.AtomRegistry;
+  readonly environmentId: EnvironmentId;
+  readonly item: MergeApprovalNeedsYouItem;
+  readonly action: MergeApprovalInFlightAction;
+  readonly execute: () => Promise<void>;
+  readonly fallbackError: string;
+}): Promise<MergeApprovalCustomActionResult> {
+  const { registry, environmentId, item, action } = input;
+  const approvalId = item.mergeApproval.approvalId;
+  const lockKey = mergeApprovalLockKey(environmentId, approvalId);
+  const run = await runMergeApprovalExclusive(
+    registry,
+    environmentId,
+    approvalId,
+    action,
+    async () => {
+      try {
+        await input.execute();
+      } catch (cause) {
+        const text =
+          cause instanceof Error && cause.message.trim().length > 0
+            ? cause.message.trim()
+            : input.fallbackError;
+        return { result: { kind: "failed" as const, cause: text } };
+      }
+      const outcome = action === "decline" ? ("declined" as const) : ("merged" as const);
+      recordMergeApprovalOutcome(registry, lockKey, {
+        environmentId,
+        threadId: item.threadId,
+        outcome,
+        cause: null,
+        seenSnapshots: new Set(),
+      });
+      dismissMergeApprovalClosedNotice(registry, lockKey);
+      return {
+        result: {
+          kind: "succeeded" as const,
+          feedback: {
+            outcome,
+            steerStatus: "none" as const,
+            prNumber: item.mergeApproval.prNumber,
+            baseRef: item.mergeApproval.baseRef,
+          },
+        },
+      };
+    },
+  );
+  return run.executed ? run.result : { kind: "skipped" };
 }

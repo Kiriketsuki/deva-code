@@ -3752,7 +3752,7 @@
   "fa70727014262dd3": "Connection lost. Deva Code checks the result.",
   "d1f01f50a98d6d2f": ["Not merged: ", ["cause"]],
   "c5cde6d6030e61f9": ["Approved #", ["number"], "."],
-  "3dcbf1182f93ee04": "Approval closed.",
+  "b00afcb639032d77": "Closed. Open the PR to see its state.",
   "e31aedb51a784eb8": "Retry steer",
   "46701b9d40fad1ee": [
     "Needs You, ",
@@ -4362,7 +4362,6 @@
   "d60b6b409d88cae5": "Merged",
   "b18e3e588eda37c4": "Approved",
   "49f9eba0f551e538": "Not merged",
-  "6910938faddd3001": ["Closed: ", ["cause"]],
   "396261f0084338d6": "This connection is read-only. You cannot decide this merge here.",
   "71d8ab2bcf00161f": "Open Merge rules",
   "0fa16fcdb2476ac4": "Refreshing source control status",

@@ -1,5 +1,4 @@
 import {
-  clearOutcomesForOpenMergeItems,
   compareMergeApprovalOrder,
   dismissMergeApprovalClosedNotice,
   hasCompleteMergeApproval,
@@ -7,8 +6,9 @@ import {
   mergeApprovalFromLegacy,
   mergeApprovalLockKey,
   mergeApprovalOutcomesAtom,
-  releaseMergeApprovalsOnSnapshot,
+  mergeApprovalsInFlightAtom,
   setMergeApprovalClosedNotice,
+  syncMergeApprovalsWithSnapshot,
   type MergeApprovalNeedsYouItem,
 } from "@deva/client-runtime/state/merge-approval-card";
 import { runAtomCommand } from "@deva/client-runtime/state/runtime";
@@ -81,7 +81,7 @@ export function GovernancePendingMergeCard({
   const snapshotResult = useAtomValue(queues.threadSnapshotAtom(environmentId, threadId));
   const snapshot = AsyncResult.isSuccess(snapshotResult) ? snapshotResult.value : null;
   const closedNotices = useAtomValue(mergeApprovalClosedNoticesAtom);
-  const outcomes = useAtomValue(mergeApprovalOutcomesAtom);
+  const inFlightMap = useAtomValue(mergeApprovalsInFlightAtom);
 
   const [legacyAtom] = useState(() =>
     mayBeOwner
@@ -90,13 +90,14 @@ export function GovernancePendingMergeCard({
   );
   const legacyRequests = useAtomValue(legacyAtom);
   const [seenQueueIds, setSeenQueueIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [retainedOpen, setRetainedOpen] = useState<ReadonlyArray<MergeApprovalNeedsYouItem>>([]);
   const prevOpenItemsRef = useRef<ReadonlyMap<string, MergeApprovalNeedsYouItem>>(new Map());
 
   // oxlint-disable-next-line deva/no-unreasoned-state-sync -- Syncs fresh snapshots into lock release, outcome cleanup, and refused-card notices.
   useEffect(() => {
     if (snapshot === null) return;
-    releaseMergeApprovalsOnSnapshot(registry, environmentId, snapshot);
-    clearOutcomesForOpenMergeItems(registry, environmentId, snapshot.needsYou);
+    syncMergeApprovalsWithSnapshot(registry, environmentId, snapshot, { threadId });
+    const currentOutcomes = registry.get(mergeApprovalOutcomesAtom);
 
     const openNow = new Map<string, MergeApprovalNeedsYouItem>();
     for (const item of snapshot.needsYou) {
@@ -108,7 +109,7 @@ export function GovernancePendingMergeCard({
 
     for (const [key, priorItem] of prevOpenItemsRef.current) {
       if (openNow.has(key)) continue;
-      const recorded = outcomes.get(key);
+      const recorded = currentOutcomes.get(key);
       if (recorded?.outcome === "not_merged" && recorded.cause !== null) {
         setMergeApprovalClosedNotice(registry, {
           key,
@@ -119,24 +120,31 @@ export function GovernancePendingMergeCard({
       }
     }
     prevOpenItemsRef.current = openNow;
-  }, [registry, environmentId, threadId, snapshot, outcomes]);
+  }, [registry, environmentId, threadId, snapshot]);
 
-  const openQueueItems: ReadonlyArray<MergeApprovalNeedsYouItem> =
+  const snapshotOpenItems: ReadonlyArray<MergeApprovalNeedsYouItem> =
     snapshot === null
       ? []
-      : snapshot.needsYou
-          .filter(
-            (item): item is MergeApprovalNeedsYouItem =>
-              item.threadId === threadId &&
-              item.status === "open" &&
-              hasCompleteMergeApproval(item),
-          )
-          .toSorted((left, right) =>
-            compareMergeApprovalOrder(
-              { environmentId, item: left },
-              { environmentId, item: right },
-            ),
-          );
+      : snapshot.needsYou.filter(
+          (item): item is MergeApprovalNeedsYouItem =>
+            item.threadId === threadId && item.status === "open" && hasCompleteMergeApproval(item),
+        );
+  const snapshotOpenIds = new Set(snapshotOpenItems.map((item) => item.mergeApproval.approvalId));
+  // Keep cards mounted while their approval lock is held so a snapshot arriving before the RPC reply does not drop them.
+  const retainedInFlight = retainedOpen.filter(
+    (item) =>
+      !snapshotOpenIds.has(item.mergeApproval.approvalId) &&
+      inFlightMap.has(mergeApprovalLockKey(environmentId, item.mergeApproval.approvalId)),
+  );
+  const openQueueItems = [...snapshotOpenItems, ...retainedInFlight].toSorted((left, right) =>
+    compareMergeApprovalOrder({ environmentId, item: left }, { environmentId, item: right }),
+  );
+  if (
+    openQueueItems.length !== retainedOpen.length ||
+    openQueueItems.some((item, index) => item !== retainedOpen[index])
+  ) {
+    setRetainedOpen(openQueueItems);
+  }
 
   const unseenQueueIds = openQueueItems
     .map((item) => item.mergeApproval.approvalId)

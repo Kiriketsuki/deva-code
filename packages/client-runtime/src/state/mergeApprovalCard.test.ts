@@ -13,15 +13,17 @@ import {
   type GovernanceMergeApproval,
   type MergeBlockCauseCode,
 } from "@deva/contracts";
-import { AtomRegistry } from "effect/reactivity";
+import * as Cause from "effect/Cause";
+import { AsyncResult, AtomRegistry } from "effect/reactivity";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
   buildMergeApprovalCardModel,
   clearMergeApprovalOutcome,
-  clearOutcomesForOpenMergeItems,
   compareMergeApprovalOrder,
   dismissMergeApprovalClosedNotice,
+  executeMergeApprovalCustomAction,
+  executeMergeApprovalDecision,
   extractConflictReason,
   hasCompleteMergeApproval,
   isAnyMergeApprovalId,
@@ -46,6 +48,7 @@ import {
   shortRepositoryName,
   showsOpenMergeRulesAction,
   splitNeedsYouListItems,
+  syncMergeApprovalsWithSnapshot,
   type MergeApprovalNeedsYouItem,
 } from "./mergeApprovalCard.ts";
 
@@ -523,14 +526,16 @@ describe("stable merge card list ordering and in-place closure", () => {
       ),
     ).toBeLessThan(0);
 
-    const initial = reconcileMergeCardList(
-      [],
-      [
+    const initial = reconcileMergeCardList({
+      previous: [],
+      items: [
         { environmentId: ENV_A, item: second },
         { environmentId: ENV_A, item: first },
       ],
-      new Map(),
-    );
+      unfilteredSnapshots: [{ environmentId: ENV_A, snapshot: makeSnapshot(1, [second, first]) }],
+      outcomes: new Map(),
+      inFlight: new Map(),
+    });
     expect(initial.map((entry) => entry.item.mergeApproval.approvalId)).toEqual(["a-old", "b-new"]);
 
     // First fails and gets a newer updatedAt: order must not change.
@@ -548,15 +553,19 @@ describe("stable merge card list ordering and in-place closure", () => {
       mergeApproval: { approvalId: "c-earlier", prNumber: NonNegativeInt.make(12) },
       createdAt: IsoDateTime.make("2026-12-24T07:00:00.000Z"),
     });
-    const afterFailureAndNewcomer = reconcileMergeCardList(
-      initial,
-      [
+    const afterFailureAndNewcomer = reconcileMergeCardList({
+      previous: initial,
+      items: [
         { environmentId: ENV_A, item: second },
         { environmentId: ENV_A, item: firstFailed },
         { environmentId: ENV_A, item: third },
       ],
-      new Map(),
-    );
+      unfilteredSnapshots: [
+        { environmentId: ENV_A, snapshot: makeSnapshot(2, [second, firstFailed, third]) },
+      ],
+      outcomes: new Map(),
+      inFlight: new Map(),
+    });
     expect(afterFailureAndNewcomer.map((entry) => entry.item.mergeApproval.approvalId)).toEqual([
       "a-old",
       "b-new",
@@ -565,16 +574,27 @@ describe("stable merge card list ordering and in-place closure", () => {
 
     // First merges and leaves the open snapshot: it stays in slot 0 as closed, and openMergeCount drops to 2.
     const outcomes = new Map([
-      [mergeApprovalLockKey(ENV_A, "a-old"), { outcome: "merged" as const, cause: null }],
-    ]);
-    const afterMerge = reconcileMergeCardList(
-      afterFailureAndNewcomer,
       [
+        mergeApprovalLockKey(ENV_A, "a-old"),
+        {
+          environmentId: ENV_A,
+          threadId: THREAD_1,
+          outcome: "merged" as const,
+          cause: null,
+          seenSnapshots: new Set<CoordinatorQueueSnapshot>(),
+        },
+      ],
+    ]);
+    const afterMerge = reconcileMergeCardList({
+      previous: afterFailureAndNewcomer,
+      items: [
         { environmentId: ENV_A, item: second },
         { environmentId: ENV_A, item: third },
       ],
+      unfilteredSnapshots: [{ environmentId: ENV_A, snapshot: makeSnapshot(3, [second, third]) }],
       outcomes,
-    );
+      inFlight: new Map(),
+    });
     expect(afterMerge.map((entry) => entry.item.mergeApproval.approvalId)).toEqual([
       "a-old",
       "b-new",
@@ -582,6 +602,7 @@ describe("stable merge card list ordering and in-place closure", () => {
     ]);
     expect(afterMerge[0]).toMatchObject({
       live: false,
+      offline: false,
       closedOutcome: "merged",
       closedCause: null,
     });
@@ -598,6 +619,166 @@ describe("stable merge card list ordering and in-place closure", () => {
     expect(split.openMergeCount).toBe(2);
     expect(split.merges).toHaveLength(3);
     expect(split.others.map((entry) => entry.item.id)).toEqual(["q-1"]);
+  });
+
+  it("keeps a card in place as offline when its computer goes offline, and unchanged when its thread leaves a group filter", () => {
+    const first = makeMergeItem({
+      mergeApproval: { approvalId: "appr-offline", prNumber: NonNegativeInt.make(20) },
+    }) as MergeApprovalNeedsYouItem;
+    const snap1 = makeSnapshot(1, [first]);
+
+    const initial = reconcileMergeCardList({
+      previous: [],
+      items: [{ environmentId: ENV_A, item: first }],
+      unfilteredSnapshots: [{ environmentId: ENV_A, snapshot: snap1 }],
+      outcomes: new Map(),
+      inFlight: new Map(),
+    });
+
+    // (a) Computer drops out of unfilteredSnapshots (alwaysOn === false went offline): never mark closed.
+    const whileOffline = reconcileMergeCardList({
+      previous: initial,
+      items: [],
+      unfilteredSnapshots: [],
+      outcomes: new Map(),
+      inFlight: new Map(),
+    });
+    expect(whileOffline[0]).toMatchObject({
+      live: true,
+      offline: true,
+      closedOutcome: null,
+      closedCause: null,
+    });
+    expect(
+      buildMergeApprovalCardModel({
+        item: whileOffline[0]!.item,
+        canDecide: true,
+        offline: whileOffline[0]!.offline,
+      }),
+    ).toMatchObject({
+      state: "offline",
+      offline: true,
+      primaryDisabled: true,
+      declineDisabled: true,
+    });
+
+    // (b) Computer is online and unfiltered snapshot still has the item open, while group filter dropped it.
+    const afterGroupMove = reconcileMergeCardList({
+      previous: whileOffline,
+      items: [],
+      unfilteredSnapshots: [{ environmentId: ENV_A, snapshot: makeSnapshot(2, [first]) }],
+      outcomes: new Map(),
+      inFlight: new Map(),
+    });
+    expect(afterGroupMove[0]).toMatchObject({
+      live: true,
+      offline: false,
+      closedOutcome: null,
+      closedCause: null,
+    });
+
+    // Only when unfiltered snapshot of ENV_A is present and omits the item does it close.
+    const afterRealClose = reconcileMergeCardList({
+      previous: afterGroupMove,
+      items: [],
+      unfilteredSnapshots: [{ environmentId: ENV_A, snapshot: makeSnapshot(3, []) }],
+      outcomes: new Map(),
+      inFlight: new Map(),
+    });
+    expect(afterRealClose[0]).toMatchObject({
+      live: false,
+      offline: false,
+      closedOutcome: "closed",
+      closedCause: null,
+    });
+  });
+
+  it("keeps running state while lock is held even when snapshot already removed the item, and keeps Open Merge rules slot while retrying", () => {
+    const paused = makeMergeItem({
+      mergeApproval: {
+        approvalId: "appr-run",
+        lastError: "Pause main merges is on.",
+        lastErrorCode: "main_merges_paused",
+      },
+    }) as MergeApprovalNeedsYouItem;
+    const key = mergeApprovalLockKey(ENV_A, "appr-run");
+    const runningMap = new Map([
+      [key, { kind: "running" as const, environmentId: ENV_A, action: "approve" as const }],
+    ]);
+
+    // Server sends snapshot removing the item BEFORE the RPC answer arrives: card stays live and running.
+    const list1 = reconcileMergeCardList({
+      previous: [],
+      items: [{ environmentId: ENV_A, item: paused }],
+      unfilteredSnapshots: [{ environmentId: ENV_A, snapshot: makeSnapshot(1, [paused]) }],
+      outcomes: new Map(),
+      inFlight: new Map(),
+    });
+    const listWhileRunning = reconcileMergeCardList({
+      previous: list1,
+      items: [],
+      unfilteredSnapshots: [{ environmentId: ENV_A, snapshot: makeSnapshot(2, []) }],
+      outcomes: new Map(),
+      inFlight: runningMap,
+    });
+    expect(listWhileRunning[0]).toMatchObject({
+      live: true,
+      offline: false,
+      closedOutcome: null,
+    });
+
+    // Even if item already carries status="resolved", held running lock keeps "Merging..." and keeps Open Merge rules slot.
+    const modelWhileRunning = buildMergeApprovalCardModel({
+      item: { ...paused, status: "resolved" },
+      canDecide: true,
+      inFlight: runningMap.get(key),
+      closedOutcome: "closed",
+    });
+    expect(modelWhileRunning).toMatchObject({
+      state: "running",
+      primaryBusy: true,
+      primaryDisabled: true,
+      declineDisabled: true,
+      showOpenMergeRules: true,
+      openMergeRulesDisabled: true,
+    });
+  });
+
+  it("upgrades a generic closed card once the resolved item arrives with humanNote or chosenOptionId", () => {
+    const resolvedWithNote = makeMergeItem({
+      status: "resolved",
+      humanNote: "Merged at abc1234.",
+    });
+    expect(
+      buildMergeApprovalCardModel({
+        item: resolvedWithNote,
+        canDecide: true,
+        closedOutcome: "closed",
+        closedCause: null,
+      }),
+    ).toMatchObject({
+      state: "closed",
+      closedOutcome: "closed",
+      errorText: "Merged at abc1234.",
+    });
+
+    const resolvedWithoutNote = makeMergeItem({
+      status: "resolved",
+      humanNote: null,
+      chosenOptionId: null,
+    });
+    expect(
+      buildMergeApprovalCardModel({
+        item: resolvedWithoutNote,
+        canDecide: true,
+        closedOutcome: "closed",
+        closedCause: null,
+      }),
+    ).toMatchObject({
+      state: "closed",
+      closedOutcome: "closed",
+      errorText: null,
+    });
   });
 });
 
@@ -662,41 +843,102 @@ describe("shared in-flight lock, connection loss, and notices", () => {
     expect(registry.get(mergeApprovalInFlightAtom(key))).toBeNull();
   });
 
-  it("stores and dismisses closed notices and records outcomes", () => {
+  it("preserves refusal cause in both orders: error before snapshot and snapshot before error", async () => {
     const registry = AtomRegistry.make();
     using _dispose = { [Symbol.dispose]: () => registry.dispose() };
-    const key = mergeApprovalLockKey(ENV_A, "appr-1");
     const item = makeMergeItem() as MergeApprovalNeedsYouItem;
+    const key = mergeApprovalLockKey(ENV_A, "appr-1");
+    const snapOpen = makeSnapshot(1, [item]);
+    const snapClosed = makeSnapshot(2, []);
 
-    setMergeApprovalClosedNotice(registry, {
-      key,
+    // Order 1: error arrives BEFORE the closing snapshot.
+    const res1 = await executeMergeApprovalDecision({
+      registry,
       environmentId: ENV_A,
       item,
-      cause: "This pull request has new commits.",
+      action: "approve",
+      resolveNeedsYou: async () =>
+        AsyncResult.failure(
+          Cause.fail(
+            new CoordinatorQueueConflictError({
+              entity: "needs_you",
+              id: item.id,
+              reason: "This pull request has new commits (head is now 9999999).",
+            }),
+          ),
+        ),
+      getCurrentSnapshots: () => [snapOpen],
+      formatError: () => "fallback",
+      trackClosedNotice: true,
     });
+    expect(res1).toEqual({
+      kind: "refused_open",
+      cause: "This pull request has new commits (head is now 9999999).",
+    });
+
+    // Re-running sync with the OLD snapshot must NOT clear the newly recorded refusal.
+    syncMergeApprovalsWithSnapshot(registry, ENV_A, snapOpen, { threadId: THREAD_1 });
+    expect(registry.get(mergeApprovalOutcomesAtom).get(key)?.outcome).toBe("not_merged");
+
+    // Now the newer closing snapshot arrives: outcome stays recorded so the list shows the cause.
+    syncMergeApprovalsWithSnapshot(registry, ENV_A, snapClosed, { threadId: THREAD_1 });
+    const listStart = reconcileMergeCardList({
+      previous: [],
+      items: [{ environmentId: ENV_A, item }],
+      unfilteredSnapshots: [{ environmentId: ENV_A, snapshot: snapOpen }],
+      outcomes: new Map(),
+      inFlight: new Map(),
+    });
+    const listClosed = reconcileMergeCardList({
+      previous: listStart,
+      items: [],
+      unfilteredSnapshots: [{ environmentId: ENV_A, snapshot: snapClosed }],
+      outcomes: registry.get(mergeApprovalOutcomesAtom),
+      inFlight: new Map(),
+    });
+    expect(listClosed[0]).toMatchObject({
+      live: false,
+      closedOutcome: "not_merged",
+      closedCause: "This pull request has new commits (head is now 9999999).",
+    });
+
+    // Order 2: closing snapshot arrives BEFORE the RPC error.
+    let activeSnap = snapOpen;
+    const gate = Promise.withResolvers<void>();
+    const pending2 = executeMergeApprovalDecision({
+      registry,
+      environmentId: ENV_A,
+      item,
+      action: "approve",
+      resolveNeedsYou: async () => {
+        await gate.promise;
+        return AsyncResult.failure(
+          Cause.fail(
+            new CoordinatorQueueConflictError({
+              entity: "needs_you",
+              id: item.id,
+              reason: "Pull request is closed.",
+            }),
+          ),
+        );
+      },
+      getCurrentSnapshots: () => [activeSnap],
+      formatError: () => "fallback",
+      trackClosedNotice: true,
+    });
+    // Snapshot drops item while call still runs.
+    activeSnap = snapClosed;
+    gate.resolve();
+    const res2 = await pending2;
+    expect(res2).toEqual({ kind: "refused_closed", cause: "Pull request is closed." });
     expect(registry.get(mergeApprovalClosedNoticesAtom).get(key)?.cause).toBe(
-      "This pull request has new commits.",
+      "Pull request is closed.",
     );
     dismissMergeApprovalClosedNotice(registry, key);
     expect(registry.get(mergeApprovalClosedNoticesAtom).has(key)).toBe(false);
-
-    recordMergeApprovalOutcome(registry, key, { outcome: "not_merged", cause: "Paused." });
-    expect(registry.get(mergeApprovalOutcomesAtom).get(key)).toEqual({
-      outcome: "not_merged",
-      cause: "Paused.",
-    });
-
-    // Seeing an open item clears any stale not_merged outcome so a later GitHub merge never revives it.
-    clearOutcomesForOpenMergeItems(registry, ENV_A, [item]);
-    expect(registry.get(mergeApprovalOutcomesAtom).has(key)).toBe(false);
-
-    // Starting a new try also clears any earlier recorded outcome.
-    recordMergeApprovalOutcome(registry, key, { outcome: "declined", cause: null });
-    clearMergeApprovalOutcome(registry, key);
-    expect(registry.get(mergeApprovalOutcomesAtom).has(key)).toBe(false);
   });
 
-  it("does not revive a paused failure after the pull request later merges on GitHub", async () => {
+  it("clears a refusal record when a newer snapshot keeps the item open so a later GitHub merge never revives it", async () => {
     const registry = AtomRegistry.make();
     using _dispose = { [Symbol.dispose]: () => registry.dispose() };
     const key = mergeApprovalLockKey(ENV_A, "appr-1");
@@ -707,35 +949,90 @@ describe("shared in-flight lock, connection loss, and notices", () => {
         lastErrorCode: "main_merges_paused",
       },
     }) as MergeApprovalNeedsYouItem;
+    const snap1 = makeSnapshot(1, [openItem]);
+    const snap2 = makeSnapshot(2, [pausedItem]);
+    const snap3 = makeSnapshot(3, []);
 
-    // Step 1: list shows open card.
-    const list1 = reconcileMergeCardList(
-      [],
-      [{ environmentId: ENV_A, item: openItem }],
-      registry.get(mergeApprovalOutcomesAtom),
-    );
-    // Step 2: user taps and gets paused failure, card stays open, stale outcome is cleared when open.
-    recordMergeApprovalOutcome(registry, key, {
-      outcome: "not_merged",
-      cause: "Pause main merges is on.",
+    const list1 = reconcileMergeCardList({
+      previous: [],
+      items: [{ environmentId: ENV_A, item: openItem }],
+      unfilteredSnapshots: [{ environmentId: ENV_A, snapshot: snap1 }],
+      outcomes: registry.get(mergeApprovalOutcomesAtom),
+      inFlight: registry.get(mergeApprovalsInFlightAtom),
     });
-    clearOutcomesForOpenMergeItems(registry, ENV_A, [pausedItem]);
-    const list2 = reconcileMergeCardList(
-      list1,
-      [{ environmentId: ENV_A, item: pausedItem }],
-      registry.get(mergeApprovalOutcomesAtom),
-    );
+
+    // User taps and gets paused error before snap2 arrives.
+    await executeMergeApprovalDecision({
+      registry,
+      environmentId: ENV_A,
+      item: openItem,
+      action: "approve",
+      resolveNeedsYou: async () =>
+        AsyncResult.failure(
+          Cause.fail(
+            new CoordinatorQueueConflictError({
+              entity: "needs_you",
+              id: openItem.id,
+              reason: "Pause main merges is on.",
+            }),
+          ),
+        ),
+      getCurrentSnapshots: () => [snap1],
+      formatError: () => "fallback",
+    });
+    expect(registry.get(mergeApprovalOutcomesAtom).get(key)?.outcome).toBe("not_merged");
+
+    // Newer snapshot snap2 keeps the item open -> clears the recorded refusal.
+    syncMergeApprovalsWithSnapshot(registry, ENV_A, snap2);
+    expect(registry.get(mergeApprovalOutcomesAtom).has(key)).toBe(false);
+
+    const list2 = reconcileMergeCardList({
+      previous: list1,
+      items: [{ environmentId: ENV_A, item: pausedItem }],
+      unfilteredSnapshots: [{ environmentId: ENV_A, snapshot: snap2 }],
+      outcomes: registry.get(mergeApprovalOutcomesAtom),
+      inFlight: registry.get(mergeApprovalsInFlightAtom),
+    });
     expect(list2[0]).toMatchObject({ live: true, closedOutcome: null });
 
-    // Step 3: somebody merges the PR on GitHub, item leaves the open list.
-    const list3 = reconcileMergeCardList(list2, [], registry.get(mergeApprovalOutcomesAtom));
+    // Later somebody merges the PR on GitHub -> item closes without reviving "Pause main merges is on.".
+    const list3 = reconcileMergeCardList({
+      previous: list2,
+      items: [],
+      unfilteredSnapshots: [{ environmentId: ENV_A, snapshot: snap3 }],
+      outcomes: registry.get(mergeApprovalOutcomesAtom),
+      inFlight: registry.get(mergeApprovalsInFlightAtom),
+    });
     expect(list3[0]).toMatchObject({ live: false, closedOutcome: "closed", closedCause: null });
 
-    // Starting a new try on another item also clears any prior outcome.
-    recordMergeApprovalOutcome(registry, key, { outcome: "not_merged", cause: "Old cause." });
-    await runMergeApprovalExclusive(registry, ENV_A, "appr-1", "approve", async () => ({
-      result: "ok",
-    }));
+    // Custom action runner records merged/declined and handles thrown errors cleanly.
+    const customFail = await executeMergeApprovalCustomAction({
+      registry,
+      environmentId: ENV_A,
+      item: openItem,
+      action: "autonomous",
+      execute: async () => {
+        throw new Error("Not owner.");
+      },
+      fallbackError: "Fallback.",
+    });
+    expect(customFail).toEqual({ kind: "failed", cause: "Not owner." });
+    clearMergeApprovalOutcome(registry, key);
+    recordMergeApprovalOutcome(registry, key, {
+      environmentId: ENV_A,
+      threadId: THREAD_1,
+      outcome: "declined",
+      cause: null,
+      seenSnapshots: new Set(),
+    });
+    clearMergeApprovalOutcome(registry, key);
     expect(registry.get(mergeApprovalOutcomesAtom).has(key)).toBe(false);
+    setMergeApprovalClosedNotice(registry, {
+      key,
+      environmentId: ENV_A,
+      item: openItem,
+      cause: "Closed.",
+    });
+    dismissMergeApprovalClosedNotice(registry, key);
   });
 });

@@ -1,13 +1,13 @@
 import {
-  clearOutcomesForOpenMergeItems,
   mergeApprovalOutcomesAtom,
+  mergeApprovalsInFlightAtom,
   reconcileMergeCardList,
-  releaseMergeApprovalsOnSnapshot,
   splitNeedsYouListItems,
+  syncMergeApprovalsWithSnapshot,
   type MergeCardListEntry,
 } from "@deva/client-runtime/state/merge-approval-card";
 import type { CoordinatorQueuesEnvironmentSnapshot } from "@deva/client-runtime/state/coordinator-queues";
-import type { ScopedThreadRef } from "@deva/contracts";
+import type { ScopedThreadRef, ThreadId } from "@deva/contracts";
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { T, useGT } from "gt-react";
 import { CheckCircle2Icon } from "lucide-react";
@@ -40,6 +40,7 @@ function mergeEntriesEqual(
       a.key !== b.key ||
       a.item !== b.item ||
       a.live !== b.live ||
+      a.offline !== b.offline ||
       a.closedOutcome !== b.closedOutcome ||
       a.closedCause !== b.closedCause
     ) {
@@ -52,6 +53,8 @@ function mergeEntriesEqual(
 export function NeedsYouTab(props: {
   readonly items: ReadonlyArray<ScopedCoordinatorNeedsYouItem>;
   readonly snapshots?: ReadonlyArray<CoordinatorQueuesEnvironmentSnapshot> | undefined;
+  readonly unfilteredSnapshots?: ReadonlyArray<CoordinatorQueuesEnvironmentSnapshot> | undefined;
+  readonly threadId?: ThreadId | undefined;
   readonly showResolved: boolean;
   readonly showThreadLink?: boolean;
   readonly onOpenThread?: ((threadRef: ScopedThreadRef) => void) | undefined;
@@ -60,18 +63,29 @@ export function NeedsYouTab(props: {
   const gt = useGT();
   const registry = useContext(RegistryContext);
   const outcomes = useAtomValue(mergeApprovalOutcomesAtom);
+  const inFlight = useAtomValue(mergeApprovalsInFlightAtom);
   const [mergeEntries, setMergeEntries] = useState<ReadonlyArray<MergeCardListEntry>>([]);
+  const unfiltered = props.unfilteredSnapshots ?? props.snapshots ?? [];
 
   // oxlint-disable-next-line deva/no-unreasoned-state-sync -- Syncs fresh server snapshots into the registry lock and outcome stores.
   useEffect(() => {
-    if (!props.snapshots) return;
-    for (const { environmentId, snapshot } of props.snapshots) {
-      releaseMergeApprovalsOnSnapshot(registry, environmentId, snapshot);
-      clearOutcomesForOpenMergeItems(registry, environmentId, snapshot.needsYou);
+    for (const { environmentId, snapshot } of unfiltered) {
+      syncMergeApprovalsWithSnapshot(
+        registry,
+        environmentId,
+        snapshot,
+        props.threadId ? { threadId: props.threadId } : undefined,
+      );
     }
-  }, [registry, props.snapshots]);
+  }, [registry, unfiltered, props.threadId]);
 
-  const nextMergeEntries = reconcileMergeCardList(mergeEntries, props.items, outcomes);
+  const nextMergeEntries = reconcileMergeCardList({
+    previous: mergeEntries,
+    items: props.items,
+    unfilteredSnapshots: unfiltered,
+    outcomes,
+    inFlight,
+  });
   if (!mergeEntriesEqual(mergeEntries, nextMergeEntries)) {
     setMergeEntries(nextMergeEntries);
   }
@@ -116,6 +130,7 @@ export function NeedsYouTab(props: {
               key={entry.key}
               environmentId={entry.environmentId}
               item={entry.item}
+              offline={entry.offline}
               closedOutcome={entry.closedOutcome}
               closedCause={entry.closedCause}
               dismissible={false}

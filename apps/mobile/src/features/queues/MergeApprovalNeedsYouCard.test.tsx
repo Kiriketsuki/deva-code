@@ -14,7 +14,7 @@ import {
 import {
   MERGE_APPROVAL_APPROVE_OPTION_ID,
   MERGE_APPROVAL_DECLINE_OPTION_ID,
-  releaseMergeApprovalsOnSnapshot,
+  syncMergeApprovalsWithSnapshot,
 } from "@deva/client-runtime/state/merge-approval-card";
 import { RegistryContext } from "@effect/atom-react";
 import * as Effect from "effect/Effect";
@@ -47,8 +47,23 @@ vi.mock("react-native", () => ({
     announceForAccessibilityWithOptions: (text: string) => mocks.announce(text),
   },
   useWindowDimensions: () => ({ width: 390, height: 844, scale: 2, fontScale: mocks.fontScale }),
-  View: ({ children, className }: Children & { className?: string }) => (
-    <div className={className}>{children}</div>
+  View: ({
+    children,
+    className,
+    style,
+    onLayout,
+  }: Children & {
+    className?: string;
+    style?: { readonly minHeight?: number };
+    onLayout?: (event: { nativeEvent: { layout: { height: number } } }) => void;
+  }) => (
+    <div
+      className={className}
+      data-min-height={style?.minHeight}
+      onClick={onLayout ? () => onLayout({ nativeEvent: { layout: { height: 224 } } }) : undefined}
+    >
+      {children}
+    </div>
   ),
   Pressable: (
     props: Children & {
@@ -204,9 +219,16 @@ function createHarness(initialItems: ReadonlyArray<CoordinatorNeedsYouItem>) {
   const threadAtom = Atom.make<AsyncResult.AsyncResult<CoordinatorQueueSnapshot, Error>>(
     AsyncResult.success(makeSnapshot(seq, initialItems)),
   );
+  const resolvedThreadAtom = Atom.make<AsyncResult.AsyncResult<CoordinatorQueueSnapshot, Error>>(
+    AsyncResult.success(makeSnapshot(seq, initialItems)),
+  );
   const queues = {
     globalSnapshotAtom: () => globalAtom,
-    threadSnapshotAtom: () => threadAtom,
+    threadSnapshotAtom: (
+      _env: EnvironmentId,
+      _thread: ThreadId,
+      options?: { readonly includeResolved?: boolean },
+    ) => (options?.includeResolved ? resolvedThreadAtom : threadAtom),
     resolveNeedsYou: {
       run: mocks.resolveNeedsYou,
       permissionAtom: () => permission,
@@ -233,7 +255,12 @@ function createHarness(initialItems: ReadonlyArray<CoordinatorNeedsYouItem>) {
       const snap = makeSnapshot(seq, items);
       registry.set(globalAtom, AsyncResult.success(snap));
       registry.set(threadAtom, AsyncResult.success(snap));
-      releaseMergeApprovalsOnSnapshot(registry, ENV, snap);
+      syncMergeApprovalsWithSnapshot(registry, ENV, snap);
+    },
+    publishResolved(items: ReadonlyArray<CoordinatorNeedsYouItem>) {
+      seq += 1;
+      const snap = makeSnapshot(seq, items);
+      registry.set(resolvedThreadAtom, AsyncResult.success(snap));
     },
     render(element: ReactNode) {
       return act(async () =>
@@ -575,5 +602,99 @@ describe("MergeApprovalNeedsYouCard (mobile)", () => {
     expect(mocks.executeMerge).toHaveBeenCalledOnce();
     expect(mocks.resolveNeedsYou).not.toHaveBeenCalled();
     expect(h.container.querySelector("output")?.textContent).toContain("Merged #55 into main.");
+  });
+
+  it("keeps the refusal cause in chat when error arrives before the closing snapshot", async () => {
+    const item = makeMergeItem();
+    using h = createHarness([item]);
+    mocks.resolveNeedsYou.mockReturnValue(
+      Effect.fail(
+        new CoordinatorQueueConflictError({
+          entity: "needs_you",
+          id: item.id,
+          reason: "This pull request has new commits (head is now 9999999).",
+        }),
+      ),
+    );
+    const governance = {
+      listApprovals: { run: mocks.listApprovals, permissionAtom: () => Atom.make(false) },
+      decideApproval: { run: mocks.decideApproval, permissionAtom: () => Atom.make(true) },
+      executeMerge: { run: mocks.executeMerge, permissionAtom: () => Atom.make(true) },
+      approvalEvents: () => Atom.make(AsyncResult.initial()),
+    } as unknown as Parameters<typeof GovernanceMergeApprovalCard>[0]["governance"];
+    const constitution = {
+      get: { run: mocks.constitutionGet },
+      update: { run: mocks.constitutionUpdate, permissionAtom: () => Atom.make(true) },
+      cachedAtom: () => Atom.make(null),
+    } as unknown as Parameters<typeof GovernanceMergeApprovalCard>[0]["constitution"];
+
+    await h.render(
+      <GovernanceMergeApprovalCard
+        environmentId={ENV}
+        threadId={THREAD}
+        threadRole="orch"
+        queues={h.queues}
+        governance={governance}
+        constitution={constitution}
+      />,
+    );
+
+    // Error returns while snapshot still lists the item open.
+    await act(async () => {
+      h.buttonByText("Approve and merge")!.click();
+    });
+    expect(h.container.textContent).toContain(
+      "Not merged: This pull request has new commits (head is now 9999999).",
+    );
+
+    // Closing snapshot arrives next: chat card must stay with the cause and Dismiss.
+    await act(async () => {
+      h.publish([]);
+    });
+    expect(h.container.textContent).toContain(
+      "Not merged: This pull request has new commits (head is now 9999999).",
+    );
+    expect(h.buttonByText("Dismiss")).toBeDefined();
+  });
+
+  it("reads the resolved note after a lost connection when the server finished the merge, and preserves open minHeight", async () => {
+    const item = makeMergeItem();
+    using h = createHarness([item]);
+    mocks.resolveNeedsYou.mockReturnValue(Effect.interrupt);
+
+    await h.render(<MergeApprovalNeedsYouCard environmentId={ENV} item={item} queues={h.queues} />);
+    const cardRoot = h.container.firstElementChild as HTMLElement;
+    // Simulate native onLayout measuring the open card height at 224 dp.
+    await act(async () => {
+      cardRoot.click();
+    });
+    expect(cardRoot.getAttribute("data-min-height")).toBe("224");
+
+    await act(async () => {
+      h.buttonByText("Approve and merge")!.click();
+    });
+    expect(h.container.textContent).toContain("Connection lost. Deva Code checks the result.");
+
+    // Server finished merging while disconnected; reconnect sends empty open snapshot and resolved item with note.
+    const merged: CoordinatorNeedsYouItem = {
+      ...item,
+      status: "resolved",
+      chosenOptionId: MERGE_APPROVAL_APPROVE_OPTION_ID,
+      humanNote: "Merged at abc1234.",
+    };
+    await act(async () => {
+      h.publishResolved([merged]);
+      h.publish([]);
+    });
+    await h.render(
+      <MergeApprovalNeedsYouCard
+        environmentId={ENV}
+        item={item}
+        closedOutcome="closed"
+        queues={h.queues}
+      />,
+    );
+    expect(h.container.textContent).toContain("Merged at abc1234.");
+    expect(cardRoot.getAttribute("data-min-height")).toBe("224");
   });
 });

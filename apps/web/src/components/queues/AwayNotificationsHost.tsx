@@ -4,11 +4,11 @@ import {
 } from "@deva/client-runtime/state/away-notifications";
 import { openThreadQuestions } from "@deva/client-runtime/state/coordinator-queues";
 import {
-  clearOutcomesForOpenMergeItems,
   hasCompleteMergeApproval,
   mergeApprovalLockKey,
   mergeApprovalOutcomesAtom,
-  releaseMergeApprovalsOnSnapshot,
+  syncMergeApprovalsWithSnapshot,
+  type MergeApprovalNeedsYouItem,
 } from "@deva/client-runtime/state/merge-approval-card";
 import { QuestionForm } from "./QuestionForm";
 import type {
@@ -102,9 +102,10 @@ function AwayCardDialog({ target, onClose }: { target: CardTarget; onClose: () =
   // oxlint-disable-next-line deva/no-unreasoned-state-sync -- Releases connection-lost locks when a fresh snapshot arrives in the alert dialog.
   useEffect(() => {
     if (snapshot === null) return;
-    releaseMergeApprovalsOnSnapshot(registry, target.environmentId, snapshot);
-    clearOutcomesForOpenMergeItems(registry, target.environmentId, snapshot.needsYou);
-  }, [registry, target.environmentId, snapshot]);
+    syncMergeApprovalsWithSnapshot(registry, target.environmentId, snapshot, {
+      threadId: target.threadId,
+    });
+  }, [registry, target.environmentId, target.threadId, snapshot]);
   const card = snapshot?.needsYou.find((item) => item.id === target.needsYouId);
   const cardId = card?.id;
   // oxlint-disable-next-line deva/no-unreasoned-state-sync -- Scrolls the targeted card into view once opened from an alert click.
@@ -309,46 +310,69 @@ export function AwayDigestDialog({
   );
 }
 
-function DigestRequest({
-  environmentId,
-  item,
-  openThread,
-  onNavigateAway,
-}: {
+type DigestRequestProps = {
   environmentId: EnvironmentId;
   item: AwayDigestGroup["needsYou"][number];
   openThread: (id: ThreadId) => void;
   onNavigateAway?: () => void;
-}) {
+};
+
+function DigestRequest(props: DigestRequestProps) {
+  if (hasCompleteMergeApproval(props.item)) {
+    return <DigestMergeRequest {...props} item={props.item} />;
+  }
+  return <StandardDigestRequest {...props} />;
+}
+
+function DigestMergeRequest({
+  environmentId,
+  item,
+  openThread,
+  onNavigateAway,
+}: Omit<DigestRequestProps, "item"> & { readonly item: MergeApprovalNeedsYouItem }) {
   const gt = useGT();
+  const registry = useContext(RegistryContext);
+  const { environment: queues } = use(CoordinatorQueuesRuntimeContext);
+  const outcomes = useAtomValue(mergeApprovalOutcomesAtom);
+  const result = useAtomValue(
+    queues.threadSnapshotAtom(environmentId, item.threadId, { includeResolved: true }),
+  );
+  const snapshot = AsyncResult.getOrElse(result, () => null);
+  // oxlint-disable-next-line deva/no-unreasoned-state-sync -- Syncs live thread snapshots in the digest so disconnects release and closed cards update.
+  useEffect(() => {
+    if (snapshot === null) return;
+    syncMergeApprovalsWithSnapshot(registry, environmentId, snapshot, { threadId: item.threadId });
+  }, [registry, environmentId, item.threadId, snapshot]);
+
+  const liveItem = snapshot?.needsYou.find((candidate) => candidate.id === item.id) ?? item;
+  const key = mergeApprovalLockKey(environmentId, item.mergeApproval.approvalId);
+  const recorded = outcomes.get(key);
+  const closedOutcome =
+    liveItem.status === "open"
+      ? recorded?.outcome === "merged" || recorded?.outcome === "declined"
+        ? recorded.outcome
+        : null
+      : (recorded?.outcome ?? null);
+  return (
+    <MergeApprovalNeedsYouCard
+      environmentId={environmentId}
+      item={liveItem}
+      closedOutcome={closedOutcome}
+      closedCause={closedOutcome === "not_merged" ? (recorded?.cause ?? null) : null}
+      dismissible={false}
+      showThreadLink
+      onOpenThread={({ threadId }) => openThread(threadId)}
+      onNavigateAway={onNavigateAway}
+      onResult={(feedback) => showMergeApprovalResultToast(gt, feedback)}
+    />
+  );
+}
+
+function StandardDigestRequest({ environmentId, item, openThread }: DigestRequestProps) {
   const { environment: queues } = use(CoordinatorQueuesRuntimeContext);
   const allowed = useAtomValue(queues.resolveNeedsYou.permissionAtom(environmentId));
   const resolve = useAtomCommand(queues.resolveNeedsYou);
-  const outcomes = useAtomValue(mergeApprovalOutcomesAtom);
   const [state, setState] = useState<"open" | "pending" | "answered" | "dismissed">("open");
-  if (hasCompleteMergeApproval(item)) {
-    const key = mergeApprovalLockKey(environmentId, item.mergeApproval.approvalId);
-    const recorded = outcomes.get(key);
-    const closedOutcome =
-      recorded?.outcome === "merged" || recorded?.outcome === "declined"
-        ? recorded.outcome
-        : item.status !== "open"
-          ? (recorded?.outcome ?? null)
-          : null;
-    return (
-      <MergeApprovalNeedsYouCard
-        environmentId={environmentId}
-        item={item}
-        closedOutcome={closedOutcome}
-        closedCause={closedOutcome === "not_merged" ? (recorded?.cause ?? null) : null}
-        dismissible={false}
-        showThreadLink
-        onOpenThread={({ threadId }) => openThread(threadId)}
-        onNavigateAway={onNavigateAway}
-        onResult={(feedback) => showMergeApprovalResultToast(gt, feedback)}
-      />
-    );
-  }
   return (
     <article className="space-y-2 rounded-lg border p-3">
       <h4 className="font-medium">{item.title}</h4>

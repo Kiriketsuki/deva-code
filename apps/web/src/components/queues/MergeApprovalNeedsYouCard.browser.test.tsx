@@ -11,6 +11,7 @@ import {
   NonNegativeInt,
   PositiveInt,
   ThreadId,
+  type AwayDigest,
   type CoordinatorNeedsYouItem,
   type CoordinatorNeedsYouMergeApproval,
   type CoordinatorQueueSnapshot,
@@ -32,7 +33,7 @@ import {
 import { render } from "../../../test/render";
 import { GovernancePendingMergeCard } from "../chat/GovernancePendingMergeCard";
 import { ToastProvider } from "../ui/toast";
-import { AwayNotificationsHost } from "./AwayNotificationsHost";
+import { AwayDigestDialog, AwayNotificationsHost } from "./AwayNotificationsHost";
 import { CoordinatorQueuesPanel } from "./CoordinatorQueuesPanel";
 import { QuestionForm } from "./QuestionForm";
 
@@ -469,5 +470,271 @@ describe("MergeApprovalNeedsYouCard (web)", () => {
     await expect
       .element(page.getByRole("button", { name: "Open PR #412, shop-app" }))
       .toBeEnabled();
+  });
+
+  it("keeps the refusal cause when error arrives before the closing snapshot, in both list and chat", async () => {
+    const envId = EnvironmentId.make("env-web-error-first");
+    const threadId = ThreadId.make("thread-web-error-first");
+    const threadRef: ScopedThreadRef = { environmentId: envId, threadId };
+    const item = makeMergeItem(threadId);
+    let seq = 1;
+
+    using harness = createPanelTestHarness({
+      environmentId: envId,
+      threadId,
+      snapshot: makeSnapshot(threadId, seq, [item]),
+      onResolveNeedsYou: () =>
+        Effect.fail(
+          new CoordinatorQueueConflictError({
+            entity: "needs_you",
+            id: item.id,
+            reason: "This pull request has new commits (head is now 8888888).",
+          }),
+        ),
+    });
+
+    const governance = {
+      listApprovals: { run: vi.fn(), permissionAtom: () => Atom.make(false) },
+      decideApproval: { run: vi.fn(), permissionAtom: () => Atom.make(true) },
+      executeMerge: { run: vi.fn(), permissionAtom: () => Atom.make(true) },
+      approvalEvents: () => Atom.make(AsyncResult.initial()),
+    } as unknown as NonNullable<Parameters<typeof GovernancePendingMergeCard>[0]["governance"]>;
+    const constitution = {
+      get: { run: vi.fn() },
+      update: { run: vi.fn(), permissionAtom: () => Atom.make(true) },
+      cachedAtom: () => Atom.make(null),
+    } as unknown as NonNullable<Parameters<typeof GovernancePendingMergeCard>[0]["constitution"]>;
+
+    await using screen = await render(
+      <RegistryContext value={harness.registry}>
+        <CoordinatorQueuesRuntimeContext value={harness.runtimeValue}>
+          <ToastProvider>
+            <CoordinatorQueuesPanel threadRef={threadRef} />
+            <GovernancePendingMergeCard
+              environmentId={envId}
+              threadId={threadId}
+              threadRole="orch"
+              governance={governance}
+              constitution={constitution}
+            />
+          </ToastProvider>
+        </CoordinatorQueuesRuntimeContext>
+      </RegistryContext>,
+    );
+
+    const approveButtons = [...screen.container.querySelectorAll("button")].filter((btn) =>
+      btn.getAttribute("aria-label")?.startsWith("Approve and merge #412"),
+    );
+    expect(approveButtons).toHaveLength(2);
+    // Error returns BEFORE the closing snapshot arrives.
+    await userEvent.click(approveButtons[0]!);
+    await vi.waitFor(() => {
+      expect(screen.container.textContent).toContain(
+        "Not merged: This pull request has new commits (head is now 8888888).",
+      );
+    });
+
+    // Now the closing snapshot removes the item: BOTH list card and chat card keep the cause.
+    seq += 1;
+    harness.publish(makeSnapshot(threadId, seq, []));
+    await vi.waitFor(() => {
+      const alerts = [...screen.container.querySelectorAll('[role="alert"]')].filter((el) =>
+        el.textContent?.includes(
+          "Not merged: This pull request has new commits (head is now 8888888).",
+        ),
+      );
+      expect(alerts).toHaveLength(2);
+    });
+    await expect.element(screen.getByRole("button", { name: "Dismiss" })).toBeVisible();
+  });
+
+  it("reads the resolved note after a lost connection when the server finished the merge", async () => {
+    const envId = EnvironmentId.make("env-web-lost-merged");
+    const threadId = ThreadId.make("thread-web-lost-merged");
+    const threadRef: ScopedThreadRef = { environmentId: envId, threadId };
+    const item = makeMergeItem(threadId);
+    const mergedItem: CoordinatorNeedsYouItem = {
+      ...item,
+      status: "resolved",
+      chosenOptionId: MERGE_APPROVAL_APPROVE_OPTION_ID,
+      humanNote: "Merged at abc1234.",
+    };
+    let seq = 1;
+    using harness = createPanelTestHarness({
+      environmentId: envId,
+      threadId,
+      snapshot: makeSnapshot(threadId, seq, [item]),
+      resolvedSnapshot: makeSnapshot(threadId, seq, [item]),
+      onResolveNeedsYou: () => Effect.interrupt,
+    });
+
+    await using screen = await render(
+      <RegistryContext value={harness.registry}>
+        <CoordinatorQueuesRuntimeContext value={harness.runtimeValue}>
+          <CoordinatorQueuesPanel threadRef={threadRef} />
+        </CoordinatorQueuesRuntimeContext>
+      </RegistryContext>,
+    );
+
+    await userEvent.click(
+      screen.getByRole("button", { name: "Approve and merge #412 into main, shop-app" }),
+    );
+    await expect
+      .element(screen.getByText("Connection lost. Deva Code checks the result."))
+      .toBeVisible();
+
+    // Server finished merging while disconnected; reconnect sends empty open snapshot and resolved snapshot with note.
+    seq += 1;
+    harness.publishResolved(makeSnapshot(threadId, seq, [mergedItem]));
+    harness.publish(makeSnapshot(threadId, seq, []));
+
+    await expect.element(screen.getByText("Merged at abc1234.")).toBeVisible();
+    await expect
+      .element(screen.getByRole("button", { name: "Approve and merge #412 into main, shop-app" }))
+      .not.toBeInTheDocument();
+  });
+
+  it("keeps the second card top position fixed before, during, and after merge so a late click at the same screen point sends nothing", async () => {
+    const envId = EnvironmentId.make("env-web-height-floor");
+    const threadId = ThreadId.make("thread-web-height-floor");
+    const threadRef: ScopedThreadRef = { environmentId: envId, threadId };
+    const first = makeMergeItem(threadId, {
+      createdAt: IsoDateTime.make("2026-12-24T08:00:00.000Z"),
+      mergeApproval: { approvalId: "appr-first", prNumber: NonNegativeInt.make(412) },
+    });
+    const second = makeMergeItem(threadId, {
+      createdAt: IsoDateTime.make("2026-12-24T09:00:00.000Z"),
+      mergeApproval: { approvalId: "appr-second", prNumber: NonNegativeInt.make(415) },
+    });
+    const gate = Promise.withResolvers<void>();
+    let seq = 1;
+
+    using harness = createPanelTestHarness({
+      environmentId: envId,
+      threadId,
+      snapshot: makeSnapshot(threadId, seq, [first, second]),
+      onResolveNeedsYou: () =>
+        Effect.promise(() => gate.promise).pipe(
+          Effect.map(() => {
+            seq += 1;
+            const merged = { ...first, status: "resolved" as const, steerStatus: "sent" as const };
+            harness.publish(makeSnapshot(threadId, seq, [second]));
+            return { item: merged, decision: createFixtureSnapshot(threadId).decisions[0]! };
+          }),
+        ),
+    });
+
+    await using screen = await render(
+      <RegistryContext value={harness.registry}>
+        <CoordinatorQueuesRuntimeContext value={harness.runtimeValue}>
+          <CoordinatorQueuesPanel threadRef={threadRef} />
+        </CoordinatorQueuesRuntimeContext>
+      </RegistryContext>,
+    );
+
+    const card1 = screen.container.querySelector(
+      '[data-slot="merge-approval-card"][data-approval-id="appr-first"]',
+    ) as HTMLElement;
+    const card2 = screen.container.querySelector(
+      '[data-slot="merge-approval-card"][data-approval-id="appr-second"]',
+    ) as HTMLElement;
+    expect(card1).not.toBeNull();
+    expect(card2).not.toBeNull();
+
+    const firstApprove = screen.getByRole("button", {
+      name: "Approve and merge #412 into main, shop-app",
+    });
+    const btnRect = (firstApprove.element() as HTMLElement).getBoundingClientRect();
+    const clickX = btnRect.left + btnRect.width / 2;
+    const clickY = btnRect.top + btnRect.height / 2;
+    const topBefore = Math.round(card2.getBoundingClientRect().top);
+
+    await userEvent.click(firstApprove);
+    await expect.element(screen.getByRole("button", { name: /Merging #412/ })).toBeDisabled();
+    const topWhileRunning = Math.round(card2.getBoundingClientRect().top);
+    expect(topWhileRunning).toBe(topBefore);
+
+    gate.resolve();
+    await expect.element(screen.getByText("Merged")).toBeVisible();
+    const topAfterResult = Math.round(card2.getBoundingClientRect().top);
+    expect(topAfterResult).toBe(topBefore);
+
+    // Late click at the exact coordinates where card 1's button used to be hits card 1, never card 2.
+    const hitTarget = document.elementFromPoint(clickX, clickY) as HTMLElement | null;
+    expect(hitTarget).not.toBeNull();
+    expect(card1.contains(hitTarget)).toBe(true);
+    expect(card2.contains(hitTarget)).toBe(false);
+    hitTarget?.click();
+    expect(harness.resolveCalls).toHaveLength(1);
+  });
+
+  it("updates digest merge cards from live thread snapshots and stacks 48px touch buttons on a narrow phone viewport", async () => {
+    const envId = EnvironmentId.make("env-web-digest-narrow");
+    const threadId = ThreadId.make("thread-web-digest-narrow");
+    const openItem = makeMergeItem(threadId);
+    const resolvedItem: CoordinatorNeedsYouItem = {
+      ...openItem,
+      status: "resolved",
+      chosenOptionId: MERGE_APPROVAL_APPROVE_OPTION_ID,
+      humanNote: "Merged at def5678.",
+    };
+    const digest: AwayDigest = {
+      digestId: "digest-1",
+      windowStart: IsoDateTime.make("2026-12-24T08:00:00.000Z"),
+      windowEnd: IsoDateTime.make("2026-12-24T10:00:00.000Z"),
+      groups: [
+        {
+          key: "group-1",
+          name: "Shop",
+          needsYou: [openItem],
+          decisions: [],
+          readyForReview: [],
+          blockedOrFailed: [],
+        },
+      ],
+      truncated: { needsYou: 0, decisions: 0, readyForReview: 0, blockedOrFailed: 0 },
+    };
+
+    let seq = 1;
+    using harness = createPanelTestHarness({
+      environmentId: envId,
+      threadId,
+      snapshot: makeSnapshot(threadId, seq, [openItem]),
+      resolvedSnapshot: makeSnapshot(threadId, seq, [openItem]),
+    });
+
+    await page.viewport(390, 844);
+    try {
+      await using _screen = await render(
+        <RegistryContext value={harness.registry}>
+          <CoordinatorQueuesRuntimeContext value={harness.runtimeValue}>
+            <AwayDigestDialog environmentId={envId} digest={digest} runtime={harness.away} />
+          </CoordinatorQueuesRuntimeContext>
+        </RegistryContext>,
+      );
+
+      const approveBtn = page.getByRole("button", {
+        name: "Approve and merge #412 into main, shop-app",
+      });
+      const declineBtn = page.getByRole("button", {
+        name: "Decline #412 into main, shop-app",
+      });
+      await expect.element(approveBtn).toBeVisible();
+      await expect.element(declineBtn).toBeVisible();
+
+      const approveRect = (approveBtn.element() as HTMLElement).getBoundingClientRect();
+      const declineRect = (declineBtn.element() as HTMLElement).getBoundingClientRect();
+      expect(approveRect.height).toBeGreaterThanOrEqual(48);
+      expect(declineRect.height).toBeGreaterThanOrEqual(48);
+      expect(declineRect.top).toBeGreaterThanOrEqual(approveRect.bottom + 16);
+
+      // Live snapshot closes the approval while the digest is open -> digest card updates and removes buttons.
+      seq += 1;
+      harness.publishResolved(makeSnapshot(threadId, seq, [resolvedItem]));
+      await expect.element(page.getByText("Merged at def5678.")).toBeVisible();
+      await expect.element(approveBtn).not.toBeInTheDocument();
+    } finally {
+      await page.viewport(1280, 720);
+    }
   });
 });

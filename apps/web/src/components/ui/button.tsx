@@ -40,6 +40,8 @@ const buttonVariants = cva(
           "min-h-9 px-[calc(--spacing(3)-1px)] py-[calc(--spacing(1.5)-1px)] whitespace-normal sm:min-h-8",
         sm: "h-8 gap-1.5 px-[calc(--spacing(2.5)-1px)] sm:h-7",
         "sm-touch": "h-11 gap-1.5 px-[calc(--spacing(2.5)-1px)] sm:h-7",
+        "touch-lg":
+          "min-h-12 gap-2 px-4 py-2.5 whitespace-normal sm:pointer-fine:h-7 sm:pointer-fine:min-h-0 sm:pointer-fine:gap-1.5 sm:pointer-fine:px-[calc(--spacing(2.5)-1px)] sm:pointer-fine:py-0 sm:pointer-fine:whitespace-nowrap",
         "sm-pill": "h-8 gap-1.5 rounded-full px-2.5 sm:h-7",
         "sm-multiline":
           "min-h-8 gap-1.5 px-[calc(--spacing(2.5)-1px)] py-[calc(--spacing(1)-1px)] whitespace-normal sm:min-h-7",

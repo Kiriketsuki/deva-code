@@ -1,33 +1,22 @@
 import { errorDisplayMessage } from "@deva/client-runtime/errors";
 import {
   buildMergeApprovalCardModel,
-  dismissMergeApprovalClosedNotice,
-  extractConflictReason,
+  executeMergeApprovalCustomAction,
+  executeMergeApprovalDecision,
   hasCompleteMergeApproval,
-  isCoordinatorQueueNotFoundError,
-  MERGE_APPROVAL_APPROVE_OPTION_ID,
-  MERGE_APPROVAL_DECLINE_OPTION_ID,
   mergeApprovalInFlightAtom,
   mergeApprovalLockKey,
-  recordMergeApprovalOutcome,
-  runMergeApprovalExclusive,
-  setMergeApprovalClosedNotice,
   type MergeApprovalClosedOutcome,
+  type MergeApprovalDecisionFeedback,
   type MergeApprovalNeedsYouItem,
 } from "@deva/client-runtime/state/merge-approval-card";
-import {
-  isAtomCommandInterrupted,
-  isAtomCommandOutcomeUnknown,
-  squashAtomCommandFailure,
-} from "@deva/client-runtime/state/runtime";
 import type {
   CoordinatorNeedsYouItem,
   CoordinatorQueueSnapshot,
-  CoordinatorSteerStatus,
   EnvironmentId,
 } from "@deva/contracts";
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
-import { AsyncResult } from "effect/reactivity";
+import { AsyncResult, Atom } from "effect/reactivity";
 import { part, plural, useGT, useMessages } from "gt-react-native";
 import { useContext, useState, type ReactNode } from "react";
 import { View } from "react-native";
@@ -38,18 +27,11 @@ import { coordinatorQueuesEnvironment } from "../../state/coordinatorQueues";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useSpokenOnce } from "./useQueueItemCommand";
 
-function legacyErrorText(cause: unknown, fallback: string): string {
-  return cause instanceof Error && cause.message.trim().length > 0
-    ? cause.message.trim()
-    : fallback;
-}
+const NO_RESOLVED_SNAPSHOT_ATOM = Atom.make<
+  AsyncResult.AsyncResult<CoordinatorQueueSnapshot, unknown>
+>(AsyncResult.initial());
 
-export interface MergeApprovalActionFeedback {
-  readonly outcome: "merged" | "declined";
-  readonly steerStatus: CoordinatorSteerStatus;
-  readonly prNumber: number;
-  readonly baseRef: string;
-}
+export type MergeApprovalActionFeedback = MergeApprovalDecisionFeedback;
 
 export function formatMergeApprovalFeedback(
   gt: ReturnType<typeof useGT>,
@@ -73,6 +55,7 @@ export function formatMergeApprovalFeedback(
 export interface MergeApprovalNeedsYouCardProps {
   readonly environmentId: EnvironmentId;
   readonly item: CoordinatorNeedsYouItem;
+  readonly offline?: boolean;
   readonly closedOutcome?: MergeApprovalClosedOutcome | null;
   readonly closedCause?: string | null;
   readonly dismissible?: boolean;
@@ -100,6 +83,7 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
   const {
     environmentId,
     item,
+    offline = false,
     closedOutcome,
     closedCause,
     dismissible,
@@ -121,6 +105,7 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
   const approvalId = hasCompleteMergeApproval(item) ? item.mergeApproval.approvalId : "";
   const lockKey = mergeApprovalLockKey(environmentId, approvalId);
   const inFlight = useAtomValue(mergeApprovalInFlightAtom(lockKey));
+  const [minHeight, setMinHeight] = useState(0);
   const [localErrorState, setLocalErrorState] = useState<{
     readonly text: string;
     readonly prefixNotMerged: boolean;
@@ -128,10 +113,31 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
     readonly forLastError: string | null;
   } | null>(null);
 
-  const serverLastError = hasCompleteMergeApproval(item) ? item.mergeApproval.lastError : null;
+  // When a card closes with no recorded result or note (e.g. after reconnect), read the resolved item for humanNote.
+  const needsResolvedLookup =
+    inFlight === null &&
+    (closedOutcome === "closed" || (closedOutcome == null && item.status !== "open")) &&
+    !closedCause?.trim() &&
+    !item.humanNote?.trim() &&
+    legacyActions === undefined;
+  const resolvedSnapshotResult = useAtomValue(
+    needsResolvedLookup && queues.threadSnapshotAtom
+      ? queues.threadSnapshotAtom(environmentId, item.threadId, { includeResolved: true })
+      : NO_RESOLVED_SNAPSHOT_ATOM,
+  );
+  const resolvedItem =
+    needsResolvedLookup && AsyncResult.isSuccess(resolvedSnapshotResult)
+      ? (resolvedSnapshotResult.value.needsYou.find((candidate) => candidate.id === item.id) ??
+        null)
+      : null;
+  const effectiveItem = resolvedItem ?? item;
+
+  const serverLastError = hasCompleteMergeApproval(effectiveItem)
+    ? effectiveItem.mergeApproval.lastError
+    : null;
   const activeLocalError =
     localErrorState !== null &&
-    localErrorState.forUpdatedAt === item.updatedAt &&
+    localErrorState.forUpdatedAt === effectiveItem.updatedAt &&
     localErrorState.forLastError === serverLastError
       ? localErrorState
       : null;
@@ -144,10 +150,11 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
     : canResolve;
 
   const model = buildMergeApprovalCardModel({
-    item,
+    item: effectiveItem,
     inFlight,
     canDecide,
     canSwitchAutonomous: switchAutonomous ? switchAutonomous.enabled : undefined,
+    offline,
     localError,
     closedOutcome,
     closedCause,
@@ -167,8 +174,11 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
     if (model.state === "connection_lost") {
       return gt`Connection lost. Deva Code checks the result.`;
     }
+    if (model.state === "offline") {
+      return gt`Not connected`;
+    }
     if (model.state === "not_merged" && model.errorText) {
-      return gt`Not merged: ${{ cause: model.errorText }}`;
+      return prefixNotMerged ? gt`Not merged: ${{ cause: model.errorText }}` : model.errorText;
     }
     if (model.state === "closed") {
       if (model.closedOutcome === "merged") {
@@ -184,19 +194,21 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
         return gt`Not merged: ${{ cause: model.errorText }}`;
       }
       if (model.errorText) return model.errorText;
-      return gt`Approval closed.`;
+      return gt`Closed. Open the PR to see its state.`;
     }
     return null;
   })();
 
   useSpokenOnce(
-    model === null || announcement === null ? null : `${lockKey}:${item.updatedAt}:${model.state}`,
+    model === null || announcement === null
+      ? null
+      : `${lockKey}:${effectiveItem.updatedAt}:${model.state}`,
     announcement,
   );
 
-  if (model === null || !hasCompleteMergeApproval(item)) return null;
+  if (model === null || !hasCompleteMergeApproval(effectiveItem)) return null;
 
-  const completeItem: MergeApprovalNeedsYouItem = item;
+  const completeItem: MergeApprovalNeedsYouItem = effectiveItem;
   const currentSnapshots = (): ReadonlyArray<CoordinatorQueueSnapshot> => {
     const snapshots: Array<CoordinatorQueueSnapshot> = [];
     const globalAtom = queues.globalSnapshotAtom?.(environmentId);
@@ -204,139 +216,84 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
       const globalResult = registry.get(globalAtom);
       if (AsyncResult.isSuccess(globalResult)) snapshots.push(globalResult.value);
     }
-    const threadAtom = queues.threadSnapshotAtom?.(environmentId, item.threadId);
+    const threadAtom = queues.threadSnapshotAtom?.(environmentId, effectiveItem.threadId);
     if (threadAtom !== undefined) {
       const threadResult = registry.get(threadAtom);
       if (AsyncResult.isSuccess(threadResult)) snapshots.push(threadResult.value);
     }
     return snapshots;
   };
-  const isStillOpenInSnapshot = (): boolean => {
-    const snapshots = currentSnapshots();
-    if (snapshots.length === 0) return true;
-    return snapshots.some((snap) =>
-      snap.needsYou.some((candidate) => candidate.id === item.id && candidate.status === "open"),
-    );
-  };
 
   const runDecision = async (action: "approve" | "decline") => {
     if (legacyActions) {
-      const executeLegacy = action === "approve" ? legacyActions.approve : legacyActions.decline;
-      const outcome = action === "approve" ? ("merged" as const) : ("declined" as const);
-      const fallbackText = gt`Could not complete the merge request.`;
-      await runMergeApprovalExclusive(registry, environmentId, approvalId, action, async () => {
-        setLocalErrorState(null);
-        try {
-          await executeLegacy();
-        } catch (cause) {
-          setLocalErrorState({
-            text: legacyErrorText(cause, fallbackText),
-            prefixNotMerged: true,
-            forUpdatedAt: item.updatedAt,
-            forLastError: serverLastError,
-          });
-          return { result: "failed" as const };
-        }
-        recordMergeApprovalOutcome(registry, lockKey, { outcome, cause: null });
-        dismissMergeApprovalClosedNotice(registry, lockKey);
-        onResult?.({
-          outcome,
-          steerStatus: "none",
-          prNumber: model.prNumber,
-          baseRef: model.baseRef,
-        });
-        return { result: "ok" as const };
+      setLocalErrorState(null);
+      const outcome = await executeMergeApprovalCustomAction({
+        registry,
+        environmentId,
+        item: completeItem,
+        action,
+        execute: action === "approve" ? legacyActions.approve : legacyActions.decline,
+        fallbackError: gt`Could not complete the merge request.`,
       });
+      if (outcome.kind === "succeeded") {
+        onResult?.(outcome.feedback);
+      } else if (outcome.kind === "failed") {
+        setLocalErrorState({
+          text: outcome.cause,
+          prefixNotMerged: true,
+          forUpdatedAt: effectiveItem.updatedAt,
+          forLastError: serverLastError,
+        });
+      }
       return;
     }
 
     if (!canResolve) return;
-    await runMergeApprovalExclusive(registry, environmentId, approvalId, action, async () => {
-      setLocalErrorState(null);
-      const result = await resolveNeedsYou({
-        environmentId,
-        input: {
-          id: item.id,
-          chosenOptionId:
-            action === "approve"
-              ? MERGE_APPROVAL_APPROVE_OPTION_ID
-              : MERGE_APPROVAL_DECLINE_OPTION_ID,
-          steerThread: true,
-        },
-      });
-      if (result._tag === "Success") {
-        const outcome = action === "approve" ? "merged" : "declined";
-        recordMergeApprovalOutcome(registry, lockKey, { outcome, cause: null });
-        dismissMergeApprovalClosedNotice(registry, lockKey);
-        onResult?.({
-          outcome,
-          steerStatus: result.value.item.steerStatus,
-          prNumber: model.prNumber,
-          baseRef: model.baseRef,
-        });
-        return { result: "ok" as const };
-      }
-      if (isAtomCommandOutcomeUnknown(result) || isAtomCommandInterrupted(result)) {
-        return {
-          result: "connection_lost" as const,
-          connectionLost: { seenSnapshots: currentSnapshots() },
-        };
-      }
-      const error = squashAtomCommandFailure(result);
-      const cause =
-        extractConflictReason(error) ??
-        errorDisplayMessage(error, m) ??
-        gt`Could not complete the merge request.`;
-      const gone = isCoordinatorQueueNotFoundError(error) || !isStillOpenInSnapshot();
-      if (gone) {
-        recordMergeApprovalOutcome(registry, lockKey, { outcome: "not_merged", cause });
-        if (trackClosedNotice) {
-          setMergeApprovalClosedNotice(registry, {
-            key: lockKey,
-            environmentId,
-            item: completeItem,
-            cause,
-          });
-        }
-      } else {
-        setLocalErrorState({
-          text: cause,
-          prefixNotMerged: true,
-          forUpdatedAt: item.updatedAt,
-          forLastError: serverLastError,
-        });
-      }
-      return { result: "failed" as const };
+    setLocalErrorState(null);
+    const outcome = await executeMergeApprovalDecision({
+      registry,
+      environmentId,
+      item: completeItem,
+      action,
+      resolveNeedsYou,
+      getCurrentSnapshots: currentSnapshots,
+      formatError: (error) =>
+        errorDisplayMessage(error, m) ?? gt`Could not complete the merge request.`,
+      trackClosedNotice,
     });
+    if (outcome.kind === "succeeded") {
+      onResult?.(outcome.feedback);
+    } else if (outcome.kind === "refused_open") {
+      setLocalErrorState({
+        text: outcome.cause,
+        prefixNotMerged: true,
+        forUpdatedAt: effectiveItem.updatedAt,
+        forLastError: serverLastError,
+      });
+    }
   };
 
   const runSwitchAutonomous = async () => {
     if (!switchAutonomous || !switchAutonomous.enabled) return;
-    const executeSwitch = switchAutonomous.onPress;
-    const fallbackText = gt`Could not complete the merge request.`;
-    await runMergeApprovalExclusive(registry, environmentId, approvalId, "autonomous", async () => {
-      setLocalErrorState(null);
-      try {
-        await executeSwitch();
-      } catch (cause) {
-        setLocalErrorState({
-          text: legacyErrorText(cause, fallbackText),
-          prefixNotMerged: false,
-          forUpdatedAt: item.updatedAt,
-          forLastError: serverLastError,
-        });
-        return { result: "failed" as const };
-      }
-      recordMergeApprovalOutcome(registry, lockKey, { outcome: "merged", cause: null });
-      dismissMergeApprovalClosedNotice(registry, lockKey);
-      onResult?.({
-        outcome: "merged",
-        steerStatus: "none",
-        prNumber: model.prNumber,
-        baseRef: model.baseRef,
-      });
-      return { result: "ok" as const };
+    setLocalErrorState(null);
+    const outcome = await executeMergeApprovalCustomAction({
+      registry,
+      environmentId,
+      item: completeItem,
+      action: "autonomous",
+      execute: switchAutonomous.onPress,
+      fallbackError: gt`Could not complete the merge request.`,
     });
+    if (outcome.kind === "succeeded") {
+      onResult?.(outcome.feedback);
+    } else if (outcome.kind === "failed") {
+      setLocalErrorState({
+        text: outcome.cause,
+        prefixNotMerged: false,
+        forUpdatedAt: effectiveItem.updatedAt,
+        forLastError: serverLastError,
+      });
+    }
   };
 
   const number = String(model.prNumber);
@@ -382,7 +339,14 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
     model.declineDisabled || (legacyActions !== undefined && !legacyActions.canDecline);
 
   return (
-    <View className="mb-3 gap-2 rounded-[20px] border border-border bg-card px-3 py-3">
+    <View
+      onLayout={(event) => {
+        const height = Math.ceil(event.nativeEvent.layout.height);
+        if (height > minHeight) setMinHeight(height);
+      }}
+      style={minHeight > 0 ? { minHeight } : undefined}
+      className="mb-3 gap-2 rounded-[20px] border border-border bg-card px-3 py-3"
+    >
       {threadHeader ?? null}
       <Text className="font-t3-semibold text-foreground">{heading}</Text>
       {model.prTitle.trim().length > 0 ? (
@@ -409,6 +373,13 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
         <View className="rounded-xl bg-warning/15 px-3 py-2">
           <Text textRole="footnote" className="font-t3-medium text-warning-foreground">
             {gt`Connection lost. Deva Code checks the result.`}
+          </Text>
+        </View>
+      ) : null}
+      {model.state === "offline" ? (
+        <View className="rounded-xl bg-subtle-strong px-3 py-2">
+          <Text textRole="footnote" className="font-t3-medium text-foreground-secondary">
+            {gt`Not connected`}
           </Text>
         </View>
       ) : null}
@@ -449,9 +420,7 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
                     ? model.errorText
                       ? gt`Not merged: ${{ cause: model.errorText }}`
                       : gt`Not merged`
-                    : model.errorText
-                      ? gt`Closed: ${{ cause: model.errorText }}`
-                      : gt`Closed`}
+                    : (model.errorText ?? gt`Closed. Open the PR to see its state.`)}
           </Text>
         </View>
       ) : null}
@@ -478,6 +447,7 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
               size="large"
               tone="secondary"
               fullWidth
+              disabled={model.openMergeRulesDisabled}
               onPress={onOpenMergeRules}
             />
           ) : null}

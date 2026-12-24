@@ -197,6 +197,8 @@ export function createPanelTestHarness(options: {
   >;
   /** The host's queues, which `publish` replaces while the subscription stays open. */
   readonly snapshot?: CoordinatorQueueSnapshot;
+  /** Optional separate snapshot stream for `includeResolved: true` subscriptions. */
+  readonly resolvedSnapshot?: CoordinatorQueueSnapshot;
   /** The client lists the host, so the global queues and the group counts read it. */
   readonly listed?: boolean;
   /** The thread list that the group counts read. `setThreadShells` replaces it. */
@@ -208,6 +210,10 @@ export function createPanelTestHarness(options: {
   const snapshot = options.snapshot ?? createFixtureSnapshot(threadId);
   const liveSnapshot =
     options.snapshot === undefined ? null : Effect.runSync(SubscriptionRef.make(snapshot));
+  const liveResolvedSnapshot =
+    options.resolvedSnapshot === undefined
+      ? null
+      : Effect.runSync(SubscriptionRef.make(options.resolvedSnapshot));
   const ackCalls: Array<unknown> = [];
   const resolveCalls: Array<unknown> = [];
   const retryCalls: unknown[] = [];
@@ -260,8 +266,12 @@ export function createPanelTestHarness(options: {
         ackCalls.push(payload);
         return Effect.succeed({});
       },
-      [WS_METHODS.coordinatorQueuesSubscribe]: () =>
-        liveSnapshot === null ? Stream.make(snapshot) : SubscriptionRef.changes(liveSnapshot),
+      [WS_METHODS.coordinatorQueuesSubscribe]: (payload?: { readonly includeResolved?: boolean }) =>
+        payload?.includeResolved === true && liveResolvedSnapshot !== null
+          ? SubscriptionRef.changes(liveResolvedSnapshot)
+          : liveSnapshot === null
+            ? Stream.make(snapshot)
+            : SubscriptionRef.changes(liveSnapshot),
       [WS_METHODS.coordinatorQueuesResolveNeedsYou]: (payload: unknown) => {
         resolveCalls.push(payload);
         if (options.onResolveNeedsYou) return options.onResolveNeedsYou(payload);
@@ -390,6 +400,12 @@ export function createPanelTestHarness(options: {
     publish(next: CoordinatorQueueSnapshot) {
       if (liveSnapshot === null) throw new Error("Pass a snapshot to publish another one.");
       Effect.runSync(SubscriptionRef.set(liveSnapshot, next));
+    },
+    publishResolved(next: CoordinatorQueueSnapshot) {
+      if (liveResolvedSnapshot === null) {
+        throw new Error("Pass a resolvedSnapshot to publish resolved updates.");
+      }
+      Effect.runSync(SubscriptionRef.set(liveResolvedSnapshot, next));
     },
     setThreadShells(next: ReadonlyArray<EnvironmentThreadShell>) {
       registry.set(threadShellsAtom, next);
