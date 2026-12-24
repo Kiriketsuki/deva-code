@@ -262,8 +262,10 @@ const isMergeDeniedError = Schema.is(GovernanceMergeDeniedError);
 
 const LEGACY_CLOSED_CAUSE_CODES: ReadonlySet<MergeBlockCauseCode> = new Set([
   "approval_mismatch",
+  "approval_not_found",
   "approval_not_valid_for_main",
   "pr_already_merged",
+  "pr_merged_other_commit",
   "pr_closed",
   "pr_head_changed",
   "pr_base_changed",

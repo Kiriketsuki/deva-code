@@ -537,7 +537,7 @@ describe("legacy approval adapter and question filtering", () => {
           threadId: THREAD_1,
           prUrl: legacy.prUrl,
           reasons: ["Approval expired."],
-          causes: [{ code: "approval_mismatch", kind: "info" }],
+          causes: [{ code: "approval_mismatch", kind: "nothing_to_do" }],
         }),
       ),
     ).toBe(true);
@@ -547,7 +547,7 @@ describe("legacy approval adapter and question filtering", () => {
           threadId: THREAD_1,
           prUrl: legacy.prUrl,
           reasons: ["GitHub timeout."],
-          causes: [{ code: "github_timeout", kind: "retryable" }],
+          causes: [{ code: "github_timeout", kind: "unreadable_fact" }],
         }),
       ),
     ).toBe(false);
