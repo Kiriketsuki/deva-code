@@ -13,7 +13,7 @@ import { approvalDetailsFromRow, type ApprovalRow } from "./governanceApprovalSt
 import { sanitizeGovernanceDetail } from "./governanceDetail.ts";
 import { parseGitHubPullRequestUrl } from "./GovernanceForgeGateway.ts";
 
-export const MERGE_APPROVAL_NEEDS_YOU_PREFIX = "merge-approval:";
+const MERGE_APPROVAL_NEEDS_YOU_PREFIX = "merge-approval:";
 export const MERGE_APPROVAL_APPROVE_OPTION_ID = "approve_once";
 export const MERGE_APPROVAL_DECLINE_OPTION_ID = "decline";
 
