@@ -49,6 +49,7 @@ import { Menu } from "../../components/ui/Menu";
 import { ScreenContent } from "../../components/ui/ScreenContent";
 import { SelectionRow } from "../../components/ui/SelectionRow";
 import { SheetHeader } from "../../components/ui/SheetHeader";
+import { useBarOverlap } from "../../components/ui/useBarInset";
 import { resolveMobileThreadRoleLabel, ROLE_LABELS } from "../../lib/threadRoleLabels";
 import { useQuietThreadShell } from "../../state/entities";
 import { serverEnvironment } from "../../state/server";
@@ -59,6 +60,13 @@ import { useSelectSettingsEnvironment } from "../settings/settings-environment-f
 export type ThreadConstitutionRouteParams = ScopedThreadRef & {
   readonly focusSection?: "main-merges" | undefined;
 };
+
+const MAIN_MERGES_SCROLL_TOP_PADDING = 16;
+
+/** Places the Main merges header under the sheet bar with the scroll view's top padding. */
+export function computeMainMergesScrollY(layoutY: number, barOverlap: number): number {
+  return Math.max(-barOverlap, layoutY - barOverlap - MAIN_MERGES_SCROLL_TOP_PADDING);
+}
 
 export function ThreadConstitutionSheet({
   route,
@@ -84,6 +92,7 @@ function ConstitutionEditor({
   const navigation = useNavigation();
   const selectSettingsEnvironment = useSelectSettingsEnvironment();
   const insets = useSafeAreaInsets();
+  const barOverlap = useBarOverlap();
   const registry = use(RegistryContext);
   const scrollViewRef = useRef<ComponentRef<typeof ScrollView>>(null);
   const scrolledToFocusRef = useRef(false);
@@ -276,10 +285,11 @@ function ConstitutionEditor({
             <View
               className="gap-3"
               onLayout={(event) => {
-                if (focusSection === "main-merges" && !scrolledToFocusRef.current) {
+                // Wait until the initial fetch clears the Loading line above this section.
+                if (focusSection === "main-merges" && !loading && !scrolledToFocusRef.current) {
                   scrolledToFocusRef.current = true;
                   scrollViewRef.current?.scrollTo({
-                    y: event.nativeEvent.layout.y,
+                    y: computeMainMergesScrollY(event.nativeEvent.layout.y, barOverlap),
                     animated: true,
                   });
                 }

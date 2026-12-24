@@ -15,7 +15,7 @@ import {
 import { RegistryContext } from "@effect/atom-react";
 import * as Effect from "effect/Effect";
 import { Atom, AtomRegistry } from "effect/reactivity";
-import { act, type ReactNode } from "react";
+import { act, useImperativeHandle, type ReactNode, type Ref } from "react";
 import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vite-plus/test";
 
@@ -25,6 +25,9 @@ const commands = vi.hoisted(() => ({
   navigate: vi.fn(),
   selectEnvironment: vi.fn(),
   shell: vi.fn(),
+  scrollTo: vi.fn(),
+  barOverlap: 0,
+  onLayout: null as ((event: { nativeEvent: { layout: { y: number } } }) => void) | null,
 }));
 
 type ButtonProps = {
@@ -72,17 +75,31 @@ vi.mock("react-native", () => ({
     accessibilityLabel,
     accessibilityRole,
     className,
+    onLayout,
   }: {
     children?: ReactNode;
     accessibilityLabel?: string;
     accessibilityRole?: string;
     className?: string;
-  }) => (
-    <div role={accessibilityRole} aria-label={accessibilityLabel} className={className}>
-      {children}
-    </div>
-  ),
-  ScrollView: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+    onLayout?: (event: { nativeEvent: { layout: { y: number } } }) => void;
+  }) => {
+    if (onLayout) commands.onLayout = onLayout;
+    return (
+      <div role={accessibilityRole} aria-label={accessibilityLabel} className={className}>
+        {children}
+      </div>
+    );
+  },
+  ScrollView: ({
+    children,
+    ref,
+  }: {
+    children?: ReactNode;
+    ref?: Ref<{ scrollTo: (options: { y: number; animated?: boolean }) => void }>;
+  }) => {
+    useImperativeHandle(ref, () => ({ scrollTo: commands.scrollTo }));
+    return <div>{children}</div>;
+  },
   Pressable: Button,
   Switch: ({ accessibilityLabel }: { accessibilityLabel: string }) => (
     <span>{accessibilityLabel}</span>
@@ -96,6 +113,7 @@ vi.mock("../../components/ui/AppBar", () => ({ AppBar: () => null }));
 vi.mock("../../components/ui/NavigationRow", () => ({ NavigationRow: () => null }));
 vi.mock("../../components/ui/ScreenContent", () => ({ ScreenContent: "div" }));
 vi.mock("../../components/ui/SheetHeader", () => ({ SheetHeader: () => null }));
+vi.mock("../../components/ui/useBarInset", () => ({ useBarOverlap: () => commands.barOverlap }));
 vi.mock("../../components/ui/AppSymbol", () => ({
   SymbolView: ({ name }: { name: string }) => <span data-symbol={name} />,
 }));
@@ -149,7 +167,7 @@ vi.mock("../settings/settings-environment-filter", () => ({
 }));
 /* oxlint-enable deva/no-mock-soup-in-tests */
 
-import { ThreadConstitutionSheet } from "./ThreadConstitutionSheet";
+import { computeMainMergesScrollY, ThreadConstitutionSheet } from "./ThreadConstitutionSheet";
 import { ThreadPersistentPromptCard } from "./ThreadPersistentPromptCard";
 
 const settings = Atom.make<ServerSettings | null>(null);
@@ -197,6 +215,9 @@ function setup(
   commands.navigate.mockReset();
   commands.selectEnvironment.mockReset();
   commands.shell.mockReset();
+  commands.scrollTo.mockReset();
+  commands.barOverlap = 0;
+  commands.onLayout = null;
   const container = document.createElement("div");
   const root = createRoot(container);
   const render = (element: ReactNode) =>
@@ -222,7 +243,8 @@ function setup(
           template={BUILTIN_ENVIRONMENT_TEMPLATES.default}
         />,
       ),
-    sheet: () => render(<ThreadConstitutionSheet route={{ params }} />),
+    sheet: (focusSection?: "main-merges") =>
+      render(<ThreadConstitutionSheet route={{ params: { ...params, focusSection } }} />),
     press: (label: string) => act(async () => button(label)!.click()),
     edit: (text: string) =>
       act(() => {
@@ -544,6 +566,64 @@ describe("ThreadConstitutionSheet", () => {
       ),
     ).toBeDefined();
     expect(screen.container.textContent).not.toContain("Paused on this machine");
+  });
+
+  it("computes Main merges scroll offset with top padding and bar overlap", () => {
+    expect(computeMainMergesScrollY(109, 0)).toBe(93);
+    expect(computeMainMergesScrollY(10, 0)).toBe(0);
+    expect(computeMainMergesScrollY(109, 56)).toBe(37);
+    expect(computeMainMergesScrollY(40, 56)).toBe(-56);
+  });
+
+  it("waits for initial load before scrolling to Main merges and accounts for bar overlap", async () => {
+    const ownerDoc: ThreadConstitution = { ...original, threadRole: "owner" };
+    {
+      using screen = setup(ownerDoc);
+      let resolveGet: (value: { readonly constitution: ThreadConstitution }) => void = () => {};
+      commands.get.mockReturnValue(
+        Effect.promise(
+          () =>
+            new Promise<{ readonly constitution: ThreadConstitution }>((resolve) => {
+              resolveGet = resolve;
+            }),
+        ),
+      );
+
+      await screen.sheet("main-merges");
+      expect(screen.container.textContent).toContain("Loading…");
+      expect(commands.onLayout).not.toBeNull();
+      // While Loading… sits above Main merges, layout.y is inflated and must not lock the scroll.
+      act(() => {
+        commands.onLayout?.({ nativeEvent: { layout: { y: 140 } } });
+      });
+      expect(commands.scrollTo).not.toHaveBeenCalled();
+
+      await act(async () => {
+        resolveGet({ constitution: ownerDoc });
+        await Promise.resolve();
+      });
+      expect(screen.container.textContent).not.toContain("Loading…");
+      act(() => {
+        commands.onLayout?.({ nativeEvent: { layout: { y: 109 } } });
+      });
+      expect(commands.scrollTo).toHaveBeenCalledExactlyOnceWith({ y: 93, animated: true });
+      // Subsequent layout passes must not yank the user's scroll position.
+      act(() => {
+        commands.onLayout?.({ nativeEvent: { layout: { y: 109 } } });
+      });
+      expect(commands.scrollTo).toHaveBeenCalledTimes(1);
+    }
+
+    // On iOS, a translucent sheet header overlaps the top of the scroll view.
+    {
+      using iosScreen = setup(ownerDoc);
+      commands.barOverlap = 56;
+      await iosScreen.sheet("main-merges");
+      act(() => {
+        commands.onLayout?.({ nativeEvent: { layout: { y: 109 } } });
+      });
+      expect(commands.scrollTo).toHaveBeenCalledExactlyOnceWith({ y: 37, animated: true });
+    }
   });
   it("names the editor, its document field and the separate Role prompt", async () => {
     using screen = setup({ ...original, promptSnapshot: "Review every change." });
