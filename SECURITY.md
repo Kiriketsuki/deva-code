@@ -56,12 +56,15 @@ A person can choose a GitHub login for a repository in Settings, Source control.
 | Switch off                                            | The fixed text `withheld-by-deva-code` | The fixed text `withheld-by-deva-code` |
 | Switch off, with its own `GH_TOKEN` or `GITHUB_TOKEN` | The own value                          | The own value                          |
 
-- The second row holds for each process of the instance: sessions, history imports, titles, probes, sign-in, and the terminals that an agent asks for. It also holds for `${GH_TOKEN}` and `${GITHUB_TOKEN}` in the settings of an MCP server.
+- The second row holds for each process that Deva Code starts for the instance. These are sessions, history imports, titles, probes, sign-in, installs, updates, and the terminals that an agent asks for. It also holds for `${GH_TOKEN}` and `${GITHUB_TOKEN}` in the settings of an MCP server.
 - To give an instance less access than the switch does, set a token with few rights as a variable of that instance. With one own variable and the switch off, the other name holds no value.
 - With the switch on, an own variable replaces only the same name of the server. The chosen login then stays out.
 - A change of the switch ends the running sessions of the instance.
+- The managed Codex and Antigravity runtimes serve several instances. A version check of such a runtime gets no token in any case.
+- An updater gets no variable of the instance. With the switch off and an own token, both names hold no value there.
 - An install of an ACP Registry package from Settings starts without both variables. An install at the start of a session gets the variables of the instance.
 - This stops an accident, such as an agent that prints its environment. It does not stop an intent. An agent runs as the OS user, so it can still ask `gh`, `git`, or the key store of the system for a login.
+- The rule covers the processes that Deva Code starts. A first-party agent that starts an outside tool in its own shell passes its own variables on, the token included.
 - A shell that reads the profile of the user can set the real token again, for example from an `export GH_TOKEN` line. Deva Code cannot prevent that.
 - Only these two names are withheld. A provider inherits each other variable of the server, such as `GH_ENTERPRISE_TOKEN` or the token of another forge. Deva Code never adds one of those itself.
 - The pull request tools and the merge tools of the server use their own login, not the environment of the agent.
