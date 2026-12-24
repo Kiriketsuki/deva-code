@@ -14295,6 +14295,25 @@
   "016a8894ec3445da": "Ungroup threads",
   "3142a6397a47397d": "Choose a machine",
   "0d3c18666db35887": ["Group actions for ", ["name"]],
+  "5b556a0aec67cbb6": "Needs a look",
+  "95f86224117446b1": "Working",
+  "29f2f643f7e22190": "Done",
+  "1f6108f05850018f": [["section"], ", ", ["count"]],
+  "8d875164ecbe5a9f": [["count"], " quiet"],
+  "211119443b5f2c90": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " quiet thread"],
+        "other": [["count"], " quiet threads"]
+      }
+    ]
+  ],
+  "16f865a07df13dd8": "Hides quiet threads.",
+  "656a9f7442e8229f": "Shows quiet threads.",
+  "0f2b6eaef80ed06f": [["count"], " limited"],
+  "7cf37507270d2c1d": [["count"], " offline"],
   "103c5ae5fb8d2bbe": "No group",
   "ff2c7bb0ac36a493": "Group",
   "f5deed8066f7edd5": "Move to group",

@@ -1,3 +1,4 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { describe, expect, it } from "@effect/vitest";
 import { DEFAULT_SERVER_SETTINGS, ServerSettingsError } from "@deva/contracts";
 import * as HostProcess from "@deva/shared/HostProcess";
@@ -5,6 +6,7 @@ import { applyServerSettingsPatch } from "@deva/shared/serverSettings";
 import * as SourceControlHost from "@deva/source-control-core/server/SourceControlHost";
 import * as TestSourceControlHost from "@deva/source-control-testing/TestSourceControlHost";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
 import * as Redacted from "effect/Redacted";
@@ -95,6 +97,7 @@ const makeDriver = Effect.fnUntraced(function* (owners: Record<string, string>) 
   const state = {
     owners,
     settingsFail: false,
+    rawGitHubSettings: undefined as Readonly<Record<string, unknown>> | undefined,
     remotes: "origin\thttps://github.com/acme/web.git (fetch)\n" as string,
     read: credentialOf("work-token", "work"),
     logged: [] as Array<unknown>,
@@ -105,25 +108,28 @@ const makeDriver = Effect.fnUntraced(function* (owners: Record<string, string>) 
       ...host,
       settings: {
         ...host.settings,
-        get: Effect.suspend(() =>
-          state.settingsFail
-            ? Effect.fail(
-                new ServerSettingsError({
-                  settingsPath: "/test/settings.json",
-                  operation: "read-file",
-                  cause: "made-up failure",
-                }),
-              )
-            : Effect.succeed(
-                applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
-                  sourceControlHosts: {
-                    github: {
-                      hosts: { "github.com": { enabled: true, owners: state.owners } },
-                    },
-                  },
-                }),
-              ),
-        ) as unknown as typeof host.settings.get,
+        get: Effect.gen(function* () {
+          if (state.settingsFail) {
+            return yield* new ServerSettingsError({
+              settingsPath: "/test/settings.json",
+              operation: "read-file",
+              cause: "made-up failure",
+            });
+          }
+          if (state.rawGitHubSettings !== undefined) {
+            return {
+              ...DEFAULT_SERVER_SETTINGS,
+              sourceControlHosts: { github: state.rawGitHubSettings },
+            };
+          }
+          return applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
+            sourceControlHosts: {
+              github: {
+                hosts: { "github.com": { enabled: true, owners: state.owners } },
+              },
+            },
+          });
+        }),
       },
       process: {
         run: (run) =>
@@ -147,7 +153,7 @@ const makeDriver = Effect.fnUntraced(function* (owners: Record<string, string>) 
         Layer.succeed(
           GitHubCredentials.GitHubCredentials,
           GitHubCredentials.GitHubCredentials.of({
-            get: (host, repository) => state.read(host, repository),
+            get: (host, repository, accounts) => state.read(host, repository, accounts),
             saved: () => Effect.succeedNone,
             fingerprint: () => Effect.succeed("fp"),
             invalidate: () => Effect.void,
@@ -160,17 +166,19 @@ const makeDriver = Effect.fnUntraced(function* (owners: Record<string, string>) 
   const logger = Logger.make(({ message }) => {
     state.logged.push(message);
   });
-  const turn = forTurn("/repo").pipe(
-    Effect.map((environment) =>
-      environment === "unreadable"
-        ? environment
-        : environment.GH_TOKEN === undefined
-          ? "no login"
-          : Redacted.value(environment.GH_TOKEN),
-    ),
-    Effect.provide(Logger.layer([logger], { mergeWithExisting: false })),
-  );
-  return { state, turn };
+  const turnIn = (cwd: string) =>
+    forTurn(cwd).pipe(
+      Effect.map((environment) =>
+        environment === "unreadable"
+          ? environment
+          : environment.GH_TOKEN === undefined
+            ? "no login"
+            : Redacted.value(environment.GH_TOKEN),
+      ),
+      Effect.provide(Logger.layer([logger], { mergeWithExisting: false })),
+    );
+  const turn = turnIn("/repo");
+  return { state, turn, turnIn };
 });
 
 describe("GitHubAgentEnvironment", () => {
@@ -240,12 +248,192 @@ describe("GitHubAgentEnvironment", () => {
     }),
   );
 
-  it.effect("keeps the last good token when the settings are not readable", () =>
+  it.effect("reports unreadable settings for a new checkout when a login was chosen", () =>
+    Effect.gen(function* () {
+      const { state, turnIn } = yield* makeDriver({ acme: "work" });
+      expect(yield* turnIn("/repo-a")).toBe("work-token");
+      state.settingsFail = true;
+      expect(yield* turnIn("/repo-b")).toBe("unreadable");
+      expect(yield* turnIn("/repo-a")).toBe("unreadable");
+      state.remotes = "fatal: unable to read the config file";
+      expect(yield* turnIn("/repo-c")).toBe("unreadable");
+      const text = JSON.stringify(state.logged);
+      expect(state.logged).toHaveLength(3);
+      expect(text).not.toContain("work-token");
+    }),
+  );
+
+  it.effect(
+    "keeps no login when settings are unreadable and the last good settings chose none",
+    () =>
+      Effect.gen(function* () {
+        const { state, turnIn } = yield* makeDriver({});
+        expect(yield* turnIn("/repo-a")).toBe("no login");
+        state.settingsFail = true;
+        expect(yield* turnIn("/repo-a")).toBe("no login");
+        expect(yield* turnIn("/repo-b")).toBe("no login");
+        state.remotes = "fatal: unable to read the config file";
+        expect(yield* turnIn("/repo-c")).toBe("no login");
+
+        const cleared = yield* makeDriver({ acme: "work" });
+        expect(yield* cleared.turnIn("/repo-a")).toBe("work-token");
+        cleared.state.owners = {};
+        expect(yield* cleared.turnIn("/repo-a")).toBe("no login");
+        cleared.state.settingsFail = true;
+        expect(yield* cleared.turnIn("/repo-b")).toBe("no login");
+      }),
+  );
+
+  it.effect("reports unreadable settings when no good read happened since the start", () =>
+    Effect.gen(function* () {
+      const { state, turnIn } = yield* makeDriver({});
+      state.settingsFail = true;
+      expect(yield* turnIn("/repo")).toBe("unreadable");
+      state.remotes = "fatal: unable to read the config file";
+      expect(yield* turnIn("/repo-unknown")).toBe("unreadable");
+      state.remotes = "fatal: not a git repository (or any of the parent directories): .git";
+      expect(yield* turnIn("/plain")).toBe("no login");
+    }),
+  );
+
+  it.effect("does not return the old token after a changed choice and a failed settings read", () =>
     Effect.gen(function* () {
       const { state, turn } = yield* makeDriver({ acme: "work" });
       expect(yield* turn).toBe("work-token");
+      state.owners = { acme: "other" };
+      state.read = credentialOf("other-token", "other");
       state.settingsFail = true;
-      expect(yield* turn).toBe("work-token");
+      expect(yield* turn).toBe("unreadable");
+      state.settingsFail = false;
+      expect(yield* turn).toBe("other-token");
+    }),
+  );
+
+  it.effect(
+    "treats an invalid github settings entry as unreadable without clearing the last good read",
+    () =>
+      Effect.gen(function* () {
+        const fresh = yield* makeDriver({});
+        fresh.state.rawGitHubSettings = { hosts: "broken" };
+        expect(yield* fresh.turnIn("/repo")).toBe("unreadable");
+
+        const { state, turnIn } = yield* makeDriver({ acme: "work" });
+        expect(yield* turnIn("/repo-a")).toBe("work-token");
+        state.rawGitHubSettings = { hosts: { "github.com": { enabled: "yes" } } };
+        expect(yield* turnIn("/repo-a")).toBe("unreadable");
+        expect(yield* turnIn("/repo-b")).toBe("unreadable");
+        state.remotes = "fatal: unable to read the config file";
+        expect(yield* turnIn("/repo-c")).toBe("unreadable");
+        // The invalid entry must not overwrite the remembered choice with "no login chosen".
+        state.rawGitHubSettings = undefined;
+        state.settingsFail = true;
+        expect(yield* turnIn("/repo-b")).toBe("unreadable");
+      }),
+  );
+
+  it.effect("never accepts the host default login for a repository with an owner rule", () =>
+    Effect.gen(function* () {
+      const state = {
+        failAfterRead: null as number | null,
+        reads: 0,
+        workSignedOut: false,
+      };
+      const readSettings = Effect.gen(function* () {
+        state.reads++;
+        if (state.failAfterRead !== null && state.reads > state.failAfterRead) {
+          return yield* new ServerSettingsError({
+            settingsPath: "/test/settings.json",
+            operation: "read-file",
+            cause: "made-up failure",
+          });
+        }
+        return applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
+          sourceControlHosts: {
+            github: {
+              hosts: {
+                "github.com": {
+                  enabled: true,
+                  account: "personal",
+                  owners: { acme: "work" },
+                },
+              },
+            },
+          },
+        });
+      });
+      const layerHost = Layer.effect(
+        SourceControlHost.SourceControlHost,
+        Effect.map(SourceControlHost.SourceControlHost, (host) =>
+          SourceControlHost.SourceControlHost.of({
+            ...host,
+            settings: {
+              ...host.settings,
+              get: readSettings,
+              getWithSecrets: () => readSettings,
+            },
+          }),
+        ),
+      ).pipe(
+        Layer.provide(
+          TestSourceControlHost.layer({
+            process: {
+              run: (run) => {
+                if (run.command === "git") {
+                  return Effect.succeed(
+                    TestSourceControlHost.processOutput(
+                      run.args[0] === "remote"
+                        ? "origin\thttps://github.com/acme/web.git (fetch)\n"
+                        : "",
+                      { exitCode: ChildProcessSpawner.ExitCode(run.args[0] === "config" ? 1 : 0) },
+                    ),
+                  );
+                }
+                if (run.args[0] === "config") {
+                  return Effect.succeed(TestSourceControlHost.processOutput("personal\n"));
+                }
+                const userIndex = run.args.indexOf("--user");
+                const user = userIndex >= 0 ? run.args[userIndex + 1] : undefined;
+                if (user === "work") {
+                  return Effect.succeed(
+                    TestSourceControlHost.processOutput(state.workSignedOut ? "" : "work-token\n"),
+                  );
+                }
+                return Effect.succeed(TestSourceControlHost.processOutput("personal-token\n"));
+              },
+            },
+          }),
+        ),
+      );
+      const services = GitHubCredentials.layer.pipe(
+        Layer.provideMerge(layerHost),
+        Layer.provide(NodeCrypto.layer),
+        Layer.provide(FileSystem.layerNoop({})),
+      );
+      yield* Effect.gen(function* () {
+        const credentials = yield* GitHubCredentials.GitHubCredentials;
+        const forTurn = yield* GitHubAgentEnvironment.make;
+        const turn = forTurn("/repo").pipe(
+          Effect.map((environment) =>
+            environment === "unreadable"
+              ? environment
+              : environment.GH_TOKEN === undefined
+                ? "no login"
+                : Redacted.value(environment.GH_TOKEN),
+          ),
+        );
+
+        // Even if settings reads inside GitHubCredentials fail after the driver read, the host
+        // default (also active in gh) must never stand in for the owner rule.
+        state.reads = 0;
+        state.failAfterRead = 1;
+        expect(yield* turn).toBe("work-token");
+
+        // If gh loses the ruled login, the driver must reject the active host default too.
+        state.failAfterRead = null;
+        state.workSignedOut = true;
+        yield* credentials.invalidate("github.com");
+        expect(yield* turn).toBe("unreadable");
+      }).pipe(Effect.provide(services), Effect.provideService(HostProcess.Environment, {}));
     }),
   );
 

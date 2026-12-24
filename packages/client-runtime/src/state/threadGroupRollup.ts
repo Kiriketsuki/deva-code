@@ -35,6 +35,39 @@ export interface ThreadGroupStateCounts {
   readonly done: number;
 }
 
+export interface ThreadGroupSectionStateCounts extends ThreadGroupStateCounts {
+  readonly limited: number;
+  readonly offline: number;
+}
+
+export type ThreadGroupThreadState =
+  | "needs-you"
+  | "failed"
+  | "limited"
+  | "offline"
+  | "working"
+  | "done"
+  | "quiet";
+
+export type ThreadGroupCardPart = "needs-a-look" | "working" | "done" | "quiet";
+
+/** Maps a thread's rollup state to the part of its group card. */
+export function threadGroupCardPart(state: ThreadGroupThreadState): ThreadGroupCardPart {
+  switch (state) {
+    case "needs-you":
+    case "failed":
+    case "limited":
+    case "offline":
+      return "needs-a-look";
+    case "working":
+      return "working";
+    case "done":
+      return "done";
+    case "quiet":
+      return "quiet";
+  }
+}
+
 export interface ThreadGroupTile extends ThreadGroupStateCounts {
   /** Null for the tile of the threads with no group. */
   readonly groupId: string | null;
@@ -52,6 +85,8 @@ export interface ThreadGroupSection {
   readonly threads: Threads;
   /** With all levels below. */
   readonly count: number;
+  /** State counts over this sub-group and all levels below. */
+  readonly stateCounts: ThreadGroupSectionStateCounts;
   readonly heading: ThreadListGroupHeading;
 }
 
@@ -72,6 +107,8 @@ export interface ThreadGroupRollup {
   /** The rows that ask for the user, in the order of the tiles. */
   readonly needsYou: Threads;
   readonly contentByGroupId: ReadonlyMap<string | null, ThreadGroupContent>;
+  /** The single classified state of every open thread, shared by tiles and group cards. */
+  readonly stateByThreadKey: ReadonlyMap<string, ThreadGroupThreadState>;
 }
 
 const EMPTY_CONTENT: ThreadGroupContent = Object.freeze({
@@ -192,6 +229,81 @@ export function rollUpThreadGroups(input: ThreadGroupRollupInput): ThreadGroupRo
     thread.group ? pathOf(thread.group.id).at(-1)! : null;
 
   const open = input.open.flat();
+  const openKeys = new Set(open.map(keyOf));
+  const classifyState = (thread: EnvironmentThreadShell): ThreadGroupThreadState => {
+    const key = keyOf(thread);
+    const coordination = input.coordination.get(key);
+    const state = resolveThreadRowState({
+      ...threadRowStateInput({
+        thread,
+        coordination,
+        openQuestionCount: input.openQuestionCounts.get(key) ?? 0,
+        pendingSync: input.pendingSyncKeys.has(key),
+        syncing: input.staleEnvironmentIds.has(thread.environmentId),
+      }),
+      snoozed: false,
+      woke: false,
+    });
+    if (state?.kind === "needs-you") return "needs-you";
+    // A child without a row, such as a subagent, can ask only through this row.
+    const status = resolveThreadListRowStatus(thread);
+    const copied = status === "approval" || status === "input" || status === "action";
+    // A failed or limited child needs attention too, but it does not ask.
+    const listedChildAsks = coordination?.activeChildren.some(
+      ({ reason, threadKey }) =>
+        (reason === "approval" || reason === "input" || reason === "action") &&
+        openKeys.has(threadKey),
+    );
+    if (copied && !listedChildAsks) return "needs-you";
+    if (state?.kind === "failed") return "failed";
+    if (state?.kind === "limited") return "limited";
+    if (state?.kind === "connection" && state.status === "offline") return "offline";
+    if (state?.kind === "working") return "working";
+    if (state?.kind === "done") return "done";
+    return "quiet";
+  };
+  const stateByThreadKey = new Map<string, ThreadGroupThreadState>();
+  for (const thread of open) {
+    stateByThreadKey.set(keyOf(thread), classifyState(thread));
+  }
+  const countSectionStates = (members: Threads): ThreadGroupSectionStateCounts => {
+    let needsYouCount = 0;
+    let failedCount = 0;
+    let limitedCount = 0;
+    let offlineCount = 0;
+    let workingCount = 0;
+    let doneCount = 0;
+    for (const thread of members) {
+      switch (stateByThreadKey.get(keyOf(thread))) {
+        case "needs-you":
+          needsYouCount += 1;
+          break;
+        case "failed":
+          failedCount += 1;
+          break;
+        case "limited":
+          limitedCount += 1;
+          break;
+        case "offline":
+          offlineCount += 1;
+          break;
+        case "working":
+          workingCount += 1;
+          break;
+        case "done":
+          doneCount += 1;
+          break;
+      }
+    }
+    return {
+      needsYou: needsYouCount,
+      failed: failedCount,
+      limited: limitedCount,
+      offline: offlineCount,
+      working: workingCount,
+      done: doneCount,
+    };
+  };
   const openByRoot = groupBy(open, rootOf);
   const openGroupIds = new Set(open.flatMap(({ group }) => (group ? [group.id] : [])));
   // The tree joins a group to its nearest ancestor with an open thread, so a level between with
@@ -269,6 +381,7 @@ export function rollUpThreadGroups(input: ThreadGroupRollupInput): ThreadGroupRo
           ancestorIds: node.ancestorIds,
           threads: node.directMembers.map(({ thread }) => thread),
           count: all.length,
+          stateCounts: countSectionStates(all),
           heading: headingOf(section, depth, all),
         };
       }),
@@ -308,53 +421,26 @@ export function rollUpThreadGroups(input: ThreadGroupRollupInput): ThreadGroupRo
       compareText(left.id, right.id),
   ).map(({ id }) => id);
 
-  const openKeys = new Set(open.map(keyOf));
-  const stateOf = (thread: EnvironmentThreadShell) => {
-    const key = keyOf(thread);
-    const coordination = input.coordination.get(key);
-    const state = resolveThreadRowState({
-      ...threadRowStateInput({
-        thread,
-        coordination,
-        openQuestionCount: input.openQuestionCounts.get(key) ?? 0,
-        pendingSync: input.pendingSyncKeys.has(key),
-        syncing: input.staleEnvironmentIds.has(thread.environmentId),
-      }),
-      snoozed: false,
-      woke: false,
-    });
-    if (state?.kind === "needs-you") return state.kind;
-    // A child without a row, such as a subagent, can ask only through this row.
-    const status = resolveThreadListRowStatus(thread);
-    const copied = status === "approval" || status === "input" || status === "action";
-    // A failed or limited child needs attention too, but it does not ask.
-    const listedChildAsks = coordination?.activeChildren.some(
-      ({ reason, threadKey }) =>
-        (reason === "approval" || reason === "input" || reason === "action") &&
-        openKeys.has(threadKey),
-    );
-    return copied && !listedChildAsks ? "needs-you" : state?.kind;
-  };
   const needsYou: EnvironmentThreadShell[] = [];
   const tiles = [...tileIds, ...(openByRoot.has(null) ? [null] : [])].map(
     (groupId): ThreadGroupTile => {
       const members = openByRoot.get(groupId)!;
-      const states = members.map(stateOf);
-      const count = (kind: (typeof states)[number]) =>
-        states.filter((state) => state === kind).length;
-      needsYou.push(...members.filter((_, position) => states[position] === "needs-you"));
+      const counts = countSectionStates(members);
+      needsYou.push(
+        ...members.filter((thread) => stateByThreadKey.get(keyOf(thread)) === "needs-you"),
+      );
       return {
         groupId,
         group: contentByGroupId.get(groupId)?.group ?? null,
         count: members.length,
-        needsYou: count("needs-you"),
-        failed: count("failed"),
-        working: count("working"),
-        done: count("done"),
+        needsYou: counts.needsYou,
+        failed: counts.failed,
+        working: counts.working,
+        done: counts.done,
       };
     },
   );
-  return { tiles, hasGroups: tileIds.length > 0, needsYou, contentByGroupId };
+  return { tiles, hasGroups: tileIds.length > 0, needsYou, contentByGroupId, stateByThreadKey };
 }
 
 /** The screen of a group. A group that the client does not know has an empty one. */

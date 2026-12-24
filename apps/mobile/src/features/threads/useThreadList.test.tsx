@@ -2,18 +2,39 @@ import { act, useLayoutEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import type { OlderSettledShelfEnvironment } from "@deva/client-runtime/state/threads";
-import { presentThreadShell } from "@deva/client-runtime/state/shell";
+import {
+  rollUpThreadGroups,
+  threadGroupContent,
+} from "@deva/client-runtime/state/thread-group-rollup";
+import { presentThreadShell, type EnvironmentThreadShell } from "@deva/client-runtime/state/shell";
 import * as DateTime from "effect/DateTime";
-import { EnvironmentId, ProjectId, ThreadId, type ServerConfig } from "@deva/contracts";
+import {
+  EnvironmentId,
+  ProjectId,
+  ProviderInstanceId,
+  RunId,
+  ThreadId,
+  type ServerConfig,
+  type ThreadGroup,
+} from "@deva/contracts";
 import { Atom, AtomRegistry } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
 
 import { createThreadListEnvironmentsAtom } from "../../state/thread-list-environments";
 import { olderSettledThreads } from "../../state/threads";
-import { makeRawThreadShell } from "../../test-fixtures";
+import { makeRawThreadShell, makeThreadShellFixture } from "../../test-fixtures";
+import { groupScreenItems } from "../home/home-group-items";
 import { useThreadRowProviderInstanceResolver } from "./thread-provider-instance";
-import { buildThreadListRowItems, threadListRowsAreEqual } from "./threadList";
-import { isSimpleActiveInsertion } from "./thread-list-scroll-anchor";
+import {
+  buildThreadListItems,
+  buildThreadListRowItems,
+  threadListRowsAreEqual,
+} from "./threadList";
+import {
+  isSimpleActiveInsertion,
+  shouldRestoreScrollAnchorItem,
+  useThreadListScrollAnchor,
+} from "./thread-list-scroll-anchor";
 import { useThreadList, useThreadListSnoozePresets } from "./useThreadList";
 
 vi.mock("../../state/threads", () => ({
@@ -731,4 +752,261 @@ it("anchors a scrolled thread list only when new active chats are inserted", () 
     isSimpleActiveInsertion(base, list([pinned, row("p2", "card", true), a1, a2, settled])),
   ).toBe(false);
   expect(isSimpleActiveInsertion(base, list([pinned, row("n1"), a2, a1, settled]))).toBe(false);
+});
+
+it("anchors a scrolled group screen on steady items across data changes and refuses moved rows and user folds", async () => {
+  const env = EnvironmentId.make("environment-1");
+  const FARM: ThreadGroup = { id: "farm", name: "Farm" };
+  const BARN: ThreadGroup = { id: "barn", name: "Barn", parentGroupId: "farm" };
+  const NOW = "2026-12-20T12:00:00.000Z";
+  const shell = (
+    id: string,
+    group: ThreadGroup,
+    extra: Partial<EnvironmentThreadShell> = {},
+  ): EnvironmentThreadShell =>
+    makeThreadShellFixture({
+      environmentId: env,
+      id: ThreadId.make(id),
+      title: id,
+      providerInstanceId: ProviderInstanceId.make("codex"),
+      modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" },
+      group,
+      createdAt: NOW,
+      updatedAt: NOW,
+      lastVisitedAt: NOW,
+      ...extra,
+    });
+  const working: Partial<EnvironmentThreadShell> = {
+    runtime: {
+      status: "running",
+      activeRunId: RunId.make("run-1"),
+      providerInstanceId: ProviderInstanceId.make("codex"),
+      providerName: null,
+      lastError: null,
+      updatedAt: NOW,
+    },
+    latestRun: {
+      runId: RunId.make("run-1"),
+      status: "running",
+      requestedAt: NOW,
+      startedAt: NOW,
+      completedAt: null,
+      assistantMessageId: null,
+    },
+  };
+  const done: Partial<EnvironmentThreadShell> = {
+    lastVisitedAt: "2026-12-20T11:00:00.000Z",
+    latestRun: {
+      runId: RunId.make("run-1"),
+      status: "completed",
+      requestedAt: "2026-12-20T11:30:00.000Z",
+      startedAt: "2026-12-20T11:30:00.000Z",
+      completedAt: "2026-12-20T11:45:00.000Z",
+      assistantMessageId: null,
+    },
+  };
+  const buildCards = (
+    threads: ReadonlyArray<EnvironmentThreadShell>,
+    options: { collapsed?: ReadonlyArray<string>; expandedQuiet?: ReadonlyArray<string> } = {},
+  ) => {
+    const layout = buildThreadListItems({
+      threads,
+      environmentId: null,
+      searchQuery: "",
+      now: NOW,
+      workingShelfEnabled: true,
+      workingShelfExpanded: true,
+      snoozedShelfExpanded: false,
+      settledShelfExpanded: false,
+    });
+    const rows = buildThreadListRowItems({
+      items: layout.items,
+      pendingTasks: [],
+      snoozeLabelNow: NOW,
+      snoozeEnvironmentIds: new Set(),
+      ...(layout.groupHeadings ? { groupHeadings: layout.groupHeadings } : {}),
+    });
+    const rollup = rollUpThreadGroups({
+      threads,
+      open: layout.workspaceSections,
+      snoozed: layout.parkedThreads.snoozed,
+      settled: layout.parkedThreads.settled,
+      coordination: layout.coordinationByThreadKey,
+      openQuestionCounts: new Map(),
+      pendingSyncKeys: new Set(),
+      staleEnvironmentIds: new Set(),
+    });
+    return groupScreenItems({
+      rows,
+      content: threadGroupContent(rollup, "farm"),
+      stateByThreadKey: rollup.stateByThreadKey,
+      collapsedGroupIds: new Set(options.collapsed ?? []),
+      expandedQuietCardIds: new Set(options.expandedQuiet ?? []),
+    });
+  };
+
+  const baseThreads = [
+    shell("f-done", FARM, done),
+    shell("f-q1", FARM),
+    shell("b-work", BARN, working),
+    shell("b-done", BARN, done),
+  ];
+  const base = buildCards(baseThreads);
+  const findItem = (items: typeof base, key: string) => {
+    const found = items.find((item) => item.key === key);
+    if (!found) throw new Error(`missing item ${key}`);
+    return found;
+  };
+  const barnWorkKey = "list-thread:environment-1:b-work";
+  const barnHeaderKey = "group-card-header:barn";
+
+  // 1. New thread arrives in upper card (with a new Working part heading): lower visible row anchors.
+  const withNewWork = buildCards([shell("f-work", FARM, working), ...baseThreads]);
+  expect(shouldRestoreScrollAnchorItem(base, withNewWork, findItem(withNewWork, barnWorkKey))).toBe(
+    true,
+  );
+  expect(
+    shouldRestoreScrollAnchorItem(base, withNewWork, findItem(withNewWork, barnHeaderKey)),
+  ).toBe(true);
+  expect(
+    shouldRestoreScrollAnchorItem(
+      base,
+      withNewWork,
+      findItem(withNewWork, "list-thread:environment-1:f-work"),
+    ),
+  ).toBe(false);
+
+  // 2. Quiet line arrives or leaves with a thread above the reader: lower steady row still anchors.
+  const noQuiet = buildCards([
+    shell("f-done", FARM, done),
+    shell("b-work", BARN, working),
+    shell("b-done", BARN, done),
+  ]);
+  expect(shouldRestoreScrollAnchorItem(noQuiet, base, findItem(base, barnWorkKey))).toBe(true);
+  expect(shouldRestoreScrollAnchorItem(base, noQuiet, findItem(noQuiet, barnWorkKey))).toBe(true);
+
+  // 3. Thread leaves above the reader (along with its Done heading): lower steady row anchors.
+  const upperLeft = buildCards([
+    shell("f-q1", FARM),
+    shell("b-work", BARN, working),
+    shell("b-done", BARN, done),
+  ]);
+  expect(shouldRestoreScrollAnchorItem(base, upperLeft, findItem(upperLeft, barnWorkKey))).toBe(
+    true,
+  );
+
+  // 4. Thread changes its part: moved thread is refused as anchor, steady visible item is accepted.
+  const barnWorkFinished = buildCards([
+    shell("f-done", FARM, done),
+    shell("f-q1", FARM),
+    shell("b-work", BARN, done),
+    shell("b-done", BARN, done),
+  ]);
+  expect(
+    shouldRestoreScrollAnchorItem(base, barnWorkFinished, findItem(barnWorkFinished, barnWorkKey)),
+  ).toBe(false);
+  expect(
+    shouldRestoreScrollAnchorItem(
+      base,
+      barnWorkFinished,
+      findItem(barnWorkFinished, "list-thread:environment-1:b-done"),
+    ),
+  ).toBe(true);
+
+  // 5. Thread moves to another card: moved thread is refused, steady item in target card is accepted.
+  const movedCard = buildCards([
+    shell("f-done", BARN, done),
+    shell("f-q1", FARM),
+    shell("b-work", BARN, working),
+    shell("b-done", BARN, done),
+  ]);
+  expect(
+    shouldRestoreScrollAnchorItem(
+      base,
+      movedCard,
+      findItem(movedCard, "list-thread:environment-1:f-done"),
+    ),
+  ).toBe(false);
+  expect(shouldRestoreScrollAnchorItem(base, movedCard, findItem(movedCard, barnWorkKey))).toBe(
+    true,
+  );
+
+  // 6. User folds or unfolds a sub-group card or quiet line: refuses every item so tapped line stays put.
+  const foldedBarn = buildCards(baseThreads, { collapsed: ["barn"] });
+  expect(shouldRestoreScrollAnchorItem(base, foldedBarn, findItem(foldedBarn, barnHeaderKey))).toBe(
+    false,
+  );
+  expect(shouldRestoreScrollAnchorItem(foldedBarn, base, findItem(base, barnHeaderKey))).toBe(
+    false,
+  );
+  const quietOpen = buildCards(baseThreads, { expandedQuiet: [""] });
+  expect(shouldRestoreScrollAnchorItem(base, quietOpen, findItem(quietOpen, barnWorkKey))).toBe(
+    false,
+  );
+  expect(shouldRestoreScrollAnchorItem(quietOpen, base, findItem(base, barnWorkKey))).toBe(false);
+
+  // 7. Hook evaluates per-item during child layout effects so refusing a moved candidate still lets
+  // LegendList pick the next steady visible item, and a fold refuses every visible item.
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  using _globals = { [Symbol.dispose]: () => vi.unstubAllGlobals() };
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const decisions: Array<{ readonly moved: boolean; readonly steady: boolean }> = [];
+  function FakeLegendList({
+    items,
+    shouldRestorePosition,
+  }: {
+    readonly items: ReadonlyArray<(typeof base)[number]>;
+    readonly shouldRestorePosition: (
+      item: (typeof base)[number],
+      index: number,
+      data: ReadonlyArray<(typeof base)[number]>,
+    ) => boolean;
+  }) {
+    useLayoutEffect(() => {
+      if (items === barnWorkFinished) {
+        // Calling moved item first (false) must NOT cache false for the steady item checked next.
+        decisions.push({
+          moved: shouldRestorePosition(findItem(items, barnWorkKey), 0, items),
+          steady: shouldRestorePosition(
+            findItem(items, "list-thread:environment-1:b-done"),
+            1,
+            items,
+          ),
+        });
+      } else if (items === foldedBarn) {
+        decisions.push({
+          moved: shouldRestorePosition(findItem(items, barnHeaderKey), 0, items),
+          steady: shouldRestorePosition(findItem(items, "group-card-quiet:"), 1, items),
+        });
+      }
+    }, [items, shouldRestorePosition]);
+    return null;
+  }
+  function Probe({ items }: { readonly items: ReadonlyArray<(typeof base)[number]> }) {
+    const { bindContainer, maintainVisibleContentPosition } = useThreadListScrollAnchor(
+      items,
+      true,
+      null,
+      "group:farm",
+      () => ({ isAtStart: false, scroll: 320 }),
+    );
+    return (
+      <div ref={bindContainer}>
+        <FakeLegendList
+          items={items}
+          shouldRestorePosition={maintainVisibleContentPosition.shouldRestorePosition}
+        />
+      </div>
+    );
+  }
+  await act(async () => root.render(<Probe items={base} />));
+  await act(async () => root.render(<Probe items={barnWorkFinished} />));
+  await act(async () => root.render(<Probe items={base} />));
+  await act(async () => root.render(<Probe items={foldedBarn} />));
+  expect(decisions).toEqual([
+    { moved: false, steady: true },
+    { moved: false, steady: false },
+  ]);
+  await act(async () => root.unmount());
 });
