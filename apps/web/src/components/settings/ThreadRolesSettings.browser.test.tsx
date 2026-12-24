@@ -129,7 +129,7 @@ function makeScopeEnvironment(input: {
       input.phase === "connected"
         ? ({
             settings: DEFAULT_SERVER_SETTINGS,
-            environment: { databaseMigration: 175 },
+            environment: { databaseMigration: 175, platform: { machine: "server" } },
           } as EnvironmentPresentation["serverConfig"])
         : null,
   };
