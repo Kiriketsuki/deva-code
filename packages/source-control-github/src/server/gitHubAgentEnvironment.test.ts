@@ -160,17 +160,19 @@ const makeDriver = Effect.fnUntraced(function* (owners: Record<string, string>) 
   const logger = Logger.make(({ message }) => {
     state.logged.push(message);
   });
-  const turn = forTurn("/repo").pipe(
-    Effect.map((environment) =>
-      environment === "unreadable"
-        ? environment
-        : environment.GH_TOKEN === undefined
-          ? "no login"
-          : Redacted.value(environment.GH_TOKEN),
-    ),
-    Effect.provide(Logger.layer([logger], { mergeWithExisting: false })),
-  );
-  return { state, turn };
+  const turnIn = (cwd: string) =>
+    forTurn(cwd).pipe(
+      Effect.map((environment) =>
+        environment === "unreadable"
+          ? environment
+          : environment.GH_TOKEN === undefined
+            ? "no login"
+            : Redacted.value(environment.GH_TOKEN),
+      ),
+      Effect.provide(Logger.layer([logger], { mergeWithExisting: false })),
+    );
+  const turn = turnIn("/repo");
+  return { state, turn, turnIn };
 });
 
 describe("GitHubAgentEnvironment", () => {
@@ -240,12 +242,64 @@ describe("GitHubAgentEnvironment", () => {
     }),
   );
 
-  it.effect("keeps the last good token when the settings are not readable", () =>
+  it.effect("reports unreadable settings for a new checkout when a login was chosen", () =>
+    Effect.gen(function* () {
+      const { state, turnIn } = yield* makeDriver({ acme: "work" });
+      expect(yield* turnIn("/repo-a")).toBe("work-token");
+      state.settingsFail = true;
+      expect(yield* turnIn("/repo-b")).toBe("unreadable");
+      expect(yield* turnIn("/repo-a")).toBe("unreadable");
+      state.remotes = "fatal: unable to read the config file";
+      expect(yield* turnIn("/repo-c")).toBe("unreadable");
+      const text = JSON.stringify(state.logged);
+      expect(state.logged).toHaveLength(3);
+      expect(text).not.toContain("work-token");
+    }),
+  );
+
+  it.effect(
+    "keeps no login when settings are unreadable and the last good settings chose none",
+    () =>
+      Effect.gen(function* () {
+        const { state, turnIn } = yield* makeDriver({});
+        expect(yield* turnIn("/repo-a")).toBe("no login");
+        state.settingsFail = true;
+        expect(yield* turnIn("/repo-a")).toBe("no login");
+        expect(yield* turnIn("/repo-b")).toBe("no login");
+        state.remotes = "fatal: unable to read the config file";
+        expect(yield* turnIn("/repo-c")).toBe("no login");
+
+        const cleared = yield* makeDriver({ acme: "work" });
+        expect(yield* cleared.turnIn("/repo-a")).toBe("work-token");
+        cleared.state.owners = {};
+        expect(yield* cleared.turnIn("/repo-a")).toBe("no login");
+        cleared.state.settingsFail = true;
+        expect(yield* cleared.turnIn("/repo-b")).toBe("no login");
+      }),
+  );
+
+  it.effect("reports unreadable settings when no good read happened since the start", () =>
+    Effect.gen(function* () {
+      const { state, turnIn } = yield* makeDriver({});
+      state.settingsFail = true;
+      expect(yield* turnIn("/repo")).toBe("unreadable");
+      state.remotes = "fatal: unable to read the config file";
+      expect(yield* turnIn("/repo-unknown")).toBe("unreadable");
+      state.remotes = "fatal: not a git repository (or any of the parent directories): .git";
+      expect(yield* turnIn("/plain")).toBe("no login");
+    }),
+  );
+
+  it.effect("does not return the old token after a changed choice and a failed settings read", () =>
     Effect.gen(function* () {
       const { state, turn } = yield* makeDriver({ acme: "work" });
       expect(yield* turn).toBe("work-token");
+      state.owners = { acme: "other" };
+      state.read = credentialOf("other-token", "other");
       state.settingsFail = true;
-      expect(yield* turn).toBe("work-token");
+      expect(yield* turn).toBe("unreadable");
+      state.settingsFail = false;
+      expect(yield* turn).toBe("other-token");
     }),
   );
 
