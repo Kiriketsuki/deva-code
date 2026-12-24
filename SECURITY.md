@@ -61,7 +61,7 @@ A person can choose a GitHub login for a repository in Settings, Source control.
 - With the switch on, an own variable replaces only the same name of the server. The chosen login then stays out.
 - A change of the switch ends the running sessions of the instance.
 - The managed Codex and Antigravity runtimes serve several instances. A version check of such a runtime gets no token in any case.
-- An updater gets no variable of the instance. With the switch off and an own token, both names hold no value there.
+- An update through a package manager gets the variables of the instance, its own token included. The own updater of a tool gets none of them. With the switch off and an own token, both names hold no value there.
 - An install of an ACP Registry package from Settings starts without both variables. An install at the start of a session gets the variables of the instance.
 - This stops an accident, such as an agent that prints its environment. It does not stop an intent. An agent runs as the OS user, so it can still ask `gh`, `git`, or the key store of the system for a login.
 - The rule covers the processes that Deva Code starts. A first-party agent that starts an outside tool in its own shell passes its own variables on, the token included.
