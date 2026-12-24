@@ -75,6 +75,13 @@ export type ResolvedProviderInstanceEnvironment = ReadonlyArray<
 export const ProviderUsageAccess = Schema.Literals(["allowed", "denied"]);
 export type ProviderUsageAccess = typeof ProviderUsageAccess.Type;
 
+/**
+ * Whether the agent gets the GitHub token of the login chosen for the project's repository.
+ * Unset means the driver decides, see `givesProjectLogin`.
+ */
+export const ProviderProjectLogin = Schema.Literals(["given", "withheld"]);
+export type ProviderProjectLogin = typeof ProviderProjectLogin.Type;
+
 /** Drivers decode their own config; unknown-driver envelopes round-trip verbatim across versions. */
 export const ProviderInstanceConfig = Schema.Struct({
   driver: ProviderDriverKind,
@@ -83,9 +90,25 @@ export const ProviderInstanceConfig = Schema.Struct({
   environment: Schema.optionalKey(ProviderInstanceEnvironment),
   enabled: Schema.optionalKey(Schema.Boolean),
   usageAccess: Schema.optionalKey(ProviderUsageAccess),
+  projectLogin: Schema.optionalKey(ProviderProjectLogin),
   config: Schema.optionalKey(Schema.Unknown),
 });
 export type ProviderInstanceConfig = typeof ProviderInstanceConfig.Type;
+
+const OUTSIDE_PROVIDER_DRIVERS: ReadonlySet<string> = new Set(["acpRegistry", "deepseekHarness"]);
+
+/** Whether the model behind `driver` runs at a company outside the first-party tools. */
+export const isOutsideProviderDriver = (driver: string): boolean =>
+  OUTSIDE_PROVIDER_DRIVERS.has(driver);
+
+/** The stored choice of an instance, or the default of its driver: an outside provider gets nothing. */
+export const givesProjectLogin = (instance: {
+  readonly driver: string;
+  readonly projectLogin?: ProviderProjectLogin | undefined;
+}): boolean =>
+  instance.projectLogin === undefined
+    ? !isOutsideProviderDriver(instance.driver)
+    : instance.projectLogin === "given";
 
 /** The user's answer recorded on an instance; a default instance with no entry gets one. */
 export const withProviderUsageAccess = (

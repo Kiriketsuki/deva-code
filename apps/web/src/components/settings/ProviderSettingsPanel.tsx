@@ -14,6 +14,7 @@ import {
   safeErrorLogAttributes,
   thrownErrorMessage,
 } from "@deva/client-runtime/errors";
+import { providerInstanceFieldsDropped } from "@deva/client-runtime/provider-environment";
 import {
   isAtomCommandInterrupted,
   settlePromise,
@@ -136,7 +137,6 @@ import {
   classifyProviderEnvironmentAccess,
   compareProviderEnvironmentBaseOrder,
   isProviderSettingsEnvironmentAvailable,
-  providerInstanceFieldsDropped,
   type ProviderEnvironmentAccess,
   type ProviderOperateAccess,
   resolveRemoteOperateAccess,

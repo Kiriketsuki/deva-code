@@ -243,6 +243,9 @@
   "b6bcd5a674924f68": "Pull requests",
   "b1b6544a2908aef6": "Issues",
   "883cb1fd1467ce6f": "Usage",
+  "e2b48e22bc8e6d07": "GitHub login of the project",
+  "09d0c1b8a1ca3f53": "Gives the agent the GitHub token of the login that you chose for the repository. The token leaves this machine if the agent prints it. A change ends the running sessions of this provider.",
+  "403195852f08f3a2": "Gives the agent the GitHub token of the login that you chose for the repository. A change ends the running sessions of this provider.",
   "a4656c0da1840e7b": [
     "Using ",
     ["names"],
@@ -18213,6 +18216,7 @@
   "502e1de56ce98af5": "Instance label",
   "9cd256a649ccf009": "Usage access",
   "8b47a54db7cec7b7": ["Usage access for ", ["provider"]],
+  "5e15311698739405": ["GitHub login of the project for ", ["provider"]],
   "35ec87449559ba42": "Setup",
   "7785b9c923092c58": "Runtime",
   "245c4473a9c5c88f": "Models",

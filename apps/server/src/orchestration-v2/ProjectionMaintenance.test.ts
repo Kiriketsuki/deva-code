@@ -21,6 +21,7 @@ import {
 import * as NodeSqliteClient from "@deva/shared/nodeSqliteClient";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
@@ -388,6 +389,292 @@ it.effect.each([
         "Review prompt A. ".repeat(40),
       );
     }).pipe(Effect.provide(layerTest)),
+);
+
+const HOUR_MS = Duration.toMillis(Duration.hours(1));
+const PASS_INTERVAL_HOURS = 6;
+
+// The state both the older version and the present one read from the metadata table.
+const pruneMetadata = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const rows = yield* sql<{ readonly projection_name: string; readonly last_sequence: number }>`
+    SELECT projection_name, last_sequence FROM orchestration_v2_projection_metadata
+    WHERE projection_name GLOB 'event-log-prune*'
+    ORDER BY projection_name
+  `;
+  const isMark = (name: string) => name.startsWith(OrchestrationEventStore.EVENT_LOG_PRUNE_MARK);
+  return {
+    marks: rows.filter((row) => isMark(row.projection_name)),
+    prunedThrough: rows.find((row) => !isMark(row.projection_name))?.last_sequence ?? 0,
+  };
+});
+
+const writePruneMetadata = (name: string, sequence: number, at: DateTime.Utc) =>
+  Effect.flatMap(
+    SqlClient.SqlClient,
+    (sql) => sql`
+      INSERT INTO orchestration_v2_projection_metadata (
+        projection_name, schema_version, last_sequence, updated_at
+      ) VALUES (${name}, 2, ${sequence}, ${DateTime.formatIso(at)})
+      ON CONFLICT(projection_name) DO UPDATE SET
+        last_sequence = excluded.last_sequence, updated_at = excluded.updated_at
+    `,
+  );
+
+// One thread that gets an event each hour. Each event is removable once a newer one arrives.
+const makeHourlyLog = Effect.fnUntraced(function* (name: string) {
+  const sink = yield* EventSink.EventSinkV2;
+  const threadId = ThreadId.make(`thread:${name}`);
+  const startedAt = yield* DateTime.now;
+  yield* sink.write({ events: [threadCreated(makeThread(threadId, startedAt), startedAt)] });
+  const elapsedHours = Effect.map(
+    DateTime.now,
+    (now) => (DateTime.toEpochMillis(now) - DateTime.toEpochMillis(startedAt)) / HOUR_MS,
+  );
+  const write = Effect.gen(function* () {
+    const hour = yield* elapsedHours;
+    const now = yield* DateTime.now;
+    yield* sink.write({ events: [itemEvent(threadId, now, itemSpecs[0], 0, `hour:${hour}`)] });
+  });
+  return {
+    threadId,
+    write,
+    /** Writes one event at the start of each hour, then moves the clock to the next hour. */
+    writeFor: (hours: number) =>
+      Effect.forEach(
+        Array.from({ length: hours }),
+        () => write.pipe(Effect.andThen(TestClock.adjust("1 hour"))),
+        { discard: true },
+      ),
+    /** The hours whose event is still in the log. */
+    remainingHours: remainingEventIds(threadId).pipe(
+      Effect.map((ids) =>
+        ids.filter((id) => id.startsWith("hour:")).map((id) => Number(id.slice("hour:".length))),
+      ),
+    ),
+  };
+});
+
+const hoursBetween = (from: number, to: number) =>
+  Array.from({ length: to - from }, (_, index) => from + index);
+
+it.effect.each([false, true])(
+  "passes each 6 hours keep the last 24 hours and nothing removable past 30 hours (offline=%s)",
+  (offline) =>
+    Effect.gen(function* () {
+      const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
+      const sink = yield* EventSink.EventSinkV2;
+      const log = yield* makeHourlyLog("prune-cadence");
+      yield* insertRunningRunUpdate(log.threadId);
+      yield* sink.write({ events: subagentEvents(log.threadId, yield* DateTime.now, 0) });
+
+      for (let hour = 0; hour <= 72; hour += PASS_INTERVAL_HOURS) {
+        yield* maintenance.pruneEventStore(Effect.void, { offline });
+
+        const remaining = yield* log.remainingHours;
+        assert.deepEqual(
+          remaining.filter((written) => hour - written <= 24),
+          hoursBetween(Math.max(0, hour - 24), hour),
+          `hour ${hour}: an event of the last 24 hours is gone`,
+        );
+        assert.deepEqual(
+          remaining.filter((written) => hour - written > 30),
+          [],
+          `hour ${hour}: a removable event is older than 30 hours`,
+        );
+        // The prune keeps these at any age: the creation, a run start and a borrowed prompt.
+        assert.includeMembers(yield* remainingEventIds(log.threadId), [
+          "event:turn-item-compaction:thread",
+          "event:prune:run-running",
+          "event:turn-item-compaction:subagent:0",
+          "event:turn-item-compaction:subagent-item:0",
+        ]);
+        assert.isAtMost((yield* pruneMetadata).marks.length, 5);
+
+        // Each round borrows the prompt of the first subagent row again.
+        yield* sink.write({
+          events: subagentEvents(log.threadId, yield* DateTime.now, 0, `repeat:${hour}`),
+        });
+        yield* log.writeFor(PASS_INTERVAL_HOURS);
+      }
+    }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("a pass after two days off prunes through the newest mark that is a day old", () =>
+  Effect.gen(function* () {
+    const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
+    const log = yield* makeHourlyLog("prune-late");
+    for (const _pass of [0, 6, 12]) {
+      yield* maintenance.pruneEventStore();
+      yield* log.writeFor(PASS_INTERVAL_HOURS);
+    }
+    yield* TestClock.adjust("2 days");
+    yield* log.write;
+
+    // The marks of hours 0, 6 and 12 are all due. No mark covers the hours from 12 on.
+    yield* maintenance.pruneEventStore();
+    assert.deepEqual(yield* log.remainingHours, [...hoursBetween(12, 18), 66]);
+    assert.lengthOf((yield* pruneMetadata).marks, 1);
+
+    yield* TestClock.adjust("1 day");
+    yield* log.write;
+    yield* maintenance.pruneEventStore();
+    assert.deepEqual(yield* log.remainingHours, [90]);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect.each([
+  { markAgeHours: 24, offline: false },
+  { markAgeHours: 24, offline: true },
+  { markAgeHours: 12, offline: false },
+])(
+  "takes over the one mark of an older version ($markAgeHours hours old, offline=$offline)",
+  ({ markAgeHours, offline }) =>
+    Effect.gen(function* () {
+      const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
+      const eventStore = yield* EventStore.EventStoreV2;
+      const prune = maintenance.pruneEventStore(Effect.void, { offline });
+      const log = yield* makeHourlyLog("prune-takeover");
+      yield* log.writeFor(3);
+      const marked = yield* eventStore.latestSequence();
+      yield* writePruneMetadata(
+        OrchestrationEventStore.EVENT_LOG_PRUNE_MARK,
+        marked,
+        yield* DateTime.now,
+      );
+      yield* log.writeFor(markAgeHours);
+
+      yield* prune;
+      if (markAgeHours < 24) {
+        assert.equal((yield* pruneMetadata).prunedThrough, 0);
+        assert.deepEqual(yield* log.remainingHours, hoursBetween(0, 3 + markAgeHours));
+        yield* log.writeFor(24 - markAgeHours);
+        yield* prune;
+      }
+
+      const { marks, prunedThrough } = yield* pruneMetadata;
+      assert.equal(prunedThrough, marked);
+      assert.deepEqual(yield* log.remainingHours, hoursBetween(3, 27));
+      assert.notInclude(
+        marks.map((mark) => mark.projection_name),
+        OrchestrationEventStore.EVENT_LOG_PRUNE_MARK,
+      );
+    }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("an older version between two passes does not move the boundary back", () =>
+  Effect.gen(function* () {
+    const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
+    const eventStore = yield* EventStore.EventStoreV2;
+    const log = yield* makeHourlyLog("prune-downgrade");
+    yield* maintenance.pruneEventStore();
+    yield* log.writeFor(6);
+    yield* maintenance.pruneEventStore();
+    // The older version finds no mark under its one name, so it sets one and waits a day.
+    assert.notInclude(
+      (yield* pruneMetadata).marks.map((mark) => mark.projection_name),
+      OrchestrationEventStore.EVENT_LOG_PRUNE_MARK,
+    );
+    yield* log.writeFor(1);
+    const olderMark = yield* eventStore.latestSequence();
+    yield* log.writeFor(24);
+    // Then it prunes through that mark and sets the next one.
+    yield* writePruneMetadata(
+      OrchestrationEventStore.EVENT_LOG_PRUNED_THROUGH,
+      olderMark,
+      yield* DateTime.now,
+    );
+    yield* writePruneMetadata(
+      OrchestrationEventStore.EVENT_LOG_PRUNE_MARK,
+      yield* eventStore.latestSequence(),
+      yield* DateTime.now,
+    );
+    yield* log.writeFor(1);
+
+    // Both marks from before the older version are due, and both are behind its boundary.
+    yield* maintenance.pruneEventStore();
+    assert.equal((yield* pruneMetadata).prunedThrough, olderMark);
+    assert.deepEqual(yield* log.remainingHours, hoursBetween(7, 32));
+    assert.lengthOf((yield* pruneMetadata).marks, 2);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("imported events with old times at the end of the log do not move the boundary", () =>
+  Effect.gen(function* () {
+    const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
+    const eventStore = yield* EventStore.EventStoreV2;
+    const sink = yield* EventSink.EventSinkV2;
+    const log = yield* makeHourlyLog("prune-import");
+    const firstMark = yield* eventStore.latestSequence();
+    yield* maintenance.pruneEventStore();
+    yield* log.write;
+    const imported = ["import:0", "import:1", "import:2"];
+    const longAgo = DateTime.subtract(yield* DateTime.now, { days: 365 });
+    for (const id of imported) {
+      yield* sink.write({ events: [itemEvent(log.threadId, longAgo, itemSpecs[1], 0, id)] });
+    }
+
+    for (const boundary of [0, 0, 0, firstMark]) {
+      yield* TestClock.adjust(Duration.hours(PASS_INTERVAL_HOURS));
+      yield* maintenance.pruneEventStore();
+      assert.equal((yield* pruneMetadata).prunedThrough, boundary);
+      assert.deepEqual(yield* remainingEventIds(log.threadId), [
+        "event:turn-item-compaction:thread",
+        "hour:0",
+        ...imported,
+      ]);
+    }
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("a pass never prunes past the projected sequence and tries the same mark again", () =>
+  Effect.gen(function* () {
+    const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
+    const eventStore = yield* EventStore.EventStoreV2;
+    const log = yield* makeHourlyLog("prune-projected");
+    yield* log.writeFor(2);
+    const projected = yield* eventStore.latestSequence();
+    yield* log.writeFor(3);
+    const head = yield* eventStore.latestSequence();
+    yield* writePruneMetadata("thread-projections", projected, yield* DateTime.now);
+    yield* maintenance.pruneEventStore();
+
+    yield* TestClock.adjust("1 day");
+    yield* maintenance.pruneEventStore();
+    assert.equal((yield* pruneMetadata).prunedThrough, projected);
+    assert.deepEqual(yield* log.remainingHours, [2, 3, 4]);
+
+    yield* writePruneMetadata("thread-projections", head, yield* DateTime.now);
+    yield* maintenance.pruneEventStore();
+    assert.equal((yield* pruneMetadata).prunedThrough, head);
+    assert.deepEqual(yield* log.remainingHours, [4]);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("an interrupted delete has its boundary published, and the next pass completes it", () =>
+  Effect.gen(function* () {
+    const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
+    const eventStore = yield* EventStore.EventStoreV2;
+    const log = yield* makeHourlyLog("prune-interrupted");
+    yield* log.writeFor(3);
+    const marked = yield* eventStore.latestSequence();
+    yield* maintenance.pruneEventStore();
+    yield* TestClock.adjust("1 day");
+
+    const failDelete: Statement.Transformer = (statement) =>
+      statement.compile()[0].includes("DELETE FROM orchestration_events")
+        ? Effect.die("interrupted")
+        : Effect.succeed(statement);
+    const exit = yield* maintenance
+      .pruneEventStore()
+      .pipe(Effect.provideService(Statement.CurrentTransformer, failDelete), Effect.exit);
+    assert.isTrue(exit._tag === "Failure");
+    assert.equal((yield* pruneMetadata).prunedThrough, marked);
+    assert.deepEqual(yield* log.remainingHours, [0, 1, 2]);
+
+    yield* maintenance.pruneEventStore();
+    assert.deepEqual(yield* log.remainingHours, [2]);
+  }).pipe(Effect.provide(layerTest)),
 );
 
 function messageUpdated(threadId: ThreadId, now: DateTime.Utc, text: string) {

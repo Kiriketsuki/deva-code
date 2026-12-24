@@ -158,6 +158,20 @@ export function reconcileEnvironmentRowsDraft(
   return unpublished.length > 0 ? { ...draft, rows: [...draft.rows, ...unpublished] } : draft;
 }
 
+/** Older servers save an instance without the fields their schema lacks (e.g. `usageAccess`). */
+export function providerInstanceFieldsDropped(
+  sent: ProviderInstanceConfig,
+  saved: ProviderInstanceConfig | undefined,
+): boolean {
+  if (saved === undefined) return false;
+  return Object.entries(sent).some(
+    ([key, value]) =>
+      key !== "config" &&
+      value !== undefined &&
+      saved[key as keyof ProviderInstanceConfig] === undefined,
+  );
+}
+
 /** `instance` with only its variables replaced. */
 export function withProviderEnvironment(
   instance: ProviderInstanceConfig,

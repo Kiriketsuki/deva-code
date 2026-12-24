@@ -94,6 +94,17 @@ type MetadataRow = {
   readonly updated_at: string;
 };
 
+const newestDueMark = (marks: ReadonlyArray<MetadataRow>, now: DateTime.Utc) => {
+  const dueBefore = DateTime.toEpochMillis(now) - Duration.toMillis(RETAINED_EVENT_HISTORY);
+  return marks
+    .filter((mark) => Date.parse(mark.updated_at) <= dueBefore)
+    .reduce<MetadataRow | undefined>(
+      (newest, mark) =>
+        newest === undefined || mark.last_sequence > newest.last_sequence ? mark : newest,
+      undefined,
+    );
+};
+
 export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlClient> = Layer.effect(
   ProjectionMaintenanceV2,
   Effect.gen(function* () {
@@ -810,8 +821,10 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
         ),
       );
 
-    // A pass prunes through the mark the previous pass left once that mark is a day old, so
-    // at least RETAINED_EVENT_HISTORY of events always remains. Receipts stay for idempotency.
+    // Each pass marks the end of the log, and prunes through the newest mark that is a day old. So
+    // at least RETAINED_EVENT_HISTORY of events always remains, plus at most the time between two
+    // passes. An event time cannot give the boundary, because an import appends events with old
+    // times. Receipts stay for idempotency.
     const pruneEventStore = Effect.fn("ProjectionMaintenance.pruneEventStore")(
       function* (
         betweenPages: Effect.Effect<void> = Effect.void,
@@ -823,13 +836,15 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
           SELECT projection_name, last_sequence, updated_at
           FROM orchestration_v2_projection_metadata
           WHERE projection_name IN (
-            'thread-projections', ${EVENT_LOG_PRUNE_MARK}, ${EVENT_LOG_PRUNED_THROUGH},
-            ${LEGACY_RECEIPTS_THROUGH}
+            'thread-projections', ${EVENT_LOG_PRUNED_THROUGH}, ${LEGACY_RECEIPTS_THROUGH}
           )
+            OR projection_name GLOB ${`${EVENT_LOG_PRUNE_MARK}*`}
         `.pipe(NodeSqliteClient.readOnly);
         const read = (name: string) => metadata.find((row) => row.projection_name === name);
         const projected = read("thread-projections")?.last_sequence ?? 0;
-        const mark = read(EVENT_LOG_PRUNE_MARK);
+        const marks = metadata.filter((row) =>
+          row.projection_name.startsWith(EVENT_LOG_PRUNE_MARK),
+        );
         const prunedThrough = read(EVENT_LOG_PRUNED_THROUGH)?.last_sequence ?? 0;
         // Fixed bounds: foreground commits during the pass wait for the next one.
         const bounds = yield* sql<{ readonly sequence: number; readonly receipt_row_id: number }>`
@@ -838,14 +853,21 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
             COALESCE((SELECT MAX(rowid) FROM orchestration_command_receipts), 0) AS receipt_row_id
         `.pipe(NodeSqliteClient.readOnly);
         const head = bounds[0]?.sequence ?? 0;
+        // Read the time after the head, so no event the mark covers is newer than the mark.
+        const markedAt = yield* DateTime.now;
+        yield* writeMetadata(
+          `${EVENT_LOG_PRUNE_MARK}:${DateTime.formatIso(markedAt)}`,
+          head,
+          markedAt,
+        );
 
         let deletedEventCount = 0;
-        const markIsDue =
-          mark !== undefined &&
-          DateTime.toEpochMillis(now) - Date.parse(mark.updated_at) >=
-            Duration.toMillis(RETAINED_EVENT_HISTORY);
-        if (mark !== undefined && markIsDue) {
-          const throughSequence = Math.max(Math.min(mark.last_sequence, projected), prunedThrough);
+        const dueMark = newestDueMark(marks, now);
+        if (dueMark !== undefined) {
+          const throughSequence = Math.max(
+            Math.min(dueMark.last_sequence, projected),
+            prunedThrough,
+          );
           if (throughSequence > prunedThrough) {
             // Publish the boundary first so resuming clients take a snapshot, never a partial replay.
             yield* writeMetadata(EVENT_LOG_PRUNED_THROUGH, throughSequence, now);
@@ -853,8 +875,21 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
           deletedEventCount += offline
             ? yield* pruneEventsOffline(throughSequence, head)
             : yield* pruneEvents(throughSequence, head, betweenPages);
+          // Only a completed delete uses up its mark. A mark past the projections stays due.
+          const usedMarks = marks
+            .filter((mark) =>
+              mark === dueMark
+                ? mark.last_sequence <= throughSequence
+                : mark.last_sequence <= dueMark.last_sequence,
+            )
+            .map((mark) => mark.projection_name);
+          if (usedMarks.length > 0) {
+            yield* sql`
+              DELETE FROM orchestration_v2_projection_metadata
+              WHERE projection_name IN ${sql.in(usedMarks)}
+            `;
+          }
         }
-        if (mark === undefined || markIsDue) yield* writeMetadata(EVENT_LOG_PRUNE_MARK, head, now);
 
         // Catches threads deleted before purging existed, and any purge a crash interrupted.
         // It runs first so the legacy prune below takes the v1 events of threads it marks.
