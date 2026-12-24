@@ -1587,13 +1587,9 @@ const makeSettleBusHarness = () => {
   };
   const layerSupport = layerCoreSupport({
     seedThreads: [
-      McpToolAccessTestkit.liveThreadShell(parentId, {
-        activeRunId: RunId.make("run:mcp-settle-parent"),
-      }),
+      McpToolAccessTestkit.liveThreadShell(parentId, { activeRunId: null }),
       childShell,
-      McpToolAccessTestkit.liveThreadShell(observerId, {
-        activeRunId: RunId.make("run:mcp-settle-observer"),
-      }),
+      McpToolAccessTestkit.liveThreadShell(observerId, { activeRunId: null }),
     ],
     adapterRegistry: ProviderAdapterRegistry.layerSingle(
       McpToolkitSupport.makeScriptedProviderAdapter({
