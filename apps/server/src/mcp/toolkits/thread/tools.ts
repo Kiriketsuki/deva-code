@@ -365,7 +365,7 @@ const GovernanceMergeAuthorizeTool = Tool.make("deva_governance_merge_authorize"
 const GovernanceMergeExecuteTool = Tool.make("deva_governance_merge_execute", {
   ...governanceTool,
   description:
-    "Merge a pull request pinned to `headSha` after the governance gate allows it. Pass `approvalId` once a capping Owner approved the merge.",
+    "Merge a pull request pinned to `headSha` after the governance gate allows it. Pass `approvalId` once a capping Owner approved the merge. When the gate requires human approval, it adds the Needs You item itself. Do not add a deva_needs_you card for it.",
   parameters: Schema.Struct({
     prUrl: TrimmedNonEmptyString,
     headSha: TrimmedNonEmptyString,
