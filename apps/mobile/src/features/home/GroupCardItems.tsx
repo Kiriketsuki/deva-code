@@ -15,6 +15,7 @@ import { ThreadGroupIcon } from "../threads/ThreadGroupEditSheet";
 import { useThreadGroupMenu } from "../threads/ThreadListGroupHeader";
 import {
   GROUP_CARD_OUTER_INSET,
+  groupCardSliceOverlap,
   mostUrgentSectionState,
   type GroupCardEndItem,
   type GroupCardHeaderItem,
@@ -42,9 +43,22 @@ function GroupCardFrame(props: {
   readonly elbow?: boolean;
   /** Draws a vertical stub down through the bottom gap to connect a direct child card. */
   readonly childRailColumn?: number | null;
+  /** Bridges the top card seam when this slice continues straight from the previous list item. */
+  readonly cardContinuesAbove?: boolean;
+  /** Bridges the bottom card seam when this slice continues straight into the next list item. */
+  readonly cardContinuesBelow?: boolean;
   readonly children: ReactNode;
 }) {
-  const { rail, indentStep, elbow = false, childRailColumn = null } = props;
+  const {
+    rail,
+    indentStep,
+    elbow = false,
+    childRailColumn = null,
+    cardContinuesAbove = false,
+    cardContinuesBelow = false,
+  } = props;
+  const { scale } = useWindowDimensions();
+  const overlap = groupCardSliceOverlap(scale);
   const cardLeft = GROUP_CARD_OUTER_INSET + rail.depth * indentStep;
   const ownColumn = rail.depth - 1;
   const ownRailX = ownColumn >= 0 ? railOffsetX(ownColumn, indentStep) : 0;
@@ -69,8 +83,8 @@ function GroupCardFrame(props: {
               style={{
                 position: "absolute",
                 left: railOffsetX(0, indentStep),
-                top: 0,
-                bottom: 0,
+                top: -overlap,
+                bottom: -overlap,
                 width: 1,
               }}
             />
@@ -81,8 +95,8 @@ function GroupCardFrame(props: {
               style={{
                 position: "absolute",
                 left: railOffsetX(1, indentStep),
-                top: 0,
-                bottom: 0,
+                top: -overlap,
+                bottom: -overlap,
                 width: 1,
               }}
             />
@@ -94,8 +108,8 @@ function GroupCardFrame(props: {
                 style={{
                   position: "absolute",
                   left: ownRailX,
-                  top: 0,
-                  height: HEADER_ELBOW_TOP + 1,
+                  top: -overlap,
+                  height: HEADER_ELBOW_TOP + 1 + overlap,
                   width: 1,
                 }}
               />
@@ -105,7 +119,7 @@ function GroupCardFrame(props: {
                   position: "absolute",
                   left: ownRailX,
                   top: HEADER_ELBOW_TOP,
-                  width: Math.max(0, cardLeft - ownRailX),
+                  width: Math.max(0, cardLeft - ownRailX) + 1,
                   height: 1,
                 }}
               />
@@ -116,7 +130,7 @@ function GroupCardFrame(props: {
                     position: "absolute",
                     left: ownRailX,
                     top: HEADER_ELBOW_TOP,
-                    bottom: 0,
+                    bottom: -overlap,
                     width: 1,
                   }}
                 />
@@ -128,8 +142,8 @@ function GroupCardFrame(props: {
               style={{
                 position: "absolute",
                 left: ownRailX,
-                top: 0,
-                bottom: 0,
+                top: -overlap,
+                bottom: -overlap,
                 width: 1,
               }}
             />
@@ -140,13 +154,43 @@ function GroupCardFrame(props: {
               style={{
                 position: "absolute",
                 left: railOffsetX(childRailColumn, indentStep),
-                bottom: 0,
-                height: CARD_GAP,
+                bottom: -overlap,
+                height: CARD_GAP + overlap + 0.5,
                 width: 1,
               }}
             />
           ) : null}
         </View>
+      ) : null}
+      {cardContinuesAbove ? (
+        <View
+          pointerEvents="none"
+          importantForAccessibility="no-hide-descendants"
+          accessibilityElementsHidden
+          className="border-x border-border bg-card"
+          style={{
+            position: "absolute",
+            left: cardLeft,
+            right: GROUP_CARD_OUTER_INSET,
+            top: -overlap,
+            height: overlap * 2,
+          }}
+        />
+      ) : null}
+      {cardContinuesBelow ? (
+        <View
+          pointerEvents="none"
+          importantForAccessibility="no-hide-descendants"
+          accessibilityElementsHidden
+          className="border-x border-border bg-card"
+          style={{
+            position: "absolute",
+            left: cardLeft,
+            right: GROUP_CARD_OUTER_INSET,
+            bottom: -overlap,
+            height: overlap * 2,
+          }}
+        />
       ) : null}
       {props.children}
     </View>
@@ -160,7 +204,12 @@ export function GroupCardRowShell(props: {
   readonly children: ReactNode;
 }) {
   return (
-    <GroupCardFrame rail={props.rail} indentStep={props.indentStep}>
+    <GroupCardFrame
+      rail={props.rail}
+      indentStep={props.indentStep}
+      cardContinuesAbove
+      cardContinuesBelow
+    >
       <View className="border-x border-border bg-card">{props.children}</View>
     </GroupCardFrame>
   );
@@ -286,6 +335,7 @@ export const GroupCardHeader = memo(function GroupCardHeader(props: {
       indentStep={props.indentStep}
       elbow
       childRailColumn={item.closesCard ? item.childRailColumn : null}
+      cardContinuesBelow={!item.closesCard}
     >
       <View
         className={cn(
@@ -414,7 +464,12 @@ export const GroupCardPartHeader = memo(function GroupCardPartHeader(props: {
         ? "text-adaptive-sky-700-400"
         : "text-adaptive-emerald-700-300";
   return (
-    <GroupCardFrame rail={item.rail} indentStep={props.indentStep}>
+    <GroupCardFrame
+      rail={item.rail}
+      indentStep={props.indentStep}
+      cardContinuesAbove={!item.isCardTop}
+      cardContinuesBelow
+    >
       <View
         accessible
         accessibilityRole="header"
@@ -454,7 +509,12 @@ export const GroupCardQuietToggle = memo(function GroupCardQuietToggle(props: {
     },
   )}`;
   return (
-    <GroupCardFrame rail={item.rail} indentStep={props.indentStep}>
+    <GroupCardFrame
+      rail={item.rail}
+      indentStep={props.indentStep}
+      cardContinuesAbove={!item.isCardTop}
+      cardContinuesBelow
+    >
       <View
         className={cn(
           "border-border bg-card",
@@ -496,6 +556,7 @@ export const GroupCardEnd = memo(function GroupCardEnd(props: {
       rail={item.rail}
       indentStep={props.indentStep}
       childRailColumn={item.childRailColumn}
+      cardContinuesAbove
     >
       <View className="h-3 rounded-b-xl border-x border-b border-border bg-card" />
       <View style={{ height: CARD_GAP }} />

@@ -18,6 +18,7 @@ import {
 import {
   groupCardIndentStep,
   groupCardItemsAreEqual,
+  groupCardSliceOverlap,
   groupCardVisualDepth,
   groupScreenItems,
   homeTileColumns,
@@ -684,6 +685,22 @@ describe("groupCardIndentStep", () => {
     expect(groupCardIndentStep({ width: 411, fontScale: 2 })).toBe(12);
     expect(groupCardIndentStep({ width: 320, fontScale: 1 })).toBe(12);
     expect([0, 1, 2, 3, 4, 5].map(groupCardVisualDepth)).toEqual([0, 1, 2, 3, 3, 3]);
+  });
+});
+
+describe("groupCardSliceOverlap", () => {
+  it("covers at least two physical pixels on 1/8 dp steps without exceeding 2 dp", () => {
+    for (const ratio of [1, 1.5, 2, 2.625, 3, 3.375, 4]) {
+      const overlap = groupCardSliceOverlap(ratio);
+      expect(overlap * ratio).toBeGreaterThanOrEqual(2);
+      expect(overlap).toBeGreaterThanOrEqual(0.5);
+      expect(overlap).toBeLessThanOrEqual(2);
+      expect(overlap * 8).toBe(Math.round(overlap * 8));
+    }
+    expect(groupCardSliceOverlap(2.625)).toBe(0.875);
+    expect(groupCardSliceOverlap(3.375)).toBe(0.625);
+    expect(groupCardSliceOverlap(0)).toBe(2);
+    expect(groupCardSliceOverlap(Number.NaN)).toBe(2);
   });
 });
 

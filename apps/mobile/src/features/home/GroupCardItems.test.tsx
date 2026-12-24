@@ -22,6 +22,9 @@ type NativeProps = {
   accessibilityLabel?: string;
   accessibilityRole?: string;
   accessibilityState?: { readonly expanded?: boolean };
+  className?: string;
+  pointerEvents?: string;
+  style?: Record<string, unknown>;
   onPress?: () => void;
 };
 type MenuItem = { id?: string; title: string };
@@ -34,9 +37,22 @@ const mockState = vi.hoisted(() => ({
 
 /* oxlint-disable deva/no-mock-soup-in-tests -- jsdom cannot load native views. Keep the real group card items and labels. */
 vi.mock("react-native", () => ({
-  useWindowDimensions: () => ({ width: 411, height: 900, fontScale: 1 }),
-  View: ({ children, accessibilityLabel, accessibilityRole }: NativeProps) => (
-    <div role={accessibilityRole} aria-label={accessibilityLabel}>
+  useWindowDimensions: () => ({ width: 411, height: 900, scale: 2.625, fontScale: 1 }),
+  View: ({
+    children,
+    accessibilityLabel,
+    accessibilityRole,
+    className,
+    pointerEvents,
+    style,
+  }: NativeProps) => (
+    <div
+      role={accessibilityRole}
+      aria-label={accessibilityLabel}
+      data-class={className}
+      data-pointer-events={pointerEvents}
+      data-style={style ? JSON.stringify(style) : undefined}
+    >
       {children}
     </div>
   ),
@@ -101,6 +117,7 @@ import {
   GroupCardHeader,
   GroupCardPartHeader,
   GroupCardQuietToggle,
+  GroupCardRowShell,
 } from "./GroupCardItems";
 
 let container: HTMLElement;
@@ -359,5 +376,88 @@ describe("GroupCardItems", () => {
     for (const [key, count] of drawCounts) {
       if (key !== "list-thread:desk:t-12") expect(count, key).toBe(1);
     }
+  });
+
+  it("paints non-interactive seam bridges only on continuing edges", async () => {
+    const seamStyles = () =>
+      [...container.querySelectorAll('[data-pointer-events="none"]')]
+        .filter((el) => el.getAttribute("data-class")?.includes("bg-card"))
+        .map((el) => el.getAttribute("data-style"))
+        .filter((raw): raw is string => raw !== null)
+        .map((raw) => JSON.parse(raw) as Record<string, unknown>);
+
+    // Open header bridges only its bottom edge.
+    await render(
+      <GroupCardHeader
+        item={{
+          type: "group-card-header",
+          key: "h-open",
+          heading: { ...heading, collapsed: false },
+          stateCounts: { needsYou: 0, failed: 0, limited: 0, offline: 0, working: 1, done: 0 },
+          collapsed: false,
+          closesCard: false,
+          rail: { depth: 1, ancestorContinues: [], ownContinues: true },
+          childRailColumn: null,
+        }}
+        canEdit
+        indentStep={22}
+        onToggle={vi.fn()}
+      />,
+    );
+    expect(seamStyles()).toEqual([
+      expect.objectContaining({
+        bottom: -0.875,
+        height: 1.75,
+      }),
+    ]);
+
+    // Folded header paints no card seam bridge at all.
+    await render(
+      <GroupCardHeader
+        item={{
+          type: "group-card-header",
+          key: "h-folded",
+          heading: { ...heading, collapsed: true },
+          stateCounts: { needsYou: 1, failed: 0, limited: 0, offline: 0, working: 0, done: 0 },
+          collapsed: true,
+          closesCard: true,
+          rail: { depth: 1, ancestorContinues: [], ownContinues: true },
+          childRailColumn: null,
+        }}
+        canEdit
+        indentStep={22}
+        onToggle={vi.fn()}
+      />,
+    );
+    expect(seamStyles()).toEqual([]);
+
+    // Middle row bridges both top and bottom edges.
+    await render(
+      <GroupCardRowShell
+        rail={{ depth: 1, ancestorContinues: [], ownContinues: true }}
+        indentStep={22}
+      >
+        <div>Row</div>
+      </GroupCardRowShell>,
+    );
+    expect(seamStyles()).toHaveLength(2);
+    expect(seamStyles()[0]).toMatchObject({ top: -0.875, height: 1.75 });
+    expect(seamStyles()[1]).toMatchObject({ bottom: -0.875, height: 1.75 });
+
+    // Card end bridges only its top edge so rounded bottom corners stay untouched.
+    await render(
+      <GroupCardEnd
+        item={{
+          type: "group-card-end",
+          key: "end-1",
+          cardId: "barn",
+          rail: { depth: 1, ancestorContinues: [], ownContinues: false },
+          childRailColumn: 1,
+        }}
+        indentStep={22}
+      />,
+    );
+    expect(seamStyles()).toHaveLength(1);
+    expect(seamStyles()[0]).toMatchObject({ top: -0.875, height: 1.75 });
   });
 });

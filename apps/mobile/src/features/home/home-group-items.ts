@@ -63,6 +63,18 @@ export function groupCardVisualDepth(depth: number): number {
   return Math.max(0, Math.min(depth, GROUP_CARD_MAX_INDENT_DEPTH));
 }
 
+/**
+ * Vertical overlap (in dp) painted across adjacent slices of one card so LegendList's sub-pixel
+ * item offsets and Android's 0.8 px rounded-border background inset never expose a seam.
+ */
+export function groupCardSliceOverlap(pixelRatio: number): number {
+  const safeRatio =
+    typeof pixelRatio === "number" && Number.isFinite(pixelRatio) && pixelRatio > 0
+      ? pixelRatio
+      : 1;
+  return Math.min(2, Math.max(0.5, Math.ceil((2 / safeRatio) * 8) / 8));
+}
+
 export interface GroupCardRail {
   /** Visual nesting depth: 0 for the open group's card, 1..3 for sub-group cards. */
   readonly depth: number;
