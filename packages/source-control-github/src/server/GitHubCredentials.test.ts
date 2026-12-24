@@ -12,9 +12,10 @@ import {
   DEFAULT_SERVER_SETTINGS,
   SecretProviderId,
   SecretProviderKind,
+  ServerSettingsError,
   VcsProcessTimeoutError,
 } from "@deva/contracts";
-import type * as SourceControlHost from "@deva/source-control-core/server/SourceControlHost";
+import * as SourceControlHost from "@deva/source-control-core/server/SourceControlHost";
 import { applyServerSettingsPatch } from "@deva/shared/serverSettings";
 import * as TestSourceControlHost from "@deva/source-control-testing/TestSourceControlHost";
 import * as GitHubCredentials from "./GitHubCredentials.ts";
@@ -341,4 +342,90 @@ describe("GitHubCredentials", () => {
       expect(calls).toEqual([]);
     }).pipe(Effect.provide(layer));
   });
+
+  it.effect(
+    "fails instead of falling back to the active login when settings cannot be read or decoded",
+    () => {
+      const calls: Array<ReadonlyArray<string>> = [];
+      const state = {
+        failRead: true,
+        invalidGitHub: false,
+      };
+      const layer = GitHubCredentials.layer.pipe(
+        Layer.provide(
+          Layer.effect(
+            SourceControlHost.SourceControlHost,
+            Effect.map(SourceControlHost.SourceControlHost, (host) =>
+              SourceControlHost.SourceControlHost.of({
+                ...host,
+                settings: {
+                  ...host.settings,
+                  get: Effect.gen(function* () {
+                    if (state.failRead) {
+                      return yield* new ServerSettingsError({
+                        settingsPath: "/test/settings.json",
+                        operation: "read-file",
+                        cause: "made-up failure",
+                      });
+                    }
+                    if (state.invalidGitHub) {
+                      return {
+                        ...DEFAULT_SERVER_SETTINGS,
+                        sourceControlHosts: { github: { hosts: "broken" } },
+                      };
+                    }
+                    return applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
+                      sourceControlHosts: {
+                        github: {
+                          hosts: {
+                            "github.com": {
+                              enabled: true,
+                              account: "personal",
+                              owners: { acme: "work" },
+                            },
+                          },
+                        },
+                      },
+                    });
+                  }),
+                },
+              }),
+            ),
+          ).pipe(
+            Layer.provide(
+              TestSourceControlHost.layer({
+                process: {
+                  run: (input) =>
+                    Effect.sync(() => {
+                      calls.push(input.args);
+                      return {
+                        exitCode: ChildProcessSpawner.ExitCode(0),
+                        stdout: input.args[0] === "config" ? "personal\n" : "active-token\n",
+                        stderr: "",
+                        stdoutTruncated: false,
+                        stderrTruncated: false,
+                      };
+                    }),
+                },
+              }),
+            ),
+          ),
+        ),
+        Layer.provide(NodeCrypto.layer),
+        Layer.provide(FileSystem.layerNoop({})),
+      );
+      return Effect.gen(function* () {
+        const credentials = yield* GitHubCredentials.GitHubCredentials;
+        expect((yield* Effect.flip(credentials.get("github.com", "acme/web")))._tag).toBe(
+          "GitHubCliFailedError",
+        );
+        state.failRead = false;
+        state.invalidGitHub = true;
+        expect((yield* Effect.flip(credentials.get("github.com", "acme/web")))._tag).toBe(
+          "GitHubCliFailedError",
+        );
+        expect(calls).toEqual([]);
+      }).pipe(Effect.provide(layer));
+    },
+  );
 });

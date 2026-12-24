@@ -397,6 +397,26 @@ describe("merge block causes table", () => {
     assert.include(secretName.reason, "[redacted]");
   });
 
+  it("shows a name of 200 characters in full and shortens a longer name to 200", () => {
+    const fullName = "n".repeat(200);
+    const shortName = `${"n".repeat(197)}...`;
+
+    for (const [name, shown] of [
+      [fullName, fullName],
+      [`${fullName}n`, shortName],
+      ["n".repeat(5000), shortName],
+    ] as const) {
+      assert.strictEqual(
+        renderMergeBlockCause("check_failed", { name }).message,
+        `Check "${shown}" failed on this commit.`,
+      );
+      assert.strictEqual(
+        renderMergeBlockCause("pr_behind_base", { baseRef: name }).message,
+        `This pull request is behind ${shown}.`,
+      );
+    }
+  });
+
   it("keeps names out of next steps and keeps fitMergeErrorForCard bounded and idempotent for 500-char names across all codes", () => {
     const longName = `long-name-${"x".repeat(490)}`;
     assert.strictEqual(longName.length, 500);
