@@ -29,6 +29,8 @@ import * as NodeUtil from "node:util";
 import * as ModelManifest from "./ModelManifest.ts";
 import * as ProviderInstallationGate from "./ProviderInstallationGate.ts";
 import * as ProviderRegistry from "./ProviderRegistry.ts";
+import * as ServerSettings from "../serverSettings.ts";
+import { withheldLoginVariables } from "./withheldLogin.ts";
 import { makeProviderMaintenanceCommandCoordinator } from "./providerMaintenanceCommandCoordinator.ts";
 import {
   enrichProviderSnapshotWithVersionAdvisory,
@@ -385,19 +387,37 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
   const latestVersions = yield* ProviderLatestVersions.ProviderLatestVersions;
   const serviceScope = yield* Effect.scope;
   const installationGate = yield* ProviderInstallationGate.ProviderInstallationGate;
-  const runMaintenanceCommand = (
-    update: ProviderMaintenanceCommandAction,
-    onProgress: (line: string) => Effect.Effect<void>,
-  ) =>
-    runProviderMaintenanceCommandWithSpawner({
-      spawner,
-      fileSystem,
-      command: update.executable,
-      args: update.args,
-      homebrew: update.lockKey === HOMEBREW_UPDATE_LOCK_KEY,
-      onProgress,
-      ...(update.env ? { env: update.env } : {}),
-    });
+  const serverSettings = yield* ServerSettings.ServerSettingsService;
+  const runMaintenanceCommand = Effect.fn("ProviderMaintenanceRunner.runMaintenanceCommand")(
+    function* (
+      update: ProviderMaintenanceCommandAction,
+      instance: Pick<ServerProvider, "instanceId" | "driver">,
+      onProgress: (line: string) => Effect.Effect<void>,
+    ) {
+      // Unreadable settings can hide a switch that is off.
+      const entry = yield* serverSettings.getSettings.pipe(
+        Effect.map(
+          (settings) =>
+            settings.providerInstances[instance.instanceId] ?? { driver: instance.driver },
+        ),
+        Effect.orElseSucceed(() => ({
+          driver: instance.driver,
+          projectLogin: "withheld" as const,
+        })),
+      );
+      // An updater gets none of the instance's own variables, so none of them counts here.
+      const withheld = withheldLoginVariables(entry, [], yield* HostProcess.Platform);
+      return yield* runProviderMaintenanceCommandWithSpawner({
+        spawner,
+        fileSystem,
+        command: update.executable,
+        args: update.args,
+        homebrew: update.lockKey === HOMEBREW_UPDATE_LOCK_KEY,
+        onProgress,
+        env: { ...withheld, ...update.env },
+      });
+    },
+  );
   const siblingInstances = Effect.fn("ProviderMaintenanceRunner.siblingInstances")(function* (
     instanceId: ProviderInstanceId,
     provider: ProviderDriverKind,
@@ -772,7 +792,11 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
                         }
                         yield* providerRegistry.prepareUpdate(sharingInstances);
                         yield* setRunningMessage(`Running ${describeCommand(command)}`);
-                        return yield* runMaintenanceCommand(command, setRunningMessage);
+                        return yield* runMaintenanceCommand(
+                          command,
+                          { instanceId, driver: provider },
+                          setRunningMessage,
+                        );
                       }),
                       ProviderInstallationGate.installingIdentity(fresh),
                     ),

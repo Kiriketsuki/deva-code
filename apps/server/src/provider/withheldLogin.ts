@@ -49,6 +49,10 @@ export function withheldLogin(
     : { set: {}, unset: LOGIN_VARIABLES.filter((name) => !own.has(name)) };
 }
 
+/** Whether the variables of a runtime policy hold a login. */
+export const holdsLogin = (variables: Readonly<Record<string, unknown>> | undefined): boolean =>
+  LOGIN_VARIABLES.some((name) => variables !== undefined && Object.hasOwn(variables, name));
+
 /** The server environment that the processes of an instance start from. */
 export function hostEnvironmentForInstance(
   instance: LoginInstance,
@@ -66,6 +70,32 @@ export function hostEnvironmentForInstance(
 }
 
 /**
+ * What replaces the server's login in a process that also inherits `process.env`. `variables` are
+ * the ones that process gets from the instance: an own token missing there, such as an unread
+ * secret reference, must not let the server's value through. `gh` ignores an empty variable.
+ */
+export function withheldLoginVariables(
+  instance: LoginInstance,
+  variables: ReadonlyArray<{ readonly name: string }>,
+  platform: NodeJS.Platform,
+): Readonly<Record<string, string>> {
+  const login = withheldLogin(instance, platform);
+  if (login === undefined) return {};
+  const present = new Set(variables.map(({ name }) => canonicalName(name, platform)));
+  return Object.fromEntries(
+    LOGIN_VARIABLES.filter((name) => !present.has(name)).map((name) => [
+      name,
+      login.set[name] ?? "",
+    ]),
+  );
+}
+
+/** For a tool that several instances share. No single switch decides there, and it needs no login. */
+export const NO_LOGIN_VARIABLES: Readonly<Record<string, string>> = Object.fromEntries(
+  LOGIN_VARIABLES.map((name) => [name, ""]),
+);
+
+/**
  * The variables a driver starts an instance with. A first-party driver can start from `process.env`
  * instead of the environment above, so its own variables carry the withheld login.
  */
@@ -74,15 +104,12 @@ export function launchVariablesForInstance(
   variables: ResolvedProviderInstanceEnvironment,
   platform: NodeJS.Platform,
 ): ResolvedProviderInstanceEnvironment {
-  const login = withheldLogin(instance, platform);
   // An outside provider keeps its list as it is, because the key of a saved sign-in holds it.
-  if (login === undefined || isOutsideProviderDriver(instance.driver)) return variables;
-  // `gh` ignores an empty variable, and an unset one would let the server's value through.
-  const withheld = { ...login.set, ...Object.fromEntries(login.unset.map((name) => [name, ""])) };
-  return [
-    ...Object.entries(withheld).map(([name, value]) => ({ name, value, sensitive: false })),
-    ...variables,
-  ];
+  if (isOutsideProviderDriver(instance.driver)) return variables;
+  const withheld = Object.entries(withheldLoginVariables(instance, variables, platform));
+  return withheld.length === 0
+    ? variables
+    : [...withheld.map(([name, value]) => ({ name, value, sensitive: false })), ...variables];
 }
 
 /**

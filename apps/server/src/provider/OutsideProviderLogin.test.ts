@@ -5,6 +5,7 @@ import {
   ProviderInstanceId,
   type ProviderInstanceConfig,
   type ProviderInstanceEnvironment,
+  SecretProviderId,
 } from "@deva/contracts";
 import * as AcpRegistrySupport from "@deva/provider-acp-registry/server/AcpRegistrySupport";
 import {
@@ -115,6 +116,23 @@ describe("the server environment of a provider instance", () => {
         expect(loginOf(seen.process), driver).toEqual(row.login);
         expect(loginOf(seen.bareProcess), driver).toEqual(row.login);
       }
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("keeps the server's token out when an own token is an unread secret", () =>
+    Effect.gen(function* () {
+      const reference = { provider: SecretProviderId.make("vault"), reference: "op://a/b/c" };
+      const seen = yield* instanceHostEnvironment(
+        {
+          driver: ProviderDriverKind.make("claudeAgent"),
+          // A disabled instance does not read its secrets, but a sign-in can still start.
+          enabled: false,
+          environment: [{ name: "GH_TOKEN", value: reference, sensitive: true }],
+          projectLogin: "withheld",
+        },
+        server,
+      );
+      expect(loginOf(seen.bareProcess)).toEqual({ GH_TOKEN: "", GITHUB_TOKEN: "" });
     }).pipe(Effect.scoped),
   );
 

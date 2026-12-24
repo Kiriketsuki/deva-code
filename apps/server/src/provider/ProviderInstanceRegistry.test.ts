@@ -2,7 +2,8 @@ import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as CodexInstallation from "./CodexInstallation.ts";
 import * as CodexManagedTokenBroker from "./CodexManagedTokenBroker.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
-import { describe, expect, it } from "@effect/vitest";
+import { writeFakeCli } from "@deva/provider-testing/fakeCli";
+import { describe, expect, it, vi } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
@@ -468,6 +469,60 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
       yield* Fiber.join(retiredFiber);
     }).pipe(Effect.provide(layerTest)),
   );
+
+  for (const row of [
+    { name: "Claude", driver: ClaudeDriver, config: makeClaudeConfig },
+    { name: "Codex", driver: CodexDriver, config: makeCodexConfig },
+  ]) {
+    it.live.skipIf(windowsHost)(
+      `runs no ${row.name} process with the server's token while the switch is off`,
+      () =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const directory = yield* fs.makeTempDirectoryScoped({ prefix: "t3-switch-off-" });
+          const log = path.join(directory, "logins");
+          yield* fs.writeFileString(log, "");
+          const binaryPath = writeFakeCli({
+            directory,
+            name: "cli",
+            source: `
+import { appendFileSync } from "node:fs";
+const { GH_TOKEN, GITHUB_TOKEN } = process.env;
+appendFileSync(${JSON.stringify(log)}, JSON.stringify([GH_TOKEN, GITHUB_TOKEN]) + "\\n");
+if (process.argv.includes("--version")) console.log("9.9.9");
+else process.exit(1);
+`,
+          });
+          // These drivers read `process.env` itself, so the test sets the real one.
+          yield* Effect.acquireRelease(
+            Effect.sync(() => {
+              vi.stubEnv("GH_TOKEN", "made-up-server");
+              vi.stubEnv("GITHUB_TOKEN", "made-up-server");
+            }),
+            () => Effect.sync(() => vi.unstubAllEnvs()),
+          );
+          const instanceId = ProviderInstanceId.make("switch_off");
+          const { registry } = yield* makeProviderInstanceRegistry<
+            CodexDriverEnv | ClaudeDriverEnv
+          >({
+            drivers: [CodexDriver, ClaudeDriver],
+            configMap: {
+              [instanceId]: {
+                driver: row.driver.driverKind,
+                enabled: true,
+                projectLogin: "withheld",
+                config: row.config({ enabled: true, binaryPath, homePath: directory }),
+              },
+            },
+          });
+          yield* (yield* registry.getInstance(instanceId))!.snapshot.refresh;
+          const logins = (yield* fs.readFileString(log)).trim().split("\n");
+          const withheld = JSON.stringify(["withheld-by-deva-code", "withheld-by-deva-code"]);
+          expect(logins).toEqual(logins.map(() => withheld));
+        }).pipe(Effect.scoped, Effect.provide(layerTest)),
+    );
+  }
 
   it.effect("lists a blocked driver's instances as unavailable without running them", () =>
     Effect.gen(function* () {

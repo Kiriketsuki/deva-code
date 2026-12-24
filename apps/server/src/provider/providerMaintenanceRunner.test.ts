@@ -269,6 +269,7 @@ const makeTestRunner = (
     })),
   },
   latestVersions: Layer.Layer<ProviderLatestVersions.ProviderLatestVersions> = ProviderLatestVersions.layer,
+  settings: Parameters<typeof Settings.ServerSettingsService.layerTest>[0] = {},
 ) => {
   const readManifest = Effect.sync(() => (typeof manifest === "function" ? manifest() : manifest));
   return Layer.build(
@@ -284,6 +285,7 @@ const makeTestRunner = (
             refreshInBackground: Effect.void,
           }),
           latestVersions,
+          Settings.ServerSettingsService.layerTest(settings),
           NodeFileSystem.layer,
           // Layers memoize by reference, so a test that provides the gate shares it.
           ProviderInstallationGate.layer,
@@ -510,6 +512,57 @@ describe("providerMaintenanceRunner", () => {
       assert.isTrue(yield* machineHasWork(`${directory}/file`));
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
+
+  it.effect.each([
+    { name: "on", projectLogin: undefined, own: false, login: ["made-up-a", "made-up-b"] },
+    {
+      name: "off",
+      projectLogin: "withheld" as const,
+      own: false,
+      login: ["withheld-by-deva-code", "withheld-by-deva-code"],
+    },
+    // The updater does not get the own token, so the server's must not stand in for it.
+    {
+      name: "off beside an own token",
+      projectLogin: "withheld" as const,
+      own: true,
+      login: ["", ""],
+    },
+  ])("updates with the login of the server only with the switch $name", (row) => {
+    const logins: Array<ReadonlyArray<string | undefined>> = [];
+    return Effect.gen(function* () {
+      const { registry } = yield* makeRegistry(baseNativeCliProvider);
+      const updater = yield* makeTestRunner(registry, undefined, undefined, {
+        providerInstances: {
+          [NATIVE_CLI_INSTANCE_ID]: {
+            driver: NATIVE_CLI_DRIVER,
+            ...(row.projectLogin === undefined ? {} : { projectLogin: row.projectLogin }),
+            environment: row.own
+              ? [{ name: "GH_TOKEN", value: "made-up-own", sensitive: true }]
+              : [],
+          },
+        },
+      });
+      yield* updater.updateProvider(NATIVE_CLI_DRIVER);
+      assert.deepStrictEqual(logins, [row.login]);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(
+          layerNonWindowsPlatform,
+          layerLatestVersionHttpClient("1.0.0"),
+          layerMockSpawner((_command, _args, { env }) => {
+            logins.push([env?.GH_TOKEN, env?.GITHUB_TOKEN]);
+            return {};
+          }),
+        ),
+      ),
+      Effect.provideService(HostProcess.Environment, {
+        GH_TOKEN: "made-up-a",
+        GITHUB_TOKEN: "made-up-b",
+      }),
+    );
+  });
 
   it.live("runs the update command without the server's AppImage runtime", () =>
     Effect.gen(function* () {
