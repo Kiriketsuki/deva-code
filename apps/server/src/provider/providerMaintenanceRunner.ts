@@ -29,6 +29,8 @@ import * as NodeUtil from "node:util";
 import * as ModelManifest from "./ModelManifest.ts";
 import * as ProviderInstallationGate from "./ProviderInstallationGate.ts";
 import * as ProviderRegistry from "./ProviderRegistry.ts";
+import * as ServerSettings from "../serverSettings.ts";
+import { updateEnvironmentForInstance } from "./withheldLogin.ts";
 import { makeProviderMaintenanceCommandCoordinator } from "./providerMaintenanceCommandCoordinator.ts";
 import {
   enrichProviderSnapshotWithVersionAdvisory,
@@ -385,19 +387,40 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
   const latestVersions = yield* ProviderLatestVersions.ProviderLatestVersions;
   const serviceScope = yield* Effect.scope;
   const installationGate = yield* ProviderInstallationGate.ProviderInstallationGate;
-  const runMaintenanceCommand = (
-    update: ProviderMaintenanceCommandAction,
-    onProgress: (line: string) => Effect.Effect<void>,
-  ) =>
-    runProviderMaintenanceCommandWithSpawner({
-      spawner,
-      fileSystem,
-      command: update.executable,
-      args: update.args,
-      homebrew: update.lockKey === HOMEBREW_UPDATE_LOCK_KEY,
-      onProgress,
-      ...(update.env ? { env: update.env } : {}),
-    });
+  const serverSettings = yield* ServerSettings.ServerSettingsService;
+  const runMaintenanceCommand = Effect.fn("ProviderMaintenanceRunner.runMaintenanceCommand")(
+    function* (
+      update: ProviderMaintenanceCommandAction,
+      instance: Pick<ServerProvider, "instanceId" | "driver">,
+      onProgress: (line: string) => Effect.Effect<void>,
+    ) {
+      // Unreadable settings can hide a switch that is off.
+      const entry = yield* serverSettings.getSettings.pipe(
+        Effect.map(
+          (settings) =>
+            settings.providerInstances[instance.instanceId] ?? { driver: instance.driver },
+        ),
+        Effect.orElseSucceed(() => ({
+          driver: instance.driver,
+          projectLogin: "withheld" as const,
+        })),
+      );
+      return yield* runProviderMaintenanceCommandWithSpawner({
+        spawner,
+        fileSystem,
+        command: update.executable,
+        args: update.args,
+        homebrew: update.lockKey === HOMEBREW_UPDATE_LOCK_KEY,
+        onProgress,
+        env: updateEnvironmentForInstance(
+          entry,
+          update.env ?? {},
+          yield* HostProcess.Environment,
+          yield* HostProcess.Platform,
+        ),
+      });
+    },
+  );
   const siblingInstances = Effect.fn("ProviderMaintenanceRunner.siblingInstances")(function* (
     instanceId: ProviderInstanceId,
     provider: ProviderDriverKind,
@@ -618,32 +641,34 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
               yield* setRunningMessage("Checking for the latest version");
             }
 
-            const resolveCandidate = Effect.gen(function* () {
-              // Check compatibility against what an unpinned command would install now.
-              const candidateVersion =
-                targetVersion ??
-                (yield* invalidateLatestProviderVersion(fresh).pipe(
-                  Effect.andThen(resolveLatestProviderVersion(fresh)),
-                  Effect.provideService(HttpClient.HttpClient, httpClient),
-                  Effect.provideService(
-                    ProviderLatestVersions.ProviderLatestVersions,
-                    latestVersions,
-                  ),
-                ));
-              const manifest = yield* manifestService.current;
-              const advisory = ModelManifest.providerCompatibility(
-                manifest,
-                provider,
-                candidateVersion,
-              );
-              const unverifiedLatest =
-                targetVersion === undefined &&
-                fresh.requireVerifiedLatestVersion === true &&
-                candidateVersion === null;
-              return { candidateVersion, advisory, unverifiedLatest };
-            });
+            const resolveCandidate = Effect.fn("ProviderMaintenanceRunner.resolveCandidate")(
+              function* (capabilities: ProviderMaintenanceCapabilities) {
+                // Check compatibility against what an unpinned command would install now.
+                const candidateVersion =
+                  targetVersion ??
+                  (yield* invalidateLatestProviderVersion(capabilities).pipe(
+                    Effect.andThen(resolveLatestProviderVersion(capabilities)),
+                    Effect.provideService(HttpClient.HttpClient, httpClient),
+                    Effect.provideService(
+                      ProviderLatestVersions.ProviderLatestVersions,
+                      latestVersions,
+                    ),
+                  ));
+                const manifest = yield* manifestService.current;
+                const advisory = ModelManifest.providerCompatibility(
+                  manifest,
+                  provider,
+                  candidateVersion,
+                );
+                const unverifiedLatest =
+                  targetVersion === undefined &&
+                  capabilities.requireVerifiedLatestVersion === true &&
+                  candidateVersion === null;
+                return { candidateVersion, advisory, unverifiedLatest };
+              },
+            );
 
-            const { candidateVersion, advisory, unverifiedLatest } = yield* resolveCandidate;
+            const { candidateVersion, advisory, unverifiedLatest } = yield* resolveCandidate(fresh);
             const command =
               targetVersion !== undefined
                 ? makeTargetedProviderUpdateAction(fresh, targetVersion)
@@ -747,7 +772,7 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
                           fresh.requireVerifiedLatestVersion === true
                         ) {
                           yield* setRunningMessage("Checking for the latest version");
-                          const rechecked = yield* resolveCandidate;
+                          const rechecked = yield* resolveCandidate(current);
                           if (rechecked.unverifiedLatest) {
                             postDrainFailure =
                               "Could not verify the latest provider version. Check the network connection and try again.";
@@ -765,14 +790,21 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
                         // The latest release can change while the drain runs.
                         if (
                           canStart &&
-                          !(yield* canStart((yield* resolveCandidate).candidateVersion))
+                          !(yield* canStart((yield* resolveCandidate(current)).candidateVersion))
                         ) {
                           drainedOut = true;
                           return MANAGED_UPDATE_SUCCEEDED;
                         }
                         yield* providerRegistry.prepareUpdate(sharingInstances);
                         yield* setRunningMessage(`Running ${describeCommand(command)}`);
-                        return yield* runMaintenanceCommand(command, setRunningMessage);
+                        // The environment can hold a login that a person withheld during the wait.
+                        const { env: _builtBeforeWait, ...action } = command;
+                        const env = current.update?.env;
+                        return yield* runMaintenanceCommand(
+                          env === undefined ? action : { ...action, env },
+                          { instanceId, driver: provider },
+                          setRunningMessage,
+                        );
                       }),
                       ProviderInstallationGate.installingIdentity(fresh),
                     ),

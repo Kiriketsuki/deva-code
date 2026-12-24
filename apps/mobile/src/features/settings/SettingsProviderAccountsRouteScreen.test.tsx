@@ -101,14 +101,14 @@ vi.mock("../../components/ui/ThemedSwitch", () => ({
     accessibilityLabel: string;
     disabled: boolean;
     value: boolean;
-    onValueChange: () => void;
+    onValueChange: (value: boolean) => void;
   }) => (
     <button
       role="switch"
       aria-label={props.accessibilityLabel}
       aria-checked={props.value}
       disabled={props.disabled}
-      onClick={props.onValueChange}
+      onClick={() => props.onValueChange(!props.value)}
     />
   ),
 }));
@@ -322,6 +322,50 @@ it("lists a configured instance of a driver the policy blocks, not an unconfigur
   expect(element.textContent).not.toContain("Codex");
   await press("Environment variables of Open off");
   labelled("Add variable");
+});
+
+it.each([
+  { driver: "claudeAgent", given: true, saved: "withheld", leaves: false },
+  { driver: "acpRegistry", given: false, saved: "given", leaves: true },
+])("switches the GitHub login of the project for $driver", async (row) => {
+  configure([savedSecret], undefined, row.driver);
+  await show();
+  await press("Environment variables of Proxy");
+  const label = "GitHub login of the project for Proxy";
+  expect(labelled(label).getAttribute("aria-checked")).toBe(String(row.given));
+  expect(element.textContent?.includes("The token leaves this machine")).toBe(row.leaves);
+  expect(element.textContent).toContain("A change ends the running sessions of this provider.");
+  await press(label);
+  expect(mocks.mutate).toHaveBeenCalledWith({
+    environmentId: "env",
+    input: {
+      patch: {},
+      providerInstanceMutation: {
+        operation: "upsert",
+        instanceId: "claude_proxy",
+        instance: {
+          driver: row.driver,
+          displayName: "Proxy",
+          config,
+          environment: [savedSecret],
+          projectLogin: row.saved,
+        },
+      },
+    },
+  });
+});
+
+it("says when an older server drops the choice of the GitHub login", async () => {
+  configure([]);
+  mocks.mutate = vi.fn<Mutate>(async () =>
+    AsyncResult.success({ providerInstances: { claude_proxy: { driver: "claudeAgent", config } } }),
+  );
+  await show();
+  await press("Environment variables of Proxy");
+  await press("GitHub login of the project for Proxy");
+  expect(element.querySelector("[role=alert]")?.textContent).toContain(
+    "This environment does not support this setting.",
+  );
 });
 
 it("lists the variables of a read-only connection with no edit control", async () => {

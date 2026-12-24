@@ -2101,7 +2101,7 @@ export const resolveProviderInstanceTerminalEnvironment = Effect.fn(
   const login = withheldLogin(instance, yield* HostProcess.Platform);
   let resolved = yield* mergeProviderInstanceEnvironment(
     instance.environment,
-    { ...login?.set, ...input.env },
+    { ...login, ...input.env },
     true,
   );
   let vendorCli = instance.driver === "antigravity";
@@ -2143,12 +2143,9 @@ export const resolveProviderInstanceTerminalEnvironment = Effect.fn(
     env: Object.fromEntries(
       Object.entries(resolved).filter((entry): entry is [string, string] => entry[1] !== undefined),
     ),
-    unset: [
-      ...(instance.environment ?? []).flatMap((variable) =>
-        typeof variable.value === "string" ? [] : [variable.name],
-      ),
-      ...(login?.unset ?? []),
-    ],
+    unset: (instance.environment ?? []).flatMap((variable) =>
+      typeof variable.value === "string" ? [] : [variable.name],
+    ),
   } satisfies ProviderInstanceTerminalEnvironment;
 });
 

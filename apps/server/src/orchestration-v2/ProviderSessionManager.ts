@@ -2,6 +2,7 @@ import { AgentScope } from "@deva/shared/AgentScope";
 import * as KeyedLock from "@deva/shared/KeyedLock";
 import {
   CommandId,
+  givesProjectLogin,
   isOrchestrationV2WorkActive,
   ModelSelection,
   type OrchestrationV2AppThread,
@@ -57,7 +58,7 @@ import {
 import * as DocumentText from "../provider/DocumentText.ts";
 import { ProviderWorkspaceMissingError } from "../provider/Errors.ts";
 import * as ProviderInstallationGate from "../provider/ProviderInstallationGate.ts";
-import { environmentLookupForInstance } from "../provider/withheldLogin.ts";
+import { environmentLookupForInstance, holdsLogin } from "../provider/withheldLogin.ts";
 import * as PortScanner from "../preview/PortScanner.ts";
 import * as McpProviderSessions from "@deva/provider-core/server/McpProviderSessions";
 import {
@@ -533,7 +534,7 @@ export const layerWithOptions = (
         "ProviderSessionManagerV2.withEnvironmentReferences",
       )(function* (
         threadId: ThreadId,
-        instance: Pick<ProviderInstanceConfig, "driver" | "environment">,
+        instance: Pick<ProviderInstanceConfig, "driver" | "environment" | "projectLogin">,
         tools: McpProviderSessionTools,
       ) {
         const names = environmentReferenceNames(tools.servers);
@@ -3699,6 +3700,31 @@ export const layerWithOptions = (
           ),
         );
 
+      // A policy is older than its session, so the switch can go off in between. The settings change
+      // before the instance does: a read after the instance is known never misses that.
+      const refuseWithheldLogin = Effect.fn("ProviderSessionManagerV2.refuseWithheldLogin")(
+        function* (input: {
+          readonly providerSessionId: ProviderSessionId;
+          readonly modelSelection: ModelSelection;
+          readonly runtimePolicy: ProviderAdapter.ProviderAdapterRuntimePolicy;
+        }) {
+          if (!holdsLogin(input.runtimePolicy.environment) || Option.isNone(serverSettings)) return;
+          const { instanceId } = input.modelSelection;
+          const settings = yield* serverSettings.value.getSettings.pipe(Effect.option);
+          const gives =
+            Option.isSome(settings) &&
+            givesProjectLogin(
+              settings.value.providerInstances[instanceId] ?? { driver: instanceId },
+            );
+          if (gives) return;
+          return yield* new ProviderSessionOpenError({
+            instanceId,
+            providerSessionId: input.providerSessionId,
+            cause: "The GitHub login of this provider changed before the session opened.",
+          });
+        },
+      );
+
       return ProviderSessionManagerV2.of({
         shutdown,
         checkCompatible: Effect.fn("ProviderSessionManagerV2.checkCompatible")(function* (input) {
@@ -3741,6 +3767,7 @@ export const layerWithOptions = (
               };
               if (existing !== undefined) {
                 yield* checkDriver(target, existing.runtime.driver);
+                yield* refuseWithheldLogin(input);
                 const attached = existing.attachedThreadIds.has(input.threadId);
                 if (!attached && !existing.supportsMultipleProviderThreads) {
                   return yield* new ProviderSessionOpenError({
@@ -3833,6 +3860,7 @@ export const layerWithOptions = (
 
               const adapter = yield* lookupAdapter(target);
               yield* checkDriver(target, adapter.driver);
+              yield* refuseWithheldLogin(input);
               const prepared = yield* prepareMcpSession(
                 input.threadId,
                 input.modelSelection.instanceId,

@@ -178,7 +178,7 @@ it.effect.each(["0.156.0"])(
       expect((yield* h.installation.state).source).toBe("local");
     }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
-it.effect("probes an installed Codex without the server's AppImage runtime", () =>
+it.effect("probes an installed Codex without the server's AppImage runtime or login", () =>
   Effect.gen(function* () {
     const nodeSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
     const probeEnvs: Array<ChildProcess.CommandOptions["env"]> = [];
@@ -190,7 +190,12 @@ it.effect("probes an installed Codex without the server's AppImage runtime", () 
     const h = yield* makeHarness({
       local: { version: "0.156.1" },
       spawner,
-      environment: { APPIMAGE: "/home/ada/T3-Code.AppImage", APPDIR: appDir },
+      environment: {
+        APPIMAGE: "/home/ada/T3-Code.AppImage",
+        APPDIR: appDir,
+        GH_TOKEN: "made-up-server",
+        GITHUB_TOKEN: "made-up-server",
+      },
     });
     expect((yield* h.installation.resolve()).source).toBe("local");
     expect(probeEnvs).toHaveLength(2);
@@ -198,6 +203,8 @@ it.effect("probes an installed Codex without the server's AppImage runtime", () 
     for (const env of probeEnvs) {
       expect(env).toHaveProperty("APPIMAGE", undefined);
       expect(env).toHaveProperty("APPDIR", undefined);
+      // Several instances share this check, so it follows no switch and gets no token.
+      expect(env).toMatchObject({ GH_TOKEN: "", GITHUB_TOKEN: "" });
     }
   }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );

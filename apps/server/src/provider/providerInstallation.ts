@@ -11,6 +11,7 @@ import {
 } from "@deva/contracts";
 import { resolveCommandPath } from "@deva/shared/shell";
 import type { VendorCliInstallDriver } from "@deva/shared/vendorCliInstall";
+import * as HostProcess from "@deva/shared/HostProcess";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -26,6 +27,7 @@ import * as AntigravityInstallation from "./AntigravityInstallation.ts";
 import { deriveProviderInstanceConfigMap } from "./ProviderInstanceRegistryHydration.ts";
 import * as ProviderInstanceRegistry from "./ProviderInstanceRegistry.ts";
 import * as ProviderRegistry from "./ProviderRegistry.ts";
+import { hostEnvironmentForInstance } from "./withheldLogin.ts";
 import * as VendorCliInstallation from "./VendorCliInstallation.ts";
 import {
   mergeProviderInstanceEnvironment,
@@ -225,7 +227,14 @@ const make = Effect.fn("makeProviderInstallation")(function* () {
       });
     // The vendor scripts install into these folders, so their verify step must look there too.
     const env = yield* withVendorCliInstallPath(
-      yield* mergeProviderInstanceEnvironment(entry?.environment),
+      yield* mergeProviderInstanceEnvironment(
+        entry?.environment,
+        hostEnvironmentForInstance(
+          entry ?? { driver },
+          yield* HostProcess.Environment,
+          yield* HostProcess.Platform,
+        ),
+      ),
     );
     if (driver === CODEX) {
       const config = yield* decodeCodexSettings(entry?.config ?? {}).pipe(
