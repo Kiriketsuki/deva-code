@@ -59,6 +59,8 @@ A person can choose a GitHub login for a repository in Settings, Source control.
 - The second row holds for each process that Deva Code starts for the instance. These are sessions, history imports, titles, probes, sign-in, installs, updates, and the terminals that an agent asks for. It also holds for `${GH_TOKEN}` and `${GITHUB_TOKEN}` in the settings of an MCP server.
 - To give an instance less access than the switch does, set a token with few rights as a variable of that instance. With one own variable and the switch off, the other name holds no value.
 - With the switch on, an own variable replaces only the same name of the server. The chosen login then stays out.
+- If the server cannot read a chosen login, the process gets the last good token of that login. The server keeps it in memory only. With no such token, both variables hold the fixed text, and the thread shows a notice. The process never falls back to the active login of the machine.
+- A person can choose a login for any repository. If one exists and the server cannot read the repository of a checkout, both variables hold the fixed text too. A folder without a repository, a repository without a remote, and settings without a chosen login keep the variables of the server.
 - A change of the switch ends the running sessions of the instance.
 - The managed Codex and Antigravity runtimes serve several instances. A version check of such a runtime gets no token in any case.
 - An update through a package manager gets the variables of the instance, its own token included. `agy update` gets them too. The own updater of each other tool gets no token of the instance. With the switch off and an own token, both names hold no value there.

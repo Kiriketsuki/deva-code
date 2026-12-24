@@ -7,7 +7,7 @@ import {
 } from "@deva/contracts";
 
 /** What an agent gets in place of a withheld GitHub token. A change restarts live agents. */
-const WITHHELD_LOGIN = "withheld-by-deva-code";
+export const WITHHELD_LOGIN = "withheld-by-deva-code";
 
 const LOGIN_VARIABLES = ["GH_TOKEN", "GITHUB_TOKEN"] as const;
 type LoginVariable = (typeof LOGIN_VARIABLES)[number];

@@ -11,6 +11,7 @@ import {
   ProviderInstanceId,
   type RuntimeMode,
   type ServerProvider,
+  ServerSettingsError,
   ThreadId,
 } from "@deva/contracts";
 import type { ProviderInstance } from "@deva/provider-core/server/driver";
@@ -167,10 +168,29 @@ const layerWithPolicy = (
     readonly agentEnvironment?: Layer.Layer<AgentSourceControlEnvironment.AgentSourceControlEnvironment>;
     readonly settings?: Parameters<typeof ServerSettings.layerTest>[0];
     readonly trackedFolders?: ReadonlyArray<{ readonly name: string; readonly path: string }>;
+    readonly settingsUnreadable?: true;
   },
 ) =>
   RuntimePolicy.layerFromProjectStore.pipe(
-    Layer.provide(ServerSettings.layerTest(options?.settings ?? {}, policy)),
+    Layer.provide(
+      options?.settingsUnreadable === true
+        ? Layer.effect(
+            ServerSettings.ServerSettingsService,
+            Effect.map(ServerSettings.ServerSettingsService, (service) =>
+              ServerSettings.ServerSettingsService.of({
+                ...service,
+                getSettings: Effect.fail(
+                  new ServerSettingsError({
+                    settingsPath: "/test/settings.json",
+                    operation: "read-file",
+                    cause: "made-up failure",
+                  }),
+                ),
+              }),
+            ),
+          ).pipe(Layer.provide(ServerSettings.layerTest(options.settings ?? {}, policy)))
+        : ServerSettings.layerTest(options?.settings ?? {}, policy),
+    ),
     Layer.provide(options?.agentEnvironment ?? AgentSourceControlEnvironment.layerNone),
     Layer.provide(options?.workspaceFolders ?? layerWorkspaceFoldersTest()),
     Layer.provide(
@@ -343,6 +363,34 @@ it.effect("leaves a provider instance's own GitHub token in charge of its agents
             },
           },
         },
+      }),
+    ),
+  ),
+);
+
+it.effect.each([
+  { login: "a chosen login", variables: { GH_TOKEN: Redacted.make("work-token") }, given: 2 },
+  { login: "no chosen login", variables: {}, given: 0 },
+])("hands out no real token while the settings are unreadable: $login", ({ variables, given }) =>
+  Effect.gen(function* () {
+    const policy = yield* RuntimePolicy.RuntimePolicyV2;
+    const thread = makeThread({ now: yield* DateTime.now, worktreePath: null });
+    const turn = yield* policy.resolve({ thread, modelSelection });
+    const values = Object.values(ProviderAdapter.runtimePolicyEnvironment(turn));
+    assert.deepEqual(
+      values,
+      Array.from({ length: given }, () => "withheld-by-deva-code"),
+    );
+  }).pipe(
+    Effect.provide(
+      layerWithPolicy(undefined, {
+        settingsUnreadable: true,
+        agentEnvironment: Layer.succeed(
+          AgentSourceControlEnvironment.AgentSourceControlEnvironment,
+          AgentSourceControlEnvironment.AgentSourceControlEnvironment.of({
+            forCheckout: () => Effect.succeed(variables),
+          }),
+        ),
       }),
     ),
   ),

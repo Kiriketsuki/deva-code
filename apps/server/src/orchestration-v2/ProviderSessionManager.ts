@@ -59,6 +59,7 @@ import * as DocumentText from "../provider/DocumentText.ts";
 import { ProviderWorkspaceMissingError } from "../provider/Errors.ts";
 import * as ProviderInstallationGate from "../provider/ProviderInstallationGate.ts";
 import { environmentLookupForInstance, holdsLogin } from "../provider/withheldLogin.ts";
+import * as AgentSourceControlEnvironment from "../sourceControl/AgentSourceControlEnvironment.ts";
 import * as PortScanner from "../preview/PortScanner.ts";
 import * as McpProviderSessions from "@deva/provider-core/server/McpProviderSessions";
 import {
@@ -3708,7 +3709,13 @@ export const layerWithOptions = (
           readonly modelSelection: ModelSelection;
           readonly runtimePolicy: ProviderAdapter.ProviderAdapterRuntimePolicy;
         }) {
-          if (!holdsLogin(input.runtimePolicy.environment) || Option.isNone(serverSettings)) return;
+          const { environment } = input.runtimePolicy;
+          if (
+            !holdsLogin(environment) ||
+            AgentSourceControlEnvironment.isUnreadableLogin(environment) ||
+            Option.isNone(serverSettings)
+          )
+            return;
           const { instanceId } = input.modelSelection;
           const settings = yield* serverSettings.value.getSettings.pipe(Effect.option);
           const gives =
