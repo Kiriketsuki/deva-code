@@ -116,7 +116,7 @@ export const OPEN_QUESTION_GUIDANCE =
 const NeedsYouTool = Tool.make("deva_needs_you", {
   ...sharedVisualWrite,
   description:
-    "Prefer nonblocking questions over AskUserQuestion/ask_question. Secrets use request_secret. When deva_governance_merge_execute requires human approval, the gate adds the Needs You item itself. Do not add a second card. Add title, summary, category, options or 1-10 questions. Reuse dedupeKey to update. UI requires html/image visualArtifact.",
+    "Prefer nonblocking questions over AskUserQuestion/ask_question. Secrets use request_secret. Add title, summary, category, options or 1-10 questions. Reuse dedupeKey to update. UI requires html/image visualArtifact. Add no card for a merge approval that the gate opened.",
   parameters: Schema.Struct({
     action: Schema.Literals(["add", "dismiss", "list"]),
     threadId: Schema.optionalKey(ThreadId),
