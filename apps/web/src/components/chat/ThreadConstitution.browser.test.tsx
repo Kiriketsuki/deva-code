@@ -1749,7 +1749,7 @@ describe("Thread constitution UI", () => {
       await expect.poll(droppedTexts).toEqual([]);
     });
 
-    it("clears the banner and the dropped edit on a thread switch", async () => {
+    it("clears the banner on a thread switch and keeps the refused dropped edit until a dismiss", async () => {
       using server = await createServer(worker);
       await using screen = await renderDrawer(server.env);
       await editRolePrompt(PROMPT_EDIT);
@@ -1765,6 +1765,14 @@ describe("Thread constitution UI", () => {
       await screen.rerender(drawerElement(server.env, undefined, 4));
       await expect.element(page.getByText("rev 4")).toBeVisible();
       await expect.element(page.getByText(LATEST)).not.toBeInTheDocument();
+      expect(droppedTexts()).toEqual([PROMPT_EDIT]);
+
+      await page.getByRole("button", { name: "Dismiss removed text for Worker" }).click();
+      await expect.poll(droppedTexts).toEqual([]);
+      await screen.rerender(drawerElement(server.env, undefined, 2, otherThread));
+      await expect.element(page.getByText("rev 2")).toBeVisible();
+      await screen.rerender(drawerElement(server.env, undefined, 4));
+      await expect.element(page.getByText("rev 4")).toBeVisible();
       expect(droppedTexts()).toEqual([]);
     });
 

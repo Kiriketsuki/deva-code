@@ -21,13 +21,13 @@ import { Input } from "../ui/input";
 import { Label } from "../ui/label";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 
-const OWNER_SCOPE_KIND_COPY: Readonly<Record<OwnerScopeKind, string | Msg>> = {
+export const OWNER_SCOPE_KIND_COPY: Readonly<Record<OwnerScopeKind, string | Msg>> = {
   product: msg({ context: "owner scope kind" })`Product`,
   repo: msg({ context: "owner scope kind, a code repository" })`Repo`,
   subproduct: msg({ context: "owner scope kind" })`Sub-product`,
 };
 
-const ORCH_MERGE_MODE_COPY: Readonly<Record<OrchMergeMode, string | Msg>> = {
+export const ORCH_MERGE_MODE_COPY: Readonly<Record<OrchMergeMode, string | Msg>> = {
   autonomous: msg({ context: "integration merge mode" })`Merge directly`,
   report_to_owner: msg({ context: "integration merge mode" })`Ask an Owner`,
 };
