@@ -245,18 +245,14 @@ const startPaths: ReadonlyArray<{
     path: "a sign-in",
     start: (instance) =>
       untilStarted(
-        instance
-          .auth!.start("owner", Effect.void, "login")
-          .pipe(
-            Effect.andThen(
-              instance
-                .auth!.subscribe("owner")
-                .pipe(
-                  Stream.filter(({ phase }) => phase === "succeeded" || phase === "failed"),
-                  Stream.runHead,
-                ),
+        instance.auth!.start("owner", Effect.void, "login").pipe(
+          Effect.andThen(
+            instance.auth!.subscribe("owner").pipe(
+              Stream.filter(({ phase }) => phase === "succeeded" || phase === "failed"),
+              Stream.runHead,
             ),
           ),
+        ),
       ),
   },
   {
