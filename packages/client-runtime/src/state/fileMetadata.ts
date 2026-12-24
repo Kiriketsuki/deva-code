@@ -25,7 +25,7 @@ import {
   EnvironmentRpcUnavailableError,
 } from "../rpc/client.ts";
 import type { RpcSession } from "../rpc/session.ts";
-import { createEnvironmentQueryAtomFamily } from "./runtime.ts";
+import { createEnvironmentQueryAtomFamily, refreshEveryUntilFinal } from "./runtime.ts";
 
 const METADATA_STALE_TIME_MS = 60_000;
 const METADATA_CACHE_LIMIT = 1024;
@@ -229,7 +229,10 @@ export function createFileMetadataAtoms<R, E>(
     }) => revision(environmentId, input.path),
   });
   const refreshMissing = Atom.family((query: ReturnType<typeof metadataFamily>) => {
-    const retry = query.pipe(Atom.withRefresh(METADATA_STALE_TIME_MS), Atom.setIdleTTL(0));
+    const retry = query.pipe(
+      refreshEveryUntilFinal(METADATA_STALE_TIME_MS, () => false),
+      Atom.setIdleTTL(0),
+    );
     return Atom.transform(
       query,
       (get) => {

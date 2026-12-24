@@ -618,30 +618,84 @@ const refreshOnSignalWhileRead =
     );
   };
 
-const refreshEveryUntilFinal =
-  <V>(intervalMs: number, isFinal: (value: V) => boolean) =>
+/**
+ * True while no screen shows, so polls that only refresh a screen keep no timer. A client whose
+ * timers run in the background sets it.
+ */
+export const screenPollingPausedAtom = Atom.make(false).pipe(
+  Atom.keepAlive,
+  Atom.withLabel("screen-polling-paused"),
+);
+
+/**
+ * A resumed app probes its connection, and the answer or a reconnect runs each mounted query again.
+ * This wait is longer than the probe of a long resume, so old data is not read two times.
+ */
+const RESUME_REFRESH_DELAY_MS = 2_000;
+
+/** The rest of a poll interval after a pause. A clock change cannot make it longer. */
+const resumedPollMs = (intervalMs: number, readAt: number): number =>
+  // oxlint-disable-next-line effecttsgo/global-date -- `AsyncResult` timestamps come from `Date.now`.
+  Math.min(intervalMs, Math.max(RESUME_REFRESH_DELAY_MS, readAt + intervalMs - Date.now()));
+
+const answeredAt = (result: AsyncResult.AsyncResult<unknown, unknown>): number | undefined => {
+  const success =
+    result._tag === "Failure" ? Option.getOrUndefined(result.previousSuccess) : result;
+  return success?._tag === "Success" ? success.timestamp : undefined;
+};
+
+export const refreshEveryUntilFinal =
+  <V extends AsyncResult.AsyncResult<unknown, unknown>>(
+    intervalMs: number,
+    isFinal: (value: V) => boolean,
+  ) =>
   <A extends V>(self: Atom.Atom<A>): Atom.Atom<A> =>
     Atom.transform(
       self,
       (get) => {
         const value = get(self);
-        if (!isFinal(value)) {
-          // oxlint-disable-next-line effecttsgo/global-timers -- Mirrors `Atom.withRefresh`, outside an Effect runtime.
-          const handle = setTimeout(() => get.refresh(self), intervalMs);
-          get.addFinalizer(() => clearTimeout(handle));
-        }
+        if (get(screenPollingPausedAtom) || isFinal(value)) return value;
+        // Only the end of a pause rebuilds this node with the value that it already holds.
+        const resumed = Option.exists(get.self<A>(), (previous) => previous === value);
+        const delayMs =
+          resumed && !value.waiting
+            ? resumedPollMs(intervalMs, answeredAt(value) ?? 0)
+            : intervalMs;
+        // oxlint-disable-next-line effecttsgo/global-timers -- Mirrors `Atom.withRefresh`, outside an Effect runtime.
+        const handle = setTimeout(() => get.refresh(self), delayMs);
+        get.addFinalizer(() => clearTimeout(handle));
         return value;
       },
       { initialValueTarget: self },
     );
 
+/**
+ * A timed signal for an atom that builds its own value. Each build counts, except one that only
+ * the pause causes, so a pause never looks like a new signal. After a pause it waits one interval.
+ */
+export function makeScreenPoll(intervalMs: number): (get: Atom.AtomContext) => number {
+  let count = 0;
+  let sawPaused = false;
+  return (get) => {
+    const paused = get(screenPollingPausedAtom);
+    const onlyPauseChanged = Option.isSome(get.self()) && paused !== sawPaused;
+    sawPaused = paused;
+    if (!onlyPauseChanged) count += 1;
+    if (!paused) {
+      // oxlint-disable-next-line effecttsgo/global-timers -- Mirrors `Atom.withRefresh`, outside an Effect runtime.
+      const handle = setTimeout(() => get.refreshSelf(), intervalMs);
+      get.addFinalizer(() => clearTimeout(handle));
+    }
+    return count;
+  };
+}
+
 const isStale = (result: AsyncResult.AsyncResult<unknown, unknown>, staleTimeMs: number) => {
   if (result.waiting) return false;
-  const success =
-    result._tag === "Failure" ? Option.getOrUndefined(result.previousSuccess) : result;
-  if (success?._tag !== "Success") return result._tag === "Failure";
+  const timestamp = answeredAt(result);
+  if (timestamp === undefined) return result._tag === "Failure";
   // oxlint-disable-next-line effecttsgo/global-date -- `AsyncResult` timestamps come from `Date.now`.
-  return Date.now() - success.timestamp >= staleTimeMs;
+  return Date.now() - timestamp >= staleTimeMs;
 };
 
 /**
