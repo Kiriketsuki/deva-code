@@ -181,7 +181,7 @@ describe("a repository whose plan has no branch protection API", () => {
         const governance = yield* ThreadGovernanceService;
         yield* ownerWith("autonomous");
         const red = yield* Effect.flip(governance.executeMerge(agent(OWNER), input));
-        assert.match(red.message, /Check ci failed on this commit/);
+        assert.match(red.message, /Check "ci" failed on this commit/);
         forge.checks = [];
         const none = yield* Effect.flip(governance.executeMerge(agent(OWNER), input));
         assert.match(none.message, /no CI checks/);

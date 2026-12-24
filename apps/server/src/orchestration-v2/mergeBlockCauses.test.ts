@@ -14,6 +14,7 @@ import {
   NonNegativeInt,
   PositiveInt,
   ProviderInstanceId,
+  ThreadConstitutionEscalationForbiddenError,
   evaluateLocalShellMergeGuard,
   resolveMainMergeGrant,
   type MainMergeGrantInput,
@@ -50,6 +51,7 @@ import {
   encodeStoredMergeError,
   fitMergeErrorForCard,
   formatForgeFailure,
+  formatMergeFailureForApproval,
   formatReviewErrorCause,
   renderMergeBlockCause,
 } from "./mergeBlockCauses.ts";
@@ -120,7 +122,7 @@ const SAMPLE_FACTS_BY_CODE: MergeBlockCauseFactsMap = {
   review_unavailable: undefined,
   review_skipped_other_failure: undefined,
   merge_in_flight: undefined,
-  pr_head_changed: { shortSha: "abcdef1" },
+  pr_head_changed: { headSha: HEAD_SHA },
   pr_base_changed: { baseRef: "release" },
   approval_not_valid_for_main: undefined,
   pr_merged_other_commit: { actualSha: "1111111", approvedSha: "2222222" },
@@ -136,6 +138,7 @@ const SAMPLE_FACTS_BY_CODE: MergeBlockCauseFactsMap = {
   test_metrics_unreadable: undefined,
   daily_usage_unreadable: undefined,
   merge_outcome_unknown: undefined,
+  github_rate_limited: { target: { kind: "read", fact: "CI checks" } },
   github_auth_failed: {
     target: { kind: "read", fact: "CI checks" },
     httpStatus: "HTTP 403",
@@ -364,18 +367,124 @@ describe("merge block causes table", () => {
 
   it("preserves CLI-like substrings inside check, file, and branch names while redacting tokens", () => {
     const check = renderMergeBlockCause("check_failed", { name: "gh pr merge check" });
-    assert.include(check.message, "gh pr merge check");
-    assert.include(check.nextStep, "gh pr merge check");
+    assert.include(check.message, 'Check "gh pr merge check" failed');
+    assert.strictEqual(check.nextStep, "Fix this check and push a new commit.");
+    assert.notInclude(check.nextStep, "gh pr merge check");
+
+    const quotedCheck = renderMergeBlockCause("check_failed", { name: 'ci "quoted" check' });
+    assert.strictEqual(quotedCheck.message, `Check "ci 'quoted' check" failed on this commit.`);
 
     const file = renderMergeBlockCause("tests_muted", { path: "src/git merge helper.test.ts" });
     assert.include(file.message, "src/git merge helper.test.ts");
+    assert.notInclude(file.nextStep, "git merge");
 
     const branch = renderMergeBlockCause("pr_behind_base", { baseRef: "feature/gh pr merge test" });
     assert.include(branch.message, "feature/gh pr merge test");
+    assert.notInclude(branch.nextStep, "feature/gh pr merge test");
 
     const secretName = renderMergeBlockCause("check_failed", { name: "ci ghp_secret1234567890" });
     assert.notInclude(secretName.reason, "ghp_secret");
     assert.include(secretName.reason, "[redacted]");
+  });
+
+  it("keeps names out of next steps and keeps fitMergeErrorForCard bounded and idempotent for 500-char names across all codes", () => {
+    const longName = `long-name-${"x".repeat(490)}`;
+    assert.strictEqual(longName.length, 500);
+    const longFacts: MergeBlockCauseFactsMap = {
+      ...SAMPLE_FACTS_BY_CODE,
+      owner_required_for_main: { baseRef: longName },
+      role_cannot_merge: { role: longName },
+      role_lost_merge_authority: { role: longName },
+      capping_owner_approval: { owners: [longName] },
+      branch_protection_unknown: { baseRef: longName },
+      required_check_missing: { name: longName },
+      check_failed: { name: longName },
+      check_pending: { name: longName },
+      check_untrusted_source: { name: longName },
+      check_first_run_failed: { name: longName },
+      check_run_failed: { name: longName },
+      protected_path_changed: { files: [longName] },
+      package_scripts_changed: { files: [longName] },
+      test_files_deleted: { files: [longName] },
+      test_patch_omitted: { path: longName },
+      tests_muted: { path: longName },
+      pr_behind_base: { baseRef: longName },
+      pr_not_mergeable: { state: longName },
+      review_not_independent: { family: longName },
+      pr_base_changed: { baseRef: longName },
+    };
+
+    for (const code of MERGE_BLOCK_CAUSE_CODES) {
+      const entry = MERGE_BLOCK_CAUSE_CATALOG[code];
+      const facts = longFacts[code] as never;
+      const message = entry.message(facts);
+      const nextStep = entry.nextStep(facts);
+      const reason = `${message} ${nextStep}`;
+      assert.notInclude(nextStep, "long-name-", `nextStep leaked name for ${code}: ${nextStep}`);
+      const card = fitMergeErrorForCard(reason);
+      assert.isAtMost(card.length, MAX_MERGE_FAILURE_CAUSE_CHARS, `card too long for ${code}`);
+      assert.isTrue(card.endsWith(nextStep), `card dropped nextStep for ${code}: ${card}`);
+      assert.strictEqual(fitMergeErrorForCard(card), card, `not idempotent for ${code}`);
+    }
+
+    const hugeStep = `Short. ${"z".repeat(250)}`;
+    const bounded = fitMergeErrorForCard(hugeStep);
+    assert.isAtMost(bounded.length, MAX_MERGE_FAILURE_CAUSE_CHARS);
+    assert.strictEqual(fitMergeErrorForCard(bounded), bounded);
+  });
+
+  it("sanitizes tokens in formatMergeFailureForApproval, preserves normal catalog texts, and handles non-forge operation errors", () => {
+    for (const code of MERGE_BLOCK_CAUSE_CODES) {
+      const rendered = renderSampleCause(code);
+      const formatted = formatMergeFailureForApproval(
+        new GovernanceMergeDeniedError({
+          threadId: OWNER,
+          prUrl: PR_URL,
+          reasons: [rendered.reason],
+          causes: [rendered.cause],
+        }),
+      );
+      assert.strictEqual(formatted.code, code);
+      assert.strictEqual(formatted.text, rendered.reason, `normal text changed for ${code}`);
+    }
+
+    const deniedWithToken = formatMergeFailureForApproval(
+      new GovernanceMergeDeniedError({
+        threadId: OWNER,
+        prUrl: PR_URL,
+        reasons: ["Blocked with ghp_secret1234567890 and Bearer supersecret."],
+        causes: [{ code: "pr_closed", kind: "fix_pr" }],
+      }),
+    );
+    assert.notInclude(deniedWithToken.text, "ghp_secret");
+    assert.notInclude(deniedWithToken.text, "supersecret");
+    assert.include(deniedWithToken.text, "[redacted]");
+
+    const notReadyWithToken = formatMergeFailureForApproval(
+      new GovernanceMergeNotReadyError({
+        threadId: OWNER,
+        prUrl: PR_URL,
+        reasons: ["Pending with ghp_secret1234567890."],
+        causes: [{ code: "check_pending", kind: "wait" }],
+      }),
+    );
+    assert.notInclude(notReadyWithToken.text, "ghp_secret");
+
+    const forbiddenWithToken = formatMergeFailureForApproval(
+      new ThreadConstitutionEscalationForbiddenError({
+        threadId: OWNER,
+        reason: "Denied with ghp_secret1234567890.",
+      }),
+    );
+    assert.isNull(forbiddenWithToken.code);
+    assert.notInclude(forbiddenWithToken.text, "ghp_secret");
+
+    const dbError = new GovernanceOperationError({ operation: "governance.recordMergeFailure" });
+    assert.strictEqual(dbError.message, "Deva Code could not finish this step.");
+    assert.deepStrictEqual(formatMergeFailureForApproval(dbError), {
+      code: null,
+      text: "Deva Code could not finish this step. Try the merge again.",
+    });
   });
 
   it("never guesses cause codes from error text when causeCode is absent", () => {
@@ -650,6 +759,28 @@ describe("real blocked merge paths and verdict parity with 05ee999e175", () => {
       mustNotMatch: /Try again|Try the merge again|Upgrade to GitHub/i,
     },
     {
+      name: "HTTP 403 rate limit on branch protection still opens approval",
+      preset: { preset: "autonomous" },
+      edit: (forge) => {
+        forge.protection = {};
+        forge.protectionReplies = {
+          main: {
+            stdout: JSON.stringify({
+              message: "API rate limit exceeded for user",
+              status: "403",
+            }),
+            stderr: "gh: API rate limit exceeded for user (HTTP 403)",
+          },
+        };
+      },
+      expectedOutcome: "GovernanceApprovalRequiredError",
+      expectedMerges: 0,
+      expectedApprovals: 1,
+      expectedCode: "github_rate_limited",
+      mustMatch: /reached its rate limit.*Wait a few minutes, then try the merge again/,
+      mustNotMatch: /Settings > Source control & issues/,
+    },
+    {
       name: "HTTP 403 no access on branch protection opens approval",
       preset: { preset: "autonomous" },
       edit: (forge) => {
@@ -720,7 +851,7 @@ describe("real blocked merge paths and verdict parity with 05ee999e175", () => {
       expectedMerges: 0,
       expectedApprovals: 1,
       expectedCode: "check_failed",
-      mustMatch: /Check ci failed on this commit.*Fix the failure in ci and push a new commit/,
+      mustMatch: /Check "ci" failed on this commit.*Fix this check and push a new commit/,
     },
     {
       name: "running check returns not_ready with no approval",
@@ -733,7 +864,7 @@ describe("real blocked merge paths and verdict parity with 05ee999e175", () => {
       expectedApprovals: 0,
       expectedCode: "check_pending",
       mustMatch:
-        /Check ci still runs on this commit.*Wait for ci to finish, then try the merge again/,
+        /Check "ci" still runs on this commit.*Wait for this check to finish, then try the merge again/,
     },
     {
       name: "paused merges denies with no approval",
@@ -781,7 +912,9 @@ describe("real blocked merge paths and verdict parity with 05ee999e175", () => {
       expectedMerges: 0,
       expectedApprovals: 0,
       expectedCode: "pr_head_changed",
-      mustMatch: /This pull request has new commits.*Request the merge again for commit/,
+      mustMatch: new RegExp(
+        `This pull request has new commits \\(head is now ${HEAD_SHA.slice(0, 7)}\\)\\. Request the merge again for commit ${HEAD_SHA}\\.`,
+      ),
     },
     {
       name: "closed pull request denies with no approval",
@@ -842,7 +975,7 @@ describe("real blocked merge paths and verdict parity with 05ee999e175", () => {
       expectedMerges: 0,
       expectedApprovals: 0,
       expectedCode: "pr_behind_base",
-      mustMatch: /is behind main.*Update this branch from main on GitHub/,
+      mustMatch: /is behind main.*Update this branch from its base branch on GitHub/,
       mustNotMatch: /few seconds|Retry the merge later/i,
     },
     {
@@ -936,6 +1069,36 @@ describe("real blocked merge paths and verdict parity with 05ee999e175", () => {
             (entry) => entry.invariant === "independent_gate_review",
           );
           assert.strictEqual(review?.cause?.code, "review_skipped_other_failure");
+        }),
+      );
+    },
+  );
+
+  it.effect(
+    "gives the full 40-char commit id in pr_head_changed so retrying with it merges cleanly",
+    () => {
+      const forge = makeFakeForge();
+      return runStack(
+        forge,
+        Effect.gen(function* () {
+          const governance = yield* ThreadGovernanceService;
+          yield* setOwnerGrant({ preset: "autonomous" });
+          const error = yield* Effect.flip(
+            governance.executeMerge(agent(OWNER), {
+              ...mergeInput,
+              headSha: "d".repeat(40),
+            }),
+          );
+          assert.strictEqual(error._tag, "GovernanceMergeDeniedError");
+          const match = /Request the merge again for commit ([0-9a-f]{40})\./.exec(error.message);
+          assert.isNotNull(match);
+          const merged = yield* governance.executeMerge(agent(OWNER), {
+            ...mergeInput,
+            headSha: match![1]!,
+          });
+          assert.isTrue(merged.merged);
+          assert.strictEqual(forge.merges.length, 1);
+          assert.strictEqual(forge.merges[0]?.headSha, HEAD_SHA);
         }),
       );
     },

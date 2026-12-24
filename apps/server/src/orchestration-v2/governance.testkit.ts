@@ -172,8 +172,12 @@ const fakeForgeLayer = (forge: FakeForge) => {
         if (classified !== null) return Effect.succeed(classified);
         const status = /HTTP (\d{3})/.exec(reply.stderr)?.[1] ?? "";
         const message = /^gh: (.+?) \(HTTP/m.exec(reply.stderr)?.[1] ?? reply.stderr;
-        const causeCode: MergeBlockCauseCode =
-          status === "401" || status === "403" ? "github_auth_failed" : "github_request_failed";
+        const rateLimited = status === "429" || (status === "403" && /rate limit/i.test(message));
+        const causeCode: MergeBlockCauseCode = rateLimited
+          ? "github_rate_limited"
+          : status === "401" || status === "403"
+            ? "github_auth_failed"
+            : "github_request_failed";
         return Effect.fail(
           new GovernanceOperationError({
             operation: "forge.readBranchProtection",
