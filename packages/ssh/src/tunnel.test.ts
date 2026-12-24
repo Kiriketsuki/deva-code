@@ -914,36 +914,34 @@ describe("ssh tunnel scripts", () => {
   it.effect.each([
     { moment: "before the probe", ownServerAtFirst: false },
     { moment: "during the probe", ownServerAtFirst: true },
-  ])(
-    "replaces a slow tunnel when another process took the port $moment",
-    ({ ownServerAtFirst }) =>
-      Effect.gen(function* () {
-        const checked = yield* Deferred.make<void>();
-        let reconnects = false;
-        let checks = 0;
-        const { seen, layer } = hostWithTunnels(
-          (tunnel) =>
-            reconnects && tunnel === 1
-              ? Deferred.succeed(checked, undefined).pipe(
-                  Effect.as(++checks === 1 && ownServerAtFirst),
-                )
-              : Effect.succeed(true),
-          // The other process accepts the request and says nothing.
-          HttpClient.make((request) =>
-            reconnects && seen.tunnels === 1 ? Effect.never : testHttpClient.execute(request),
-          ),
-        );
-        yield* Effect.gen(function* () {
-          const manager = yield* SshTunnel.SshEnvironmentManager;
-          yield* manager.ensureEnvironment(devbox);
-          reconnects = true;
-          const reconnect = yield* Effect.forkChild(manager.ensureEnvironment(devbox));
-          yield* Deferred.await(checked);
-          yield* TestClock.adjust(Duration.seconds(6));
-          yield* Fiber.join(reconnect);
-          assert.deepEqual(seen, { tunnels: 2, closed: 1 });
-        }).pipe(Effect.provide(layer), Effect.scoped);
-      }),
+  ])("replaces a slow tunnel when another process took the port $moment", ({ ownServerAtFirst }) =>
+    Effect.gen(function* () {
+      const checked = yield* Deferred.make<void>();
+      let reconnects = false;
+      let checks = 0;
+      const { seen, layer } = hostWithTunnels(
+        (tunnel) =>
+          reconnects && tunnel === 1
+            ? Deferred.succeed(checked, undefined).pipe(
+                Effect.as(++checks === 1 && ownServerAtFirst),
+              )
+            : Effect.succeed(true),
+        // The other process accepts the request and says nothing.
+        HttpClient.make((request) =>
+          reconnects && seen.tunnels === 1 ? Effect.never : testHttpClient.execute(request),
+        ),
+      );
+      yield* Effect.gen(function* () {
+        const manager = yield* SshTunnel.SshEnvironmentManager;
+        yield* manager.ensureEnvironment(devbox);
+        reconnects = true;
+        const reconnect = yield* Effect.forkChild(manager.ensureEnvironment(devbox));
+        yield* Deferred.await(checked);
+        yield* TestClock.adjust(Duration.seconds(6));
+        yield* Fiber.join(reconnect);
+        assert.deepEqual(seen, { tunnels: 2, closed: 1 });
+      }).pipe(Effect.provide(layer), Effect.scoped);
+    }),
   );
 
   it.effect("reuses the local port when an idle tunnel is rebuilt", () =>
