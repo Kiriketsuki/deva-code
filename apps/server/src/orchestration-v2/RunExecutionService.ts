@@ -747,7 +747,7 @@ export interface RunExecutionServiceV2StartRootRunInput {
   /** Puts a run whose prompt background work blocked back in the queue; false lets it fail. */
   readonly returnToQueue?: (
     providerThread: OrchestrationV2ProviderThread,
-  ) => Effect.Effect<boolean, EventSink.EventSinkV2Error | ProjectionStoreV2Error>;
+  ) => Effect.Effect<boolean>;
   readonly message: ProviderAdapter.ProviderAdapterTurnMessage;
   readonly modelSelection: ModelSelection;
   readonly runtimePolicy: ProviderAdapter.ProviderAdapterRuntimePolicy;
