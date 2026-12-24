@@ -544,13 +544,19 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
   return handlers as Toolkit.HandlersFrom<Tools>;
 });
 
+/** Refuses a call the caller's role does not allow. "queue" sends the message as a queued one. */
+type RoleCheck = (
+  toolName: string,
+  params: unknown,
+  remote: boolean,
+) => Effect.Effect<
+  "queue" | undefined,
+  OrchestratorMcpFailure,
+  McpInvocationContext.McpInvocationContext
+>;
+
 /** The role check when no constitution service runs, as in toolkit tests that never govern. */
-const ungoverned = (
-  _toolName: string,
-  _params: unknown,
-  _remote: boolean,
-): Effect.Effect<void, OrchestratorMcpFailure, McpInvocationContext.McpInvocationContext> =>
-  Effect.void;
+const ungoverned: RoleCheck = () => Effect.succeed(undefined);
 
 /** The authority header's server-enforced limits. Outside clients have no thread role. */
 const roleGate = Effect.fn("McpToolAccess.roleGate")(function* <
@@ -566,7 +572,7 @@ const roleGate = Effect.fn("McpToolAccess.roleGate")(function* <
     // An unknown tool counts as a write tool, so the gate fails closed.
     return tool === undefined ? false : Context.get(tool.annotations, Tool.Readonly);
   };
-  return Effect.fn("McpToolAccess.govern")(function* (
+  const govern: RoleCheck = Effect.fn("McpToolAccess.govern")(function* (
     toolName: string,
     params: unknown,
     remote: boolean,
@@ -617,6 +623,7 @@ const roleGate = Effect.fn("McpToolAccess.roleGate")(function* <
       return "queue" as const;
     }
   });
+  return govern;
 });
 
 /**

@@ -1,3 +1,4 @@
+// oxlint-disable effecttsgo/node-builtin-import -- makes real private keys, synchronously, for the test table
 import * as NodeCrypto from "node:crypto";
 
 import { describe, expect, it } from "vite-plus/test";
@@ -56,10 +57,10 @@ describe("findCredentialKinds", () => {
     ["a Claude login", `sk-ant-oat01-${random(95, URL_SAFE)}`, "Claude login token"],
     [
       "an OpenAI project key",
-      `sk-proj-${random(74, URL_SAFE)}T3Blbk${"FJ"}${random(74, URL_SAFE)}`,
+      `sk-proj-${random(74, URL_SAFE)}T3BlbkFJ${random(74, URL_SAFE)}`,
       "OpenAI key",
     ],
-    ["an old OpenAI key", `sk-${random(20)}T3Blbk${"FJ"}${random(20)}`, "OpenAI key"],
+    ["an old OpenAI key", `sk-${random(20)}T3BlbkFJ${random(20)}`, "OpenAI key"],
     ["OpenRouter", `sk-or-v1-${random(64, HEX)}`, "OpenRouter key"],
     ["an AWS key id", `AKIA${random(16, BASE32)}`, "AWS access key"],
     ["a temporary AWS key id", `ASIA${random(16, BASE32)}`, "AWS access key"],
@@ -124,15 +125,15 @@ describe("findCredentialKinds", () => {
     ["a cut token", `${withChecksum("ghp_").slice(0, 12)}...`],
     ["prefixes in prose", "The forms are ghp_, gho_, github_pat_, sk-ant-api03-, AKIA and xoxb-."],
     ["a pattern", "/^(gh[pousr]_)[A-Za-z0-9]{36}$/ and /AKIA[A-Z0-9]{16}/"],
-    ["the alphabet as a body", `gho_${"abcdefghijklmnopqrstuvwxyz0123456789"}`],
+    ["the alphabet as a body", "gho_abcdefghijklmnopqrstuvwxyz0123456789"],
     ["a repeated body", `gho_${"aB3dE6".repeat(6)}`],
     ["letters and digits in turn", `sk-ant-api03-${"a1b2c3d4e5f6g7h8i9j0".repeat(5).slice(0, 93)}AA`],
     ["words as a body", `sk-ant-api03-${"your-anthropic-key-goes-here-".repeat(4).slice(0, 93)}AA`],
     ["an identifier", `hf_${"loadPretrainedModelFromHubDirectory".slice(0, 34)}`],
-    ["the AWS documentation key id", `AKIAIOSFODNN7${"EXAMPLE"}`],
+    ["the AWS documentation key id", "AKIAIOSFODNN7EXAMPLE"],
     [
       "the AWS documentation secret key",
-      `aws_secret_access_key = wJalrXUtnFEMI/K7MDENG/bPxRfiCY${"EXAMPLEKEY"}`,
+      "aws_secret_access_key = wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
     ],
     ["a Slack sample", `xoxb-${"123456789012-".repeat(2)}abcdefghijklmnopqrstuvwx`],
     ["a private key header in prose", "It begins with -----BEGIN PRIVATE KEY----- and a real body."],
