@@ -1,0 +1,363 @@
+import type { ThreadListGroupHeading } from "@deva/client-runtime/state/thread-list";
+import {
+  rollUpThreadGroups,
+  threadGroupContent,
+} from "@deva/client-runtime/state/thread-group-rollup";
+import type { EnvironmentThreadShell } from "@deva/client-runtime/state/shell";
+import { EnvironmentId, ProviderInstanceId, ThreadId, type ThreadGroup } from "@deva/contracts";
+import { act, memo, type ReactNode } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+
+import { makeThreadShellFixture } from "../../test-fixtures";
+import { buildThreadListItems, buildThreadListRowItems } from "../threads/threadList";
+import {
+  createGroupScreenItemsCache,
+  groupCardItemsAreEqual,
+  type GroupCardThreadItem,
+} from "./home-group-items";
+
+type NativeProps = {
+  children?: ReactNode;
+  accessibilityLabel?: string;
+  accessibilityRole?: string;
+  accessibilityState?: { readonly expanded?: boolean };
+  onPress?: () => void;
+};
+type MenuItem = { id?: string; title: string };
+
+const mockState = vi.hoisted(() => ({
+  queueCounts: { openNeedsYou: 0, openWaits: 0 },
+  menuActions: [] as MenuItem[],
+  pressMenu: (_id: string) => {},
+}));
+
+/* oxlint-disable deva/no-mock-soup-in-tests -- jsdom cannot load native views. Keep the real group card items and labels. */
+vi.mock("react-native", () => ({
+  useWindowDimensions: () => ({ width: 411, height: 900, fontScale: 1 }),
+  View: ({ children, accessibilityLabel, accessibilityRole }: NativeProps) => (
+    <div role={accessibilityRole} aria-label={accessibilityLabel}>
+      {children}
+    </div>
+  ),
+  Pressable: ({ children, accessibilityLabel, accessibilityState, onPress }: NativeProps) => (
+    <button
+      type="button"
+      aria-label={accessibilityLabel}
+      aria-expanded={accessibilityState?.expanded}
+      onClick={onPress}
+    >
+      {children}
+    </button>
+  ),
+}));
+vi.mock("@effect/atom-react", () => ({
+  useAtomValue: () => mockState.queueCounts,
+}));
+vi.mock("@react-navigation/native", () => ({
+  useNavigation: () => ({ navigate: vi.fn() }),
+}));
+vi.mock("../../components/ui/AppSymbol", () => ({
+  SymbolView: ({ name }: { name: string }) => <i data-symbol={name} />,
+}));
+vi.mock("../../components/ui/AppText", () => ({
+  AppText: ({ children }: NativeProps) => <span>{children}</span>,
+}));
+vi.mock("../../components/ui/Menu", () => ({
+  Menu: (props: {
+    children: ReactNode;
+    actions: MenuItem[];
+    onPressAction: (event: { nativeEvent: { event: string } }) => void;
+  }) => {
+    mockState.menuActions = props.actions;
+    mockState.pressMenu = (event) => props.onPressAction({ nativeEvent: { event } });
+    return <>{props.children}</>;
+  },
+}));
+vi.mock("../../state/coordinatorQueues", () => ({
+  groupQueueCountsAtom: () => ({}),
+}));
+vi.mock("../queues/QueueControls", () => ({
+  GroupQueueControls: () => null,
+  useQueueCountLabels: () => ({
+    needsYou: (n: number) => `${n} needs you`,
+    waits: (n: number) => `${n} waiting`,
+  }),
+}));
+vi.mock("../threads/ThreadGroupEditSheet", () => ({ ThreadGroupIcon: () => null }));
+vi.mock("../threads/ThreadListGroupHeader", () => ({
+  useThreadGroupMenu: () => ({
+    actions: [
+      { id: "group:edit", title: "Edit group" },
+      { id: "group:ungroup", title: "Ungroup threads" },
+    ],
+    select: vi.fn(),
+  }),
+}));
+/* oxlint-enable deva/no-mock-soup-in-tests */
+
+import {
+  GroupCardEnd,
+  GroupCardHeader,
+  GroupCardPartHeader,
+  GroupCardQuietToggle,
+} from "./GroupCardItems";
+
+let container: HTMLElement;
+let root: ReturnType<typeof createRoot>;
+beforeEach(() => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  mockState.queueCounts = { openNeedsYou: 0, openWaits: 0 };
+  mockState.menuActions = [];
+  container = document.createElement("div");
+  root = createRoot(container);
+});
+afterEach(async () => {
+  await act(async () => root.unmount());
+  vi.unstubAllGlobals();
+});
+const render = (node: ReactNode) => act(async () => root.render(node));
+
+const heading: ThreadListGroupHeading = {
+  key: "group:active:barn",
+  group: { id: "barn", name: "Barn", parentGroupId: "farm" },
+  section: "active",
+  depth: 1,
+  parentGroupId: "farm",
+  count: 4,
+  partial: false,
+  collapsed: false,
+  active: false,
+  dot: null,
+  pullRequestCount: 0,
+  sharedWakeAt: null,
+  environmentIds: [EnvironmentId.make("desk")],
+};
+
+describe("GroupCardItems", () => {
+  it("renders a folded sub-group header with its count, urgent state icon and word, and group menu", async () => {
+    const onToggle = vi.fn();
+    await render(
+      <GroupCardHeader
+        item={{
+          type: "group-card-header",
+          key: "group-card-header:barn",
+          heading: { ...heading, collapsed: true },
+          stateCounts: { needsYou: 1, failed: 0, limited: 0, offline: 0, working: 2, done: 1 },
+          collapsed: true,
+          closesCard: true,
+          rail: { depth: 1, ancestorContinues: [], ownContinues: false },
+          childRailColumn: null,
+        }}
+        canEdit
+        indentStep={22}
+        onToggle={onToggle}
+      />,
+    );
+    const button = container.querySelector("button")!;
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+    expect(button.getAttribute("aria-label")).toBe(
+      "Barn, 1 needs you, 2 working, 1 done, 4 threads",
+    );
+    expect(container.textContent).toContain("Barn");
+    expect(container.textContent).toContain("4 threads");
+    expect(container.textContent).toContain("1 needs you");
+    // Urgent state shows an icon beside its word, never colour only.
+    expect([...container.querySelectorAll("i")].map((icon) => icon.dataset.symbol)).toContain(
+      "exclamationmark.circle.fill",
+    );
+    expect(mockState.menuActions.map((action) => action.id)).toEqual([
+      "group:edit",
+      "group:ungroup",
+    ]);
+    await act(async () => button.click());
+    expect(onToggle).toHaveBeenCalledOnce();
+  });
+
+  it("exposes part headings with header role and readable count", async () => {
+    await render(
+      <GroupCardPartHeader
+        item={{
+          type: "group-card-part-header",
+          key: "group-card-part::needs-a-look",
+          cardId: "",
+          part: "needs-a-look",
+          count: 2,
+          isCardTop: true,
+          hasPreviousPart: false,
+          rail: { depth: 0, ancestorContinues: [], ownContinues: false },
+        }}
+        indentStep={22}
+      />,
+    );
+    const header = container.querySelector('[role="header"]')!;
+    expect(header.getAttribute("aria-label")).toBe("Needs a look, 2");
+    expect(container.textContent).toBe("Needs a look2");
+  });
+
+  it("exposes the quiet line as a toggle with expanded state", async () => {
+    const onToggle = vi.fn();
+    await render(
+      <GroupCardQuietToggle
+        item={{
+          type: "group-card-quiet-toggle",
+          key: "group-card-quiet:barn",
+          cardId: "barn",
+          count: 3,
+          expanded: false,
+          isCardTop: false,
+          rail: { depth: 1, ancestorContinues: [], ownContinues: false },
+        }}
+        indentStep={22}
+        onToggle={onToggle}
+      />,
+    );
+    const closedButton = container.querySelector("button")!;
+    expect(closedButton.getAttribute("aria-label")).toBe("3 quiet threads");
+    expect(closedButton.getAttribute("aria-expanded")).toBe("false");
+    expect(closedButton.textContent).toBe("3 quiet");
+    await act(async () => closedButton.click());
+    expect(onToggle).toHaveBeenCalledWith("barn");
+
+    await render(
+      <GroupCardQuietToggle
+        item={{
+          type: "group-card-quiet-toggle",
+          key: "group-card-quiet:barn",
+          cardId: "barn",
+          count: 3,
+          expanded: true,
+          isCardTop: false,
+          rail: { depth: 1, ancestorContinues: [], ownContinues: false },
+        }}
+        indentStep={22}
+        onToggle={onToggle}
+      />,
+    );
+    expect(container.querySelector("button")!.getAttribute("aria-expanded")).toBe("true");
+  });
+
+  it("renders the card end cap without errors", async () => {
+    await render(
+      <GroupCardEnd
+        item={{
+          type: "group-card-end",
+          key: "group-card-end:",
+          cardId: "",
+          rail: { depth: 0, ancestorContinues: [], ownContinues: false },
+          childRailColumn: 0,
+        }}
+        indentStep={22}
+      />,
+    );
+    expect(container.innerHTML).not.toBe("");
+  });
+
+  it("does not redraw unaffected rows in a 60-thread group when one thread changes or a non-snoozing minute ticks", async () => {
+    const desk = EnvironmentId.make("desk");
+    const farm: ThreadGroup = { id: "farm", name: "Farm" };
+    const subs: ThreadGroup[] = Array.from({ length: 10 }, (_, index) => ({
+      id: `sub-${index}`,
+      name: `Sub ${index}`,
+      parentGroupId: index < 4 ? "farm" : `sub-${index - 4}`,
+    }));
+    const makeThread = (index: number, extra: Partial<EnvironmentThreadShell> = {}) =>
+      makeThreadShellFixture({
+        id: ThreadId.make(`t-${index}`),
+        environmentId: desk,
+        title: `Thread ${index}`,
+        modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+        group: index < 6 ? farm : subs[(index - 6) % subs.length]!,
+        runtime:
+          index % 2 === 0
+            ? {
+                status: "running",
+                activeRunId: null,
+                providerInstanceId: ProviderInstanceId.make("codex"),
+                providerName: null,
+                lastError: null,
+                updatedAt: "2026-12-20T12:00:00.000Z",
+              }
+            : null,
+        hasPendingApprovals: index % 2 === 1,
+        ...extra,
+      });
+
+    const initialThreads = Array.from({ length: 60 }, (_, index) => makeThread(index));
+    const cache = createGroupScreenItemsCache();
+    const buildItems = (threads: ReadonlyArray<EnvironmentThreadShell>, now: string) => {
+      const layout = buildThreadListItems({
+        threads,
+        environmentId: null,
+        searchQuery: "",
+        now,
+        workingShelfEnabled: true,
+        workingShelfExpanded: true,
+        snoozedShelfExpanded: false,
+        settledShelfExpanded: false,
+      });
+      const rows = buildThreadListRowItems({
+        items: layout.items,
+        pendingTasks: [],
+        snoozeLabelNow: now,
+        snoozeEnvironmentIds: new Set(),
+        ...(layout.groupHeadings ? { groupHeadings: layout.groupHeadings } : {}),
+      });
+      const rollup = rollUpThreadGroups({
+        threads,
+        open: layout.workspaceSections,
+        snoozed: layout.parkedThreads.snoozed,
+        settled: layout.parkedThreads.settled,
+        coordination: layout.coordinationByThreadKey,
+        openQuestionCounts: new Map(),
+        pendingSyncKeys: new Set(),
+        staleEnvironmentIds: new Set(),
+      });
+      return cache({
+        rows,
+        content: threadGroupContent(rollup, "farm"),
+        stateByThreadKey: rollup.stateByThreadKey,
+        collapsedGroupIds: new Set(),
+        expandedQuietCardIds: new Set(),
+      });
+    };
+
+    const drawCounts = new Map<string, number>();
+    const MemoRow = memo(
+      function MemoRow({ item }: { readonly item: GroupCardThreadItem }) {
+        drawCounts.set(item.key, (drawCounts.get(item.key) ?? 0) + 1);
+        return <div>{item.row.item.thread.title}</div>;
+      },
+      (prev, next) => groupCardItemsAreEqual(prev.item, next.item),
+    );
+    const renderItems = (items: ReturnType<typeof buildItems>) =>
+      render(
+        <div>
+          {items.map((item) =>
+            item.type === "group-card-thread" ? <MemoRow key={item.key} item={item} /> : null,
+          )}
+        </div>,
+      );
+
+    const first = buildItems(initialThreads, "2026-12-20T12:00:00.000Z");
+    await renderItems(first);
+    expect(drawCounts.size).toBe(60);
+
+    // A minute tick with no visible change returns the exact same list and draws 0 rows again.
+    const afterTick = buildItems(initialThreads, "2026-12-20T12:01:00.000Z");
+    expect(afterTick).toBe(first);
+    await renderItems(afterTick);
+    expect([...drawCounts.values()].every((count) => count === 1)).toBe(true);
+
+    // Changing one thread redraws only that thread and none of the other 59.
+    const edited = initialThreads.map((thread, index) =>
+      index === 12 ? { ...thread, title: "Thread 12 edited" } : thread,
+    );
+    const afterEdit = buildItems(edited, "2026-12-20T12:01:00.000Z");
+    await renderItems(afterEdit);
+    expect(drawCounts.get("list-thread:desk:t-12")).toBe(2);
+    for (const [key, count] of drawCounts) {
+      if (key !== "list-thread:desk:t-12") expect(count, key).toBe(1);
+    }
+  });
+});

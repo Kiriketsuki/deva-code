@@ -650,3 +650,142 @@ describe("the phone row", () => {
     expect(text).not.toContain("[pin]");
   });
 });
+
+describe("the group card row", () => {
+  const phone = { rowLayout: layoutOf(PHONE_DEFAULT_STORED_LAYOUT) };
+  const workingSample = samples.find(({ thread }) => thread.runtime?.status === "running")!;
+  const doneSample = {
+    ...quiet,
+    thread: {
+      ...quiet.thread,
+      latestRun: {
+        ...quiet.thread.latestRun!,
+        status: "completed" as const,
+        completedAt: "2026-12-20T11:00:00Z",
+      },
+      lastVisitedAt: "2026-12-20T10:00:00Z",
+    },
+  };
+  const approvalSample = {
+    ...quiet,
+    thread: { ...quiet.thread, hasPendingApprovals: true },
+  };
+  const limitedSample = {
+    ...quiet,
+    thread: {
+      ...quiet.thread,
+      runtime: {
+        ...failed.thread.runtime,
+        lastErrorClass: "usage_limit" as const,
+        lastError: "Quota reached",
+      },
+    },
+  };
+
+  it("shows the state icon on the left, specific words under Needs a look, timer for Working, and nothing for Done", async () => {
+    const ask = await row(approvalSample, {
+      ...phone,
+      groupCard: { part: "needs-a-look", state: "needs-you", hideMachine: true },
+    });
+    expect(ask.text).toBe("[exclamationmark.circle.fill] TITLE Approval");
+    expect(ask.name).toContain("Approval");
+    expect(ask.name).toContain("Studio");
+
+    const limit = await row(limitedSample, {
+      ...phone,
+      groupCard: { part: "needs-a-look", state: "limited", hideMachine: true },
+    });
+    expect(limit.text).toBe("[exclamationmark.circle.fill] TITLE Limited Quota reached");
+    expect(limit.name).toContain("Limited");
+    expect(limit.name).toContain("Quota reached");
+
+    const fail = await row(failed, {
+      ...phone,
+      groupCard: { part: "needs-a-look", state: "failed", hideMachine: true },
+    });
+    expect(fail.text).toBe("[xmark.circle] TITLE Failed Broken pipe");
+
+    const work = await row(workingSample, {
+      ...phone,
+      groupCard: { part: "working", state: "working", hideMachine: true },
+    });
+    expect(work.text).toBe("[circle.dashed] TITLE 4m");
+    expect(work.name).toContain("Working");
+    expect(work.name).toContain("Studio");
+
+    const finished = await row(doneSample, {
+      ...phone,
+      groupCard: { part: "done", state: "done", hideMachine: true },
+    });
+    expect(finished.text).toBe("[checkmark.circle.fill] TITLE");
+    expect(finished.name).toContain("Done");
+    expect(finished.name).toContain("Studio");
+
+    const idle = await row(quiet, {
+      ...phone,
+      groupCard: { part: "quiet", state: "quiet", hideMachine: true },
+    });
+    expect(idle.text).toBe("TITLE");
+    expect(idle.name).toContain("Studio");
+  });
+
+  it("keeps Working titles at full foreground contrast and mutes only quiet titles", async () => {
+    const titleClassOf = async (
+      sample: (typeof samples)[number],
+      groupCard: NonNullable<RowProps["groupCard"]>,
+    ) => {
+      await row(sample, { ...phone, groupCard });
+      const titleSpan = [...container.querySelectorAll("span")].find(
+        (el) => el.textContent === sample.thread.title,
+      )!;
+      return titleSpan.className;
+    };
+    const workClass = await titleClassOf(workingSample, {
+      part: "working",
+      state: "working",
+      hideMachine: true,
+    });
+    const doneClass = await titleClassOf(doneSample, {
+      part: "done",
+      state: "done",
+      hideMachine: true,
+    });
+    const quietClass = await titleClassOf(quiet, {
+      part: "quiet",
+      state: "quiet",
+      hideMachine: true,
+    });
+    expect(workClass).toContain("text-foreground");
+    expect(workClass).not.toContain("text-foreground-busy");
+    expect(doneClass).toContain("text-foreground");
+    expect(quietClass).toContain("text-foreground-muted");
+  });
+
+  it("shows the machine when hideMachine is false, and lets a saved custom layout win over points 8 and 9", async () => {
+    const differentMachine = await row(doneSample, {
+      ...phone,
+      groupCard: { part: "done", state: "done", hideMachine: false },
+    });
+    expect(differentMachine.text).toBe("[checkmark.circle.fill] TITLE [machine] Studio");
+
+    const custom = await row(withPullRequest, {
+      rowLayout: layoutOf(MOBILE_DEFAULT_STORED_LAYOUT),
+      groupCard: { part: "done", state: "done", hideMachine: true },
+    });
+    expect(custom.text).toContain("[machine] Studio");
+    expect(custom.text).toContain(String(withPullRequest.thread.pullRequests![0]!.number));
+    expect(custom.text).toContain("[provider]");
+  });
+
+  it("keeps the title minimum width in a narrow indented card", async () => {
+    await row(approvalSample, {
+      ...phone,
+      paneWidth: 190,
+      groupCard: { part: "needs-a-look", state: "needs-you", hideMachine: true },
+    });
+    const title = [...container.querySelectorAll("span")].find((el) =>
+      el.textContent?.includes(approvalSample.thread.title),
+    )!;
+    expect(title.closest(".min-w-12")).not.toBeNull();
+  });
+});

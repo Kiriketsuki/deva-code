@@ -5,7 +5,18 @@ import type { ThreadListShelfSpacerItem } from "./thread-list-shelf-anchor";
 type ScrollAnchorItem =
   | ThreadListRowItem
   | ThreadListShelfSpacerItem
-  | { readonly type: "list-show-more" | "home-tiles"; readonly key: string };
+  | {
+      readonly type:
+        | "list-show-more"
+        | "home-tiles"
+        | "group-card-header"
+        | "group-card-part-header"
+        | "group-card-thread"
+        | "group-card-delegated-task"
+        | "group-card-quiet-toggle"
+        | "group-card-end";
+      readonly key: string;
+    };
 
 interface AnchorSnapshot<ItemT extends ScrollAnchorItem> {
   readonly items: ReadonlyArray<ItemT>;

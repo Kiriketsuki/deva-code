@@ -5,6 +5,10 @@ import {
   priorityFromAction,
 } from "@deva/client-runtime/state/priority-quota";
 import { ThreadPriorityBadge, useChangePriority } from "./PriorityQuota";
+import type {
+  ThreadGroupCardPart,
+  ThreadGroupThreadState,
+} from "@deva/client-runtime/state/thread-group-rollup";
 import type { ThreadGroupRow } from "@deva/client-runtime/state/thread-groups";
 import {
   coordinationOwnStatusThread,
@@ -174,7 +178,7 @@ import {
 import { delegatedTasksPillLabel, ThreadDelegatedTasksPill } from "./thread-list-delegated-tasks";
 import { fitThreadRowTrailing, HOUR_MS, widestDurationMs } from "./thread-row-fit";
 import { QueuedMessageIcon } from "./queued-message-icon";
-import { phoneRowStatusLook, threadRowActivityLabel } from "./phone-thread-row";
+import { groupCardRowLook, phoneRowStatusLook, threadRowActivityLabel } from "./phone-thread-row";
 import {
   resolveThreadRowActivity,
   resolveThreadRowState,
@@ -360,11 +364,13 @@ export function ThreadRowStatus(props: {
    * shrinks nothing more in a line once one item meets its minimum.
    */
   readonly shrinks: boolean;
+  /** Group card rows draw their state icon at the left, so the right side omits it. */
+  readonly hideIcon?: boolean;
   readonly value: ThreadRowStatusValue;
 }) {
   const gt = useGT();
   const m = useMessages();
-  const { selected, value } = props;
+  const { selected, value, hideIcon = false } = props;
   if (value.kind === "woke") {
     return (
       <Pressable
@@ -375,19 +381,25 @@ export function ThreadRowStatus(props: {
         onLongPress={() => undefined}
         style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
       >
-        <SymbolView
-          name="alarm.fill"
-          size={WOKE_ICON_SIZE}
-          tintColorClassName={
-            selected ? selectedThreadRowColors.iconTintClassName : "accent-adaptive-sky-600-400"
-          }
-          type="monochrome"
-          weight="semibold"
-        />
+        {hideIcon ? null : (
+          <SymbolView
+            name="alarm.fill"
+            size={WOKE_ICON_SIZE}
+            tintColorClassName={
+              selected ? selectedThreadRowColors.iconTintClassName : "accent-adaptive-sky-600-400"
+            }
+            type="monochrome"
+            weight="semibold"
+          />
+        )}
         <Text
           className={cn(
             "shrink text-xs font-t3-bold",
-            selected ? selectedThreadRowColors.foregroundClassName : "text-adaptive-sky-600-400",
+            selected
+              ? selectedThreadRowColors.foregroundClassName
+              : hideIcon
+                ? "text-adaptive-sky-700-400"
+                : "text-adaptive-sky-600-400",
           )}
           numberOfLines={1}
         >
@@ -403,15 +415,17 @@ export function ThreadRowStatus(props: {
   );
   return (
     <View className={cn("flex-row items-center gap-1", props.shrinks && "shrink")}>
-      <SymbolView
-        name={label.icon}
-        size={STATUS_ICON_SIZE}
-        tintColorClassName={
-          selected ? selectedThreadRowColors.iconTintClassName : label.iconTintClassName
-        }
-        type="monochrome"
-        weight="semibold"
-      />
+      {hideIcon ? null : (
+        <SymbolView
+          name={label.icon}
+          size={STATUS_ICON_SIZE}
+          tintColorClassName={
+            selected ? selectedThreadRowColors.iconTintClassName : label.iconTintClassName
+          }
+          type="monochrome"
+          weight="semibold"
+        />
+      )}
       {label.label === null ? null : (
         <Text className={cn("shrink", textClassName)} numberOfLines={1}>
           {m(label.label)}
@@ -1353,6 +1367,12 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
   readonly preview?: boolean;
   /** One status at the right and the rest on line two: every row outside the tablet sidebar. */
   readonly oneStatus?: boolean;
+  /** Draws the row inside a group screen card with its part's left icon and compact right side. */
+  readonly groupCard?: {
+    readonly part: ThreadGroupCardPart;
+    readonly state: ThreadGroupThreadState;
+    readonly hideMachine: boolean;
+  };
 }) {
   const { width: windowWidth } = useWindowDimensions();
   const metrics = useThreadRowMetrics();
@@ -1424,14 +1444,17 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     () => phoneRow && isDefaultMobileRowLayout(rowLayout, "phone"),
     [phoneRow, rowLayout],
   );
+  const inGroupCard = props.groupCard !== undefined;
+  const compactGroupCard = inGroupCard && phoneDefault;
   const selected = props.selected === true;
   const grouped = props.outline !== undefined;
   // A folder's one-line row has no room for line two, so the phone draws it as a card.
   const cardRow = variant === "card" || grouped || (phoneDefault && inFolder);
   const rowAppearance = getThreadListRowAppearance(theme, sidebarPane, selected);
 
-  const swipeContainerStyle =
-    grouped && rowAppearance.swipeContainerStyle
+  const swipeContainerStyle = inGroupCard
+    ? ({ overflow: "hidden" } as const)
+    : grouped && rowAppearance.swipeContainerStyle
       ? { ...rowAppearance.swipeContainerStyle, marginVertical: 0 }
       : rowAppearance.swipeContainerStyle;
 
@@ -1480,10 +1503,11 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
   });
   const busy = shouldFadeThreadRow({ status, selected });
   // The sidebar fades a busy row. The phone gives its texts a quieter color instead, which stays
-  // readable, and full contrast on the background of a multi-selected row.
+  // readable, and full contrast on the background of a multi-selected row. Inside a group card,
+  // working threads keep full foreground contrast so they never look weaker than finished ones.
   const fadeCard = busy && !phoneRow;
   const busyTone =
-    busy && phoneRow
+    busy && phoneRow && !inGroupCard
       ? multiSelected
         ? { text: "text-foreground", icon: "accent-foreground" }
         : { text: "text-foreground-busy", icon: "accent-foreground-busy" }
@@ -1556,11 +1580,27 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     rowState === null
       ? undefined
       : phoneRowStatusLook(rowState, statusEntry ?? undefined, workingStartedAt !== null);
-  const statusTimerStartedAt = phoneRow
-    ? rowState?.kind === "working"
+  const cardLook = compactGroupCard
+    ? groupCardRowLook({
+        part: props.groupCard!.part,
+        rollupState: props.groupCard!.state,
+        rowState,
+        rawStatus: status,
+        ownStatus,
+        goalActive: thread.goal?.status === "active",
+        hasTimer: workingStartedAt !== null,
+      })
+    : null;
+  const statusTimerStartedAt = cardLook
+    ? cardLook.showsTimer
       ? workingStartedAt
       : null
-    : (workingStartedAt ?? (status === "waiting" ? (thread.latestRun?.completedAt ?? null) : null));
+    : phoneRow
+      ? rowState?.kind === "working"
+        ? workingStartedAt
+        : null
+      : (workingStartedAt ??
+        (status === "waiting" ? (thread.latestRun?.completedAt ?? null) : null));
   const coordinationCount = descendantActivityCount(coordination);
   const lineLayout = phoneDefault ? rowLayout : (props.outline?.differences.layout ?? rowLayout);
   const titleLine = cardRow
@@ -1582,22 +1622,32 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     !cardRow ||
     topItems.has("time") ||
     !VISIBLE_ROW_LINES.some((line) => lineLayout[line].some((token) => token.id === "time"));
-  const shownStatus = resolveShownRowStatus({
-    pendingLabel: (phoneRow ? rowState?.kind === "pending" : pendingSync) ? pendingLabel : null,
-    wakeLabel:
-      !pendingSync && snoozedRow && (phoneRow ? rowState?.kind === "snoozed" : !cardRow)
-        ? (snoozeWakeLabelText ?? null)
-        : null,
-    wokeLabel: (phoneRow ? rowState?.kind === "woke" : showsWoke)
-      ? gt({ context: "thread came back from snooze" })`Woke`
-      : null,
-    look: phoneRow ? phoneLook : (statusEntry ?? undefined),
-    timeLabel: (cardRow ? !phoneRow && topItems.has("time") : !(phoneRow && inFolder))
-      ? timeLabel
-      : null,
-    showsStatus,
-  });
-  const paneInset = THREAD_LIST_ROW_INSET[sidebarPane ? "sidebar" : "screen"];
+  const shownStatus = cardLook
+    ? props.groupCard!.part === "quiet" && rowState?.kind === "woke"
+      ? {
+          icon: false,
+          text: gt({ context: "thread came back from snooze" })`Woke`,
+          run: false,
+        }
+      : cardLook.rightLabel !== null || cardLook.showsTimer
+        ? { icon: false, text: cardLook.rightLabel ?? "", run: cardLook.showsTimer }
+        : null
+    : resolveShownRowStatus({
+        pendingLabel: (phoneRow ? rowState?.kind === "pending" : pendingSync) ? pendingLabel : null,
+        wakeLabel:
+          !pendingSync && snoozedRow && (phoneRow ? rowState?.kind === "snoozed" : !cardRow)
+            ? (snoozeWakeLabelText ?? null)
+            : null,
+        wokeLabel: (phoneRow ? rowState?.kind === "woke" : showsWoke)
+          ? gt({ context: "thread came back from snooze" })`Woke`
+          : null,
+        look: phoneRow ? phoneLook : (statusEntry ?? undefined),
+        timeLabel: (cardRow ? !phoneRow && topItems.has("time") : !(phoneRow && inFolder))
+          ? timeLabel
+          : null,
+        showsStatus,
+      });
+  const paneInset = inGroupCard ? 24 : THREAD_LIST_ROW_INSET[sidebarPane ? "sidebar" : "screen"];
   const folderIndent = THREAD_LIST_FOLDER_ROW_INDENT[sidebarPane ? "sidebar" : "screen"];
   const iconBeforeTitle =
     Boolean(props.project) && (cardRow ? topItems.has("projectIcon") : !inFolder);
@@ -1605,6 +1655,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     available:
       props.paneWidth -
       paneInset -
+      (compactGroupCard ? 26 : 0) -
       (inFolder && !grouped ? folderIndent : 0) -
       (grouped ? metrics.projectIconSize + 7 : 0) -
       (iconBeforeTitle ? metrics.projectIconSize + 7 : 0) -
@@ -1666,12 +1717,16 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
       (topItems.has("branch") && thread.branch ? metrics.machineIconSize + 7 : 0) +
       (topItems.has("environment") && props.environmentLabel ? metrics.machineIconSize + 7 : 0),
   });
+  const showsError =
+    (rawStatus === "failed" || rawStatus === "limited") && Boolean(thread.runtime?.lastError);
+  const fallbackCardStatusLabel =
+    cardLook?.fallbackStatusLabel != null ? m(cardLook.fallbackStatusLabel) : undefined;
   const baseAccessibilityLabel = threadListRowAccessibilityLabel(
     {
       title: thread.title,
       variant,
       woke: phoneRow ? rowState?.kind === "woke" : !pendingSync && showsWoke,
-      statusLabel: pendingSync ? undefined : (statusLabel?.label ?? undefined),
+      statusLabel: pendingSync ? undefined : (statusLabel?.label ?? fallbackCardStatusLabel),
       slimStatusLabel:
         phoneRow && showsSlimPhoneStatus && !pendingSync
           ? (statusLabel?.label ?? undefined)
@@ -1699,6 +1754,9 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
             : null,
           snoozedRow && variant !== "slim" ? snoozeWakeLabelText : null,
         ]
+      : []),
+    ...(inGroupCard
+      ? [props.environmentLabel, showsError ? (thread.runtime?.lastError ?? null) : null]
       : []),
     // A row that leaves out the pin or the pull request still names it.
     showPinIndicator && (phoneRow || !fit.pin)
@@ -2473,16 +2531,28 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     !isRegeneratingTitle;
   const titleColor = selected
     ? selectedThreadRowColors.foregroundClassName
-    : muteTitle
-      ? rowAppearance.mutedForegroundClassName
-      : (busyTone?.text ?? rowAppearance.foregroundClassName);
+    : inGroupCard
+      ? props.groupCard!.part === "quiet"
+        ? "text-foreground-muted"
+        : "text-foreground"
+      : muteTitle
+        ? rowAppearance.mutedForegroundClassName
+        : (busyTone?.text ?? rowAppearance.foregroundClassName);
+  const visibleEnvironmentLabel =
+    compactGroupCard && props.groupCard!.hideMachine ? null : props.environmentLabel;
+  const secondaryToneText = inGroupCard
+    ? "text-foreground-muted"
+    : rowAppearance.tertiaryForegroundClassName;
+  const secondaryToneIcon = inGroupCard
+    ? "accent-foreground-muted"
+    : rowAppearance.tertiaryIconTintClassName;
   const rowItemContent: ThreadRowItemContent = {
     environmentId: thread.environmentId,
     title: thread.title,
     priorityBadge: props.preview ? null : <ThreadPriorityBadge thread={thread} />,
     titleClassName: cn(
       "text-base",
-      !recede && "font-t3-medium",
+      (inGroupCard ? props.groupCard!.part !== "quiet" : !recede) && "font-t3-medium",
       titleColor,
       isRegeneratingTitle && !busyTone && "opacity-55",
     ),
@@ -2500,7 +2570,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
       !props.preview && !selectionMode && prBadgeLabel
         ? { label: prBadgeLabel, onPress: handleOpenPullRequests }
         : null,
-    environmentLabel: props.environmentLabel,
+    environmentLabel: visibleEnvironmentLabel,
     environmentMachine: props.environmentMachine,
     agents: providerInstance
       ? {
@@ -2516,19 +2586,19 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     tone: {
       text: selected
         ? selectedThreadRowColors.mutedForegroundClassName
-        : (busyTone?.text ?? rowAppearance.tertiaryForegroundClassName),
+        : (busyTone?.text ?? secondaryToneText),
       icon: selected
         ? selectedThreadRowColors.mutedIconTintClassName
-        : (busyTone?.icon ?? rowAppearance.tertiaryIconTintClassName),
+        : (busyTone?.icon ?? secondaryToneIcon),
       mutedIcon: rowAppearance.mutedIconTintClassName,
       time: selected
         ? selectedThreadRowColors.foregroundClassName
-        : (busyTone?.text ?? rowAppearance.tertiaryForegroundClassName),
-      providerSurfaceColor: rowAppearance.providerIconSurfaceColor,
+        : (busyTone?.text ?? secondaryToneText),
+      providerSurfaceColor: inGroupCard
+        ? theme["--color-card"]
+        : rowAppearance.providerIconSurfaceColor,
     },
   };
-  const showsError =
-    (rawStatus === "failed" || rawStatus === "limited") && Boolean(thread.runtime?.lastError);
   const questionBadge = questionLabel ? (
     <ThreadCoordinationBadge
       status="child_needs_attention"
@@ -2616,7 +2686,37 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
         }}
       />
     ) : null;
-  const statusNode = phoneRow ? (
+  const groupCardStatusNode = cardLook ? (
+    props.groupCard!.part === "quiet" && rowState?.kind === "woke" ? (
+      <ThreadRowStatus
+        environmentId={thread.environmentId}
+        selected={selected}
+        shrinks={statusShrinks}
+        hideIcon
+        value={{ kind: "woke", onDismiss: handleAcknowledgeWoke }}
+      />
+    ) : cardLook.rightLabel !== null || cardLook.showsTimer ? (
+      <ThreadRowStatus
+        environmentId={thread.environmentId}
+        selected={selected}
+        shrinks={statusShrinks}
+        hideIcon
+        value={{
+          kind: "run",
+          label: {
+            label: cardLook.rightLabel,
+            icon: "circle.dashed",
+            className: cardLook.rightClassName,
+            iconTintClassName: "",
+          },
+          timerStartedAt: statusTimerStartedAt,
+        }}
+      />
+    ) : null
+  ) : undefined;
+  const statusNode = cardLook ? (
+    groupCardStatusNode
+  ) : phoneRow ? (
     phoneStatusNode
   ) : pendingSync ? (
     <Text className={cn("text-xs", rowItemContent.tone.time)}>{pendingLabel}</Text>
@@ -2747,17 +2847,42 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     </View>
   );
 
+  const cardInnerContent = cardLook ? (
+    <View className="flex-row items-center gap-2.5">
+      <View
+        className="w-4 items-center justify-center"
+        importantForAccessibility="no-hide-descendants"
+        accessibilityElementsHidden
+      >
+        {cardLook.leftIcon.kind === "dot" ? (
+          <View className="h-1.5 w-1.5 rounded-full bg-foreground-muted" />
+        ) : (
+          <SymbolView
+            name={cardLook.leftIcon.name}
+            size={STATUS_ICON_SIZE}
+            tintColorClassName={cardLook.leftIcon.tintClassName}
+            type="monochrome"
+            weight="semibold"
+          />
+        )}
+      </View>
+      <View className="min-w-0 flex-1">{dimmedCardContent}</View>
+    </View>
+  ) : (
+    dimmedCardContent
+  );
+
   const fadedCardContent = props.outline ? (
     <View>
       <View className="pl-2" style={{ marginLeft: metrics.projectIconSize }}>
-        {dimmedCardContent}
+        {cardInnerContent}
         {!phoneRow && snoozedRow && snoozeWakeLabelText ? (
           <Text className={cn("text-xs", rowItemContent.tone.text)}>{snoozeWakeLabelText}</Text>
         ) : null}
       </View>
     </View>
   ) : (
-    dimmedCardContent
+    cardInnerContent
   );
 
   const selectableCardContent =
@@ -2799,13 +2924,24 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
   );
 
   const selectionHint = multiSelected ? gt`Deselects this thread.` : gt`Selects this thread.`;
-  const rowBackgroundClassName = rowAppearance.className;
-  const cardStyle =
-    multiSelected && !selected
+  const rowBackgroundClassName = inGroupCard ? "bg-card" : rowAppearance.className;
+  const swipeBackgroundColor = inGroupCard
+    ? theme["--color-card"]
+    : rowAppearance.swipeBackgroundColor;
+  const cardStyle = inGroupCard
+    ? {
+        backgroundColor:
+          multiSelected && !selected ? theme["--color-thread-hover"] : theme["--color-card"],
+      }
+    : multiSelected && !selected
       ? { ...rowAppearance.cardStyle, backgroundColor: theme["--color-thread-hover"] }
       : rowAppearance.cardStyle;
-  const slimStyle =
-    multiSelected && !selected
+  const slimStyle = inGroupCard
+    ? {
+        backgroundColor:
+          multiSelected && !selected ? theme["--color-thread-hover"] : theme["--color-card"],
+      }
+    : multiSelected && !selected
       ? { ...rowAppearance.style, backgroundColor: theme["--color-thread-hover"] }
       : rowAppearance.style;
 
@@ -2880,14 +3016,17 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
           <View>
             <View
               className={
-                inFolder && !grouped
-                  ? cn("py-1.5", THREAD_LIST_FOLDER_ROW_CONTENT_CLASS_NAME)
-                  : THREAD_LIST_ROW_CONTENT_CLASS_NAME
+                inGroupCard
+                  ? "px-3 py-1.5"
+                  : inFolder && !grouped
+                    ? cn("py-1.5", THREAD_LIST_FOLDER_ROW_CONTENT_CLASS_NAME)
+                    : THREAD_LIST_ROW_CONTENT_CLASS_NAME
               }
             >
               {selectableCardContent}
             </View>
             {THREAD_LIST_ROW_DIVIDERS &&
+            !inGroupCard &&
             props.showTrailingDivider !== false &&
             (!grouped || props.groupEnd) &&
             (grouped || !inFolder) ? (
@@ -3071,7 +3210,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
         <ThreadSwipeable
           dormant={dormant}
           threadKey={`${thread.environmentId}:${thread.id}`}
-          backgroundColor={rowAppearance.swipeBackgroundColor}
+          backgroundColor={swipeBackgroundColor}
           compactActions={variant !== "card"}
           containerStyle={swipeContainerStyle}
           enableTrackpadSwipe
