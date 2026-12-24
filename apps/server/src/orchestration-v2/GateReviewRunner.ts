@@ -109,10 +109,7 @@ const makeTextGeneratorRunner = Effect.gen(function* () {
   const run: GateReviewRunner["Service"]["run"] = Effect.fn("GateReviewRunner.run")(
     function* (input) {
       if (input.authorFamilies.length === 0 || input.authorFamilies.includes("unknown")) {
-        return yield* unavailable(
-          "An author model family is unknown.",
-          "review_no_independent_model",
-        );
+        return yield* unavailable("An author model family is unknown.", "review_author_unknown");
       }
       if (maybeGenerators._tag === "None") {
         return yield* unavailable(
@@ -130,10 +127,7 @@ const makeTextGeneratorRunner = Effect.gen(function* () {
       }
       const runner = yield* generators.runner(candidate.selection.instanceId);
       if (runner === undefined) {
-        return yield* unavailable(
-          "The reviewer is no longer set up.",
-          "review_no_independent_model",
-        );
+        return yield* unavailable("The reviewer is no longer set up.", "review_unavailable");
       }
       const payload = yield* runner({
         operation: "generateReviewGuide",

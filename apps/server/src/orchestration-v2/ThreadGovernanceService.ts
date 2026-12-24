@@ -67,7 +67,7 @@ import { sanitizeMergeFailureCause } from "./mergeApprovalNeedsYou.ts";
 import {
   decodeStoredMergeError,
   encodeStoredMergeError,
-  formatForgeUnreadableCause,
+  formatForgeFailure,
   formatMergeFailureForApproval,
   renderMergeBlockCause,
   type RenderedMergeBlockCause,
@@ -622,7 +622,10 @@ const make = Effect.gen(function* () {
     const { canMerge } = yield* authority(constitution);
     if (constitution.threadRole !== "owner" || !canMerge) {
       return ready(
-        deniedCause(renderMergeBlockCause("owner_required_for_main", { baseRef: pr.baseRef }), base),
+        deniedCause(
+          renderMergeBlockCause("owner_required_for_main", { baseRef: pr.baseRef }),
+          base,
+        ),
       );
     }
     const result = yield* gate.evaluate({
@@ -731,9 +734,9 @@ const make = Effect.gen(function* () {
       // The server reads the PR itself. It never trusts the base or head the caller names.
       const read = yield* forge.readPullRequest(input.prUrl).pipe(Effect.result);
       if (Result.isFailure(read)) {
-        const rendered = formatForgeUnreadableCause(
+        const rendered = formatForgeFailure(
           "pr_unreadable",
-          "this pull request",
+          { kind: "read", fact: "this pull request" },
           read.failure,
         );
         return {
@@ -986,9 +989,9 @@ const make = Effect.gen(function* () {
           const readAt = yield* nowIso;
           pr = yield* forge.readPullRequest(prUrl).pipe(
             Effect.mapError((error) => {
-              const rendered = formatForgeUnreadableCause(
+              const rendered = formatForgeFailure(
                 "pr_unreadable",
-                "this pull request",
+                { kind: "read", fact: "this pull request" },
                 error,
               );
               return new GovernanceOperationError({
@@ -1168,9 +1171,9 @@ const make = Effect.gen(function* () {
                   causes: [rendered.cause],
                 });
               }
-              const rendered = formatForgeUnreadableCause(
+              const rendered = formatForgeFailure(
                 "github_merge_refused",
-                "the merge state",
+                { kind: "merge" },
                 mergeAttempt.failure,
               );
               return yield* new GovernanceOperationError({
@@ -1442,7 +1445,7 @@ const make = Effect.gen(function* () {
     "ThreadGovernanceService.decideAndMergeApproval",
   )(function* (actor, input) {
     if (actor.kind !== "user") {
-      const rendered = renderMergeBlockCause("decision_forbidden");
+      const rendered = renderMergeBlockCause("decision_forbidden", { cappedByOwner: false });
       return yield* new ThreadConstitutionEscalationForbiddenError({
         threadId: actor.threadId ?? ThreadId.make("unknown"),
         reason: rendered.reason,

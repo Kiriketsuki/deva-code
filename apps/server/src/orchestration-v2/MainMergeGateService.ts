@@ -39,7 +39,7 @@ import {
   packageScriptsChanged,
 } from "./MainMergeGateInvariants.ts";
 import {
-  formatForgeUnreadableCause,
+  formatForgeFailure,
   formatReviewErrorCause,
   renderMergeBlockCause,
   type RenderedMergeBlockCause,
@@ -259,9 +259,14 @@ const make = Effect.gen(function* () {
       Effect.succeed(
         failed(
           "first_run_green_checks",
-          formatForgeUnreadableCause(
+          formatForgeFailure(
             "checks_unreadable",
-            error.operation.includes("BranchProtection") ? "branch protection" : "CI checks",
+            {
+              kind: "read",
+              fact: error.operation.includes("BranchProtection")
+                ? "branch protection"
+                : "CI checks",
+            },
             error,
           ),
         ),
@@ -289,7 +294,11 @@ const make = Effect.gen(function* () {
         Effect.succeed(
           failed(
             "protected_paths_untouched",
-            formatForgeUnreadableCause("package_scripts_unreadable", "package.json", error),
+            formatForgeFailure(
+              "package_scripts_unreadable",
+              { kind: "read", fact: "package.json" },
+              error,
+            ),
           ),
         ),
       ),
@@ -333,7 +342,11 @@ const make = Effect.gen(function* () {
       Effect.succeed(
         failed(
           "monotonic_test_ratchet",
-          formatForgeUnreadableCause("test_metrics_unreadable", "CI test metrics", error),
+          formatForgeFailure(
+            "test_metrics_unreadable",
+            { kind: "read", fact: "CI test metrics" },
+            error,
+          ),
         ),
       ),
     ),
@@ -462,7 +475,11 @@ const make = Effect.gen(function* () {
     );
     if (files._tag === "Failure") {
       return singleCauseFailure(
-        formatForgeUnreadableCause("changed_files_unreadable", "the changed files", files.failure),
+        formatForgeFailure(
+          "changed_files_unreadable",
+          { kind: "read", fact: "the changed files" },
+          files.failure,
+        ),
       );
     }
     const diffHash = computeDiffHash(files.success);
@@ -505,7 +522,7 @@ const make = Effect.gen(function* () {
     ];
     const { reasons, causes, notReadyReasons } = summarizeFailures(classified);
     return {
-      passed: reasons.length === 0,
+      passed: classified.every((result) => result.passed),
       reasons,
       causes,
       // The class marker is internal. The wire result keeps the contract shape.

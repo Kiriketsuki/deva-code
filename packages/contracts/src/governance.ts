@@ -280,6 +280,7 @@ export const MainMergeRequestDetails = Schema.Struct({
   checksPassed: Schema.optional(NonNegativeInt),
   checksTotal: Schema.optional(NonNegativeInt),
   reasons: Schema.Array(Schema.String),
+  /** Older clients drop unknown codes during decode, so never pair causes and reasons by index. */
   causes: Schema.optionalKey(ForwardCompatibleMergeBlockCauses),
 });
 export type MainMergeRequestDetails = typeof MainMergeRequestDetails.Type;
@@ -332,6 +333,7 @@ export type MainMergeInvariantResult = typeof MainMergeInvariantResult.Type;
 export const GovernanceMergeAuthorizeResult = Schema.Struct({
   decision: GovernanceMergeDecision,
   reasons: Schema.Array(Schema.String),
+  /** Older clients drop unknown codes during decode, so never pair causes and reasons by index. */
   causes: Schema.optionalKey(ForwardCompatibleMergeBlockCauses),
   cappingOwnerThreadIds: Schema.Array(ThreadId),
   approvalId: Schema.optional(TrimmedNonEmptyString),
@@ -518,7 +520,7 @@ export class GovernanceApprovalRequiredError extends Schema.TaggedError<Governan
     }
     if (this.reasons)
       return `${this.reasons.join(" ")} Opened an approval request in Needs You for ${this.prUrl} (${this.approvalId}). Do not add a deva_needs_you card for this approval.`;
-    return `This merge of ${this.prUrl} needs your approval in Needs You (${this.approvalId}). Do not add a deva_needs_you card for this approval.`;
+    return `This merge of ${this.prUrl} needs the approval of the user in Needs You (${this.approvalId}). Do not add a deva_needs_you card for this approval.`;
   }
 }
 

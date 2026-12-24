@@ -14,33 +14,106 @@ import * as Schema from "effect/Schema";
 import { sanitizeGovernanceDetail } from "./governanceDetail.ts";
 
 export const MAX_MERGE_FAILURE_CAUSE_CHARS = 200;
+const MAX_REVIEW_FINDINGS_CHARS = 1000;
+const MAX_EXTERNAL_QUOTE_CHARS = 1000;
+const MAX_SHOWN_FILES = 10;
 
 const USER_DECIDES_STEP = "The user approves or declines this merge.";
+const MERGE_REFUSED_STEP = "Open this pull request on GitHub and fix what blocks the merge.";
+const REVIEW_REJECTED_STEP = "Fix the review findings and push a new commit.";
+const GITHUB_AUTH_STEP = "Check the GitHub login in Settings > Source control & issues.";
+const TRY_AGAIN_STEP = "Try the merge again.";
 
-export interface MergeBlockCauseFacts {
-  readonly baseRef?: string | undefined;
-  readonly role?: string | undefined;
-  readonly owners?: ReadonlyArray<string> | undefined;
-  readonly preset?: MainMergeGrantPreset | undefined;
-  readonly name?: string | undefined;
-  readonly files?: ReadonlyArray<string> | undefined;
-  readonly path?: string | undefined;
-  readonly base?: number | undefined;
-  readonly head?: number | undefined;
-  readonly state?: string | undefined;
-  readonly count?: number | undefined;
-  readonly changedLines?: number | undefined;
-  readonly max?: number | undefined;
-  readonly family?: string | undefined;
-  readonly findings?: ReadonlyArray<string> | undefined;
-  readonly shortSha?: string | undefined;
-  readonly actualSha?: string | undefined;
-  readonly approvedSha?: string | undefined;
-  readonly fact?: string | undefined;
-  readonly httpStatus?: string | undefined;
-  readonly quotedMessage?: string | undefined;
-  readonly permanentStatus?: boolean | undefined;
-  readonly cappedByOwner?: boolean | undefined;
+type ForgeFailureTarget =
+  | { readonly kind: "read"; readonly fact: string }
+  | { readonly kind: "merge" };
+
+export interface MergeBlockCauseFactsMap {
+  readonly main_merges_paused: undefined;
+  readonly human_only_rule: undefined;
+  readonly owner_required_for_main: { readonly baseRef: string };
+  readonly role_cannot_merge: { readonly role: string };
+  readonly role_lost_merge_authority: { readonly role: string };
+  readonly wrong_actor_thread: undefined;
+  readonly orch_no_owner_approval: undefined;
+  readonly capping_owner_approval: { readonly owners: ReadonlyArray<string> };
+  readonly github_plan_limit: { readonly preset: MainMergeGrantPreset };
+  readonly branch_protection_unknown: { readonly baseRef: string };
+  readonly checks_missing: undefined;
+  readonly required_check_missing: { readonly name: string };
+  readonly check_failed: { readonly name: string };
+  readonly check_pending: { readonly name: string };
+  readonly no_trusted_check_app: undefined;
+  readonly no_required_checks: undefined;
+  readonly check_untrusted_source: { readonly name: string };
+  readonly check_first_run_failed: { readonly name: string };
+  readonly check_run_failed: { readonly name: string };
+  readonly protected_path_changed: { readonly files: ReadonlyArray<string> };
+  readonly package_scripts_changed: { readonly files: ReadonlyArray<string> };
+  readonly test_files_deleted: { readonly files: ReadonlyArray<string> };
+  readonly test_patch_omitted: { readonly path: string };
+  readonly tests_muted: { readonly path: string };
+  readonly test_metrics_missing: undefined;
+  readonly test_count_dropped: { readonly base: number; readonly head: number };
+  readonly coverage_dropped: { readonly base: number; readonly head: number };
+  readonly tests_required: undefined;
+  readonly pr_already_merged: undefined;
+  readonly pr_closed: undefined;
+  readonly pr_draft: undefined;
+  readonly pr_mergeability_unknown: undefined;
+  readonly pr_behind_base: { readonly baseRef: string };
+  readonly pr_has_conflicts: undefined;
+  readonly pr_blocked_by_github: undefined;
+  readonly pr_not_mergeable: { readonly state: string };
+  readonly open_review_threads: { readonly count: number };
+  readonly line_limit_exceeded: { readonly changedLines: number; readonly max: number };
+  readonly daily_merge_limit_reached: { readonly max?: number | undefined };
+  readonly review_commit_locked: undefined;
+  readonly review_not_independent: { readonly family: string };
+  readonly review_wrong_commit: undefined;
+  readonly review_rejected: { readonly findings: ReadonlyArray<string> };
+  readonly review_test_quality_rejected: undefined;
+  readonly review_author_unknown: undefined;
+  readonly review_no_independent_model: undefined;
+  readonly review_unavailable: undefined;
+  readonly review_skipped_other_failure: undefined;
+  readonly merge_in_flight: undefined;
+  readonly pr_head_changed: { readonly shortSha: string };
+  readonly pr_base_changed: { readonly baseRef: string };
+  readonly approval_not_valid_for_main: undefined;
+  readonly pr_merged_other_commit: { readonly actualSha: string; readonly approvedSha: string };
+  readonly approval_mismatch: undefined;
+  readonly approval_not_pending: undefined;
+  readonly approval_not_found: undefined;
+  readonly decision_forbidden: { readonly cappedByOwner?: boolean | undefined };
+  readonly settings_unreadable: undefined;
+  readonly pr_unreadable: undefined;
+  readonly changed_files_unreadable: undefined;
+  readonly checks_unreadable: undefined;
+  readonly package_scripts_unreadable: undefined;
+  readonly test_metrics_unreadable: undefined;
+  readonly daily_usage_unreadable: undefined;
+  readonly merge_outcome_unknown: undefined;
+  readonly github_auth_failed: {
+    readonly target: ForgeFailureTarget;
+    readonly httpStatus?: string | undefined;
+    readonly quotedMessage?: string | undefined;
+  };
+  readonly github_cli_missing: { readonly target: ForgeFailureTarget };
+  readonly github_timeout: { readonly target: ForgeFailureTarget };
+  readonly github_invalid_response: { readonly target: ForgeFailureTarget };
+  readonly github_merge_refused: {
+    readonly httpStatus?: string | undefined;
+    readonly quotedMessage?: string | undefined;
+  };
+  readonly github_request_failed: {
+    readonly target: ForgeFailureTarget;
+    readonly httpStatus?: string | undefined;
+    readonly permanentStatus?: boolean | undefined;
+    readonly quotedMessage?: string | undefined;
+  };
+  readonly unsupported_pr_url: undefined;
+  readonly local_merge_guard_blocked: undefined;
 }
 
 export interface RenderedMergeBlockCause {
@@ -50,11 +123,15 @@ export interface RenderedMergeBlockCause {
   readonly reason: string;
 }
 
-interface MergeBlockCauseEntry {
+type MergeBlockCauseEntry<C extends MergeBlockCauseCode> = {
   readonly kind: MergeBlockCauseKind;
-  readonly message: (facts?: MergeBlockCauseFacts) => string;
-  readonly nextStep: (facts?: MergeBlockCauseFacts) => string;
-}
+  readonly message: (facts: MergeBlockCauseFactsMap[C]) => string;
+  readonly nextStep: (facts: MergeBlockCauseFactsMap[C]) => string;
+};
+
+type MergeBlockCauseCatalog = {
+  readonly [C in MergeBlockCauseCode]: MergeBlockCauseEntry<C>;
+};
 
 const PRESET_LABELS: Readonly<Record<MainMergeGrantPreset, string>> = {
   human_only: "Human only",
@@ -63,58 +140,62 @@ const PRESET_LABELS: Readonly<Record<MainMergeGrantPreset, string>> = {
   autonomous: "Autonomous",
 };
 
-const shortenQuoted = (text: string, maxChars: number): string => {
+const shortenText = (text: string, maxChars: number): string => {
   if (maxChars <= 0) return "";
   if (text.length <= maxChars) return text;
   if (maxChars <= 3) return text.slice(0, maxChars);
   return `${text.slice(0, maxChars - 3).trimEnd()}...`;
 };
 
-const cleanDynamicText = (raw: string): string =>
-  sanitizeGovernanceDetail(raw)
-    .replace(/\b(?:gh|git|curl)\s+(?:api|pr|merge|push)\b[^.]*\.?/gi, "")
-    .replace(/[;—]/g, ",")
-    .replace(/\s+/g, " ")
+/** Removes only control characters, tokens, semicolons, and em-dashes from names. */
+const sanitizeName = (raw: string): string =>
+  raw
+    .replace(/[\p{Cc}\p{Cf}\s]+/gu, " ")
+    .replace(/(?:github_pat_|gh[pousr]_)[\w.-]+/gi, "[redacted]")
+    .replace(
+      /\b(?:authorization\s*:\s*(?:(?:basic|bearer|token)\s+)?|bearer\s+|(?:gh_token|github_token|access_token|token)\s*[=:]\s*)\S+/gi,
+      "[redacted]",
+    )
+    .replace(/[;\u2014]/g, ",")
     .trim();
 
-const formatBoundedList = (items: ReadonlyArray<string> | undefined, maxChars: number): string => {
-  const joined = (items ?? [])
-    .map((item) => cleanDynamicText(item))
-    .filter((item) => item.length > 0)
-    .join(", ");
-  return shortenQuoted(joined || "protected items", maxChars);
+/** Cleans text from GitHub or a process, removing tokens, URLs, and raw CLI lines. */
+const sanitizeExternalText = (raw: string, maxChars = MAX_EXTERNAL_QUOTE_CHARS): string => {
+  const cleaned = raw
+    .replace(/[\p{Cc}\p{Cf}\s]+/gu, " ")
+    .replace(/https?:\/\/\S+/gi, "[url]")
+    .replace(/[?&][^\s=&#]+=[^\s&#]*/g, "[redacted]")
+    .replace(/(?:github_pat_|gh[pousr]_)[\w.-]+/gi, "[redacted]")
+    .replace(
+      /\b(?:authorization\s*:\s*(?:(?:basic|bearer|token)\s+)?|bearer\s+|(?:gh_token|github_token|access_token|token)\s*[=:]\s*)\S+/gi,
+      "[redacted]",
+    )
+    .replace(/\b(?:gh|git|curl)\s+(?:api|pr|merge|push)\b[^.]*\.?/gi, "")
+    .replace(/[;\u2014]/g, ",")
+    .replace(/\s+/g, " ")
+    .trim();
+  return shortenText(cleaned, maxChars);
 };
 
-const formatBoundedName = (value: string | undefined, fallback: string, maxChars = 60): string =>
-  shortenQuoted(cleanDynamicText(value ?? "") || fallback, maxChars);
+const formatFileList = (files: ReadonlyArray<string>): string => {
+  const cleaned = files.map(sanitizeName).filter((item) => item.length > 0);
+  if (cleaned.length <= MAX_SHOWN_FILES) return cleaned.join(", ");
+  const shown = cleaned.slice(0, MAX_SHOWN_FILES).join(", ");
+  return `${shown}, and ${cleaned.length - MAX_SHOWN_FILES} more`;
+};
 
-const formatFindings = (findings: ReadonlyArray<string> | undefined, maxChars: number): string => {
-  const cleaned = (findings ?? [])
-    .map((item) => cleanDynamicText(item))
+const formatFindings = (findings: ReadonlyArray<string>): string => {
+  const joined = findings
+    .map((item) => sanitizeExternalText(item, MAX_REVIEW_FINDINGS_CHARS))
     .filter((item) => item.length > 0)
     .join(" | ");
-  return shortenQuoted(cleaned, maxChars);
+  return shortenText(joined, MAX_REVIEW_FINDINGS_CHARS);
 };
 
-const formatBoundedMessage = (
-  prefix: string,
-  dynamic: string,
-  suffix: string,
-  nextStep: string,
-): string => {
-  const overhead = prefix.length + suffix.length + 1 + nextStep.length;
-  const budget = Math.max(16, MAX_MERGE_FAILURE_CAUSE_CHARS - overhead);
-  return `${prefix}${shortenQuoted(dynamic, budget)}${suffix}`;
-};
+const targetAction = (target: ForgeFailureTarget): string =>
+  target.kind === "merge" ? "merge this pull request" : `read ${target.fact}`;
 
-const MERGE_REFUSED_STEP = "Open this pull request on GitHub and fix what blocks the merge.";
-const REVIEW_REJECTED_STEP = "Fix the review findings and push a new commit.";
-const GITHUB_AUTH_STEP = "Check the GitHub login in Settings > Source control & issues.";
-const TRY_AGAIN_STEP = "Try the merge again.";
-
-export const MERGE_BLOCK_CAUSE_CATALOG: Readonly<
-  Record<MergeBlockCauseCode, MergeBlockCauseEntry>
-> = {
+export const MERGE_BLOCK_CAUSE_CATALOG: MergeBlockCauseCatalog = {
   main_merges_paused: {
     kind: "change_rule",
     message: () => "Pause main merges is on. It stops each merge into the default branch.",
@@ -128,19 +209,18 @@ export const MERGE_BLOCK_CAUSE_CATALOG: Readonly<
   owner_required_for_main: {
     kind: "change_rule",
     message: (facts) =>
-      `Only an Owner thread with merge permission can merge into ${formatBoundedName(facts?.baseRef, "main")}.`,
+      `Only an Owner thread with merge permission can merge into ${sanitizeName(facts.baseRef)}.`,
     nextStep: () => "Send this pull request to the Owner thread.",
   },
   role_cannot_merge: {
     kind: "change_rule",
-    message: (facts) =>
-      `The ${formatBoundedName(facts?.role, "current")} role cannot merge pull requests.`,
+    message: (facts) => `The ${sanitizeName(facts.role)} role cannot merge pull requests.`,
     nextStep: () => "Report to the parent thread.",
   },
   role_lost_merge_authority: {
     kind: "change_rule",
     message: (facts) =>
-      `This thread now holds the ${formatBoundedName(facts?.role, "current")} role and cannot use the earlier approval.`,
+      `This thread now holds the ${sanitizeName(facts.role)} role and cannot use the earlier approval.`,
     nextStep: () => "Ask the Owner thread to merge this pull request.",
   },
   wrong_actor_thread: {
@@ -155,22 +235,24 @@ export const MERGE_BLOCK_CAUSE_CATALOG: Readonly<
   },
   capping_owner_approval: {
     kind: "wait",
-    message: (facts) =>
-      facts?.owners && facts.owners.length > 0
-        ? `Stakeholder Owners must approve this merge first: ${formatBoundedList(facts.owners, 70)}.`
-        : "A Stakeholder Owner must approve this merge first.",
+    message: (facts) => {
+      const owners = facts.owners.map(sanitizeName).filter((id) => id.length > 0);
+      return owners.length > 0
+        ? `Stakeholder Owners must approve this merge first: ${owners.join(", ")}.`
+        : "A Stakeholder Owner must approve this merge first.";
+    },
     nextStep: () => "Wait for the listed Stakeholder Owners to approve this merge.",
   },
   github_plan_limit: {
     kind: "unreadable_fact",
     message: (facts) =>
-      `Deva Code could not read required checks because this GitHub plan has no branch protection API. The ${PRESET_LABELS[facts?.preset ?? "standard"]} rule requires them.`,
+      `Deva Code could not read required checks because this GitHub plan has no branch protection API. The ${PRESET_LABELS[facts.preset]} rule requires them.`,
     nextStep: () => USER_DECIDES_STEP,
   },
   branch_protection_unknown: {
     kind: "unreadable_fact",
     message: (facts) =>
-      `Deva Code could not read branch protection for ${formatBoundedName(facts?.baseRef, "main")} from GitHub. GitHub did not confirm its required checks.`,
+      `Deva Code could not read branch protection for ${sanitizeName(facts.baseRef)} from GitHub. GitHub did not confirm its required checks.`,
     nextStep: () => USER_DECIDES_STEP,
   },
   checks_missing: {
@@ -181,21 +263,19 @@ export const MERGE_BLOCK_CAUSE_CATALOG: Readonly<
   },
   required_check_missing: {
     kind: "fix_pr",
-    message: (facts) =>
-      `Required check ${formatBoundedName(facts?.name, "ci")} did not run on this commit.`,
-    nextStep: (facts) => `Run check ${formatBoundedName(facts?.name, "ci")} on GitHub.`,
+    message: (facts) => `Required check ${sanitizeName(facts.name)} did not run on this commit.`,
+    nextStep: (facts) => `Run check ${sanitizeName(facts.name)} on GitHub.`,
   },
   check_failed: {
     kind: "fix_pr",
-    message: (facts) => `Check ${formatBoundedName(facts?.name, "ci")} failed on this commit.`,
-    nextStep: (facts) =>
-      `Fix the failure in ${formatBoundedName(facts?.name, "ci")} and push a new commit.`,
+    message: (facts) => `Check ${sanitizeName(facts.name)} failed on this commit.`,
+    nextStep: (facts) => `Fix the failure in ${sanitizeName(facts.name)} and push a new commit.`,
   },
   check_pending: {
     kind: "wait",
-    message: (facts) => `Check ${formatBoundedName(facts?.name, "ci")} still runs on this commit.`,
+    message: (facts) => `Check ${sanitizeName(facts.name)} still runs on this commit.`,
     nextStep: (facts) =>
-      `Wait for ${formatBoundedName(facts?.name, "ci")} to finish, then try the merge again.`,
+      `Wait for ${sanitizeName(facts.name)} to finish, then try the merge again.`,
   },
   no_trusted_check_app: {
     kind: "change_rule",
@@ -210,71 +290,61 @@ export const MERGE_BLOCK_CAUSE_CATALOG: Readonly<
   check_untrusted_source: {
     kind: "change_rule",
     message: (facts) =>
-      `Check ${formatBoundedName(facts?.name, "ci")} came from an untrusted GitHub app or commit status.`,
+      `Check ${sanitizeName(facts.name)} came from an untrusted GitHub app or commit status.`,
     nextStep: () => USER_DECIDES_STEP,
   },
   check_first_run_failed: {
     kind: "fix_pr",
     message: (facts) =>
-      `The first run of check ${formatBoundedName(facts?.name, "ci")} failed on this commit.`,
-    nextStep: (facts) => `Fix ${formatBoundedName(facts?.name, "ci")} and push a new commit.`,
+      `The first run of check ${sanitizeName(facts.name)} failed on this commit.`,
+    nextStep: (facts) => `Fix ${sanitizeName(facts.name)} and push a new commit.`,
   },
   check_run_failed: {
     kind: "fix_pr",
-    message: (facts) =>
-      `A run of check ${formatBoundedName(facts?.name, "ci")} failed on this commit.`,
-    nextStep: (facts) => `Fix ${formatBoundedName(facts?.name, "ci")} and push a new commit.`,
+    message: (facts) => `A run of check ${sanitizeName(facts.name)} failed on this commit.`,
+    nextStep: (facts) => `Fix ${sanitizeName(facts.name)} and push a new commit.`,
   },
   protected_path_changed: {
     kind: "user_must_decide",
-    message: (facts) =>
-      formatBoundedMessage(
-        "This pull request edits protected files: ",
-        formatBoundedList(facts?.files, 120),
-        ".",
-        USER_DECIDES_STEP,
-      ),
+    message: (facts) => {
+      const list = formatFileList(facts.files);
+      return list.length > 0
+        ? `This pull request edits protected files: ${list}.`
+        : "This pull request edits protected files.";
+    },
     nextStep: () => USER_DECIDES_STEP,
   },
   package_scripts_changed: {
     kind: "user_must_decide",
-    message: (facts) =>
-      formatBoundedMessage(
-        "This pull request edits package scripts in ",
-        formatBoundedList(facts?.files, 120),
-        ".",
-        USER_DECIDES_STEP,
-      ),
+    message: (facts) => {
+      const list = formatFileList(facts.files);
+      return list.length > 0
+        ? `This pull request edits package scripts in ${list}.`
+        : "This pull request edits package scripts.";
+    },
     nextStep: () => USER_DECIDES_STEP,
   },
   test_files_deleted: {
     kind: "user_must_decide",
-    message: (facts) =>
-      formatBoundedMessage(
-        "This pull request deletes test files: ",
-        formatBoundedList(facts?.files, 120),
-        ".",
-        USER_DECIDES_STEP,
-      ),
+    message: (facts) => {
+      const list = formatFileList(facts.files);
+      return list.length > 0
+        ? `This pull request deletes test files: ${list}.`
+        : "This pull request deletes test files.";
+    },
     nextStep: () => USER_DECIDES_STEP,
   },
   test_patch_omitted: {
     kind: "unreadable_fact",
     message: (facts) =>
-      formatBoundedMessage(
-        "Deva Code could not read the diff for test file ",
-        formatBoundedName(facts?.path, "the test file", 90),
-        " from GitHub.",
-        USER_DECIDES_STEP,
-      ),
+      `Deva Code could not read the diff for test file ${sanitizeName(facts.path)} from GitHub.`,
     nextStep: () => USER_DECIDES_STEP,
   },
   tests_muted: {
     kind: "fix_pr",
-    message: (facts) =>
-      `This pull request skips or limits tests in ${formatBoundedName(facts?.path, "a test file", 70)}.`,
+    message: (facts) => `This pull request skips or limits tests in ${sanitizeName(facts.path)}.`,
     nextStep: (facts) =>
-      `Remove the muted test markers in ${formatBoundedName(facts?.path, "the test file", 50)} and push a new commit.`,
+      `Remove the muted test markers in ${sanitizeName(facts.path)} and push a new commit.`,
   },
   test_metrics_missing: {
     kind: "unreadable_fact",
@@ -283,16 +353,13 @@ export const MERGE_BLOCK_CAUSE_CATALOG: Readonly<
   },
   test_count_dropped: {
     kind: "fix_pr",
-    message: (facts) =>
-      `The test count dropped from ${facts?.base ?? 0} to ${facts?.head ?? 0}.`,
-    nextStep: (facts) =>
-      `Restore the test count to at least ${facts?.base ?? 0} and push a new commit.`,
+    message: (facts) => `The test count dropped from ${facts.base} to ${facts.head}.`,
+    nextStep: (facts) => `Restore the test count to at least ${facts.base} and push a new commit.`,
   },
   coverage_dropped: {
     kind: "fix_pr",
-    message: (facts) => `Test coverage dropped from ${facts?.base ?? 0}% to ${facts?.head ?? 0}%.`,
-    nextStep: (facts) =>
-      `Add tests to reach ${facts?.base ?? 0}% coverage and push a new commit.`,
+    message: (facts) => `Test coverage dropped from ${facts.base}% to ${facts.head}%.`,
+    nextStep: (facts) => `Add tests to reach ${facts.base}% coverage and push a new commit.`,
   },
   tests_required: {
     kind: "fix_pr",
@@ -321,10 +388,8 @@ export const MERGE_BLOCK_CAUSE_CATALOG: Readonly<
   },
   pr_behind_base: {
     kind: "fix_pr",
-    message: (facts) =>
-      `This pull request falls behind ${formatBoundedName(facts?.baseRef, "main")}.`,
-    nextStep: (facts) =>
-      `Update this branch from ${formatBoundedName(facts?.baseRef, "main")} on GitHub.`,
+    message: (facts) => `This pull request is behind ${sanitizeName(facts.baseRef)}.`,
+    nextStep: (facts) => `Update this branch from ${sanitizeName(facts.baseRef)} on GitHub.`,
   },
   pr_has_conflicts: {
     kind: "fix_pr",
@@ -339,29 +404,27 @@ export const MERGE_BLOCK_CAUSE_CATALOG: Readonly<
   pr_not_mergeable: {
     kind: "user_must_decide",
     message: (facts) =>
-      `GitHub reports this pull request as ${formatBoundedName(facts?.state, "not mergeable")} instead of clean.`,
+      `GitHub reports this pull request as ${sanitizeName(facts.state)} instead of clean.`,
     nextStep: () => USER_DECIDES_STEP,
   },
   open_review_threads: {
     kind: "fix_pr",
-    message: (facts) => {
-      const count = facts?.count ?? 1;
-      return count === 1
+    message: (facts) =>
+      facts.count === 1
         ? "This pull request has 1 unresolved review thread on GitHub."
-        : `This pull request has ${count} unresolved review threads on GitHub.`;
-    },
+        : `This pull request has ${facts.count} unresolved review threads on GitHub.`,
     nextStep: () => "Resolve the open review threads on GitHub.",
   },
   line_limit_exceeded: {
     kind: "user_must_decide",
     message: (facts) =>
-      `This pull request changes ${facts?.changedLines ?? 0} lines, above the ${facts?.max ?? 0} line limit.`,
+      `This pull request changes ${facts.changedLines} lines, above the ${facts.max} line limit.`,
     nextStep: () => USER_DECIDES_STEP,
   },
   daily_merge_limit_reached: {
     kind: "user_must_decide",
     message: (facts) =>
-      facts?.max !== undefined
+      facts.max !== undefined
         ? `This Owner reached the daily limit of ${facts.max} automatic main merges.`
         : "This Owner reached its daily limit of automatic main merges.",
     nextStep: () => USER_DECIDES_STEP,
@@ -374,7 +437,7 @@ export const MERGE_BLOCK_CAUSE_CATALOG: Readonly<
   review_not_independent: {
     kind: "change_rule",
     message: (facts) =>
-      `The reviewer model family (${formatBoundedName(facts?.family, "unknown")}) matches an author model family on this thread.`,
+      `The reviewer model family (${sanitizeName(facts.family)}) matches an author model family on this thread.`,
     nextStep: () => "Add a text generator from another model family in Settings on the web.",
   },
   review_wrong_commit: {
@@ -385,14 +448,9 @@ export const MERGE_BLOCK_CAUSE_CATALOG: Readonly<
   review_rejected: {
     kind: "fix_pr",
     message: (facts) => {
-      const findings = formatFindings(facts?.findings, 100);
+      const findings = formatFindings(facts.findings);
       return findings.length > 0
-        ? formatBoundedMessage(
-            "The independent reviewer rejected this change: ",
-            findings,
-            ".",
-            REVIEW_REJECTED_STEP,
-          )
+        ? `The independent reviewer rejected this change: ${findings}.`
         : "The independent reviewer rejected this change.";
     },
     nextStep: () => REVIEW_REJECTED_STEP,
@@ -401,6 +459,12 @@ export const MERGE_BLOCK_CAUSE_CATALOG: Readonly<
     kind: "fix_pr",
     message: () => "The independent reviewer rejected the test quality of this pull request.",
     nextStep: () => "Strengthen the tests and push a new commit.",
+  },
+  review_author_unknown: {
+    kind: "user_must_decide",
+    message: () =>
+      "Deva Code does not know which model wrote this change, so no reviewer counts as independent.",
+    nextStep: () => USER_DECIDES_STEP,
   },
   review_no_independent_model: {
     kind: "change_rule",
@@ -426,16 +490,15 @@ export const MERGE_BLOCK_CAUSE_CATALOG: Readonly<
   pr_head_changed: {
     kind: "user_must_decide",
     message: (facts) =>
-      `New commits landed on this pull request (head is now ${formatBoundedName(facts?.shortSha, "updated")}).`,
-    nextStep: (facts) =>
-      `Request the merge again for commit ${formatBoundedName(facts?.shortSha, "the new head")}.`,
+      `This pull request has new commits (head is now ${sanitizeName(facts.shortSha)}).`,
+    nextStep: (facts) => `Request the merge again for commit ${sanitizeName(facts.shortSha)}.`,
   },
   pr_base_changed: {
     kind: "user_must_decide",
     message: (facts) =>
-      `This pull request now targets branch ${formatBoundedName(facts?.baseRef, "main")} instead of the approved base.`,
+      `This pull request now targets branch ${sanitizeName(facts.baseRef)} instead of the approved base.`,
     nextStep: (facts) =>
-      `Request the merge again for target branch ${formatBoundedName(facts?.baseRef, "main")}.`,
+      `Request the merge again for target branch ${sanitizeName(facts.baseRef)}.`,
   },
   approval_not_valid_for_main: {
     kind: "user_must_decide",
@@ -445,7 +508,7 @@ export const MERGE_BLOCK_CAUSE_CATALOG: Readonly<
   pr_merged_other_commit: {
     kind: "fix_pr",
     message: (facts) =>
-      `GitHub merged commit ${formatBoundedName(facts?.actualSha, "unknown")} instead of the approved commit ${formatBoundedName(facts?.approvedSha, "unknown")}.`,
+      `GitHub merged commit ${sanitizeName(facts.actualSha)} instead of the approved commit ${sanitizeName(facts.approvedSha)}.`,
     nextStep: () => "Inspect the merged commit on GitHub.",
   },
   approval_mismatch: {
@@ -466,7 +529,7 @@ export const MERGE_BLOCK_CAUSE_CATALOG: Readonly<
   decision_forbidden: {
     kind: "user_must_decide",
     message: (facts) =>
-      facts?.cappedByOwner
+      facts.cappedByOwner
         ? "Only the user or a Stakeholder Owner can decide this approval."
         : "Only the user can decide this merge approval.",
     nextStep: () => "Wait for the right approver to decide this merge.",
@@ -515,56 +578,69 @@ export const MERGE_BLOCK_CAUSE_CATALOG: Readonly<
   github_auth_failed: {
     kind: "unreadable_fact",
     message: (facts) => {
-      const fact = facts?.fact ?? "GitHub data";
-      return facts?.httpStatus
-        ? `Deva Code could not read ${fact} because GitHub refused access (${facts.httpStatus}).`
-        : `Deva Code could not read ${fact} because GitHub refused access.`;
+      const statusPart = facts.httpStatus ? ` (${facts.httpStatus})` : "";
+      const quoted =
+        facts.target.kind === "merge" && facts.quotedMessage
+          ? sanitizeExternalText(facts.quotedMessage).replace(/\.+$/, "")
+          : "";
+      const prefix =
+        `Deva Code could not ${targetAction(facts.target)} because GitHub refused access${statusPart}`;
+      return quoted.length > 0 ? `${prefix}: ${quoted}.` : `${prefix}.`;
     },
     nextStep: () => GITHUB_AUTH_STEP,
   },
   github_cli_missing: {
     kind: "unreadable_fact",
     message: (facts) =>
-      `Deva Code could not read ${facts?.fact ?? "GitHub data"} because it could not start the GitHub CLI.`,
+      `Deva Code could not ${targetAction(facts.target)} because it could not start the GitHub CLI.`,
     nextStep: () => "Install gh on this server and sign in.",
   },
   github_timeout: {
     kind: "unreadable_fact",
     message: (facts) =>
-      `Deva Code could not read ${facts?.fact ?? "GitHub data"} because the GitHub CLI timed out after 60 seconds.`,
+      `Deva Code could not ${targetAction(facts.target)} because the GitHub CLI timed out after 60 seconds.`,
     nextStep: () => TRY_AGAIN_STEP,
   },
   github_invalid_response: {
     kind: "unreadable_fact",
     message: (facts) =>
-      `Deva Code could not read ${facts?.fact ?? "GitHub data"} because GitHub returned an unreadable reply.`,
+      `Deva Code could not ${targetAction(facts.target)} because GitHub returned an unreadable reply.`,
     nextStep: () => TRY_AGAIN_STEP,
   },
   github_merge_refused: {
     kind: "fix_pr",
     message: (facts) => {
-      const quoted = facts?.quotedMessage ? cleanDynamicText(facts.quotedMessage) : "";
-      const statusPart = facts?.httpStatus ? ` (${facts.httpStatus})` : "";
-      if (quoted.length === 0) return `GitHub refused the merge${statusPart}.`;
-      return formatBoundedMessage(
-        `GitHub refused the merge${statusPart}: `,
-        quoted.replace(/\.+$/, ""),
-        ".",
-        MERGE_REFUSED_STEP,
-      );
+      const quoted = facts.quotedMessage
+        ? sanitizeExternalText(facts.quotedMessage).replace(/\.+$/, "")
+        : "";
+      const statusPart = facts.httpStatus ? ` (${facts.httpStatus})` : "";
+      return quoted.length > 0
+        ? `GitHub refused the merge${statusPart}: ${quoted}.`
+        : `GitHub refused the merge${statusPart}.`;
     },
     nextStep: () => MERGE_REFUSED_STEP,
   },
   github_request_failed: {
     kind: "unreadable_fact",
     message: (facts) => {
-      const fact = facts?.fact ?? "GitHub data";
-      return facts?.httpStatus
-        ? `Deva Code could not read ${fact} from GitHub (${facts.httpStatus}).`
-        : `Deva Code could not reach GitHub to read ${fact}.`;
+      const statusPart = facts.httpStatus ? ` (${facts.httpStatus})` : "";
+      if (facts.target.kind === "merge") {
+        const quoted = facts.quotedMessage
+          ? sanitizeExternalText(facts.quotedMessage).replace(/\.+$/, "")
+          : "";
+        if (quoted.length > 0) {
+          return `Deva Code could not merge this pull request${statusPart}: ${quoted}.`;
+        }
+        return facts.httpStatus
+          ? `Deva Code could not merge this pull request on GitHub (${facts.httpStatus}).`
+          : "Deva Code could not reach GitHub to merge this pull request.";
+      }
+      return facts.httpStatus
+        ? `Deva Code could not read ${facts.target.fact} from GitHub (${facts.httpStatus}).`
+        : `Deva Code could not reach GitHub to read ${facts.target.fact}.`;
     },
     nextStep: (facts) =>
-      facts?.permanentStatus ? "Open this pull request on GitHub." : TRY_AGAIN_STEP,
+      facts.permanentStatus ? "Open this pull request on GitHub." : TRY_AGAIN_STEP,
   },
   unsupported_pr_url: {
     kind: "fix_pr",
@@ -578,11 +654,15 @@ export const MERGE_BLOCK_CAUSE_CATALOG: Readonly<
   },
 };
 
-export function renderMergeBlockCause(
-  code: MergeBlockCauseCode,
-  facts?: MergeBlockCauseFacts,
+export type MergeBlockCauseArgs<C extends MergeBlockCauseCode> =
+  MergeBlockCauseFactsMap[C] extends undefined ? [] : [facts: MergeBlockCauseFactsMap[C]];
+
+export function renderMergeBlockCause<C extends MergeBlockCauseCode>(
+  code: C,
+  ...args: MergeBlockCauseArgs<C>
 ): RenderedMergeBlockCause {
   const entry = MERGE_BLOCK_CAUSE_CATALOG[code];
+  const facts = args[0] as MergeBlockCauseFactsMap[C];
   const message = entry.message(facts);
   const nextStep = entry.nextStep(facts);
   return {
@@ -606,82 +686,88 @@ const isPermanentHttpStatus = (httpStatus: string | undefined): boolean =>
 
 const extractMergeRefusalMessage = (detail: string | undefined): string | undefined => {
   if (!detail) return undefined;
-  const cleaned = cleanDynamicText(detail)
+  const cleaned = sanitizeExternalText(detail)
     .replace(/^HTTP\s+\d{3}\s*/i, "")
-    .replace(/\bCheck the GitHub account override.*$/i, "")
+    .replace(
+      /\b(?:Check the GitHub account override|(?:T3|Deva) Code used|If another GitHub account|Replace the token|Change the server's environment token|Check the gh account).*$/i,
+      "",
+    )
     .trim();
   return cleaned.length > 0 ? cleaned : undefined;
 };
 
-const isMergeOperation = (operation: string | undefined): boolean =>
-  operation === "forge.merge" || operation === "merge";
+type GeneralForgeFallback =
+  | "pr_unreadable"
+  | "changed_files_unreadable"
+  | "checks_unreadable"
+  | "package_scripts_unreadable"
+  | "test_metrics_unreadable"
+  | "github_merge_refused";
 
-const inferForgeCauseCode = (
-  detail: string | undefined,
-  operation?: string,
-): MergeBlockCauseCode | undefined => {
-  if (!detail) return undefined;
-  const status = extractHttpStatus(detail);
-  if (/supports only github\.com/i.test(detail)) return "unsupported_pr_url";
-  if (/could not start the github cli/i.test(detail)) return "github_cli_missing";
-  if (/timed out/i.test(detail)) return "github_timeout";
-  if (/invalid json|could not read the github cli response/i.test(detail)) {
-    return "github_invalid_response";
-  }
-  if (
-    status === "HTTP 401" ||
-    status === "HTTP 403" ||
-    /bad credentials|not accessible by integration|gh auth login|host .* turned off|host disabled|no github credential/i.test(
-      detail,
-    )
-  ) {
-    return "github_auth_failed";
-  }
-  if (isMergeOperation(operation) || /not mergeable|did not merge/i.test(detail)) {
-    return "github_merge_refused";
-  }
-  if (status !== undefined || /error connecting|gh exited with code/i.test(detail)) {
-    return "github_request_failed";
-  }
-  return undefined;
-}
-
-export function formatForgeUnreadableCause(
-  fallbackCode: MergeBlockCauseCode,
-  fact: string,
+export function formatForgeFailure(
+  fallbackCode: GeneralForgeFallback,
+  target: ForgeFailureTarget,
   error: GovernanceOperationError,
 ): RenderedMergeBlockCause {
   const httpStatus = extractHttpStatus(error.detail);
-  const code = error.causeCode ?? inferForgeCauseCode(error.detail, error.operation);
-  if (code === undefined) {
-    return renderMergeBlockCause(fallbackCode, { fact, httpStatus });
+  const quotedMessage =
+    target.kind === "merge" ? extractMergeRefusalMessage(error.detail) : undefined;
+  switch (error.causeCode) {
+    case "github_auth_failed":
+      return renderMergeBlockCause("github_auth_failed", { target, httpStatus, quotedMessage });
+    case "github_cli_missing":
+      return renderMergeBlockCause("github_cli_missing", { target });
+    case "github_timeout":
+      return renderMergeBlockCause("github_timeout", { target });
+    case "github_invalid_response":
+      return renderMergeBlockCause("github_invalid_response", { target });
+    case "github_merge_refused":
+      return renderMergeBlockCause("github_merge_refused", { httpStatus, quotedMessage });
+    case "github_request_failed":
+      return renderMergeBlockCause("github_request_failed", {
+        target,
+        httpStatus,
+        permanentStatus: isPermanentHttpStatus(httpStatus),
+        quotedMessage,
+      });
+    case "unsupported_pr_url":
+      return renderMergeBlockCause("unsupported_pr_url");
+    default:
+      return fallbackCode === "github_merge_refused"
+        ? renderMergeBlockCause("github_merge_refused", { httpStatus, quotedMessage })
+        : renderMergeBlockCause(fallbackCode);
   }
-  if (code === "github_merge_refused") {
-    return renderMergeBlockCause(code, {
-      httpStatus,
-      quotedMessage: extractMergeRefusalMessage(error.detail),
-    });
-  }
-  return renderMergeBlockCause(code, {
-    fact,
-    httpStatus,
-    permanentStatus: isPermanentHttpStatus(httpStatus),
-  });
 }
 
 export function formatReviewErrorCause(error: GovernanceOperationError): RenderedMergeBlockCause {
+  if (error.causeCode === "review_author_unknown") {
+    return renderMergeBlockCause("review_author_unknown");
+  }
   if (error.causeCode === "review_no_independent_model") {
     return renderMergeBlockCause("review_no_independent_model");
   }
-  const causeText = error.detail ?? (error.cause instanceof Error ? error.cause.message : "");
-  if (
-    /every model family|no text generator|author model family is unknown|no longer set up/i.test(
-      causeText,
-    )
-  ) {
-    return renderMergeBlockCause("review_no_independent_model");
-  }
   return renderMergeBlockCause("review_unavailable");
+}
+
+/** Keeps the final next step intact while shortening only the message for `last_merge_error`. */
+export function fitMergeErrorForCard(text: string): string {
+  const cleaned = text.replace(/\s+/g, " ").trim();
+  if (cleaned.length <= MAX_MERGE_FAILURE_CAUSE_CHARS) return cleaned;
+  const matches = Array.from(cleaned.matchAll(/[.!?]\s+/g));
+  const lastBoundary = matches.at(-1);
+  if (lastBoundary === undefined || lastBoundary.index === undefined) {
+    return shortenText(cleaned, MAX_MERGE_FAILURE_CAUSE_CHARS);
+  }
+  const splitAt = lastBoundary.index + lastBoundary[0].length;
+  const message = cleaned.slice(0, lastBoundary.index + 1).trim();
+  const nextStep = cleaned.slice(splitAt).trim();
+  const budget = MAX_MERGE_FAILURE_CAUSE_CHARS - nextStep.length - 1;
+  if (budget <= 4) return nextStep;
+  const trimmed = message
+    .slice(0, budget - 3)
+    .trimEnd()
+    .replace(/[.,:;\s]+$/, "");
+  return `${trimmed}... ${nextStep}`;
 }
 
 export function formatMergeFailureForApproval(error: GovernanceError): {
@@ -693,21 +779,25 @@ export function formatMergeFailureForApproval(error: GovernanceError): {
     error._tag === "GovernanceMergeNotReadyError"
   ) {
     const code = error.causes?.[0]?.code ?? null;
-    const text = error.reasons[0] ?? error.message;
+    const text = fitMergeErrorForCard(error.reasons[0] ?? error.message);
     return { code, text };
   }
   if (error._tag === "GovernanceOperationError") {
     if (error.causeCode !== undefined && error.detail && error.detail.trim().length > 0) {
-      return { code: error.causeCode, text: sanitizeGovernanceDetail(error.detail) };
+      return {
+        code: error.causeCode,
+        text: fitMergeErrorForCard(sanitizeExternalText(error.detail, MAX_EXTERNAL_QUOTE_CHARS)),
+      };
     }
-    const rendered = formatForgeUnreadableCause(
-      isMergeOperation(error.operation) ? "github_merge_refused" : "pr_unreadable",
-      isMergeOperation(error.operation) ? "the merge state" : "this pull request",
+    const isMerge = error.operation === "forge.merge" || error.operation === "merge";
+    const rendered = formatForgeFailure(
+      isMerge ? "github_merge_refused" : "pr_unreadable",
+      isMerge ? { kind: "merge" } : { kind: "read", fact: "this pull request" },
       error,
     );
-    return { code: rendered.cause.code, text: rendered.reason };
+    return { code: rendered.cause.code, text: fitMergeErrorForCard(rendered.reason) };
   }
-  return { code: null, text: error.message };
+  return { code: null, text: fitMergeErrorForCard(error.message) };
 }
 
 const StoredMergeErrorJson = Schema.fromJsonString(
@@ -724,7 +814,7 @@ export function encodeStoredMergeError(input: {
   readonly code: MergeBlockCauseCode | null;
   readonly text: string;
 }): string {
-  return encodeStoredJson({ code: input.code, text: input.text });
+  return encodeStoredJson({ code: input.code, text: fitMergeErrorForCard(input.text) });
 }
 
 export function decodeStoredMergeError(
@@ -739,7 +829,8 @@ export function decodeStoredMergeError(
         ? null
         : Option.getOrNull(decodeKnownCauseCode(parsed.value.code));
     const cleaned = sanitizeGovernanceDetail(parsed.value.text);
-    const text = cleaned.length > 0 ? cleaned : fallbackSanitize(parsed.value.text);
+    const text =
+      cleaned.length > 0 ? fitMergeErrorForCard(cleaned) : fallbackSanitize(parsed.value.text);
     return { code: knownCode, text };
   }
   return { code: null, text: fallbackSanitize(raw) };

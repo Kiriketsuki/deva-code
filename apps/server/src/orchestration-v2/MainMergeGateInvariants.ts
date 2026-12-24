@@ -14,7 +14,7 @@ import type {
   GovernancePullRequest,
   GovernanceTestMetrics,
 } from "./GovernanceForgeGateway.ts";
-import { type MergeBlockCauseFacts, renderMergeBlockCause } from "./mergeBlockCauses.ts";
+import { type MergeBlockCauseArgs, renderMergeBlockCause } from "./mergeBlockCauses.ts";
 
 /**
  * A gate result with its failure class. A failure marked `notReady` waits on GitHub state that no
@@ -31,12 +31,12 @@ export interface GateInvariantResult extends MainMergeInvariantResult {
  * branch protection. GitHub refuses the merge in each case, so an approval cannot help.
  * `unstable`, `has_hooks` and `draft` stay policy failures.
  */
-const notReady = (
+const notReady = <C extends MergeBlockCauseCode>(
   invariant: MainMergeInvariant,
-  code: MergeBlockCauseCode,
-  facts?: MergeBlockCauseFacts,
+  code: C,
+  ...args: MergeBlockCauseArgs<C>
 ): GateInvariantResult => {
-  const rendered = renderMergeBlockCause(code, facts);
+  const rendered = renderMergeBlockCause(code, ...args);
   return {
     invariant,
     passed: false,
@@ -52,12 +52,12 @@ const pass = (invariant: MainMergeInvariant, reason: string): MainMergeInvariant
   reason,
 });
 
-const fail = (
+const fail = <C extends MergeBlockCauseCode>(
   invariant: MainMergeInvariant,
-  code: MergeBlockCauseCode,
-  facts?: MergeBlockCauseFacts,
+  code: C,
+  ...args: MergeBlockCauseArgs<C>
 ): MainMergeInvariantResult => {
-  const rendered = renderMergeBlockCause(code, facts);
+  const rendered = renderMergeBlockCause(code, ...args);
   return {
     invariant,
     passed: false,

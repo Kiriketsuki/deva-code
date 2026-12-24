@@ -62,6 +62,7 @@ export const MERGE_BLOCK_CAUSE_CODES = [
   "review_wrong_commit",
   "review_rejected",
   "review_test_quality_rejected",
+  "review_author_unknown",
   "review_no_independent_model",
   "review_unavailable",
   "review_skipped_other_failure",
@@ -100,6 +101,7 @@ export const MergeBlockCause = Schema.Struct({
 });
 export type MergeBlockCause = typeof MergeBlockCause.Type;
 
+/** Older clients drop unknown codes during decode, so never pair causes and reasons by index. */
 export const ForwardCompatibleMergeBlockCauses = ForwardCompatibleArray(MergeBlockCause);
 export const ForwardCompatibleMergeBlockCause = ForwardCompatibleOptional(MergeBlockCause);
 export const ForwardCompatibleMergeBlockCauseCode = ForwardCompatibleOptional(MergeBlockCauseCode);

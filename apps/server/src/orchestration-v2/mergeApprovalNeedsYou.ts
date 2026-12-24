@@ -107,8 +107,7 @@ export function buildMergeApprovalNeedsYouItem(
   const prNumber = details?.prNumber ?? parsed?.number ?? 0;
   const prTitle = details?.prTitle ?? "";
   const fallbackCause = defaultCauseForRow(row);
-  const reasons =
-    details && details.reasons.length > 0 ? details.reasons : [fallbackCause.reason];
+  const reasons = details && details.reasons.length > 0 ? details.reasons : [fallbackCause.reason];
   const causes =
     details?.causes && details.causes.length > 0
       ? details.causes

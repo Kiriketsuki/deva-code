@@ -176,6 +176,7 @@ export const CoordinatorNeedsYouMergeApproval = Schema.Struct({
   checksPassed: Schema.optionalKey(NonNegativeInt),
   checksTotal: Schema.optionalKey(NonNegativeInt),
   reasons: Schema.Array(Schema.String),
+  /** Older clients drop unknown codes during decode, so never pair causes and reasons by index. */
   causes: Schema.optionalKey(ForwardCompatibleMergeBlockCauses),
   lastError: Schema.NullOr(Schema.String),
   lastErrorCode: Schema.optionalKey(ForwardCompatibleNullableMergeBlockCauseCode),
