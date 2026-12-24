@@ -442,6 +442,7 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
       readonly initialProviderItemIdentityVersion?: 2;
     }) => Effect.Effect<void>;
     readonly hasPendingBackgroundWork?: Effect.Effect<boolean>;
+    readonly backgroundWorkBlocksReplacement?: Effect.Effect<boolean>;
     readonly hasPendingBackgroundWorkForThread?: Effect.Effect<boolean>;
     readonly backgroundTasksEndWithProcess?: boolean;
     readonly canResumeAfterRestart?: boolean;
@@ -580,6 +581,9 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
           ...(options.hasPendingBackgroundWork === undefined
             ? {}
             : { hasPendingBackgroundWork: options.hasPendingBackgroundWork }),
+          ...(options.backgroundWorkBlocksReplacement === undefined
+            ? {}
+            : { backgroundWorkBlocksReplacement: options.backgroundWorkBlocksReplacement }),
           ...(options.hasPendingBackgroundWorkForThread === undefined
             ? {}
             : {
@@ -690,6 +694,7 @@ function layerTest(input: {
     readonly paused: Deferred.Deferred<void>;
   };
   readonly hasPendingBackgroundWork?: Effect.Effect<boolean>;
+  readonly backgroundWorkBlocksReplacement?: Effect.Effect<boolean>;
   readonly hasPendingBackgroundWorkForThread?: Effect.Effect<boolean>;
   readonly backgroundTasksEndWithProcess?: boolean;
   readonly canResumeAfterRestart?: boolean;
@@ -751,6 +756,9 @@ function layerTest(input: {
       ...(input.hasPendingBackgroundWork === undefined
         ? {}
         : { hasPendingBackgroundWork: input.hasPendingBackgroundWork }),
+      ...(input.backgroundWorkBlocksReplacement === undefined
+        ? {}
+        : { backgroundWorkBlocksReplacement: input.backgroundWorkBlocksReplacement }),
       ...(input.hasPendingBackgroundWorkForThread === undefined
         ? {}
         : { hasPendingBackgroundWorkForThread: input.hasPendingBackgroundWorkForThread }),
@@ -2037,6 +2045,53 @@ it.effect.each([
         Effect.provideService(HostProcess.Environment, { GH_TOKEN: "made-up-server" }),
       );
     }),
+);
+
+it.effect("ProviderSessionManagerV2 keeps a session with background work when tools change", () =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(emptyState);
+    const blocks = yield* Ref.make(true);
+    const layerSettings = ServerSettings.layerTest();
+    yield* Effect.gen(function* () {
+      const eventSink = yield* EventSink.EventSinkV2;
+      const idAllocator = yield* IdAllocator.IdAllocatorV2;
+      const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+      const settings = yield* ServerSettings.ServerSettingsService;
+      const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+      const threadId = ThreadId.make("thread-provider-session-manager-tools-change");
+      const providerSessionId = yield* idAllocator.allocate.providerSession({
+        providerInstanceId: modelSelection.instanceId,
+        threadId,
+      });
+      yield* eventSink.write({
+        events: [
+          yield* makeThreadCreatedEvent({ idAllocator, threadId, now: yield* DateTime.now }),
+        ],
+      });
+      const open = manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
+      const first = yield* open;
+
+      yield* settings.updateSettings({ disabledSkills: ["review"] });
+      assert.strictEqual(yield* open, first);
+      // The next start still sees the new tools, so the adapter can refuse the old process.
+      assert.deepEqual((yield* mcpSessions.read(threadId))?.tools?.disabledSkills, ["review"]);
+
+      yield* Ref.set(blocks, false);
+      yield* settings.updateSettings({ disabledSkills: ["review", "deploy"] });
+      assert.notStrictEqual(yield* open, first);
+    }).pipe(
+      Effect.provide(
+        Layer.merge(
+          layerTest({
+            state,
+            serverSettingsLayer: layerSettings,
+            backgroundWorkBlocksReplacement: Ref.get(blocks),
+          }),
+          layerSettings,
+        ),
+      ),
+    );
+  }),
 );
 
 it.effect("ProviderSessionManagerV2 terminal detach revokes the thread's MCP credential", () =>
