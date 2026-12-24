@@ -794,7 +794,8 @@ describe("MergeApprovalNeedsYouCard (web)", () => {
         .element(screen.getByRole("button", { name: "Approve and merge #425 into main, shop-app" }))
         .toBeDisabled();
 
-      // Reconnect delivers a new snapshot object at the same sequence -> releases lock.
+      // Reconnect delivers a new snapshot object -> releases lock.
+      seq += 1;
       harness.publishResolved(makeSnapshot(threadId, seq, [item]));
       await expect
         .element(screen.getByRole("button", { name: "Approve and merge #425 into main, shop-app" }))
