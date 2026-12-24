@@ -14,6 +14,10 @@ import {
   runAtomCommand,
   squashAtomCommandFailure,
 } from "@deva/client-runtime/state/runtime";
+import {
+  mergeApprovalLockKey,
+  mergeApprovalsInFlightAtom,
+} from "@deva/client-runtime/state/merge-approval-card";
 import { approvalsForOwner } from "@deva/client-runtime/state/thread-governance";
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { msg, T, useGT, useMessages, Var, type Msg } from "gt-react";
@@ -157,6 +161,7 @@ export function OwnerMainMergePanel({
   const [approvals, setApprovals] = useState<ReadonlyArray<GovernanceMergeApproval>>([]);
   const [approvalsError, setApprovalsError] = useState<string | null>(null);
   const [pendingApprovalId, setPendingApprovalId] = useState<string | null>(null);
+  const sharedInFlight = useAtomValue(mergeApprovalsInFlightAtom);
 
   const protectionFallback = gt`Could not check branch protection.`;
   const approvalsFallback = gt`Could not load approvals.`;
@@ -544,6 +549,9 @@ export function OwnerMainMergePanel({
                   const numberId = `${requestIdPrefix}-request-${index}-number`;
                   const urlId = `${requestIdPrefix}-request-${index}-url`;
                   const number = pullRequestNumberFromUrl(approval.prUrl);
+                  const approvalBusy =
+                    pendingApprovalId === approval.id ||
+                    sharedInFlight.has(mergeApprovalLockKey(environmentId, approval.id));
                   return (
                     <div
                       key={approval.id}
@@ -580,7 +588,7 @@ export function OwnerMainMergePanel({
                             <Button
                               size="xs"
                               variant="outline"
-                              disabled={!canDecide || pendingApprovalId === approval.id}
+                              disabled={!canDecide || approvalBusy}
                               onClick={() => void decide(approval, "approved")}
                             >
                               <CheckIcon aria-hidden />
@@ -589,7 +597,7 @@ export function OwnerMainMergePanel({
                             <Button
                               size="xs"
                               variant="ghost-destructive"
-                              disabled={!canDecide || pendingApprovalId === approval.id}
+                              disabled={!canDecide || approvalBusy}
                               onClick={() => void decide(approval, "rejected")}
                             >
                               <XIcon aria-hidden />
@@ -600,7 +608,7 @@ export function OwnerMainMergePanel({
                           <Button
                             size="xs"
                             variant="default"
-                            disabled={!canExecute || pendingApprovalId === approval.id}
+                            disabled={!canExecute || approvalBusy}
                             onClick={() => void merge(approval)}
                           >
                             <PullRequestGlyph.merged aria-hidden />

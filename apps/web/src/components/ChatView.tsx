@@ -113,7 +113,7 @@ import {
   selectSwarmWorkerCount,
   selectSwarmWorkingCount,
 } from "./swarm/swarmBoard.logic";
-import { openThreadQuestions } from "@deva/client-runtime/state/coordinator-queues";
+import { openNormalThreadQuestions } from "@deva/client-runtime/state/merge-approval-card";
 import { GlobalCoordinatorQueuesSheet } from "./queues/GlobalCoordinatorQueuesSheet";
 import { ThreadQuestionsDock } from "./queues/ThreadQuestionsDock";
 import { questionCount } from "./queues/ThreadQuestionsDock.logic";
@@ -2568,7 +2568,7 @@ export default function ChatView(props: ChatViewProps) {
   const threadQueuesCounts = threadQueues?.counts ?? null;
   const openQuestions =
     threadQueues && activeThreadRef
-      ? openThreadQuestions(threadQueues.needsYou, activeThreadRef.threadId)
+      ? openNormalThreadQuestions(threadQueues.needsYou, activeThreadRef.threadId)
       : [];
   const questionsDock = useRef<{ expand: () => void }>(null);
   const expandQuestions = useStableCallback(() => questionsDock.current?.expand());
@@ -4753,12 +4753,12 @@ export default function ChatView(props: ChatViewProps) {
                                 }
                               />
                             ) : null}
-                            {composerMounted &&
-                            activeConstitutionSummary?.threadRole === "owner" ? (
+                            {composerMounted && isServerThread ? (
                               <GovernancePendingMergeCard
                                 key={routeThreadKey}
                                 environmentId={environmentId}
                                 threadId={threadId}
+                                threadRole={activeConstitutionSummary?.threadRole}
                               />
                             ) : null}
                             {!composerMounted ? null : (

@@ -2226,12 +2226,15 @@ function ThreadDetailBody(
                     </View>
                   ) : (
                     <>
-                      {props.selectedThread.constitutionSummary?.threadRole === "owner" ? (
-                        <GovernanceMergeApprovalCard
-                          key={selectedThreadKey}
-                          environmentId={props.environmentId}
-                          threadId={props.selectedThread.id}
-                        />
+                      {!props.draftMode ? (
+                        <View className="w-full self-center" style={{ maxWidth: contentMaxWidth }}>
+                          <GovernanceMergeApprovalCard
+                            key={selectedThreadKey}
+                            environmentId={props.environmentId}
+                            threadId={props.selectedThread.id}
+                            threadRole={props.selectedThread.constitutionSummary?.threadRole}
+                          />
+                        </View>
                       ) : null}
                       {!props.draftMode ? (
                         <View className="w-full self-center" style={{ maxWidth: contentMaxWidth }}>

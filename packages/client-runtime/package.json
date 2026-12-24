@@ -760,6 +760,10 @@
       "types": "./src/state/coordinatorQueueItems.ts",
       "default": "./src/state/coordinatorQueueItems.ts"
     },
+    "./state/merge-approval-card": {
+      "types": "./src/state/mergeApprovalCard.ts",
+      "default": "./src/state/mergeApprovalCard.ts"
+    },
     "./state/visual-artifacts": {
       "types": "./src/state/visualArtifacts.ts",
       "default": "./src/state/visualArtifacts.ts"

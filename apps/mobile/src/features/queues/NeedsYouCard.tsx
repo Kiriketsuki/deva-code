@@ -4,6 +4,7 @@ import {
   NEEDS_YOU_PRIORITY_LABELS,
   type ScopedCoordinatorNeedsYouItem,
 } from "@deva/client-runtime/state/coordinator-queue-items";
+import { hasCompleteMergeApproval } from "@deva/client-runtime/state/merge-approval-card";
 import { needsYouQuestions, type CoordinatorNeedsYouItem } from "@deva/contracts";
 import { useGT, useMessages } from "gt-react-native";
 import { use } from "react";
@@ -11,7 +12,14 @@ import { View } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
 import { answerDeliveryLabel, ThreadQuestionsCard } from "../threads/ThreadQuestionsCard";
-import { QueueBadge, QueueCard, QueueSteerStatus, type OpenQueueThread } from "./QueueCard";
+import { MergeApprovalNeedsYouCard } from "./MergeApprovalNeedsYouCard";
+import {
+  QueueBadge,
+  QueueCard,
+  QueueSteerStatus,
+  QueueThreadLink,
+  type OpenQueueThread,
+} from "./QueueCard";
 import { QueueNoticeContext } from "./queueNotice";
 import { useDeliveryNotice, useQueueCommand } from "./useQueueCommand";
 import { VisualArtifactPreview } from "./VisualArtifactPreview";
@@ -58,11 +66,39 @@ function ClosedAnswers({ item }: { readonly item: CoordinatorNeedsYouItem }) {
   );
 }
 
-export function NeedsYouCard(props: {
+type NeedsYouCardProps = {
   readonly entry: ScopedCoordinatorNeedsYouItem;
   readonly onOpenThread: OpenQueueThread | null;
+  readonly onOpenPullRequest?: (url: string) => void;
+  readonly onOpenMergeRules?: () => void;
   readonly onUndelivered: () => void;
-}) {
+};
+
+export function NeedsYouCard(props: NeedsYouCardProps) {
+  const { environmentId, item } = props.entry;
+  if (hasCompleteMergeApproval(item)) {
+    return (
+      <MergeApprovalNeedsYouCard
+        environmentId={environmentId}
+        item={item}
+        dismissible={false}
+        threadHeader={
+          props.onOpenThread ? (
+            <QueueThreadLink
+              thread={scopeThreadRef(environmentId, item.threadId)}
+              onOpen={props.onOpenThread}
+            />
+          ) : null
+        }
+        {...(props.onOpenPullRequest ? { onOpenPullRequest: props.onOpenPullRequest } : {})}
+        {...(props.onOpenMergeRules ? { onOpenMergeRules: props.onOpenMergeRules } : {})}
+      />
+    );
+  }
+  return <StandardNeedsYouCard {...props} />;
+}
+
+function StandardNeedsYouCard(props: NeedsYouCardProps) {
   const { environmentId, item } = props.entry;
   const gt = useGT();
   const m = useMessages();

@@ -331,6 +331,46 @@ it("gates mutations and dismisses only the current item without sending answers"
   expect(commands.send).not.toHaveBeenCalled();
 });
 
+it("excludes complete merge approvals from the question form so Send answers never sends a merge", async () => {
+  using screen = setup();
+  const merge = {
+    ...legacy,
+    id: CoordinatorNeedsYouId.make("merge-approval:appr-9"),
+    title: "Merge #9 into main, shop-app",
+    mergeApproval: {
+      approvalId: "appr-9",
+      prUrl: "https://github.com/acme/shop-app/pull/9",
+      repository: "acme/shop-app",
+      prNumber: 9,
+      prTitle: "Fix race",
+      baseRef: "main",
+      headSha: "abcdef1234567",
+      reasons: ["Human only."],
+      lastError: null,
+      lastErrorCode: null,
+    },
+  };
+  commands.send.mockReturnValue(Effect.succeed({ items: [], decisions: [] }));
+  screen.publish([merge as typeof legacy, legacy]);
+  await screen.render();
+  expect(screen.container.textContent).not.toContain("Merge #9");
+  await screen.press("Red");
+  await screen.press("Send answers");
+  expect(commands.send.mock.calls[0]?.[1]).toEqual({
+    environmentId,
+    input: {
+      threadId,
+      items: [
+        {
+          id: legacy.id,
+          expectedRevision: 1,
+          answers: [{ questionId: legacy.id, optionIds: ["red"] }],
+        },
+      ],
+    },
+  });
+});
+
 describe("the sign of a running command", () => {
   const SLOW = "Your answer is not lost. This card still waits";
   const UNCONFIRMED = "Not saved yet";

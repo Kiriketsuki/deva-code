@@ -1,18 +1,26 @@
 import { awayDigestCount } from "@deva/client-runtime/state/away-notifications";
 import {
+  hasCompleteMergeApproval,
+  mergeApprovalLockKey,
+  mergeApprovalOutcomesAtom,
+  syncMergeApprovalsWithSnapshot,
+  type MergeApprovalNeedsYouItem,
+} from "@deva/client-runtime/state/merge-approval-card";
+import {
   type EnvironmentId,
   type ThreadId,
   type AwayDigest,
   type AwayDigestGroup,
 } from "@deva/contracts";
 import { formatDuration } from "@deva/shared/orchestrationTimingCopy";
-import { useAtom, useAtomSubscribe, useAtomValue } from "@effect/atom-react";
+import { RegistryContext, useAtom, useAtomSubscribe, useAtomValue } from "@effect/atom-react";
 import { NavigationContainerRefContext } from "@react-navigation/native";
 import * as Schema from "effect/Schema";
 import * as Notifications from "expo-notifications";
 import { useGT, useMessages, part, plural } from "gt-react-native";
-import { useState } from "react";
-import { AppState, Linking, Platform, View } from "react-native";
+import { useContext, useEffect, useState } from "react";
+import { AppState, Linking, Platform, Pressable, View } from "react-native";
+import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text, AppTextInput } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import * as Dialog from "../../components/ui/Dialog";
@@ -23,7 +31,12 @@ import { appAtomRegistry } from "../../state/atom-registry";
 import { coordinatorQueuesEnvironment as queues } from "../../state/coordinatorQueues";
 import { connectedEnvironmentIdsAtom } from "../../state/presentation";
 import { useAtomCommand } from "../../state/use-atom-command";
-import { rootNavigationRef } from "../../lib/rootNavigation";
+import { rootNavigationRef, whenRootNavigationReady } from "../../lib/rootNavigation";
+import {
+  formatMergeApprovalFeedback,
+  MergeApprovalNeedsYouCard,
+  type MergeApprovalActionFeedback,
+} from "../queues/MergeApprovalNeedsYouCard";
 import { VisualArtifactPreview } from "../queues/VisualArtifactPreview";
 import { VisualLoadingContext, makeSheetVisual } from "../queues/visualLoading";
 import { ThreadQuestionsCard, SheetSummary } from "../threads/ThreadQuestionsCard";
@@ -100,29 +113,106 @@ export function AwayNotificationsHost({ navigate }: { navigate: (href: string) =
   );
 }
 
+function MergeResultBanner(props: {
+  readonly message: string;
+  readonly description?: string;
+  readonly tone?: "danger";
+  readonly onDismiss: () => void;
+}) {
+  const gt = useGT();
+  const danger = props.tone === "danger";
+  return (
+    <View
+      className={
+        danger
+          ? "flex-row items-start gap-2 rounded-2xl border border-danger-border bg-danger/15 px-3.5 py-3"
+          : "flex-row items-start gap-2 rounded-2xl border border-border bg-card px-3.5 py-3"
+      }
+    >
+      <View className="min-w-0 flex-1 gap-0.5">
+        <Text
+          textRole="footnote"
+          className={
+            danger ? "font-t3-medium text-danger-foreground" : "font-t3-medium text-foreground"
+          }
+        >
+          {props.message}
+        </Text>
+        {props.description ? (
+          <Text
+            textRole="footnote"
+            className={danger ? "text-danger-foreground" : "text-foreground-secondary"}
+          >
+            {props.description}
+          </Text>
+        ) : null}
+      </View>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={gt`Dismiss message`}
+        onPress={props.onDismiss}
+        className="min-h-6 min-w-6 items-center justify-center active:opacity-60"
+      >
+        <SymbolView
+          name="xmark"
+          size={14}
+          tintColorClassName={danger ? "accent-danger-foreground" : "accent-icon-muted"}
+        />
+      </Pressable>
+    </View>
+  );
+}
+
 function CardSheet({ target, close }: { target: typeof AwayCardTarget.Type; close: () => void }) {
   const gt = useGT();
+  const registry = useContext(RegistryContext);
   const [sheetVisual] = useState(makeSheetVisual);
+  const [notice, setNotice] = useState<{
+    readonly message: string;
+    readonly description?: string;
+    readonly tone?: "danger";
+  } | null>(null);
   const result = useAtomValue(
     queues.threadSnapshotAtom(target.environmentId, target.threadId, { includeResolved: true }),
   );
-  const item =
-    result._tag === "Success"
-      ? result.value.needsYou.find((request) => request.id === target.needsYouId)
-      : null;
+  const snapshot = result._tag === "Success" ? result.value : null;
+  // oxlint-disable-next-line deva/no-unreasoned-state-sync -- Releases connection-lost locks when a fresh snapshot arrives in the alert sheet.
+  useEffect(() => {
+    if (snapshot === null) return;
+    syncMergeApprovalsWithSnapshot(registry, target.environmentId, snapshot, {
+      threadId: target.threadId,
+    });
+  }, [registry, target.environmentId, target.threadId, snapshot]);
+  const item = snapshot?.needsYou.find((request) => request.id === target.needsYouId) ?? null;
+  const openMergeRules = () => {
+    close();
+    whenRootNavigationReady(() => {
+      rootNavigationRef.navigate("SettingsGovernance");
+    });
+  };
   return (
     <Sheet title={gt`Needs you`} onClose={close}>
       <SheetScrollView
         onScrollBeginDrag={sheetVisual.onDrag}
         keyboardShouldPersistTaps="handled"
-        contentContainerStyle={{ padding: 20 }}
+        contentContainerStyle={{ padding: 20, gap: 12 }}
       >
+        {notice ? (
+          <MergeResultBanner
+            message={notice.message}
+            {...(notice.description === undefined ? {} : { description: notice.description })}
+            {...(notice.tone === undefined ? {} : { tone: notice.tone })}
+            onDismiss={() => setNotice(null)}
+          />
+        ) : null}
         {item ? (
           <VisualLoadingContext value={sheetVisual}>
             <RequestCard
               item={item}
               environmentId={target.environmentId}
               openThread={close}
+              openMergeRules={openMergeRules}
+              onMergeResult={(feedback) => setNotice(formatMergeApprovalFeedback(gt, feedback))}
               closed={item.status !== "open"}
             />
           </VisualLoadingContext>
@@ -152,7 +242,18 @@ function DigestSheet({
   const ack = useAtomCommand(away.ack);
   const [pending, setPending] = useState(false);
   const [sheetVisual] = useState(makeSheetVisual);
+  const [notice, setNotice] = useState<{
+    readonly message: string;
+    readonly description?: string;
+    readonly tone?: "danger";
+  } | null>(null);
   const later = () => appAtomRegistry.set(selectedDigestAtom, null);
+  const openMergeRules = () => {
+    later();
+    whenRootNavigationReady(() => {
+      rootNavigationRef.navigate("SettingsGovernance");
+    });
+  };
   const openThread = (threadId: ThreadId) => {
     const href = encodeThreadDeepLink({ environmentId, threadId });
     if (href) {
@@ -185,6 +286,14 @@ function DigestSheet({
         contentContainerStyle={{ paddingHorizontal: 20, paddingTop: 12, gap: 18 }}
       >
         <Text className="text-foreground-muted">{gt`Away for ${{ duration }} · ${plural({ count }, { one: part`${{ count }} update`, other: part`${{ count }} updates` })}`}</Text>
+        {notice ? (
+          <MergeResultBanner
+            message={notice.message}
+            {...(notice.description === undefined ? {} : { description: notice.description })}
+            {...(notice.tone === undefined ? {} : { tone: notice.tone })}
+            onDismiss={() => setNotice(null)}
+          />
+        ) : null}
         {digest.groups.map((group) => (
           <View key={group.key} className="gap-3">
             <Text className="font-t3-medium text-lg text-foreground">{group.name}</Text>
@@ -199,6 +308,10 @@ function DigestSheet({
                             environmentId={environmentId}
                             item={item}
                             openThread={() => openThread(item.threadId)}
+                            openMergeRules={openMergeRules}
+                            onMergeResult={(feedback) =>
+                              setNotice(formatMergeApprovalFeedback(gt, feedback))
+                            }
                           />
                         </VisualLoadingContext>
                       ))
@@ -249,17 +362,71 @@ function DigestSheet({
   );
 }
 
-function RequestCard({
-  item,
-  environmentId,
-  openThread,
-  closed,
-}: {
+type RequestCardProps = {
   item: AwayDigestGroup["needsYou"][number];
   environmentId: EnvironmentId;
   openThread: () => void;
+  openMergeRules?: () => void;
+  onMergeResult?: (feedback: MergeApprovalActionFeedback) => void;
   closed?: boolean;
-}) {
+};
+
+function RequestCard(props: RequestCardProps) {
+  if (hasCompleteMergeApproval(props.item)) {
+    return <MergeRequestCard {...props} item={props.item} />;
+  }
+  return <StandardRequestCard {...props} />;
+}
+
+function MergeRequestCard({
+  item,
+  environmentId,
+  openThread,
+  openMergeRules,
+  onMergeResult,
+}: Omit<RequestCardProps, "item"> & { readonly item: MergeApprovalNeedsYouItem }) {
+  const gt = useGT();
+  const registry = useContext(RegistryContext);
+  const outcomes = useAtomValue(mergeApprovalOutcomesAtom);
+  const result = useAtomValue(
+    queues.threadSnapshotAtom(environmentId, item.threadId, { includeResolved: true }),
+  );
+  const snapshot = result._tag === "Success" ? result.value : null;
+  // oxlint-disable-next-line deva/no-unreasoned-state-sync -- Syncs live thread snapshots in the digest so disconnects release and closed cards update.
+  useEffect(() => {
+    if (snapshot === null) return;
+    syncMergeApprovalsWithSnapshot(registry, environmentId, snapshot, { threadId: item.threadId });
+  }, [registry, environmentId, item.threadId, snapshot]);
+
+  const liveItem = snapshot?.needsYou.find((candidate) => candidate.id === item.id) ?? item;
+  const key = mergeApprovalLockKey(environmentId, item.mergeApproval.approvalId);
+  const recorded = outcomes.get(key);
+  const closedOutcome =
+    liveItem.status === "open"
+      ? recorded?.outcome === "merged" || recorded?.outcome === "declined"
+        ? recorded.outcome
+        : null
+      : (recorded?.outcome ?? null);
+  return (
+    <View className="gap-1">
+      <MergeApprovalNeedsYouCard
+        environmentId={environmentId}
+        item={liveItem}
+        closedOutcome={closedOutcome}
+        closedCause={closedOutcome === "not_merged" ? (recorded?.cause ?? null) : null}
+        dismissible={false}
+        onOpenPullRequest={(url) => {
+          void Linking.openURL(url);
+        }}
+        {...(openMergeRules ? { onOpenMergeRules: openMergeRules } : {})}
+        {...(onMergeResult ? { onResult: onMergeResult } : {})}
+      />
+      <Button size="compact" tone="text" label={gt`Open thread`} onPress={openThread} />
+    </View>
+  );
+}
+
+function StandardRequestCard({ item, environmentId, openThread, closed }: RequestCardProps) {
   const gt = useGT();
   const allowed = useAtomValue(queues.resolveNeedsYou.permissionAtom(environmentId));
   const resolve = useAtomCommand(queues.resolveNeedsYou);

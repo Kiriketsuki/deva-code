@@ -46,6 +46,7 @@ const QUEUE_TABS: ReadonlyArray<CoordinatorQueuesTab> = [
 
 function CoordinatorQueuesPanelView(props: {
   readonly snapshots: ReadonlyArray<CoordinatorQueuesEnvironmentSnapshot>;
+  readonly unfilteredSnapshots: ReadonlyArray<CoordinatorQueuesEnvironmentSnapshot>;
   readonly threadRef?: ScopedThreadRef | undefined;
   readonly showResolved: boolean;
   readonly onToggleShowResolved: () => void;
@@ -53,8 +54,15 @@ function CoordinatorQueuesPanelView(props: {
   readonly activeTab: CoordinatorQueuesTab;
   readonly onActiveTabChange: (tab: CoordinatorQueuesTab) => void;
 }) {
-  const { snapshots, threadRef, showResolved, onToggleShowResolved, onNavigateAway, activeTab } =
-    props;
+  const {
+    snapshots,
+    unfilteredSnapshots,
+    threadRef,
+    showResolved,
+    onToggleShowResolved,
+    onNavigateAway,
+    activeTab,
+  } = props;
   const gt = useGT();
   const router = useRouter();
   const view = useOwnerWindow();
@@ -147,9 +155,13 @@ function CoordinatorQueuesPanelView(props: {
           {activeTab === "needs-you" ? (
             <NeedsYouTab
               items={merged.needsYou}
+              snapshots={snapshots}
+              unfilteredSnapshots={unfilteredSnapshots}
+              threadId={threadRef?.threadId}
               showResolved={showResolved}
               showThreadLink={isGlobal}
               onOpenThread={openThread}
+              onNavigateAway={onNavigateAway}
             />
           ) : activeTab === "waiting-for" ? (
             <WaitingForTab
@@ -195,6 +207,7 @@ function ThreadCoordinatorQueuesPanel(props: {
   return (
     <CoordinatorQueuesPanelView
       snapshots={snapshots}
+      unfilteredSnapshots={snapshots}
       threadRef={props.threadRef}
       showResolved={showResolved}
       onToggleShowResolved={() => setShowResolved((current) => !current)}
@@ -228,6 +241,7 @@ function GlobalCoordinatorQueuesPanel(props: {
           ? snapshots
           : groupQueueSnapshots(snapshots, membership, props.groupId)
       }
+      unfilteredSnapshots={snapshots}
       showResolved={showResolved}
       onToggleShowResolved={() => setShowResolved((current) => !current)}
       onNavigateAway={props.onNavigateAway}

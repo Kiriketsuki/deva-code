@@ -1,11 +1,13 @@
 import { scopeThreadRef } from "@deva/client-runtime/environment";
 import { openThreadQuestions } from "@deva/client-runtime/state/coordinator-queues";
+import { hasCompleteMergeApproval } from "@deva/client-runtime/state/merge-approval-card";
 import type { CoordinatorNeedsYouItem, EnvironmentId, ScopedThreadRef } from "@deva/contracts";
 import { T, useMessages, Var } from "gt-react";
 import { AlertTriangleIcon, ArrowUpRightIcon, CheckIcon, RefreshCwIcon, XIcon } from "lucide-react";
 
 import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
+import { MergeApprovalNeedsYouCard } from "./MergeApprovalNeedsYouCard";
 import { QuestionForm } from "./QuestionForm";
 import { useQuestionDelivery } from "./useQuestionDelivery";
 import {
@@ -17,12 +19,32 @@ import {
 } from "./coordinatorQueues.logic";
 import { VisualArtifactPreview } from "./VisualArtifactPreview";
 
-export function DecisionCard(props: {
+type DecisionCardProps = {
   readonly environmentId: EnvironmentId;
   readonly item: CoordinatorNeedsYouItem;
   readonly showThreadLink?: boolean;
   readonly onOpenThread?: ((threadRef: ScopedThreadRef) => void) | undefined;
-}) {
+  readonly onNavigateAway?: (() => void) | undefined;
+};
+
+export function DecisionCard(props: DecisionCardProps) {
+  const { environmentId, item, showThreadLink = false, onOpenThread, onNavigateAway } = props;
+  if (hasCompleteMergeApproval(item)) {
+    return (
+      <MergeApprovalNeedsYouCard
+        environmentId={environmentId}
+        item={item}
+        dismissible={false}
+        showThreadLink={showThreadLink}
+        onOpenThread={onOpenThread}
+        onNavigateAway={onNavigateAway}
+      />
+    );
+  }
+  return <StandardDecisionCard {...props} />;
+}
+
+function StandardDecisionCard(props: DecisionCardProps) {
   const { environmentId, item, showThreadLink = false, onOpenThread } = props;
   const messages = useMessages();
   const threadRef = scopeThreadRef(environmentId, item.threadId);

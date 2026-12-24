@@ -33,6 +33,7 @@ import {
   THREAD_ID,
   makeConstitution,
 } from "./threadConstitution.test-support";
+import { setMergeGuardClockForTesting } from "@deva/client-runtime/state/merge-approval-card";
 import { runAtomCommand } from "@deva/client-runtime/state/runtime";
 import { useState } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
@@ -2623,6 +2624,9 @@ describe("Thread constitution UI", () => {
   });
 
   it.each(actions)("handles a pending Owner merge: %s", async (action) => {
+    let guardNow = 1_000;
+    const restoreGuardClock = setMergeGuardClockForTesting(() => guardNow);
+    using _restoreGuard = { [Symbol.dispose]: restoreGuardClock };
     const request: GovernanceMergeApproval = {
       id: "main-request",
       threadId: THREAD_ID,
@@ -2687,6 +2691,7 @@ describe("Thread constitution UI", () => {
           threadId={THREAD_ID}
           governance={env.governanceEnvironment}
           constitution={env.constitutionEnvironment}
+          queues={env.queuesEnvironment}
         />
       </RegistryContext.Provider>,
     );
@@ -2694,6 +2699,7 @@ describe("Thread constitution UI", () => {
     await expect
       .element(screen.getByRole("button", { name: "Switch to Autonomous" }))
       .toBeVisible();
+    guardNow += 600;
     if (action === "already autonomous") {
       current = autonomous;
     } else if (action === "lost ownership") {
@@ -2701,7 +2707,8 @@ describe("Thread constitution UI", () => {
     }
     await screen
       .getByRole("button", {
-        name: action === "approve" ? "Approve once" : "Switch to Autonomous",
+        name:
+          action === "approve" ? "Approve and merge #65 into main, web" : "Switch to Autonomous",
       })
       .click();
     if (action === "lost ownership") {

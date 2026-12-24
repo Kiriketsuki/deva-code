@@ -137,4 +137,36 @@ describe("alertKey", () => {
     );
     expect(alertKey("/thread/a", "failure")).not.toBe(alertKey("/thread/a", "needs-you"));
   });
+
+  it("gives a merge approval alert no action buttons and opens its card on tap", () => {
+    const mergeAlert: AwayAlertItem = {
+      threadId: ThreadId.make("owner-1"),
+      title: "Merge #412 into main, shop-app",
+      body: "Fix the login timeout",
+      urgency: "high",
+      kind: "needs-you",
+      deepLink: {
+        threadId: ThreadId.make("owner-1"),
+        needsYouId: CoordinatorNeedsYouId.make("merge-approval:appr-412"),
+      },
+      createdAt: emittedAt,
+    };
+    const content = awayNotificationContent(
+      environment,
+      { items: [mergeAlert], emittedAt },
+      mSource,
+      () => true,
+    );
+    expect(content).toBeTruthy();
+    expect(content).not.toHaveProperty("categoryIdentifier");
+    expect(content).not.toHaveProperty("actions");
+    const opened: Array<string> = [];
+    routeAgentNotificationResponseOnce({
+      response: { notification: { request: { content, identifier: "merge-alert" } } },
+      handledResponseIds: new Set<string>(),
+      navigate: (path: string) => opened.push(path),
+      openCard: (data: Record<string, unknown>) => opened.push(String(data.needsYouId)),
+    });
+    expect(opened).toEqual(["/threads/env/owner-1", "merge-approval:appr-412"]);
+  });
 });

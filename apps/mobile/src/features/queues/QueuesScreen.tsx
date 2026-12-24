@@ -1,3 +1,4 @@
+import { scopeThreadRef } from "@deva/client-runtime/environment";
 import {
   formatQueueBadgeCount,
   mergeScopedSnapshots,
@@ -7,13 +8,32 @@ import {
   type ScopedCoordinatorNeedsYouItem,
   type ScopedCoordinatorWaitItem,
 } from "@deva/client-runtime/state/coordinator-queue-items";
+import {
+  createMergeActionTapGuard,
+  MERGE_ACTION_SETTLE_MS,
+  mergeApprovalOutcomesAtom,
+  mergeApprovalsInFlightAtom,
+  nowForMergeGuard,
+  reconcileMergeCardList,
+  splitNeedsYouListItems,
+  syncMergeApprovalsWithSnapshot,
+  type MergeCardListEntry,
+} from "@deva/client-runtime/state/merge-approval-card";
 import type { EnvironmentId, ScopedThreadRef, ThreadGroup, ThreadId } from "@deva/contracts";
-import { useAtomSet, useAtomValue } from "@effect/atom-react";
+import { RegistryContext, useAtomSet, useAtomValue } from "@effect/atom-react";
 import { LegendList, type OnViewableItemsChangedInfo } from "@legendapp/list/react-native";
 import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { Atom } from "effect/reactivity";
 import { useGT } from "gt-react-native";
-import { useState, type ComponentProps, type ReactNode } from "react";
+import {
+  use,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useState,
+  type ComponentProps,
+  type ReactNode,
+} from "react";
 import { Platform, Pressable, ScrollView, View } from "react-native";
 import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -29,15 +49,20 @@ import { cn } from "../../lib/cn";
 import { NativeScrollViewMarker } from "../../native/NativeScrollViewMarker";
 import { useNavigateToPullRequest } from "../../native/useOpenPullRequest";
 import { queueViewAtom, threadGroupNameAtom } from "../../state/coordinatorQueues";
+import { readThreadShell } from "../../state/entities";
 import { useWorkspaceEnvironments } from "../../state/workspace";
 import { queueItemCommandsAtom } from "../../state/queueItemCommands";
 import { queueItemKey } from "../../state/queueItemsInFlight";
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
 import { MadeDecisionCard, type OverrideDraft } from "./MadeDecisionCard";
+import {
+  formatMergeApprovalFeedback,
+  MergeApprovalNeedsYouCard,
+} from "./MergeApprovalNeedsYouCard";
 import { NeedsYouCard } from "./NeedsYouCard";
-import type { OpenQueueThread } from "./QueueCard";
+import { QueueThreadLink, type OpenQueueThread } from "./QueueCard";
 import { QueueCountBadge } from "./QueueControls";
-import { QueueNoticeProvider } from "./queueNotice";
+import { QueueNoticeContext, QueueNoticeProvider } from "./queueNotice";
 import {
   disconnectedQueueLabels,
   emptyGroupQueueState,
@@ -60,6 +85,9 @@ type QueuesRouteParams = {
 };
 
 type QueueRow =
+  | { readonly kind: "merges-heading"; readonly openCount: number }
+  | { readonly kind: "merge-approval"; readonly entry: MergeCardListEntry }
+  | { readonly kind: "needs-you-heading"; readonly count: number }
   | { readonly kind: "needs-you"; readonly entry: ScopedCoordinatorNeedsYouItem }
   | { readonly kind: "waiting-for"; readonly entry: ScopedCoordinatorWaitItem }
   | {
@@ -68,8 +96,33 @@ type QueueRow =
       readonly draft: OverrideDraft | null;
     };
 
-const rowKey = ({ kind, entry }: QueueRow) =>
-  JSON.stringify([kind, entry.environmentId, entry.item.id]);
+const rowKey = (row: QueueRow) => {
+  if (row.kind === "merges-heading" || row.kind === "needs-you-heading") return row.kind;
+  if (row.kind === "merge-approval") return JSON.stringify([row.kind, row.entry.key]);
+  return JSON.stringify([row.kind, row.entry.environmentId, row.entry.item.id]);
+};
+
+function mergeEntriesEqual(
+  left: ReadonlyArray<MergeCardListEntry>,
+  right: ReadonlyArray<MergeCardListEntry>,
+): boolean {
+  if (left.length !== right.length) return false;
+  for (let i = 0; i < left.length; i += 1) {
+    const a = left[i]!;
+    const b = right[i]!;
+    if (
+      a.key !== b.key ||
+      a.item !== b.item ||
+      a.live !== b.live ||
+      a.offline !== b.offline ||
+      a.closedOutcome !== b.closedOutcome ||
+      a.closedCause !== b.closedCause
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
 
 const decisionKey = ({ environmentId, item }: ScopedCoordinatorDecisionItem) =>
   JSON.stringify([environmentId, item.id]);
@@ -268,22 +321,60 @@ function Queues(props: {
   const [group, setGroup] = useState(props.group);
   const gt = useGT();
   const insets = useSafeAreaInsets();
+  const registry = useContext(RegistryContext);
+  const notify = use(QueueNoticeContext);
   const navigation = useNavigation();
   const selectDetail = useSelectWorkspaceDetail();
   const openPullRequest = useNavigateToPullRequest({ replace: true });
   const [section, setSection] = useState(props.initialSection);
   const [showResolved, setShowResolved] = useState(false);
   const [drafts, setDrafts] = useState<DecisionDrafts>(() => new Map());
+  const [mergeEntries, setMergeEntries] = useState<ReadonlyArray<MergeCardListEntry>>([]);
+  const [listGuard] = useState(() =>
+    createMergeActionTapGuard(nowForMergeGuard() - MERGE_ACTION_SETTLE_MS),
+  );
   const [onScreenAtom] = useState<RowKeysAtom>(() => Atom.make<ReadonlyArray<string>>([]));
   const setOnScreen = useAtomSet(onScreenAtom);
+  const outcomes = useAtomValue(mergeApprovalOutcomesAtom);
+  const inFlight = useAtomValue(mergeApprovalsInFlightAtom);
   const { snapshots, unfilteredSnapshots, listed, loaded, failed } = useAtomValue(
     queueViewAtom(thread, showResolved, group?.id ?? null),
   );
+  // oxlint-disable-next-line deva/no-unreasoned-state-sync -- Syncs fresh server snapshots into the registry lock and outcome stores.
+  useEffect(() => {
+    for (const { environmentId, snapshot } of unfilteredSnapshots) {
+      syncMergeApprovalsWithSnapshot(
+        registry,
+        environmentId,
+        snapshot,
+        thread ? { threadId: thread.threadId } : undefined,
+      );
+    }
+  }, [registry, unfilteredSnapshots, thread]);
   const environments = useWorkspaceEnvironments().filter(
     (environment) => thread === null || environment.environmentId === thread.environmentId,
   );
   const { counts, needsYou: listedNeedsYou, waits, decisions } = mergeScopedSnapshots(snapshots);
   const needsYou = useWorkingItems(listedNeedsYou);
+  const nextMergeEntries =
+    section === "needs-you"
+      ? reconcileMergeCardList({
+          previous: mergeEntries,
+          items: needsYou,
+          unfilteredSnapshots,
+          outcomes,
+          inFlight,
+        })
+      : [];
+  if (!mergeEntriesEqual(mergeEntries, nextMergeEntries)) {
+    setMergeEntries(nextMergeEntries);
+  }
+  const splitNeedsYou = splitNeedsYouListItems(needsYou, nextMergeEntries, showResolved);
+  const mergeKeysSignature = splitNeedsYou.merges.map((entry) => entry.key).join("\n");
+  // oxlint-disable-next-line deva/no-unreasoned-state-sync -- Updates the imperative tap-guard timer when the rendered merge card list changes.
+  useLayoutEffect(() => {
+    listGuard.syncKeys(mergeKeysSignature);
+  }, [listGuard, mergeKeysSignature]);
   // A decision that only left the group is still active, so drafts read the unfiltered items.
   const knownDecisions = unfilteredSnapshots.flatMap(({ environmentId, snapshot }) =>
     snapshot.decisions.map((item) => ({ environmentId, item })),
@@ -362,11 +453,39 @@ function Queues(props: {
   };
 
   const shown = (status: string) => showResolved || status === "open";
+  const openMergePullRequest = (entry: MergeCardListEntry, url: string) => {
+    const projectId =
+      entry.item.projectId ??
+      readThreadShell({
+        environmentId: entry.environmentId,
+        threadId: entry.item.threadId,
+      })?.projectId ??
+      null;
+    void openPullRequest(
+      url,
+      projectId === null
+        ? null
+        : { environmentId: String(entry.environmentId), projectId: String(projectId) },
+    );
+  };
+  const openMergeRules = () => navigation.navigate("SettingsGovernance");
   const rows: QueueRow[] =
     section === "needs-you"
-      ? needsYou
-          .filter((entry) => shown(entry.item.status))
-          .map((entry) => ({ kind: "needs-you", entry }))
+      ? [
+          ...(splitNeedsYou.merges.length > 0
+            ? [
+                { kind: "merges-heading" as const, openCount: splitNeedsYou.openMergeCount },
+                ...splitNeedsYou.merges.map((entry) => ({
+                  kind: "merge-approval" as const,
+                  entry,
+                })),
+              ]
+            : []),
+          ...(splitNeedsYou.merges.length > 0 && splitNeedsYou.others.length > 0
+            ? [{ kind: "needs-you-heading" as const, count: splitNeedsYou.others.length }]
+            : []),
+          ...splitNeedsYou.others.map((entry) => ({ kind: "needs-you" as const, entry })),
+        ]
       : section === "waiting-for"
         ? waits
             .filter((entry) => shown(entry.item.status))
@@ -461,10 +580,74 @@ function Queues(props: {
           ListHeaderComponent={header}
           renderItem={({ item: row }) => (
             <QueueRowVisuals rowKey={rowKey(row)} onScreenAtom={onScreenAtom}>
-              {row.kind === "needs-you" ? (
+              {row.kind === "merges-heading" ? (
+                <View className="flex-row items-center gap-2 pb-2 pt-1">
+                  <Text
+                    accessibilityRole="header"
+                    textRole="footnote"
+                    className="font-t3-semibold uppercase tracking-wide text-foreground-muted"
+                  >
+                    {gt`Merges (${{ count: String(row.openCount) }})`}
+                  </Text>
+                </View>
+              ) : row.kind === "needs-you-heading" ? (
+                <View className="flex-row items-center gap-2 pb-2 pt-2">
+                  <Text
+                    accessibilityRole="header"
+                    textRole="footnote"
+                    className="font-t3-semibold uppercase tracking-wide text-foreground-muted"
+                  >
+                    {gt`Questions (${{ count: String(row.count) }})`}
+                  </Text>
+                </View>
+              ) : row.kind === "merge-approval" ? (
+                <MergeApprovalNeedsYouCard
+                  environmentId={row.entry.environmentId}
+                  item={row.entry.item}
+                  offline={row.entry.offline}
+                  closedOutcome={row.entry.closedOutcome}
+                  closedCause={row.entry.closedCause}
+                  dismissible={false}
+                  layoutGuard={listGuard}
+                  threadHeader={
+                    onOpenThread ? (
+                      <QueueThreadLink
+                        thread={scopeThreadRef(row.entry.environmentId, row.entry.item.threadId)}
+                        onOpen={onOpenThread}
+                      />
+                    ) : null
+                  }
+                  onOpenPullRequest={(url) => openMergePullRequest(row.entry, url)}
+                  onOpenMergeRules={openMergeRules}
+                  onResult={(feedback) => {
+                    if (feedback.steerStatus === "failed") {
+                      notify(formatMergeApprovalFeedback(gt, feedback));
+                    }
+                  }}
+                />
+              ) : row.kind === "needs-you" ? (
                 <NeedsYouCard
                   entry={row.entry}
                   onOpenThread={onOpenThread}
+                  onOpenPullRequest={(url) => {
+                    const projectId =
+                      row.entry.item.projectId ??
+                      readThreadShell({
+                        environmentId: row.entry.environmentId,
+                        threadId: row.entry.item.threadId,
+                      })?.projectId ??
+                      null;
+                    void openPullRequest(
+                      url,
+                      projectId === null
+                        ? null
+                        : {
+                            environmentId: String(row.entry.environmentId),
+                            projectId: String(projectId),
+                          },
+                    );
+                  }}
+                  onOpenMergeRules={openMergeRules}
                   onUndelivered={onUndelivered}
                 />
               ) : row.kind === "waiting-for" ? (

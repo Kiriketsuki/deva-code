@@ -41,7 +41,10 @@ export function QueueBadge(props: {
 
 export type OpenQueueThread = (thread: ScopedThreadRef) => void;
 
-function ThreadLink(props: { readonly thread: ScopedThreadRef; readonly onOpen: OpenQueueThread }) {
+export function QueueThreadLink(props: {
+  readonly thread: ScopedThreadRef;
+  readonly onOpen: OpenQueueThread;
+}) {
   const gt = useGT();
   const title = useQuietThreadShell(props.thread)?.title.trim();
   return (
@@ -74,7 +77,9 @@ export function QueueCard(props: {
 }) {
   return (
     <View className="mb-3 gap-2 rounded-[20px] border border-border bg-card px-3 py-3">
-      {props.onOpenThread ? <ThreadLink thread={props.thread} onOpen={props.onOpenThread} /> : null}
+      {props.onOpenThread ? (
+        <QueueThreadLink thread={props.thread} onOpen={props.onOpenThread} />
+      ) : null}
       <View className="flex-row flex-wrap items-center gap-1.5">{props.badges}</View>
       {props.title !== null ? <Text className="font-t3-semibold">{props.title}</Text> : null}
       {props.children}

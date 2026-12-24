@@ -391,6 +391,12 @@
       }
     ]
   ],
+  "234204b40d0639b7": "Merging...",
+  "179f2a54c4f35799": "Approve and merge",
+  "9566c5737da168dc": ["Merging #", ["number"], " into ", ["branch"], ", ", ["repo"]],
+  "c00d96684d74063a": ["Try again to merge #", ["number"], " into ", ["branch"], ", ", ["repo"]],
+  "1d9c042bd850b52f": ["Approve and merge #", ["number"], " into ", ["branch"], ", ", ["repo"]],
+  "ef8d2b28d48cd4f5": "Declining...",
   "1d693f240f41851d": "Quote",
   "742ebcf8df19d4d8": "Comment",
   "33e4f8947262aec9": "Quoted in draft",
@@ -3741,6 +3747,12 @@
   "0a8e0f70061e9c49": "Answers sent. Agent resumed.",
   "fcc0747d3174a484": "Answers sent.",
   "e92b5b43566590c0": ["Open thread, ", ["title"]],
+  "6ee5a25b5179ffa5": ["Declining #", ["number"], " into ", ["branch"], ", ", ["repo"], "."],
+  "51c4a2a030b469bc": ["Merging #", ["number"], " into ", ["branch"], ", ", ["repo"], "."],
+  "fa70727014262dd3": "Connection lost. Deva Code checks the result.",
+  "d1f01f50a98d6d2f": ["Not merged: ", ["cause"]],
+  "c5cde6d6030e61f9": ["Approved #", ["number"], "."],
+  "b00afcb639032d77": "Closed. Open the PR to see its state.",
   "e31aedb51a784eb8": "Retry steer",
   "46701b9d40fad1ee": [
     "Needs You, ",
@@ -3791,6 +3803,8 @@
     ". Some items can be missing or out of date."
   ],
   "a872f5560f921b55": ["Could not load every item from ", ["environments"], "."],
+  "4173d46aafa26124": ["Merges (", ["count"], ")"],
+  "4d310971515aeb4f": ["Questions (", ["count"], ")"],
   "1d0fb99c6eeda3f8": "Show all items",
   "e2b3347023429f96": "Saved, but the agent did not get it",
   "d3159f9a2ab17497": "Wake retried",
@@ -4321,19 +4335,35 @@
   "cd3933c4d1740135": "Worktree",
   "37266f9174b14d46": "View",
   "9c6d051dc859a268": "Could not complete the merge request.",
-  "c6498c97c9da5ec4": ["Owner wants to merge PR #", ["number"], " into ", ["branch"]],
-  "ef2103d6d0909dc9": [["lines"], " changed lines"],
-  "6e963b16129a0934": [
-    ["lines"],
-    " changed lines · ",
+  "066aab008571692b": ["Merge #", ["number"], " into ", ["branch"], ", ", ["repo"]],
+  "f7f8d43afadbb1a6": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " line"],
+        "other": [["count"], " lines"]
+      }
+    ],
+    ", ",
     ["passed"],
-    "/",
+    " of ",
     ["total"],
-    " checks passing"
+    " checks"
   ],
-  "bce0c83baa62d691": "Approve once",
   "af8030f8844a058d": "Switch to Autonomous",
+  "dd229ea5a5a19c23": "Open PR",
   "b3b64259d6648e1d": "Decline",
+  "0f61038ac3ccc606": ["Declining #", ["number"], " into ", ["branch"], ", ", ["repo"]],
+  "3b53fc994659c0b6": ["Decline #", ["number"], " into ", ["branch"], ", ", ["repo"]],
+  "67389126572c4fcc": ["Open PR #", ["number"], ", ", ["repo"]],
+  "6e8e98131150825a": ["Commit ", ["sha"]],
+  "5d274b300a20ce7f": ["Why you: ", ["reasons"]],
+  "d60b6b409d88cae5": "Merged",
+  "b18e3e588eda37c4": "Approved",
+  "49f9eba0f551e538": "Not merged",
+  "396261f0084338d6": "This connection is read-only. You cannot decide this merge here.",
+  "71d8ab2bcf00161f": "Open Merge rules",
   "0fa16fcdb2476ac4": "Refreshing source control status",
   "86d82205f1fe5f7b": "Failed to refresh git status.",
   "7b8a4f8cd110064f": "Git action failed.",
@@ -13699,6 +13729,9 @@
   "124418a3dd981e88": "Decision overridden and steered",
   "c2525133ed8c013d": "New choice",
   "bb30129c211389da": "Apply override & steer",
+  "0624296fd05879f1": ["Merged #", ["number"], " into ", ["branch"], "."],
+  "6b698fd30d4fb092": ["Declined #", ["number"], "."],
+  "6c0b8d0f743d8a33": "The thread did not get the message.",
   "b00d2326130a8f21": "Background alerts",
   "c4d8d40054d5e5c9": "Background alerts are on.",
   "f6b7dae49b652100": "Install Now",

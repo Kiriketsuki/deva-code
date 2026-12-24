@@ -2,6 +2,10 @@ import { useAtom, useAtomValue } from "@effect/atom-react";
 import { errorDisplayMessage } from "@deva/client-runtime/errors";
 import { scopedThreadKey } from "@deva/client-runtime/environment";
 import {
+  extractConflictReason,
+  isAnyMergeApprovalId,
+} from "@deva/client-runtime/state/merge-approval-card";
+import {
   reconcileQuestionDraft,
   type QuestionDraft,
 } from "@deva/client-runtime/state/coordinator-queues";
@@ -89,10 +93,14 @@ export function QuestionForm({
       });
     } else if (!isAtomCommandInterrupted(result)) {
       const cause = squashAtomCommandFailure(result);
+      const mergeConflictReason = ids.some(isAnyMergeApprovalId)
+        ? extractConflictReason(cause)
+        : null;
       setError(
-        isCoordinatorQueueConflictError(cause)
-          ? gt`Questions changed. Review your answers and try again.`
-          : (errorDisplayMessage(cause, messages) ?? gt`Please try again.`),
+        mergeConflictReason ??
+          (isCoordinatorQueueConflictError(cause)
+            ? gt`Questions changed. Review your answers and try again.`
+            : (errorDisplayMessage(cause, messages) ?? gt`Please try again.`)),
       );
     }
   }

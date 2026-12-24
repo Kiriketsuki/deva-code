@@ -460,6 +460,94 @@ describe("main merge request card state", () => {
       expect((caught as Error).message).toContain("Legacy merge block text.");
     }),
   );
+
+  it.effect("sends only executeMerge on retry when the approval is already approved", () =>
+    Effect.gen(function* () {
+      const approvedRequest = makeApproval({
+        threadId: OWNER_THREAD_ID,
+        cappingOwnerThreadIds: [],
+        status: "approved",
+        mainRequest: { prNumber: 7, prTitle: "Fix", changedLines: 3, reasons: ["Human only."] },
+      });
+      const calls: Array<string> = [];
+      const { atoms, registry } = yield* makeHarness({
+        scopes: [AuthOrchestrationReadScope, AuthOrchestrationOperateScope],
+        calls,
+      });
+      const constitution = {
+        get: { run: () => Effect.void },
+        update: { run: () => Effect.void },
+      } as unknown as Parameters<typeof actOnMainMerge>[5];
+      yield* Effect.promise(() =>
+        actOnMainMerge(registry, ENVIRONMENT_ID, approvedRequest, "approve", atoms, constitution),
+      );
+      expect(calls).toEqual([WS_METHODS.governanceMergeExecute]);
+    }),
+  );
+
+  it.effect(
+    "lists only pending approvals in mainMergeRequestsAtom and ignores stale approved entries",
+    () =>
+      Effect.gen(function* () {
+        const pendingRequest = makeApproval({
+          id: "req-pending",
+          threadId: OWNER_THREAD_ID,
+          cappingOwnerThreadIds: [],
+          status: "pending",
+          mainRequest: { prNumber: 9, prTitle: "Pending PR", changedLines: 5, reasons: ["Rule."] },
+        });
+        const oldApproved = makeApproval({
+          id: "req-old-approved",
+          threadId: OWNER_THREAD_ID,
+          cappingOwnerThreadIds: [],
+          status: "approved",
+          mainRequest: {
+            prNumber: 10,
+            prTitle: "Old approved PR",
+            changedLines: 5,
+            reasons: ["Rule."],
+          },
+        });
+        const listInputs: Array<unknown> = [];
+        const { atoms, registry } = yield* makeHarness({
+          scopes: [AuthOrchestrationReadScope, AuthOrchestrationOperateScope],
+          calls: [],
+          approvals: () => [pendingRequest, oldApproved],
+        });
+        const wrappedList = {
+          ...atoms.listApprovals,
+          run: (reg: typeof registry, payload: Parameters<typeof atoms.listApprovals.run>[1]) => {
+            listInputs.push(payload.input);
+            return atoms.listApprovals.run(reg, payload);
+          },
+        };
+        const wrappedAtoms = { ...atoms, listApprovals: wrappedList } as typeof atoms;
+        const constitution = {
+          get: { run: () => Effect.void },
+        } as unknown as Parameters<typeof mainMergeRequestsAtom>[3];
+        const cards = mainMergeRequestsAtom(
+          ENVIRONMENT_ID,
+          OWNER_THREAD_ID,
+          wrappedAtoms,
+          constitution,
+        );
+        const shown = yield* Queue.unbounded<ReadonlyArray<string>>();
+        const unsubscribe = registry.subscribe(
+          cards,
+          (value) =>
+            Queue.offerUnsafe(
+              shown,
+              value.map((item) => item.id),
+            ),
+          { immediate: true },
+        );
+        let current = yield* Queue.take(shown);
+        while (current.length === 0) current = yield* Queue.take(shown);
+        expect(current).toEqual(["req-pending"]);
+        expect(listInputs[0]).toEqual({ threadId: OWNER_THREAD_ID, status: "pending" });
+        unsubscribe();
+      }),
+  );
 });
 
 describe("merge override switch", () => {
