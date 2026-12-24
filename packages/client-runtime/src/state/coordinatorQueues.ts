@@ -13,6 +13,7 @@ import {
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
+import * as SubscriptionRef from "effect/SubscriptionRef";
 import { AsyncResult, Atom } from "effect/reactivity";
 
 import { AVAILABLE_CONNECTION_STATE, type SupervisorConnectionState } from "../connection/model.ts";
@@ -21,7 +22,7 @@ import { scopeThreadRef, scopedThreadKey } from "../environment/scoped.ts";
 import { subscribeDynamicWithSession } from "../rpc/client.ts";
 import type { RpcSession } from "../rpc/session.ts";
 import { type EnvironmentCatalogState, enabledEnvironmentIds } from "./connections.ts";
-import { followStreamInEnvironment, removedEnvironmentIds } from "./environmentStreams.ts";
+import { followStreamInEnvironment } from "./environmentStreams.ts";
 import {
   createEnvironmentRpcCommand,
   createEnvironmentSubscriptionAtomFamily,
@@ -129,7 +130,7 @@ export function createCoordinatorQueuesEnvironmentAtoms<R, E>(
     /**
      * Reads the queues of one thread, with the resolved items, until `until` returns true. It
      * subscribes again on each connection, so it also waits through a time without one. It ends when
-     * the user removes the environment.
+     * the environment is not in the registry.
      */
     followThreadQueue: createRuntimeCommand(runtime, {
       label: "environment-data:coordinator-queues:follow-thread",
@@ -148,8 +149,9 @@ export function createCoordinatorQueuesEnvironmentAtoms<R, E>(
           Stream.interruptWhen(
             EnvironmentRegistry.pipe(
               Effect.flatMap((registry) =>
-                removedEnvironmentIds(registry).pipe(
-                  Stream.filter((id) => id === input.environmentId),
+                // The first value is the current map, so this also sees an earlier removal.
+                SubscriptionRef.changes(registry.entries).pipe(
+                  Stream.filter((entries) => !entries.has(input.environmentId)),
                   Stream.runHead,
                 ),
               ),

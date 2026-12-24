@@ -61,7 +61,13 @@ export function PillAction(props: {
       {busy ? (
         <View className="absolute inset-0 flex-row items-center justify-center gap-1.5 px-3">
           <BusyMark colorClassName={tint} />
-          <Text textRole="footnote" className={textClassName}>
+          {/* The mark takes room from the text, and a wrap would split its one word. */}
+          <Text
+            textRole="footnote"
+            numberOfLines={1}
+            adjustsFontSizeToFit
+            className={textClassName}
+          >
             {busyLabel}
           </Text>
         </View>

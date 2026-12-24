@@ -199,8 +199,17 @@ export function queueItemOutcome(
     (id) => only?.has(id) ?? true,
   );
   const results = ids.map((id) => needsYouResult(id, attempts, items));
-  // The server saves a batch in one transaction, so one other closed item refuses all of it.
-  if (results.every(({ result }) => result === "open")) return { kind: "open" };
+  if (results.every(({ result }) => result === "open")) {
+    // The server saves a batch in one transaction, so one closed item refuses all of it.
+    const isOpen = (id: string) =>
+      items.needsYou.some((item) => item.id === id && item.status === "open");
+    const canStillWin = (attempt: QueueItemAttempt) => {
+      if (attempt.action === "retry") return false;
+      const own = attempt.action === "send" ? attempt.items.map(({ id }) => id) : [attempt.id];
+      return own.some((id) => ids.includes(id)) && own.every(isOpen);
+    };
+    return attempts.some(canStillWin) ? { kind: "open" } : { kind: "mixed", results };
+  }
   const first = results[0]!;
   if (results.every(({ result }) => result === "saved")) {
     return { kind: "saved", status: first.item?.steerStatus ?? "none", item: first.item };

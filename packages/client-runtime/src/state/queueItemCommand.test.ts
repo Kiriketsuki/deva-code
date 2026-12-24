@@ -137,8 +137,21 @@ describe("queueItemOutcome", () => {
     const only = new Set<string>([B]);
     const read = (...entries: CoordinatorNeedsYouItem[]) =>
       queueItemOutcome([send("red", A, B)], items(...entries), only).kind;
-    expect(read(item(A, { status: "dismissed" }), item(B))).toBe("open");
+    expect(read(item(A), item(B))).toBe("open");
     expect(read(answered(A, "red"), answered(B, "red"))).toBe("saved");
+  });
+
+  it("ends a batch that can no longer be saved, because one of its items closed", () => {
+    const only = new Set<string>([B]);
+    const closed = items(item(A, { status: "dismissed" }), item(B));
+    const outcome = queueItemOutcome([send("red", A, B)], closed, only);
+    if (outcome.kind !== "mixed") throw new Error(outcome.kind);
+    expect(queueItemOutcomeLines(outcome, "send").map((line) => mSource(line))).toEqual([
+      "Title b: not saved, still open.",
+    ]);
+    // An earlier tap for this item alone can still win.
+    const attempts = [send("blue", B), send("red", A, B)] as const;
+    expect(queueItemOutcome(attempts, closed, only).kind).toBe("open");
   });
 
   it("gives each item of a split batch its own result", () => {

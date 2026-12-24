@@ -658,6 +658,25 @@ describe("the sign of a running command", () => {
     },
   );
 
+  it("says not saved for the open question of a batch whose other question closed", async () => {
+    using screen = live();
+    screen.publish([colour, multi]);
+    await screen.render();
+    await screen.press("Red");
+    await screen.press("Next");
+    await screen.press("Web");
+    await screen.press("Send answers");
+    await screen.reply(Effect.interrupt);
+    await screen.read(colour, multi);
+    await screen.press("Dismiss");
+    await act(async () => screen.publish([colour]));
+    await screen.reply(Effect.succeed({ item: multi }));
+    await screen.read(colour, { ...multi, status: "dismissed" });
+    expect(screen.text()).toContain("Colour?: not saved, still open.");
+    expect(screen.text()).not.toContain(UNCONFIRMED);
+    expect(screen.button("Send answers")?.disabled).toBe(false);
+  });
+
   it("gives each item of a batch its own result after the reconnect", async () => {
     using screen = live();
     screen.publish([colour, multi]);

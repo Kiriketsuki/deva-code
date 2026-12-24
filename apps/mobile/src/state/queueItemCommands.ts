@@ -40,6 +40,9 @@ export const queueCommandSlowAtom = Atom.family((startedAt: number) =>
   }).pipe(Atom.withLabel("mobile-queue-command-slow")),
 );
 
+/** The server lets a retry claim a delivery that stays pending for this time. */
+const DELIVERY_FOLLOW_MS = 120_000;
+
 let lastCommandId = 0;
 
 export interface QueueItemRun<A, E> {
@@ -153,6 +156,7 @@ export async function runQueueItemCommand<A, E>(
   return new Promise((resolve) => {
     let shown: TrackedCommand["phase"] = "checking";
     let delivering: CoordinatorNeedsYouItem["id"] | null = null;
+    let deliveryTimer: ReturnType<typeof setTimeout> | undefined;
     const wait = (phase: TrackedCommand["phase"]) => {
       if (shown !== phase) show(phase);
       shown = phase;
@@ -180,9 +184,11 @@ export async function runQueueItemCommand<A, E>(
         const item = queueItemDelivery(outcome);
         if (item?.steerStatus !== "pending") return true;
         delivering = item.id;
+        deliveryTimer = setTimeout(() => command.check.abort(), DELIVERY_FOLLOW_MS);
         return false;
       }, command.check.signal)
       .then(() => {
+        clearTimeout(deliveryTimer);
         // The check itself ended, so only the failure of the command is known. After a result this
         // changes nothing.
         const left = ownIds().size > 0;

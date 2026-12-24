@@ -401,6 +401,13 @@ describe("coordinatorQueues client-runtime state", () => {
         expect(yield* Queue.take(read)).toBe(1);
         yield* SubscriptionRef.set(entries, new Map());
         yield* Fiber.join(waiting);
+
+        // The user can remove it before the check starts.
+        yield* queues.followThreadQueue.run(atoms, {
+          environmentId: ENV_PRIMARY,
+          threadId: THREAD_A,
+          until: () => false,
+        });
       }),
   );
 
