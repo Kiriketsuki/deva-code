@@ -1,5 +1,6 @@
 import {
   queueCommandSlowDelay,
+  queueItemDelivery,
   queueItemOutcome,
   type QueueItemAttempt,
   type QueueItemCommand,
@@ -9,7 +10,7 @@ import {
   isAtomCommandOutcomeUnknown,
   type AtomCommandResult,
 } from "@deva/client-runtime/state/runtime";
-import type { CoordinatorQueueSnapshot } from "@deva/contracts";
+import type { CoordinatorNeedsYouItem, CoordinatorQueueSnapshot } from "@deva/contracts";
 import { Atom, type AtomRegistry } from "effect/reactivity";
 
 import { runExclusive } from "./queueItemsInFlight";
@@ -48,6 +49,8 @@ export interface QueueItemRun<A, E> {
   ) => Promise<unknown>;
   /** The item is still open after a failure. The controls are back, and the check goes on. */
   readonly onUnconfirmed?: (failure: AtomCommandResult<A, E>) => void;
+  /** The delivery to the agent ended after the run already gave its result. */
+  readonly onDelivery?: (item: CoordinatorNeedsYouItem) => void;
 }
 
 export type QueueItemRunResult<A, E> =
@@ -111,22 +114,46 @@ export async function runQueueItemCommand<A, E>(
   if (result === null) return null;
   if (!unknown) return { kind: "reply", result };
 
-  let outcome: QueueItemOutcome = { kind: "open" };
-  let unconfirmed = false;
-  await run.follow((snapshot) => {
-    if (check.signal.aborted) return true;
-    outcome = queueItemOutcome(command.attempts, snapshot);
-    if (outcome.kind !== "open") return true;
-    if (!unconfirmed) {
-      unconfirmed = true;
-      show("unconfirmed");
-      run.onUnconfirmed?.(result);
-    }
-    return false;
-  }, check.signal);
-  if (check.signal.aborted) return null;
-  show(null);
-  const final = outcome as QueueItemOutcome;
-  // The check itself failed, so only the failure of the command is known.
-  return final.kind === "open" ? { kind: "reply", result } : { kind: "checked", outcome: final };
+  return new Promise((resolve) => {
+    let unconfirmed = false;
+    let delivering: CoordinatorNeedsYouItem["id"] | null = null;
+    void run
+      .follow((snapshot) => {
+        if (check.signal.aborted) return true;
+        if (delivering !== null) {
+          const item = snapshot.needsYou.find((entry) => entry.id === delivering);
+          if (item?.steerStatus === "pending") return false;
+          if (item) run.onDelivery?.(item);
+          return true;
+        }
+        const outcome = queueItemOutcome(command.attempts, snapshot);
+        if (outcome.kind === "open") {
+          if (!unconfirmed) {
+            unconfirmed = true;
+            show("unconfirmed");
+            run.onUnconfirmed?.(result);
+          }
+          return false;
+        }
+        show(null);
+        resolve({ kind: "checked", outcome });
+        // The save comes before the delivery, which can still fail and then needs a Retry.
+        const item = queueItemDelivery(outcome);
+        if (item?.steerStatus !== "pending") return true;
+        delivering = item.id;
+        return false;
+      }, check.signal)
+      .then(() => {
+        // After a result these calls change nothing.
+        if (check.signal.aborted) return resolve(null);
+        if (
+          delivering === null &&
+          registry.get(queueItemCommandsAtom).get(keys[0]!)?.check === check
+        ) {
+          // The check itself failed, so only the failure of the command is known.
+          show(null);
+          resolve({ kind: "reply", result });
+        }
+      });
+  });
 }

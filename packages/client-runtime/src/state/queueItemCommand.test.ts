@@ -5,11 +5,14 @@ import {
   type CoordinatorQueueSnapshot,
 } from "@deva/contracts";
 
+import { mSource } from "gt-i18n";
+
 import {
   queueCommandSlowDelay,
   queueItemCommandView,
   queueItemOutcome,
-  queueItemOutcomeLine,
+  queueItemDelivery,
+  queueItemOutcomeLines,
   type QueueItemAttempt,
   type QueueItemCommand,
 } from "./queueItemCommand.ts";
@@ -22,7 +25,15 @@ const send = (option: string, ...ids: CoordinatorNeedsYouId[]): QueueItemAttempt
   items: ids.map((id) => ({ id, expectedRevision: 1, answers: answer(option) })),
 });
 const item = (id: CoordinatorNeedsYouId, patch: Partial<CoordinatorNeedsYouItem> = {}) =>
-  ({ id, status: "open", steerStatus: "none", ...patch }) as CoordinatorNeedsYouItem;
+  ({
+    id,
+    title: `Title ${id}`,
+    options: [{ id: "red", label: "Red paint" }],
+    questions: [{ id: "q", prompt: "Colour?", options: [{ id: "red", label: "Red paint" }] }],
+    status: "open",
+    steerStatus: "none",
+    ...patch,
+  }) as CoordinatorNeedsYouItem;
 const answered = (id: CoordinatorNeedsYouId, option: string) =>
   item(id, { status: "resolved", steerStatus: "sent", answers: answer(option) });
 const items = (...needsYou: CoordinatorNeedsYouItem[]) =>
@@ -119,18 +130,38 @@ describe("queueItemOutcome", () => {
       "saved",
     );
     expect(queueItemOutcome([batch], items(item(A), item(B))).kind).toBe("open");
-    expect(queueItemOutcome([batch], items(answered(A, "blue"), item(B))).kind).toBe("replaced");
-    expect(queueItemOutcome([send("red", A), batch], items(answered(A, "red"), item(B))).kind).toBe(
-      "partial",
-    );
   });
 
-  it("names the earlier tap when that one won", () => {
+  it("gives each item of a split batch its own result", () => {
+    const batch = send("red", A, B);
+    const lines = (...entries: CoordinatorNeedsYouItem[]) => {
+      const outcome = queueItemOutcome([send("red", A), batch], items(...entries));
+      if (outcome.kind !== "mixed") throw new Error(outcome.kind);
+      return queueItemOutcomeLines(outcome, "send").map((line) => mSource(line));
+    };
+    expect(lines(answered(A, "red"), item(B))).toEqual([
+      "Title a: saved.",
+      "Title b: not saved, still open.",
+    ]);
+    expect(lines(answered(A, "blue"), item(B))).toEqual([
+      "Title a: not saved, closed in another way.",
+      "Title b: not saved, still open.",
+    ]);
+    expect(lines(item(B))[0]).toContain("closed in another way");
+  });
+
+  it("names the earlier answer when that one won", () => {
     const attempts = [send("red", A), send("blue", A)] as const;
-    expect(queueItemOutcome(attempts, items(answered(A, "red"))).kind).toBe("earlier");
+    const earlier = queueItemOutcome(attempts, items(answered(A, "red")));
+    if (earlier.kind !== "earlier") throw new Error(earlier.kind);
+    expect(mSource(queueItemOutcomeLines(earlier, "send")[0]!)).toBe(
+      "Your earlier answer is saved: Red paint. The last tap changed nothing.",
+    );
+    expect(queueItemDelivery(earlier)).toMatchObject({ id: A });
     expect(queueItemOutcome(attempts, items(answered(A, "blue"))).kind).toBe("saved");
     expect(queueItemOutcome(attempts, items(answered(A, "green"))).kind).toBe("replaced");
-    expect(queueItemOutcomeLine("earlier", "send")).toContain("before");
+    const dismissed = [send("red", A), { action: "dismiss", id: A }] as const;
+    expect(queueItemOutcome(dismissed, items(answered(A, "red"))).kind).toBe("earlier");
   });
 
   it("reads a dismiss and a delivery retry", () => {

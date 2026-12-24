@@ -1,9 +1,10 @@
-import type {
-  CoordinatorNeedsYouAnswer,
-  CoordinatorNeedsYouItem,
-  CoordinatorQueueSnapshot,
-  CoordinatorQueuesRetrySteerInput,
-  CoordinatorSteerStatus,
+import {
+  needsYouQuestions,
+  type CoordinatorNeedsYouAnswer,
+  type CoordinatorNeedsYouItem,
+  type CoordinatorQueueSnapshot,
+  type CoordinatorQueuesRetrySteerInput,
+  type CoordinatorSteerStatus,
 } from "@deva/contracts";
 import { msg, type Msg } from "gt-i18n";
 
@@ -94,7 +95,10 @@ export function queueItemCommandView(
   return { action, busy: true, locked: true, line: slow ? SLOW_LINES[action] : null };
 }
 
-type AttemptResult = "saved" | "open" | "partial" | "replaced";
+type SettledItem = CoordinatorNeedsYouItem | null;
+
+/** `earlier`: an older tap won. `replaced`: the item closed in another way. */
+export type QueueItemResult = "saved" | "earlier" | "replaced" | "open";
 
 export type QueueItemOutcome =
   | { readonly kind: "open" }
@@ -102,10 +106,18 @@ export type QueueItemOutcome =
       readonly kind: "saved";
       readonly status: CoordinatorSteerStatus;
       /** Null for a decision or a wait. */
-      readonly item: CoordinatorNeedsYouItem | null;
+      readonly item: SettledItem;
     }
-  /** `earlier`: an older tap won. `replaced`: the item closed in another way. */
-  | { readonly kind: "earlier" | "partial" | "replaced" };
+  | { readonly kind: "earlier"; readonly item: CoordinatorNeedsYouItem }
+  | { readonly kind: "replaced" }
+  /** A batch whose items did not all end as saved. */
+  | {
+      readonly kind: "mixed";
+      readonly results: ReadonlyArray<{
+        readonly result: QueueItemResult;
+        readonly item: SettledItem;
+      }>;
+    };
 
 const sameAnswer = (left: CoordinatorNeedsYouAnswer, right: CoordinatorNeedsYouAnswer) =>
   left.questionId === right.questionId &&
@@ -134,23 +146,21 @@ function deliveryStatus(target: CoordinatorQueuesRetrySteerInput, items: Items) 
   }
 }
 
-function attemptResult(attempt: QueueItemAttempt, items: Items): AttemptResult {
-  const byId = (id: CoordinatorNeedsYouItem["id"]) => items.needsYou.find((item) => item.id === id);
-  if (attempt.action === "retry") {
-    const status = deliveryStatus(attempt.target, items);
-    if (status === undefined) return "replaced";
-    return status === "failed" ? "open" : "saved";
-  }
-  if (attempt.action === "dismiss") {
-    const status = byId(attempt.id)?.status;
-    if (status === "open") return "open";
-    return status === "dismissed" ? "saved" : "replaced";
-  }
-  // The server saves a batch in one transaction, so one other closed item refuses all of it.
-  const saved = attempt.items.filter(({ id, answers }) => holdsAnswers(byId(id), answers)).length;
-  if (saved === attempt.items.length) return "saved";
-  if (saved > 0) return "partial";
-  return attempt.items.every(({ id }) => byId(id)?.status === "open") ? "open" : "replaced";
+function needsYouResult(
+  id: CoordinatorNeedsYouItem["id"],
+  attempts: QueueItemCommand["attempts"],
+  items: Items,
+): { readonly result: QueueItemResult; readonly item: SettledItem } {
+  const item = items.needsYou.find((entry) => entry.id === id) ?? null;
+  if (item === null) return { result: "replaced", item };
+  if (item.status === "open") return { result: "open", item };
+  const did = (attempt: QueueItemAttempt) => {
+    if (attempt.action === "retry") return false;
+    if (attempt.action === "dismiss") return attempt.id === id && item.status === "dismissed";
+    return attempt.items.some((sent) => sent.id === id && holdsAnswers(item, sent.answers));
+  };
+  if (did(attempts.at(-1)!)) return { result: "saved", item };
+  return { result: attempts.some(did) ? "earlier" : "replaced", item };
 }
 
 /** Reads the result of the taps whose reply was lost. `items` must include the resolved ones. */
@@ -159,28 +169,42 @@ export function queueItemOutcome(
   items: Items,
 ): QueueItemOutcome {
   const current = attempts.at(-1)!;
-  const result = attemptResult(current, items);
-  if (result === "open" || result === "partial") return { kind: result };
-  if (result === "replaced") {
-    return {
-      kind: attempts.slice(0, -1).some((attempt) => attemptResult(attempt, items) === "saved")
-        ? "earlier"
-        : "replaced",
-    };
-  }
   if (current.action === "retry") {
-    return {
-      kind: "saved",
-      status: deliveryStatus(current.target, items)!,
-      item:
-        current.target.targetKind === "needs_you"
-          ? (items.needsYou.find((item) => item.id === current.target.id) ?? null)
-          : null,
-    };
+    const { target } = current;
+    const status = deliveryStatus(target, items);
+    if (status === undefined) return { kind: "replaced" };
+    if (status === "failed") return { kind: "open" };
+    const item =
+      target.targetKind === "needs_you"
+        ? (items.needsYou.find((entry) => entry.id === target.id) ?? null)
+        : null;
+    return { kind: "saved", status, item };
   }
-  const id = current.action === "send" ? current.items[0]?.id : current.id;
-  const item = items.needsYou.find((entry) => entry.id === id) ?? null;
-  return { kind: "saved", status: item?.steerStatus ?? "none", item };
+  const ids = current.action === "send" ? current.items.map(({ id }) => id) : [current.id];
+  const results = ids.map((id) => needsYouResult(id, attempts, items));
+  // The server saves a batch in one transaction, so one other closed item refuses all of it.
+  if (results.every(({ result }) => result === "open")) return { kind: "open" };
+  const first = results[0]!;
+  if (results.every(({ result }) => result === "saved")) {
+    return { kind: "saved", status: first.item?.steerStatus ?? "none", item: first.item };
+  }
+  if (results.length > 1) return { kind: "mixed", results };
+  return first.result === "earlier" && first.item
+    ? { kind: "earlier", item: first.item }
+    : { kind: "replaced" };
+}
+
+/** The answered item whose delivery to the agent the card must still show. */
+export function queueItemDelivery(outcome: QueueItemOutcome): SettledItem {
+  const answered = (item: SettledItem) => (item?.status === "resolved" ? item : null);
+  if (outcome.kind === "saved" || outcome.kind === "earlier") return answered(outcome.item);
+  if (outcome.kind !== "mixed") return null;
+  return (
+    outcome.results
+      .filter(({ result }) => result === "saved" || result === "earlier")
+      .map(({ item }) => answered(item))
+      .find((item) => item !== null) ?? null
+  );
 }
 
 const REPLACED_LINES: Readonly<Record<QueueItemAction, string>> = {
@@ -191,13 +215,40 @@ const REPLACED_LINES: Readonly<Record<QueueItemAction, string>> = {
 
 export const DISMISSED_LINE: string = msg("Question dismissed.");
 
-export function queueItemOutcomeLine(
-  kind: "earlier" | "partial" | "replaced",
+function answerText(item: CoordinatorNeedsYouItem): string {
+  const questions = needsYouQuestions(item);
+  return (item.answers ?? [])
+    .flatMap(({ questionId, optionIds, customText }) => {
+      const options = questions.find(({ id }) => id === questionId)?.options ?? [];
+      const labels = optionIds.map((id) => options.find((option) => option.id === id)?.label ?? id);
+      return customText?.trim() ? [...labels, customText.trim()] : labels;
+    })
+    .join(", ");
+}
+
+function mixedLine(result: QueueItemResult, item: SettledItem, action: QueueItemAction) {
+  if (item === null) return REPLACED_LINES[action];
+  const { title } = item;
+  if (result === "saved") return msg`${{ title }}: saved.`;
+  if (result === "open") return msg`${{ title }}: not saved, still open.`;
+  if (result === "replaced") return msg`${{ title }}: not saved, closed in another way.`;
+  return item.status === "dismissed"
+    ? msg`${{ title }}: dismissed before.`
+    : msg`${{ title }}: your earlier answer is saved: ${{ answer: answerText(item) }}`;
+}
+
+/** Says why the last tap is not saved as it was sent. One line for each item of a batch. */
+export function queueItemOutcomeLines(
+  outcome: Extract<QueueItemOutcome, { readonly kind: "earlier" | "replaced" | "mixed" }>,
   action: QueueItemAction,
-): string {
-  if (kind === "earlier") return msg("The server saved what you sent before, not the last change.");
-  if (kind === "partial") {
-    return msg("The server saved a part of your answers. The other questions are still open.");
+): ReadonlyArray<string | Msg> {
+  if (outcome.kind === "mixed") {
+    return outcome.results.map(({ result, item }) => mixedLine(result, item, action));
   }
-  return REPLACED_LINES[action];
+  if (outcome.kind === "replaced") return [REPLACED_LINES[action]];
+  return [
+    outcome.item.status === "dismissed"
+      ? msg("Not saved. The server dismissed this question before.")
+      : msg`Your earlier answer is saved: ${{ answer: answerText(outcome.item) }}. The last tap changed nothing.`,
+  ];
 }

@@ -1125,6 +1125,23 @@ it("leaves a conflict to the toast, so a screen reader hears it one time", async
   expect(mocks.speak.mock.calls.map(([text]) => text)).toEqual(["Sending"]);
 });
 
+it("keeps the card of an item that leaves the list before the reply", async () => {
+  using screen = setup({ needsYou: [question] });
+  const reply = hold(mocks.send);
+  await screen.render(screenFor("needs-you"));
+  await pressAnswer(screen, "Red");
+  await screen.press("Send answers");
+  await act(async () => screen.publish({}));
+  expect(screen.button("Sending")).toBeDefined();
+  const item = { ...question, status: "resolved", steerStatus: "sent", steerDelivery: "steered" };
+  await reply(Effect.succeed({ items: [item], decisions: [] }));
+  expect(screen.button("Sending")).toBeUndefined();
+  expect(screen.container.querySelector("output")?.textContent).toBe(
+    "Answers sent. Agent kept working.",
+  );
+  expect(screen.text()).toContain("All clear");
+});
+
 it("reads the result of a retry whose reply was lost", async () => {
   using screen = setup({ decisions: [undelivered] });
   let read = (_: Items) => {};

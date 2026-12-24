@@ -1,5 +1,5 @@
 import { errorDisplayMessage } from "@deva/client-runtime/errors";
-import { queueItemOutcomeLine } from "@deva/client-runtime/state/queue-item-command";
+import { queueItemOutcomeLines } from "@deva/client-runtime/state/queue-item-command";
 import { isCoordinatorQueueConflictError } from "@deva/client-runtime/state/coordinator-queue-items";
 import {
   isAtomCommandInterrupted,
@@ -115,6 +115,7 @@ export function useQueueCommand(item: QueueItemIdentity) {
       keys: [key],
       attempt: { action: "retry", target: item.target },
       execute: () => retrySteer({ environmentId: item.environmentId, input: item.target }),
+      onDelivery: ({ steerStatus }) => announce(steerStatus, copy.done),
       onUnconfirmed: (failure) => {
         if (!isAtomCommandOutcomeUnknown(failure)) report(failure, copy);
       },
@@ -124,7 +125,9 @@ export function useQueueCommand(item: QueueItemIdentity) {
     else if (end.outcome.kind === "saved") announce(end.outcome.status, copy.done);
     else
       notify({
-        message: m(queueItemOutcomeLine(end.outcome.kind, "retry")),
+        message: queueItemOutcomeLines(end.outcome, "retry")
+          .map((line) => m(line))
+          .join("\n"),
         description: item.name,
         tone: "danger",
       });

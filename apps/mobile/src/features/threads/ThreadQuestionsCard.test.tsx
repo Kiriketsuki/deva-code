@@ -587,7 +587,8 @@ describe("the sign of a running command", () => {
     await screen.press("Send answers");
     await screen.reply(refused);
     await screen.read(saved("red"));
-    expect(screen.text()).toContain("The server saved what you sent before");
+    expect(screen.text()).toContain("Your earlier answer is saved: Red.");
+    expect(screen.text()).not.toContain("Not saved yet");
   });
 
   it("says not saved when another answer closed the question", async () => {
@@ -597,6 +598,49 @@ describe("the sign of a running command", () => {
     await act(async () => screen.publish([]));
     await screen.read(saved("blue"));
     expect(screen.text()).toBe("Not saved. This question was already closed in another way.");
+  });
+
+  it("says that the earlier answer won when the second tap was a dismissal", async () => {
+    using screen = live(legacy.id);
+    await tapSend(screen);
+    await screen.reply(Effect.interrupt);
+    await screen.read(colour);
+    await screen.press("Dismiss");
+    await act(async () => screen.publish([]));
+    await screen.reply(refused);
+    await screen.read(saved("red"));
+    expect(screen.text()).toContain("Your earlier answer is saved: Red.");
+    expect(screen.text()).toContain("Answers sent. Agent kept working.");
+  });
+
+  it("keeps Retry for a delivery that fails after the reconnect", async () => {
+    using screen = live(legacy.id);
+    await tapSend(screen);
+    await screen.reply(Effect.interrupt);
+    await act(async () => screen.publish([]));
+    await screen.read({ ...saved(), steerStatus: "pending", steerDelivery: null });
+    expect(screen.text()).toBe("Answers saved. Delivery pending.");
+    await screen.wait(10_000);
+    await screen.read({ ...saved(), steerStatus: "failed", steerDelivery: null });
+    expect(screen.text()).toContain("Answers saved. Delivery failed.");
+    await screen.wait(60_000);
+    expect(screen.button("Retry")?.disabled).toBe(false);
+  });
+
+  it("gives each item of a batch its own result after the reconnect", async () => {
+    using screen = live();
+    screen.publish([colour, multi]);
+    await screen.render();
+    await screen.press("Red");
+    await screen.press("Next");
+    await screen.press("Web");
+    await screen.press("Send answers");
+    await screen.reply(Effect.interrupt);
+    await act(async () => screen.publish([multi]));
+    await screen.read({ ...saved("blue"), title: "Colour?" }, { ...multi, title: "Clients" });
+    expect(screen.text()).toContain("Colour?: not saved, closed in another way.");
+    expect(screen.text()).toContain("Clients: not saved, still open.");
+    expect(screen.button("Send answers")?.disabled).toBe(false);
   });
 
   it("checks again when the second tap has no connection", async () => {

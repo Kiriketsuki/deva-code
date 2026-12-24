@@ -2,7 +2,8 @@ import { openThreadQuestions } from "@deva/client-runtime/state/coordinator-queu
 import { isCoordinatorQueueConflictError } from "@deva/client-runtime/state/coordinator-queue-items";
 import {
   DISMISSED_LINE,
-  queueItemOutcomeLine,
+  queueItemDelivery,
+  queueItemOutcomeLines,
   type QueueItemAction,
   type QueueItemAttempt,
 } from "@deva/client-runtime/state/queue-item-command";
@@ -71,6 +72,8 @@ const noticeByThread = Atom.family((_key: string) =>
   Atom.make<Notice | null>(null).pipe(Atom.keepAlive),
 );
 const RECEIPT_MS = 4_500;
+// The server gives up a pending delivery after this time.
+const PENDING_RECEIPT_MS = 120_000;
 const CLOSED_ITEM_NOTICE_MS = 10_000;
 const NO_QUERY = Atom.make(AsyncResult.initial<never>());
 
@@ -114,7 +117,7 @@ export function useThreadQuestions({
     if (!receipt || receipt.steerStatus === "failed") return;
     const timer = setTimeout(
       () => setDeliveries((all) => all.filter((r) => r !== receipt)),
-      RECEIPT_MS,
+      receipt.steerStatus === "pending" ? PENDING_RECEIPT_MS : RECEIPT_MS,
     );
     return () => clearTimeout(timer);
   }, [receipt, setDeliveries]);
@@ -192,6 +195,16 @@ export function useThreadQuestions({
     const closed = isCoordinatorQueueConflictError(squashAtomCommandFailure(result));
     tell(atomCommandFailureMessage(result, m), "danger", itemIds, closed);
   };
+  /** Shows the delivery to the agent. A newer state of an item takes the place of the old one. */
+  const showDelivery = (item: CoordinatorNeedsYouItem) => {
+    if (onAnswered) return onAnswered(item);
+    const next = deliveryReceipt(item);
+    setDeliveries((all) =>
+      all.some(({ id }) => id === item.id)
+        ? all.map((entry) => (entry.id === item.id ? next : entry))
+        : [...all, next],
+    );
+  };
   /** Runs one command and returns the saved item, or null when it said why there is none. */
   const perform = async <A, E>(
     itemIds: readonly ItemId[],
@@ -206,6 +219,7 @@ export function useThreadQuestions({
         setNotice(null);
         return execute();
       },
+      onDelivery: showDelivery,
       onUnconfirmed: (failure) => {
         if (failure._tag === "Failure" && !isAtomCommandOutcomeUnknown(failure)) {
           fail(failure, itemIds);
@@ -219,17 +233,20 @@ export function useThreadQuestions({
       return null;
     }
     if (end.outcome.kind !== "saved") {
-      tell(m(queueItemOutcomeLine(end.outcome.kind, attempt.action)), "danger", itemIds, true);
-      return null;
+      const lines = queueItemOutcomeLines(end.outcome, attempt.action).map((line) => m(line));
+      tell(lines.join("\n"), "danger", itemIds, true);
+      // The list shows one toast. A failed delivery needs its Retry more than this text.
+      const item = queueItemDelivery(end.outcome);
+      return item && (!onAnswered || item.steerStatus === "failed") ? item : null;
     }
     if (attempt.action === "dismiss") tell(m(DISMISSED_LINE), "info", itemIds, true);
-    return end.outcome.item;
+    return queueItemDelivery(end.outcome);
   };
 
   const submit = async (action: QueueItemAction) => {
     if (action === "dismiss" && page && canDismiss) {
       const { id } = page.item;
-      await perform(
+      const answered = await perform(
         [id],
         { action, id },
         () => dismiss({ environmentId, input: { id } }),
@@ -239,6 +256,7 @@ export function useThreadQuestions({
           return null;
         },
       );
+      if (answered) showDelivery(answered);
     } else if (action === "send" && ready.length && canSend) {
       // One steer delivers the whole batch. Retrying any one item retries all of them.
       const first = await perform(
@@ -247,8 +265,7 @@ export function useThreadQuestions({
         () => send({ environmentId, input: { threadId, items: ready } }),
         ({ items: [item] }) => item ?? null,
       );
-      if (first && onAnswered) onAnswered(first);
-      else if (first) setDeliveries((all) => [...all, deliveryReceipt(first)]);
+      if (first) showDelivery(first);
     } else if (action === "retry" && receipt && canRetry) {
       const target = { targetKind: "needs_you", id: receipt.id } as const;
       const item = await perform(
@@ -257,9 +274,7 @@ export function useThreadQuestions({
         () => retry({ environmentId, input: target }),
         (value) => (value.targetKind === "needs_you" ? value.item : null),
       );
-      if (item) {
-        setDeliveries((all) => all.map((r) => (r === receipt ? deliveryReceipt(item) : r)));
-      }
+      if (item) showDelivery(item);
     }
   };
 
