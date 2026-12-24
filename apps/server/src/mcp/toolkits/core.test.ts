@@ -1872,12 +1872,12 @@ it.effect("ignores a spoofed settledByThreadId sent by a WebSocket client comman
       const orchestrator = yield* Orchestrator.OrchestratorV2;
       yield* bus.start();
 
-      const clientCommand = {
+      const clientCommand: Extract<OrchestrationV2Command, { readonly type: "thread.settle" }> = {
         type: "thread.settle",
         commandId: CommandId.make("cmd:ws-spoof-settle"),
         threadId: childId,
         settledByThreadId: parentId,
-      } as OrchestrationV2Command;
+      };
       const sanitized = ThreadManagement.withCreationProvenance(clientCommand, {
         createdBy: "user",
         creationSource: "web",
@@ -1885,7 +1885,7 @@ it.effect("ignores a spoofed settledByThreadId sent by a WebSocket client comman
       });
       expect(sanitized.type).toBe("thread.settle");
       if (sanitized.type !== "thread.settle") return;
-      expect("settledByThreadId" in sanitized).toBe(false);
+      expect(sanitized.settledByThreadId).toBeUndefined();
 
       yield* orchestrator.dispatch(sanitized);
       yield* flush;

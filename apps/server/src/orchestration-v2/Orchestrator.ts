@@ -6958,77 +6958,91 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       });
       return;
     }
-    const eventType = (() => {
-      switch (command.type) {
-        case "thread.archive":
-          return "thread.archived" as const;
-        case "thread.unarchive":
-          return "thread.unarchived" as const;
-        case "thread.settle":
-          return "thread.settled" as const;
-        case "thread.unsettle":
-          return "thread.unsettled" as const;
-        case "thread.snooze":
-          return "thread.snoozed" as const;
-        case "thread.unsnooze":
-          return "thread.unsnoozed" as const;
-        case "thread.auto-settle.set":
-        case "thread.settle-policy.set":
-          return "thread.auto-settle-set" as const;
-        case "thread.pin":
-          return "thread.pinned" as const;
-        case "thread.unpin":
-          return "thread.unpinned" as const;
-        case "thread.pin.reorder":
-          return "thread.pin-reordered" as const;
-        case "thread.active.reorder":
-          return "thread.active-reordered" as const;
-        case "thread.tag.set":
-          return "thread.tags-updated" as const;
-        // Like a tag, group and hierarchy changes are organization and not activity. Older clients decode this event.
-        case "thread.group.set":
-        case "thread.constitution-summary.set":
-        case "thread.group-pin.set":
-        case "thread.hierarchy.set":
-          return "thread.tags-updated" as const;
-        case "thread.tool-overrides.set":
-          return "thread.tool-overrides-updated" as const;
-        case "thread.mark-unread":
-          return "thread.marked-unread" as const;
-        case "thread.workspace.move":
-        case "thread.metadata.update":
-        case "thread.title.regeneration.complete":
-          return "thread.metadata-updated" as const;
-        case "thread.pull-request.link":
-        case "thread.pull-request.unlink":
-        case "thread.pull-request.watch":
-        case "thread.pull-request.sync":
-          return "thread.pull-request-synced" as const;
-        case "thread.issue.link":
-        case "thread.issue.unlink":
-          return "thread.issue-synced" as const;
-        case "thread.runtime-mode.set":
-          return "thread.runtime-mode-updated" as const;
-        case "thread.interaction-mode.set":
-          return "thread.interaction-mode-updated" as const;
-        case "thread.model-selection.set":
-          return thread.providerInstanceId === command.modelSelection.instanceId
-            ? ("thread.model-selection-updated" as const)
-            : ("thread.provider-switched" as const);
-        case "provider.switch":
-          return "thread.provider-switched" as const;
-      }
-    })();
-    yield* emit(
-      events,
-      command,
-    )({
-      type: eventType,
-      threadId: command.threadId,
-      providerInstanceId: updatedThread.providerInstanceId,
-      occurredAt: now,
-      payload: updatedThread,
-    });
+    if (command.type === "thread.settle") {
+      yield* emit(
+        events,
+        command,
+      )({
+        type: "thread.settled",
+        threadId: command.threadId,
+        providerInstanceId: updatedThread.providerInstanceId,
+        occurredAt: now,
+        ...(command.settledByThreadId === undefined
+          ? {}
+          : { settledByThreadId: command.settledByThreadId }),
+        payload: updatedThread,
+      });
+    } else {
+      const eventType = (() => {
+        switch (command.type) {
+          case "thread.archive":
+            return "thread.archived" as const;
+          case "thread.unarchive":
+            return "thread.unarchived" as const;
+          case "thread.unsettle":
+            return "thread.unsettled" as const;
+          case "thread.snooze":
+            return "thread.snoozed" as const;
+          case "thread.unsnooze":
+            return "thread.unsnoozed" as const;
+          case "thread.auto-settle.set":
+          case "thread.settle-policy.set":
+            return "thread.auto-settle-set" as const;
+          case "thread.pin":
+            return "thread.pinned" as const;
+          case "thread.unpin":
+            return "thread.unpinned" as const;
+          case "thread.pin.reorder":
+            return "thread.pin-reordered" as const;
+          case "thread.active.reorder":
+            return "thread.active-reordered" as const;
+          case "thread.tag.set":
+            return "thread.tags-updated" as const;
+          // Like a tag, group and hierarchy changes are organization and not activity. Older clients decode this event.
+          case "thread.group.set":
+          case "thread.constitution-summary.set":
+          case "thread.group-pin.set":
+          case "thread.hierarchy.set":
+            return "thread.tags-updated" as const;
+          case "thread.tool-overrides.set":
+            return "thread.tool-overrides-updated" as const;
+          case "thread.mark-unread":
+            return "thread.marked-unread" as const;
+          case "thread.workspace.move":
+          case "thread.metadata.update":
+          case "thread.title.regeneration.complete":
+            return "thread.metadata-updated" as const;
+          case "thread.pull-request.link":
+          case "thread.pull-request.unlink":
+          case "thread.pull-request.watch":
+          case "thread.pull-request.sync":
+            return "thread.pull-request-synced" as const;
+          case "thread.issue.link":
+          case "thread.issue.unlink":
+            return "thread.issue-synced" as const;
+          case "thread.runtime-mode.set":
+            return "thread.runtime-mode-updated" as const;
+          case "thread.interaction-mode.set":
+            return "thread.interaction-mode-updated" as const;
+          case "thread.model-selection.set":
+            return thread.providerInstanceId === command.modelSelection.instanceId
+              ? ("thread.model-selection-updated" as const)
+              : ("thread.provider-switched" as const);
+          case "provider.switch":
+            return "thread.provider-switched" as const;
+        }
+      })();
+      yield* emit(
+        events,
+        command,
+      )({
+        type: eventType,
+        threadId: command.threadId,
+        providerInstanceId: updatedThread.providerInstanceId,
+        occurredAt: now,
+        payload: updatedThread,
+      });
+    }
     if (emptiedGroupPromotion !== undefined) {
       const childMemberIds = yield* projectionStore
         .listLiveChildGroupMemberThreadIds(emptiedGroupPromotion.emptiedGroupId)

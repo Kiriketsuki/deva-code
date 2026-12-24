@@ -906,11 +906,16 @@ const make = Effect.gen(function* () {
       const matchedSubscriberIds = new Set<ThreadId>();
 
       const prKeyForDedupe = eventPrKey(event);
+      const settledByThreadId =
+        event.type === "thread.settled" ? event.settledByThreadId : undefined;
       for (const sub of translated.repeat ? [] : liveSubs) {
         if (oneShotFiredSubIds.has(sub.subscriptionId)) continue;
         if (!sub.eventTypes.includes(event.type)) continue;
         if (sub.sourceThreadId !== null && sub.sourceThreadId !== sourceThreadId) continue;
         if (sub.sourceProjectId !== null && sub.sourceProjectId !== event.projectId) continue;
+        if (settledByThreadId !== undefined && sub.subscriberThreadId === settledByThreadId) {
+          continue;
+        }
         if (
           event.type === "wait.resolved" &&
           event.subscriberThreadId !== undefined &&
@@ -951,6 +956,7 @@ const make = Effect.gen(function* () {
           if (
             candidateParent !== null &&
             candidateParent !== sourceThreadId &&
+            candidateParent !== settledByThreadId &&
             !matchedSubscriberIds.has(candidateParent)
           ) {
             const parentOption = yield* projections.getThread(candidateParent).pipe(Effect.option);
@@ -1268,6 +1274,9 @@ const make = Effect.gen(function* () {
           projectId: event.payload.projectId,
           sourceThreadId: event.threadId,
           ...(event.runId === undefined ? {} : { runId: event.runId }),
+          ...(event.settledByThreadId === undefined
+            ? {}
+            : { settledByThreadId: event.settledByThreadId }),
           title: event.payload.title,
           settledAt,
         };
