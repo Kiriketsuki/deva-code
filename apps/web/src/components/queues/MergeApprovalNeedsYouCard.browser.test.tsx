@@ -995,7 +995,9 @@ describe("MergeApprovalNeedsYouCard (web)", () => {
         </CoordinatorQueuesRuntimeContext>
       </RegistryContext>,
     );
-    await expect.element(screen.getByText("Choose deployment topology")).toBeVisible();
+    await expect
+      .element(screen.getByRole("heading", { name: "Choose deployment topology" }))
+      .toBeVisible();
     clock.set(2_000);
 
     // A new merge arrives above the question: button looks enabled, but presses inside 500 ms do nothing.
@@ -1097,7 +1099,7 @@ describe("MergeApprovalNeedsYouCard (web)", () => {
     await expect.element(screen.getByRole("button", { name: "Hide resolved" })).toBeVisible();
 
     // Tap starts, server pushes pausedItem (newer updatedAt) BEFORE reply arrives.
-    const clickPromise = userEvent.click(
+    await userEvent.click(
       screen.getByRole("button", { name: "Approve and merge #432 into main, shop-app" }),
     );
     await started.promise;
@@ -1105,7 +1107,6 @@ describe("MergeApprovalNeedsYouCard (web)", () => {
     harness.publish(makeSnapshot(threadId, seq, [pausedItem]));
     harness.publishResolved(makeSnapshot(threadId, seq, [pausedItem]));
     gate.resolve();
-    await clickPromise;
     await expect.element(screen.getByRole("button", { name: "Open Merge rules" })).toBeVisible();
 
     // Later merged on another device: card shows the server note, NEVER "Not merged".
