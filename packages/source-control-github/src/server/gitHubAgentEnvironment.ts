@@ -1,14 +1,12 @@
 import type { ServerSettings } from "@deva/contracts";
 import * as HostProcess from "@deva/shared/HostProcess";
 import * as SourceControlHost from "@deva/source-control-core/server/SourceControlHost";
-import {
-  hostAccountsFor,
-  readSourceControlHostSettings,
-} from "@deva/source-control-core/shared/definition";
+import { hostAccountsFor } from "@deva/source-control-core/shared/definition";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import type * as Redacted from "effect/Redacted";
 import * as Result from "effect/Result";
+import * as Schema from "effect/Schema";
 
 import * as GitHubClient from "../shared/definition.ts";
 import * as GitHubCredentials from "./GitHubCredentials.ts";
@@ -25,6 +23,11 @@ const MEMORY_LIMIT = 256;
 // Git names these cases in English, because the server runs it with LANGUAGE=C.
 const NOT_A_REPOSITORY = /^fatal: not (?:a git repository|in a git directory)/im;
 
+const decodeGitHubSettings = Schema.decodeUnknownOption(GitHubClient.settings);
+
+const parseGitHubSettings = (settings: ServerSettings) =>
+  decodeGitHubSettings(settings.sourceControlHosts[GitHubClient.definition.kind] ?? {});
+
 /** Keeps the newest entries, so a server that sees many checkouts does not grow without end. */
 const remember = <Value>(memory: Map<string, Value>, key: string, value: Value) => {
   memory.delete(key);
@@ -34,13 +37,8 @@ const remember = <Value>(memory: Map<string, Value>, key: string, value: Value) 
 };
 
 /** Whether a person chose a login for any repository that `GH_TOKEN` reaches. */
-const choosesAnyLogin = (settings: ServerSettings): boolean =>
-  Object.entries(
-    readSourceControlHostSettings(
-      GitHubClient.settings,
-      settings.sourceControlHosts[GitHubClient.definition.kind],
-    ).hosts,
-  ).some(
+const choosesAnyLogin = (github: GitHubClient.GitHubSettings): boolean =>
+  Object.entries(github.hosts).some(
     ([host, choice]) =>
       GitHubCredentials.isGitHubDotCom(host) &&
       choice.enabled &&
@@ -108,14 +106,17 @@ export const make = Effect.gen(function* () {
     return locator;
   });
 
-  /** Reads settings fresh and remembers only whether they chose any login. */
-  const readSettings = sourceControlHost.settings.get.pipe(
-    Effect.tap((settings) =>
-      Effect.sync(() => {
-        lastSettingsChoseLogin = choosesAnyLogin(settings);
-      }),
-    ),
+  /** Reads and decodes GitHub settings fresh; an invalid entry counts as unreadable. */
+  const readGitHubSettings = sourceControlHost.settings.get.pipe(
     Effect.option,
+    Effect.map(Option.flatMap(parseGitHubSettings)),
+    Effect.tap((github) =>
+      Option.isSome(github)
+        ? Effect.sync(() => {
+            lastSettingsChoseLogin = choosesAnyLogin(github.value);
+          })
+        : Effect.void,
+    ),
   );
 
   /** The last good token of a choice, for a read that failed for `reason`. */
@@ -132,8 +133,8 @@ export const make = Effect.gen(function* () {
   return Effect.fn("GitHubAgentEnvironment.forCheckout")(function* (cwd: string) {
     const locator = yield* repositoryOf(cwd);
     if (locator === "unknown") {
-      const settings = yield* readSettings;
-      if (Option.isNone(settings)) {
+      const github = yield* readGitHubSettings;
+      if (Option.isNone(github)) {
         if (lastSettingsChoseLogin === false) return NONE;
         yield* Effect.logWarning(
           "Could not read the settings or repository of a checkout for its GitHub login.",
@@ -141,7 +142,7 @@ export const make = Effect.gen(function* () {
         );
         return "unreadable" as const;
       }
-      if (!choosesAnyLogin(settings.value)) return NONE;
+      if (!choosesAnyLogin(github.value)) return NONE;
       yield* Effect.logWarning("Could not read the repository of a checkout for its GitHub login.");
       return "unreadable" as const;
     }
@@ -150,8 +151,8 @@ export const make = Effect.gen(function* () {
     }
     const { host } = locator;
     const repository = `${locator.owner}/${locator.name}`;
-    const settings = yield* readSettings;
-    if (Option.isNone(settings)) {
+    const github = yield* readGitHubSettings;
+    if (Option.isNone(github)) {
       if (lastSettingsChoseLogin === false) return NONE;
       yield* Effect.logWarning("Could not read the settings for the GitHub login of a checkout.", {
         host,
@@ -159,15 +160,15 @@ export const make = Effect.gen(function* () {
       });
       return "unreadable" as const;
     }
-    const hostSettings = readSourceControlHostSettings(
-      GitHubClient.settings,
-      settings.value.sourceControlHosts[GitHubClient.definition.kind],
-    ).hosts[locator.host];
+    const hostSettings = github.value.hosts[locator.host];
     if (hostSettings?.enabled === false) return NONE;
-    const chosen = hostAccountsFor(hostSettings, repository);
-    if (chosen.length === 0) return NONE;
-    const choice = [host, ...chosen].join("\u0000");
-    const read = yield* credentials.get(host, repository).pipe(Effect.result);
+    const savedSetting = github.value.tokens[locator.host];
+    if (typeof savedSetting === "string" && savedSetting.trim() !== "") return NONE;
+    // Only the most specific rule decides; a ruled repository never falls back to the host default.
+    const expected = hostAccountsFor(hostSettings, repository)[0];
+    if (expected === undefined) return NONE;
+    const choice = `${host}\u0000${expected}`;
+    const read = yield* credentials.get(host, repository, [expected]).pipe(Effect.result);
     if (Result.isFailure(read)) {
       switch (read.failure._tag) {
         // A person turned the host off, or saved a token that outranks the choice.
@@ -181,7 +182,7 @@ export const make = Effect.gen(function* () {
     }
     const { account, source, token } = read.success;
     if (source !== "gh") return NONE;
-    if (account === undefined || !chosen.includes(account)) {
+    if (account !== expected) {
       // gh answered with another login, because it no longer holds the chosen one.
       tokens.delete(choice);
       return yield* lastGood(host, choice, "ChosenLoginNotHeld");
