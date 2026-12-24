@@ -372,6 +372,7 @@ export async function actOnMainMerge(
   action: MainMergeAction,
   governance: ReturnType<typeof createThreadGovernanceEnvironmentAtoms>,
   constitution: ReturnType<typeof createThreadConstitutionEnvironmentAtoms>,
+  callbacks?: { readonly onApproved?: (approved: GovernanceMergeApproval) => void },
 ) {
   const { threadId, prUrl, headSha, id: approvalId } = approval;
   const options = { reportFailure: false };
@@ -415,6 +416,11 @@ export async function actOnMainMerge(
     );
     if (decision._tag !== "Success") throw squashAtomCommandFailure(decision);
     if (action === "decline") return;
+    callbacks?.onApproved?.({
+      ...approval,
+      ...decision.value.approval,
+      status: "approved",
+    });
   }
   const result = await runAtomCommand(
     registry,
@@ -452,18 +458,16 @@ export function mainMergeRequestsAtom(
       void runAtomCommand(
         registry,
         governance.listApprovals,
-        { environmentId, input: { threadId } },
+        { environmentId, input: { threadId, status: "pending" } },
         { reportFailure: false },
       ).then((result) => {
         if (!active || result._tag !== "Success") return;
-        const activeRequests = result.value.approvals.filter(
-          (item) =>
-            item.mainRequest !== undefined &&
-            (item.status === "pending" || item.status === "approved"),
+        const pendingRequests = result.value.approvals.filter(
+          (item) => item.mainRequest !== undefined && item.status === "pending",
         );
-        latest = activeRequests;
-        get.setSelf(activeRequests);
-        if (activeRequests.length)
+        latest = pendingRequests;
+        get.setSelf(pendingRequests);
+        if (pendingRequests.length)
           void runAtomCommand(
             registry,
             constitution.get,

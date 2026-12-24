@@ -1,16 +1,20 @@
 import {
+  clearLegacyApprovedUnmerged,
   compareMergeApprovalOrder,
   createMergeActionTapGuard,
   dismissMergeApprovalClosedNotice,
   hasCompleteMergeApproval,
+  isLegacyApprovalClosedError,
+  legacyApprovedUnmergedAtom,
   MERGE_ACTION_SETTLE_MS,
   mergeApprovalClosedNoticesAtom,
-  mergeApprovalFromLegacy,
   mergeApprovalLockKey,
   mergeApprovalOutcomesAtom,
   mergeApprovalsInFlightAtom,
   nowForMergeGuard,
+  recordLegacyApprovedUnmerged,
   resolvedItemWinsOverRefusal,
+  selectLegacyMergeCards,
   setMergeApprovalClosedNotice,
   syncMergeApprovalsWithSnapshot,
   type MergeApprovalNeedsYouItem,
@@ -55,8 +59,24 @@ async function runLegacyMergeAction(
   constitution: typeof threadConstitutionEnvironment,
   legacyAtom: Atom.Atom<ReadonlyArray<GovernanceMergeApproval>>,
 ): Promise<void> {
+  const key = mergeApprovalLockKey(environmentId, approval.id);
+  let approvedInSession: GovernanceMergeApproval | null =
+    approval.status === "approved" ? approval : null;
   try {
-    await actOnMainMerge(registry, environmentId, approval, action, governance, constitution);
+    await actOnMainMerge(registry, environmentId, approval, action, governance, constitution, {
+      onApproved: (approved) => {
+        approvedInSession = approved;
+      },
+    });
+    clearLegacyApprovedUnmerged(registry, key);
+  } catch (error) {
+    if (isLegacyApprovalClosedError(error)) {
+      clearLegacyApprovedUnmerged(registry, key);
+    } else if ((action === "approve" || action === "autonomous") && approvedInSession !== null) {
+      const cause = error instanceof Error && error.message.trim() ? error.message.trim() : null;
+      recordLegacyApprovedUnmerged(registry, environmentId, approvedInSession, cause);
+    }
+    throw error;
   } finally {
     registry.refresh(legacyAtom);
   }
@@ -109,6 +129,7 @@ export function GovernancePendingMergeCard({
   const snapshotResult = useAtomValue(queues.threadSnapshotAtom(environmentId, threadId));
   const snapshot = AsyncResult.isSuccess(snapshotResult) ? snapshotResult.value : null;
   const closedNotices = useAtomValue(mergeApprovalClosedNoticesAtom);
+  const legacyApproved = useAtomValue(legacyApprovedUnmergedAtom);
   const outcomes = useAtomValue(mergeApprovalOutcomesAtom);
   const inFlightMap = useAtomValue(mergeApprovalsInFlightAtom);
   const [listGuard] = useState(() =>
@@ -224,25 +245,18 @@ export function GovernancePendingMergeCard({
   const openApprovalIds = new Set(openQueueItems.map((item) => item.mergeApproval.approvalId));
 
   // Fallback for servers older than PR 397: wait until the first queue snapshot has loaded.
-  const legacyItems: ReadonlyArray<{
-    readonly item: MergeApprovalNeedsYouItem;
-    readonly approval: GovernanceMergeApproval;
-  }> =
-    mayBeOwner && canList && snapshot !== null
-      ? legacyRequests.flatMap((approval) => {
-          const key = mergeApprovalLockKey(environmentId, approval.id);
-          const recorded = outcomes.get(key);
-          if (
-            approval.threadId !== threadId ||
-            openApprovalIds.has(approval.id) ||
-            seenQueueIds.has(approval.id) ||
-            (!inFlightMap.has(key) &&
-              (recorded?.outcome === "merged" || recorded?.outcome === "declined"))
-          ) {
-            return [];
-          }
-          const adapted = mergeApprovalFromLegacy(approval);
-          return adapted === null ? [] : [{ item: adapted, approval }];
+  const legacyItems =
+    mayBeOwner && canList
+      ? selectLegacyMergeCards({
+          environmentId,
+          threadId,
+          snapshot,
+          legacyRequests,
+          legacyApproved,
+          openApprovalIds,
+          seenQueueIds,
+          outcomes,
+          inFlightMap,
         })
       : [];
 

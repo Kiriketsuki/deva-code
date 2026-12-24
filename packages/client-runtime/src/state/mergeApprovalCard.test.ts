@@ -3,6 +3,7 @@ import {
   CoordinatorQueueConflictError,
   CoordinatorQueueNotFoundError,
   EnvironmentId,
+  GovernanceMergeDeniedError,
   IsoDateTime,
   NonNegativeInt,
   PositiveInt,
@@ -19,6 +20,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
   buildMergeApprovalCardModel,
+  clearLegacyApprovedUnmerged,
   clearMergeApprovalOutcome,
   compareMergeApprovalOrder,
   createMergeActionTapGuard,
@@ -29,6 +31,8 @@ import {
   hasCompleteMergeApproval,
   isAnyMergeApprovalId,
   isCoordinatorQueueNotFoundError,
+  isLegacyApprovalClosedError,
+  legacyApprovedUnmergedAtom,
   MERGE_ACTION_SETTLE_MS,
   MERGE_APPROVAL_APPROVE_OPTION_ID,
   MERGE_APPROVAL_DECLINE_OPTION_ID,
@@ -43,6 +47,7 @@ import {
   openNormalThreadQuestions,
   parseMergeApprovalNeedsYouId,
   reconcileMergeCardList,
+  recordLegacyApprovedUnmerged,
   recordMergeApprovalOutcome,
   releaseMergeApprovalsOnSnapshot,
   resolvedItemWinsOverRefusal,
@@ -500,12 +505,52 @@ describe("legacy approval adapter and question filtering", () => {
     expect(adapted?.id).toBe("merge-approval:legacy-1");
     expect(adapted?.mergeApproval.repository).toBe("acme/shop-app");
     expect(adapted?.mergeApproval.prNumber).toBe(55);
-    expect(mergeApprovalFromLegacy({ ...legacy, status: "approved" })?.id).toBe(
-      "merge-approval:legacy-1",
-    );
+    // By default, old approved approvals are rejected; only remembered session approvals pass allowApproved.
+    expect(mergeApprovalFromLegacy({ ...legacy, status: "approved" })).toBeNull();
+    expect(
+      mergeApprovalFromLegacy({ ...legacy, status: "approved" }, { allowApproved: true })?.id,
+    ).toBe("merge-approval:legacy-1");
     expect(mergeApprovalFromLegacy({ ...legacy, status: "rejected" })).toBeNull();
     expect(mergeApprovalFromLegacy({ ...legacy, status: "expired" })).toBeNull();
     expect(mergeApprovalFromLegacy({ ...legacy, prUrl: "https://example.com/not-gh" })).toBeNull();
+
+    // Registry memory for session-approved unmerged legacy approvals clears on closed error or new-server snapshot.
+    const registry = AtomRegistry.make();
+    using _dispose = { [Symbol.dispose]: () => registry.dispose() };
+    const key = mergeApprovalLockKey(ENV_A, legacy.id);
+    recordLegacyApprovedUnmerged(registry, ENV_A, legacy, "GitHub timeout.");
+    expect(registry.get(legacyApprovedUnmergedAtom).get(key)?.approval.status).toBe("approved");
+    syncMergeApprovalsWithSnapshot(
+      registry,
+      ENV_A,
+      makeSnapshot(1, [makeMergeItem({ mergeApproval: { approvalId: legacy.id } })]),
+    );
+    expect(registry.get(legacyApprovedUnmergedAtom).has(key)).toBe(false);
+
+    recordLegacyApprovedUnmerged(registry, ENV_A, legacy, "GitHub timeout.");
+    clearLegacyApprovedUnmerged(registry, key);
+    expect(registry.get(legacyApprovedUnmergedAtom).has(key)).toBe(false);
+
+    expect(
+      isLegacyApprovalClosedError(
+        new GovernanceMergeDeniedError({
+          threadId: THREAD_1,
+          prUrl: legacy.prUrl,
+          reasons: ["Approval expired."],
+          causes: [{ code: "approval_mismatch", kind: "info" }],
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      isLegacyApprovalClosedError(
+        new GovernanceMergeDeniedError({
+          threadId: THREAD_1,
+          prUrl: legacy.prUrl,
+          reasons: ["GitHub timeout."],
+          causes: [{ code: "github_timeout", kind: "retryable" }],
+        }),
+      ),
+    ).toBe(false);
   });
 
   it("removes complete merge approvals from openNormalThreadQuestions while keeping normal and incomplete items", () => {

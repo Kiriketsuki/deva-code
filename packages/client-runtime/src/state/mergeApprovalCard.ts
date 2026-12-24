@@ -2,6 +2,7 @@ import {
   CoordinatorNeedsYouId,
   CoordinatorQueueConflictError,
   CoordinatorQueueNotFoundError,
+  GovernanceMergeDeniedError,
   IsoDateTime,
   NonNegativeInt,
   PositiveInt,
@@ -154,6 +155,13 @@ export interface MergeApprovalClosedNotice {
   readonly cause: string;
 }
 
+export interface LegacyApprovedUnmergedEntry {
+  readonly key: string;
+  readonly environmentId: EnvironmentId;
+  readonly approval: GovernanceMergeApproval;
+  readonly cause: string | null;
+}
+
 export type MergeApprovalCardState =
   | "ready"
   | "running"
@@ -250,6 +258,29 @@ export type MergeApprovalCustomActionResult =
 
 const isConflictError = Schema.is(CoordinatorQueueConflictError);
 const isNotFoundError = Schema.is(CoordinatorQueueNotFoundError);
+const isMergeDeniedError = Schema.is(GovernanceMergeDeniedError);
+
+const LEGACY_CLOSED_CAUSE_CODES: ReadonlySet<MergeBlockCauseCode> = new Set([
+  "approval_mismatch",
+  "approval_not_valid_for_main",
+  "pr_already_merged",
+  "pr_closed",
+  "pr_head_changed",
+  "pr_base_changed",
+]);
+
+const LEGACY_CLOSED_MESSAGE_PATTERN =
+  /\b(expired|rejected|closed|already merged|not found|no longer|new commits|mismatch)\b/i;
+
+/** True when a legacy merge refusal indicates the approval or PR is closed and cannot be retried. */
+export function isLegacyApprovalClosedError(error: unknown): boolean {
+  if (isNotFoundError(error)) return true;
+  if (isMergeDeniedError(error)) {
+    if (error.causes?.some((cause) => LEGACY_CLOSED_CAUSE_CODES.has(cause.code))) return true;
+  }
+  const message = error instanceof Error ? error.message : typeof error === "string" ? error : "";
+  return LEGACY_CLOSED_MESSAGE_PATTERN.test(message);
+}
 
 export function parseMergeApprovalNeedsYouId(id: string): string | null {
   if (!id.startsWith(MERGE_APPROVAL_NEEDS_YOU_PREFIX)) return null;
@@ -514,12 +545,16 @@ export function buildMergeApprovalCardModel(
   };
 }
 
-/** Adapts a legacy pending approval from a server older than PR 397 into the same card model. */
+/** Adapts a legacy approval from a server older than PR 397. Accepts `approved` only when remembered from this session. */
 export function mergeApprovalFromLegacy(
   approval: GovernanceMergeApproval,
+  options?: { readonly allowApproved?: boolean; readonly lastError?: string | null },
 ): MergeApprovalNeedsYouItem | null {
   const details = approval.mainRequest;
-  if (details === undefined || (approval.status !== "pending" && approval.status !== "approved")) {
+  const statusAllowed =
+    approval.status === "pending" ||
+    (options?.allowApproved === true && approval.status === "approved");
+  if (details === undefined || !statusAllowed) {
     return null;
   }
   const match = GITHUB_PR_URL_PATTERN.exec(approval.prUrl.trim());
@@ -555,7 +590,7 @@ export function mergeApprovalFromLegacy(
       ...(details.checksTotal === undefined ? {} : { checksTotal: details.checksTotal }),
       reasons: [...details.reasons],
       ...(details.causes === undefined ? {} : { causes: [...details.causes] }),
-      lastError: null,
+      lastError: options?.lastError ?? null,
       lastErrorCode: null,
     },
     status: "open",
@@ -850,6 +885,115 @@ export const mergeApprovalClosedNoticesAtom = Atom.make<
   ReadonlyMap<string, MergeApprovalClosedNotice>
 >(new Map()).pipe(Atom.keepAlive, Atom.withLabel("merge-approval-closed-notices"));
 
+/** Holds older-server approvals decided in this session whose merge failed so Try again skips decide. */
+export const legacyApprovedUnmergedAtom = Atom.make<
+  ReadonlyMap<string, LegacyApprovedUnmergedEntry>
+>(new Map()).pipe(Atom.keepAlive, Atom.withLabel("legacy-approved-unmerged"));
+
+export function recordLegacyApprovedUnmerged(
+  registry: AtomRegistry.AtomRegistry,
+  environmentId: EnvironmentId,
+  approval: GovernanceMergeApproval,
+  cause: string | null,
+): void {
+  const key = mergeApprovalLockKey(environmentId, approval.id);
+  const next = new Map(registry.get(legacyApprovedUnmergedAtom));
+  next.set(key, {
+    key,
+    environmentId,
+    approval: { ...approval, status: "approved" },
+    cause,
+  });
+  registry.set(legacyApprovedUnmergedAtom, next);
+}
+
+export function clearLegacyApprovedUnmerged(
+  registry: AtomRegistry.AtomRegistry,
+  key: string,
+): void {
+  const current = registry.get(legacyApprovedUnmergedAtom);
+  if (!current.has(key)) return;
+  const next = new Map(current);
+  next.delete(key);
+  registry.set(legacyApprovedUnmergedAtom, next);
+}
+
+/** Selects legacy cards for an older server: pending approvals plus session-approved retries. */
+export function selectLegacyMergeCards(input: {
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+  readonly snapshot: CoordinatorQueueSnapshot | null;
+  readonly legacyRequests: ReadonlyArray<GovernanceMergeApproval>;
+  readonly legacyApproved: ReadonlyMap<string, LegacyApprovedUnmergedEntry>;
+  readonly openApprovalIds: ReadonlySet<string>;
+  readonly seenQueueIds: ReadonlySet<string>;
+  readonly outcomes: ReadonlyMap<string, MergeApprovalRecordedOutcome>;
+  readonly inFlightMap: ReadonlyMap<string, MergeApprovalInFlightEntry>;
+}): ReadonlyArray<{
+  readonly item: MergeApprovalNeedsYouItem;
+  readonly approval: GovernanceMergeApproval;
+}> {
+  const {
+    environmentId,
+    threadId,
+    snapshot,
+    legacyRequests,
+    legacyApproved,
+    openApprovalIds,
+    seenQueueIds,
+    outcomes,
+    inFlightMap,
+  } = input;
+  if (snapshot === null) return [];
+
+  const snapshotKnownIds = new Set<string>();
+  for (const item of snapshot.needsYou) {
+    const approvalId = item.mergeApproval?.approvalId ?? parseMergeApprovalNeedsYouId(item.id);
+    if (approvalId !== null) snapshotKnownIds.add(approvalId);
+  }
+
+  const results: Array<{
+    readonly item: MergeApprovalNeedsYouItem;
+    readonly approval: GovernanceMergeApproval;
+  }> = [];
+  const includedIds = new Set<string>();
+  const isHidden = (id: string) => {
+    if (openApprovalIds.has(id) || seenQueueIds.has(id) || snapshotKnownIds.has(id)) {
+      return true;
+    }
+    const key = mergeApprovalLockKey(environmentId, id);
+    if (inFlightMap.has(key)) return false;
+    const recorded = outcomes.get(key);
+    return recorded?.outcome === "merged" || recorded?.outcome === "declined";
+  };
+
+  for (const approval of legacyRequests) {
+    if (approval.threadId !== threadId || isHidden(approval.id)) continue;
+    const adapted = mergeApprovalFromLegacy(approval);
+    if (adapted === null) continue;
+    includedIds.add(approval.id);
+    results.push({ item: adapted, approval });
+  }
+  for (const entry of legacyApproved.values()) {
+    if (
+      entry.environmentId !== environmentId ||
+      entry.approval.threadId !== threadId ||
+      includedIds.has(entry.approval.id) ||
+      isHidden(entry.approval.id)
+    ) {
+      continue;
+    }
+    const adapted = mergeApprovalFromLegacy(entry.approval, {
+      allowApproved: true,
+      lastError: entry.cause,
+    });
+    if (adapted === null) continue;
+    includedIds.add(entry.approval.id);
+    results.push({ item: adapted, approval: entry.approval });
+  }
+  return results;
+}
+
 /** Records terminal outcomes so a mounted list shows "Merged", "Declined", or the server cause. */
 export const mergeApprovalOutcomesAtom = Atom.make<
   ReadonlyMap<string, MergeApprovalRecordedOutcome>
@@ -968,11 +1112,17 @@ export function syncMergeApprovalsWithSnapshot(
 
   const current = registry.get(mergeApprovalOutcomesAtom);
   const notices = registry.get(mergeApprovalClosedNoticesAtom);
-  if (current.size === 0 && notices.size === 0) return;
+  const legacyApproved = registry.get(legacyApprovedUnmergedAtom);
+  if (current.size === 0 && notices.size === 0 && legacyApproved.size === 0) return;
 
   const openKeys = new Set<string>();
   const resolvedOverrides = new Set<string>();
+  const snapshotKnownKeys = new Set<string>();
   for (const item of snapshot.needsYou) {
+    const approvalId = item.mergeApproval?.approvalId ?? parseMergeApprovalNeedsYouId(item.id);
+    if (approvalId !== null) {
+      snapshotKnownKeys.add(mergeApprovalLockKey(environmentId, approvalId));
+    }
     if (!hasCompleteMergeApproval(item)) continue;
     const key = mergeApprovalLockKey(environmentId, item.mergeApproval.approvalId);
     if (item.status === "open") {
@@ -980,6 +1130,15 @@ export function syncMergeApprovalsWithSnapshot(
     } else if (resolvedItemWinsOverRefusal(item)) {
       resolvedOverrides.add(key);
     }
+  }
+
+  if (legacyApproved.size > 0 && snapshotKnownKeys.size > 0) {
+    let legacyChanged = false;
+    const nextLegacy = new Map(legacyApproved);
+    for (const key of snapshotKnownKeys) {
+      if (nextLegacy.delete(key)) legacyChanged = true;
+    }
+    if (legacyChanged) registry.set(legacyApprovedUnmergedAtom, nextLegacy);
   }
 
   let outcomesChanged = false;

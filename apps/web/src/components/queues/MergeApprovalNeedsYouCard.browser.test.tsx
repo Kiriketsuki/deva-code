@@ -1141,8 +1141,21 @@ describe("MergeApprovalNeedsYouCard (web)", () => {
         reasons: ["Human only."],
       },
     };
+    const staleApproved: GovernanceMergeApproval = {
+      ...legacyApproval,
+      id: "legacy-old-approved",
+      prUrl: "https://github.com/acme/shop-app/pull/89",
+      status: "approved",
+      mainRequest: {
+        prNumber: NonNegativeInt.make(89),
+        prTitle: "Old merged PR",
+        changedLines: NonNegativeInt.make(10),
+        reasons: ["Human only."],
+      },
+    };
     let serverApproval: GovernanceMergeApproval = legacyApproval;
     let failFirstMerge = true;
+    const listInputs: Array<unknown> = [];
     const decideCalls: Array<unknown> = [];
     const mergeCalls: Array<unknown> = [];
 
@@ -1174,7 +1187,12 @@ describe("MergeApprovalNeedsYouCard (web)", () => {
     const fakeGovernance = {
       listApprovals: {
         permissionAtom: () => Atom.make(true),
-        run: () => Effect.succeed({ approvals: [serverApproval] }),
+        run: (_reg: unknown, payload: { readonly input: unknown }) => {
+          listInputs.push(payload.input);
+          const pendingList = serverApproval.status === "pending" ? [serverApproval] : [];
+          // Include an old approved entry even in the response to prove it never shows a card.
+          return Effect.succeed({ approvals: [...pendingList, staleApproved] });
+        },
       },
       decideApproval: {
         permissionAtom: () => Atom.make(true),
@@ -1235,19 +1253,24 @@ describe("MergeApprovalNeedsYouCard (web)", () => {
     // F3: While first queue snapshot is still AsyncResult.initial, legacy card stays hidden.
     expect(screen.container.textContent).not.toContain("Merge #88 into main, shop-app");
 
-    // First empty snapshot arrives -> older server legacy card now shows.
+    // First empty snapshot arrives -> older server legacy card now shows, but stale approved never shows.
     harness.registry.set(snapAtom, AsyncResult.success(makeSnapshot(threadId, 1, [])));
     await expect.element(screen.getByText("Merge #88 into main, shop-app")).toBeVisible();
+    expect(screen.container.textContent).not.toContain("Merge #89 into main, shop-app");
+    expect(listInputs[0]).toEqual({ threadId, status: "pending" });
 
-    // F5: First tap runs decideApproval (succeeds) and executeMerge (fails), then reloads list with status="approved".
+    // F5: First tap runs decideApproval (succeeds) and executeMerge (fails), then reloads pending list; remembered approved card stays with Try again.
     await userEvent.click(
       screen.getByRole("button", { name: "Approve and merge #88 into main, shop-app" }),
     );
     await expect.element(screen.getByText(/GitHub timeout\./)).toBeVisible();
     expect(decideCalls).toHaveLength(1);
     expect(mergeCalls).toHaveLength(1);
+    expect(listInputs.every((input) => (input as { status?: string }).status === "pending")).toBe(
+      true,
+    );
 
-    // Retry tap sends ONLY executeMerge, never decideApproval again.
+    // Retry tap sends ONLY executeMerge, never decideApproval again, and removes the card on success.
     await userEvent.click(
       screen.getByRole("button", { name: "Try again to merge #88 into main, shop-app" }),
     );
@@ -1255,12 +1278,13 @@ describe("MergeApprovalNeedsYouCard (web)", () => {
     expect(decideCalls).toHaveLength(1);
     expect(mergeCalls).toHaveLength(2);
 
-    // F4: On a new server, reply arrives before snapshot push -> chat card disappears immediately without flashing Approve and merge.
+    // F4 + stale approved on a new server: reply arrives before snapshot push -> chat card disappears immediately and stale approved stays hidden.
     const queueItem = makeMergeItem(threadId, {
       mergeApproval: { approvalId: "appr-chat-f4", prNumber: NonNegativeInt.make(441) },
     });
     harness.registry.set(snapAtom, AsyncResult.success(makeSnapshot(threadId, 2, [queueItem])));
     await expect.element(screen.getByText("Merge #441 into main, shop-app")).toBeVisible();
+    expect(screen.container.textContent).not.toContain("Merge #89 into main, shop-app");
     await userEvent.click(
       screen.getByRole("button", { name: "Approve and merge #441 into main, shop-app" }),
     );

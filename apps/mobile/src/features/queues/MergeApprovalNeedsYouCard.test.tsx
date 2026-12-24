@@ -853,12 +853,27 @@ describe("MergeApprovalNeedsYouCard (mobile)", () => {
         reasons: ["Human only."],
       },
     };
+    const staleApproved: GovernanceMergeApproval = {
+      ...legacyApproval,
+      id: "legacy-old-approved",
+      prUrl: "https://github.com/acme/shop-app/pull/78",
+      status: "approved",
+      mainRequest: {
+        prNumber: NonNegativeInt.make(78),
+        prTitle: "Old merged PR",
+        changedLines: NonNegativeInt.make(10),
+        reasons: ["Human only."],
+      },
+    };
     let serverApproval: GovernanceMergeApproval = legacyApproval;
     let failFirstMerge = true;
 
     // F3: Start with snapshot still loading (AsyncResult.initial). Legacy card must stay hidden!
     using h = createHarness([], { initialLoading: true });
-    mocks.listApprovals.mockImplementation(() => Effect.succeed({ approvals: [serverApproval] }));
+    mocks.listApprovals.mockImplementation(() => {
+      const pendingList = serverApproval.status === "pending" ? [serverApproval] : [];
+      return Effect.succeed({ approvals: [...pendingList, staleApproved] });
+    });
     mocks.decideApproval.mockImplementation(() => {
       serverApproval = { ...serverApproval, status: "approved" };
       return Effect.succeed({ approval: serverApproval });
@@ -903,14 +918,19 @@ describe("MergeApprovalNeedsYouCard (mobile)", () => {
     );
     expect(h.container.textContent).not.toContain("Merge #77 into main, shop-app");
 
-    // First empty snapshot arrives -> older server legacy card now shows.
+    // First empty snapshot arrives -> older server legacy card now shows, but stale approved never shows.
     await act(async () => {
       h.publish([]);
     });
     expect(h.container.textContent).toContain("Merge #77 into main, shop-app");
+    expect(h.container.textContent).not.toContain("Merge #78 into main, shop-app");
+    expect(mocks.listApprovals.mock.calls[0]?.[1]).toEqual({
+      environmentId: ENV,
+      input: { threadId: THREAD, status: "pending" },
+    });
     h.advanceGuard(600);
 
-    // F5: First tap runs decideApproval (succeeds) and executeMerge (fails), then reloads list with status="approved".
+    // F5: First tap runs decideApproval (succeeds) and executeMerge (fails); remembered approved card stays with Try again.
     await act(async () => {
       h.buttonByText("Approve and merge")!.click();
     });
@@ -919,15 +939,16 @@ describe("MergeApprovalNeedsYouCard (mobile)", () => {
     expect(h.container.textContent).toContain("GitHub timeout.");
     expect(h.buttonByText("Try again")).toBeDefined();
 
-    // Retry tap sends ONLY executeMerge, never decideApproval again.
+    // Retry tap sends ONLY executeMerge, never decideApproval again, and clears the card on success.
     await act(async () => {
       h.buttonByText("Try again")!.click();
     });
     expect(mocks.decideApproval).toHaveBeenCalledTimes(1);
     expect(mocks.executeMerge).toHaveBeenCalledTimes(2);
+    expect(h.container.textContent).not.toContain("Merge #77 into main, shop-app");
     expect(h.container.querySelector("output")?.textContent).toContain("Merged #77 into main.");
 
-    // F4: On a new server, when success reply arrives before push, chat card goes away immediately.
+    // F4 + stale approved on a new server: fast reply hides chat card immediately and stale approved stays hidden.
     const queueItem = makeMergeItem({
       mergeApproval: { approvalId: "appr-chat-fast", prNumber: NonNegativeInt.make(440) },
     });
@@ -941,6 +962,7 @@ describe("MergeApprovalNeedsYouCard (mobile)", () => {
       h.publish([queueItem]);
     });
     expect(h.container.textContent).toContain("Merge #440 into main, shop-app");
+    expect(h.container.textContent).not.toContain("Merge #78 into main, shop-app");
     h.advanceGuard(600);
     await act(async () => {
       h.buttonByText("Approve and merge")!.click();
