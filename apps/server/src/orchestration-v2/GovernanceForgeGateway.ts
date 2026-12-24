@@ -477,9 +477,11 @@ const makeGitHubCli = Effect.gen(function* () {
       }
       const detail = `${status ? `HTTP ${status} ` : ""}${message}`;
       const summary = sanitizeGovernanceDetail(detail, env.GH_TOKEN).slice(0, 300);
+      const isMergeRefusal =
+        operation === "forge.merge" && status !== undefined && /^4(?!29)\d\d$/.test(status);
       const causeCode: MergeBlockCauseCode = accountProblem
         ? "github_auth_failed"
-        : operation === "forge.merge"
+        : isMergeRefusal
           ? "github_merge_refused"
           : "github_request_failed";
       return forgeError(operation, `${summary} ${hint}`, env.GH_TOKEN, causeCode);

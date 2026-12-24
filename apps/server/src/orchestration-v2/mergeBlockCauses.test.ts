@@ -321,6 +321,15 @@ describe("merge block causes table", () => {
     assert.notInclude(filesRendered.reason, files[10]!);
     assert.include(filesRendered.reason, "and 4 more");
 
+    const dottedFinding = renderMergeBlockCause("review_rejected", {
+      findings: ["Missing null check."],
+    });
+    assert.strictEqual(
+      dottedFinding.message,
+      "The independent reviewer rejected this change: Missing null check.",
+    );
+    assert.notInclude(dottedFinding.message, "..");
+
     const mediumFinding = `Missing check ${"a".repeat(480)}`;
     const mediumRejected = renderMergeBlockCause("review_rejected", { findings: [mediumFinding] });
     assert.include(mediumRejected.reason, mediumFinding);
@@ -329,6 +338,8 @@ describe("merge block causes table", () => {
     const longRejected = renderMergeBlockCause("review_rejected", { findings: [longFinding] });
     assert.isAbove(longRejected.message.length, 900);
     assert.isAtMost(longRejected.message.length, 1060);
+    assert.isTrue(longRejected.message.endsWith("..."));
+    assert.isFalse(longRejected.message.endsWith("...."));
     assert.notInclude(longRejected.reason, "ghp_secret");
 
     const longRefusal = renderMergeBlockCause("github_merge_refused", {

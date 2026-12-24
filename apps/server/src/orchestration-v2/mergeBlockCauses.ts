@@ -448,8 +448,13 @@ export const MERGE_BLOCK_CAUSE_CATALOG: MergeBlockCauseCatalog = {
     kind: "fix_pr",
     message: (facts) => {
       const findings = formatFindings(facts.findings);
-      return findings.length > 0
-        ? `The independent reviewer rejected this change: ${findings}.`
+      if (findings.length === 0) return "The independent reviewer rejected this change.";
+      if (findings.endsWith("...")) {
+        return `The independent reviewer rejected this change: ${findings}`;
+      }
+      const trimmed = findings.replace(/\.+$/, "");
+      return trimmed.length > 0
+        ? `The independent reviewer rejected this change: ${trimmed}.`
         : "The independent reviewer rejected this change.";
     },
     nextStep: () => REVIEW_REJECTED_STEP,
