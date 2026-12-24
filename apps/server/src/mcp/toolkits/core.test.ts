@@ -50,12 +50,6 @@ import * as EventSink from "../../orchestration-v2/EventSink.ts";
 import * as EventStore from "../../orchestration-v2/EventStore.ts";
 import * as OrchestrationEventBus from "../../orchestration-v2/OrchestrationEventBus.ts";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
-import {
-  OrchestratorCommandRejectedError,
-  OrchestratorDispatchError,
-  OrchestratorProjectionError,
-  OrchestratorProviderSelectionBusyError,
-} from "../../orchestration-v2/Orchestrator.ts";
 import * as PriorityQuotaService from "../../orchestration-v2/PriorityQuotaService.ts";
 import * as ProviderAdapterRegistry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ThreadConstitutionService from "../../orchestration-v2/ThreadConstitutionService.ts";
@@ -343,15 +337,19 @@ it("maps a not-ready merge to a retryable code that names the reason", () => {
 it("bounds public command rejections and redacts internal dispatch causes", () => {
   const command = { commandId: CommandId.make("mcp-core-command"), commandType: "thread.settle" };
   expect(
-    dispatchFailure(new OrchestratorDispatchError({ ...command, cause: "🙂".repeat(1001) }))
-      .message,
+    dispatchFailure(
+      new Orchestrator.OrchestratorDispatchError({ ...command, cause: "🙂".repeat(1001) }),
+    ).message,
   ).toBe("🙂".repeat(1000));
   expect(
     dispatchFailure(
-      new OrchestratorCommandRejectedError({ ...command, cause: "Run is not queued." }),
+      new Orchestrator.OrchestratorCommandRejectedError({
+        ...command,
+        cause: "Run is not queued.",
+      }),
     ).message,
   ).toBe("Run is not queued.");
-  const busy = new OrchestratorProviderSelectionBusyError({
+  const busy = new Orchestrator.OrchestratorProviderSelectionBusyError({
     commandId: command.commandId,
     threadId,
   });
@@ -362,19 +360,23 @@ it("bounds public command rejections and redacts internal dispatch causes", () =
     new Error("private-storage-path"),
     { message: "private-storage-path" },
   ]) {
-    expect(dispatchFailure(new OrchestratorDispatchError({ ...command, cause }))).toMatchObject({
+    expect(
+      dispatchFailure(new Orchestrator.OrchestratorDispatchError({ ...command, cause })),
+    ).toMatchObject({
       code: "orchestration_error",
       message: "The operation could not be completed.",
     });
     expect(
-      dispatchFailure(new OrchestratorCommandRejectedError({ ...command, cause })),
+      dispatchFailure(new Orchestrator.OrchestratorCommandRejectedError({ ...command, cause })),
     ).toMatchObject({
       code: "orchestration_error",
       message: "The operation could not be completed.",
     });
   }
   expect(
-    dispatchFailure(new OrchestratorProjectionError({ threadId, cause: "private-storage-path" })),
+    dispatchFailure(
+      new Orchestrator.OrchestratorProjectionError({ threadId, cause: "private-storage-path" }),
+    ),
   ).toMatchObject({
     code: "orchestration_error",
     message: "The operation could not be completed.",
@@ -1585,9 +1587,13 @@ const makeSettleBusHarness = () => {
   };
   const layerSupport = layerCoreSupport({
     seedThreads: [
-      McpToolAccessTestkit.liveThreadShell(parentId),
+      McpToolAccessTestkit.liveThreadShell(parentId, {
+        activeRunId: RunId.make("run:mcp-settle-parent"),
+      }),
       childShell,
-      McpToolAccessTestkit.liveThreadShell(observerId),
+      McpToolAccessTestkit.liveThreadShell(observerId, {
+        activeRunId: RunId.make("run:mcp-settle-observer"),
+      }),
     ],
     adapterRegistry: ProviderAdapterRegistry.layerSingle(
       McpToolkitSupport.makeScriptedProviderAdapter({
@@ -1600,12 +1606,10 @@ const makeSettleBusHarness = () => {
       }),
     ),
   });
-  const layerFull = Layer.mergeAll(
-    McpHttpServer.layerThreadToolkit.pipe(
-      Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
-    ),
-    OrchestrationEventBus.layer,
-  ).pipe(Layer.provideMerge(layerSupport));
+  const layerFull = McpHttpServer.layerThreadToolkit.pipe(
+    Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+    Layer.provideMerge(layerSupport),
+  );
 
   const scopeFor = (callerId: ThreadId): McpInvocationContext.McpInvocationScope => ({
     ...scope,
@@ -1633,110 +1637,113 @@ const makeSettleBusHarness = () => {
     }) => Effect.Effect<A, E, R>,
   ) =>
     Effect.gen(function* () {
+      // Advance the test clock before building support layers so periodic fibers start at settleBusTime.
       yield* TestClock.setTime(DateTime.toEpochMillis(settleBusTime));
-      const server = yield* McpServer.McpServer;
-      const bus = yield* OrchestrationEventBus.OrchestrationEventBus;
-      const eventSink = yield* EventSink.EventSinkV2;
-      const orchestrator = yield* Orchestrator.OrchestratorV2;
-      const threads = yield* ThreadManagement.ThreadManagementService;
-      const organize = (callerId: ThreadId, args: Record<string, unknown>) =>
-        server
-          .callTool({ name: "deva_thread_organize", arguments: args })
-          .pipe(
-            Effect.provideService(McpInvocationContext.McpInvocationContext, scopeFor(callerId)),
-            Effect.provideService(McpSchema.McpServerClient, client),
+      return yield* Effect.gen(function* () {
+        const server = yield* McpServer.McpServer;
+        const bus = yield* OrchestrationEventBus.OrchestrationEventBus;
+        const eventSink = yield* EventSink.EventSinkV2;
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const threads = yield* ThreadManagement.ThreadManagementService;
+        const organize = (callerId: ThreadId, args: Record<string, unknown>) =>
+          server
+            .callTool({ name: "deva_thread_organize", arguments: args })
+            .pipe(
+              Effect.provideService(McpInvocationContext.McpInvocationContext, scopeFor(callerId)),
+              Effect.provideService(McpSchema.McpServerClient, client),
+              Effect.orDie,
+            );
+        const flush = Effect.gen(function* () {
+          yield* bus.drain;
+          yield* TestClock.adjust(Duration.millis(300));
+          yield* bus.drain;
+        }).pipe(Effect.orDie);
+        const settleWakes = (targetId: ThreadId) =>
+          threads.getThreadRecords(targetId, ["messages"]).pipe(
+            Effect.map(({ messages }) =>
+              messages
+                .filter(
+                  (message) =>
+                    message.envelope?.origin === "system_event" &&
+                    message.text.includes("[thread.settled]"),
+                )
+                .map((message) => message.text),
+            ),
             Effect.orDie,
           );
-      const flush = Effect.gen(function* () {
-        yield* bus.drain;
-        yield* TestClock.adjust(Duration.millis(300));
-        yield* bus.drain;
-      }).pipe(Effect.orDie);
-      const settleWakes = (targetId: ThreadId) =>
-        threads.getThreadRecords(targetId, ["messages"]).pipe(
-          Effect.map(({ messages }) =>
-            messages
-              .filter(
-                (message) =>
-                  message.envelope?.origin === "system_event" &&
-                  message.text.includes("[thread.settled]"),
-              )
-              .map((message) => message.text),
-          ),
-          Effect.orDie,
-        );
-      const settleSelf = (ordinal: number) =>
-        Effect.gen(function* () {
-          const runId = RunId.make(`run:mcp-settle-self:${ordinal}`);
-          const startAt = yield* DateTime.now;
-          const run = {
-            id: runId,
-            threadId: childId,
-            ordinal,
-            providerInstanceId: childShell.providerInstanceId,
-            modelSelection: childShell.modelSelection,
-            providerThreadId: null,
-            userMessageId: MessageId.make(`msg:mcp-settle-self:${ordinal}`),
-            rootNodeId: null,
-            activeAttemptId: null,
-            status: "running" as const,
-            requestedAt: startAt,
-            startedAt: startAt,
-            completedAt: null,
-            checkpointId: null,
-            contextHandoffId: null,
-          };
-          yield* eventSink.write({
-            commandId: CommandId.make(`cmd:mcp-settle-self-start:${ordinal}`),
-            events: [
-              {
-                id: EventId.make(`event:mcp-settle-self-start:${ordinal}`),
-                type: "run.created",
-                threadId: childId,
-                runId,
-                occurredAt: startAt,
-                payload: run,
-              },
-            ],
-          });
-          const afterSequence = yield* orchestrator.getThreadEventSequence(childId);
-          const settledEvent = yield* orchestrator
-            .streamStoredEventsFrom({
+        const settleSelf = (ordinal: number) =>
+          Effect.gen(function* () {
+            const runId = RunId.make(`run:mcp-settle-self:${ordinal}`);
+            const startAt = yield* DateTime.now;
+            const run = {
+              id: runId,
               threadId: childId,
-              afterSequence,
-              eventType: "thread.settled",
-            })
-            .pipe(Stream.runHead, Effect.forkChild);
-          const requested = yield* organize(childId, { action: "settle" });
-          expect(requested.isError).toBe(false);
-          expect(requested.structuredContent).toEqual({ settlesWhenTurnEnds: true });
-          const endAt = yield* DateTime.now;
-          yield* eventSink.write({
-            commandId: CommandId.make(`cmd:mcp-settle-self-end:${ordinal}`),
-            events: [
-              {
-                id: EventId.make(`event:mcp-settle-self-end:${ordinal}`),
-                type: "run.updated",
+              ordinal,
+              providerInstanceId: childShell.providerInstanceId,
+              modelSelection: childShell.modelSelection,
+              providerThreadId: null,
+              userMessageId: MessageId.make(`msg:mcp-settle-self:${ordinal}`),
+              rootNodeId: null,
+              activeAttemptId: null,
+              status: "running" as const,
+              requestedAt: startAt,
+              startedAt: startAt,
+              completedAt: null,
+              checkpointId: null,
+              contextHandoffId: null,
+            };
+            yield* eventSink.write({
+              commandId: CommandId.make(`cmd:mcp-settle-self-start:${ordinal}`),
+              events: [
+                {
+                  id: EventId.make(`event:mcp-settle-self-start:${ordinal}`),
+                  type: "run.created",
+                  threadId: childId,
+                  runId,
+                  occurredAt: startAt,
+                  payload: run,
+                },
+              ],
+            });
+            const afterSequence = yield* orchestrator.getThreadEventSequence(childId);
+            const settledEvent = yield* orchestrator
+              .streamStoredEventsFrom({
                 threadId: childId,
-                runId,
-                occurredAt: endAt,
-                payload: { ...run, status: "completed", completedAt: endAt },
-              },
-            ],
-          });
-          yield* Fiber.join(settledEvent);
-        }).pipe(Effect.orDie);
-      return yield* body({
-        parentId,
-        childId,
-        observerId,
-        childShell,
-        organize,
-        flush,
-        settleWakes,
-        settleSelf,
-      });
-    }).pipe(Effect.scoped, Effect.provide(layerFull));
+                afterSequence,
+                eventType: "thread.settled",
+              })
+              .pipe(Stream.runHead, Effect.forkChild);
+            const requested = yield* organize(childId, { action: "settle" });
+            expect(requested.isError).toBe(false);
+            expect(requested.structuredContent).toEqual({ settlesWhenTurnEnds: true });
+            const endAt = yield* DateTime.now;
+            yield* eventSink.write({
+              commandId: CommandId.make(`cmd:mcp-settle-self-end:${ordinal}`),
+              events: [
+                {
+                  id: EventId.make(`event:mcp-settle-self-end:${ordinal}`),
+                  type: "run.updated",
+                  threadId: childId,
+                  runId,
+                  occurredAt: endAt,
+                  payload: { ...run, status: "completed", completedAt: endAt },
+                },
+              ],
+            });
+            yield* Fiber.join(settledEvent);
+          }).pipe(Effect.orDie);
+        return yield* body({
+          parentId,
+          childId,
+          observerId,
+          childShell,
+          organize,
+          flush,
+          settleWakes,
+          settleSelf,
+        });
+      }).pipe(Effect.scoped, Effect.provide(layerFull));
+    });
 
   return { run };
 };
@@ -1830,19 +1837,21 @@ it.effect(
     ),
 );
 
-it.effect("still notifies the parent when a child settles itself through deva_thread_organize", () =>
-  makeSettleBusHarness().run(({ parentId, childId, flush, settleWakes, settleSelf }) =>
-    Effect.gen(function* () {
-      const bus = yield* OrchestrationEventBus.OrchestrationEventBus;
-      yield* bus.start();
+it.effect(
+  "still notifies the parent when a child settles itself through deva_thread_organize",
+  () =>
+    makeSettleBusHarness().run(({ parentId, childId, flush, settleWakes, settleSelf }) =>
+      Effect.gen(function* () {
+        const bus = yield* OrchestrationEventBus.OrchestrationEventBus;
+        yield* bus.start();
 
-      yield* settleSelf(1);
-      yield* flush;
+        yield* settleSelf(1);
+        yield* flush;
 
-      expect(yield* settleWakes(parentId)).toHaveLength(1);
-      expect((yield* settleWakes(parentId))[0]).toContain(childId);
-    }),
-  ),
+        expect(yield* settleWakes(parentId)).toHaveLength(1);
+        expect((yield* settleWakes(parentId))[0]).toContain(childId);
+      }),
+    ),
 );
 
 it.effect("ignores a spoofed settledByThreadId sent by a WebSocket client command", () =>
@@ -1863,6 +1872,8 @@ it.effect("ignores a spoofed settledByThreadId sent by a WebSocket client comman
         creationSource: "web",
         envelope: { origin: "human", channel: "web" },
       });
+      expect(sanitized.type).toBe("thread.settle");
+      if (sanitized.type !== "thread.settle") return;
       expect("settledByThreadId" in sanitized).toBe(false);
 
       yield* orchestrator.dispatch(sanitized);
