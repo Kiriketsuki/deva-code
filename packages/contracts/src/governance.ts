@@ -555,7 +555,7 @@ export class GovernanceOperationError extends Schema.TaggedError<GovernanceOpera
   override get message(): string {
     return this.detail && this.detail.trim().length > 0
       ? this.detail
-      : "Deva Code could not finish this merge step.";
+      : "Deva Code could not finish this step.";
   }
 }
 

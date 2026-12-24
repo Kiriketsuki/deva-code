@@ -466,9 +466,13 @@ const makeGitHubCli = Effect.gen(function* () {
       const status = parsed.status;
       const message = parsed.message || output.stderr.trim().split(/\r?\n/, 1)[0] || fallback;
       let hint = "";
-      // Another account cannot lift a plan limit, so that 403 gets no account advice.
+      const rateLimited =
+        status === "429" || (status === "403" && /rate limit/i.test(parsed.message ?? ""));
+      // Another account cannot lift a plan limit or rate limit, so neither gets account advice.
       const accountProblem =
-        (status === "401" || status === "403" || output.code === 4) && !isPlanLimitFailure(parsed);
+        !rateLimited &&
+        (status === "401" || status === "403" || output.code === 4) &&
+        !isPlanLimitFailure(parsed);
       if (accountProblem) {
         const owner = repository.split("/")[0];
         hint =
@@ -479,11 +483,13 @@ const makeGitHubCli = Effect.gen(function* () {
       const summary = sanitizeGovernanceDetail(detail, env.GH_TOKEN).slice(0, 300);
       const isMergeRefusal =
         operation === "forge.merge" && status !== undefined && /^4(?!29)\d\d$/.test(status);
-      const causeCode: MergeBlockCauseCode = accountProblem
-        ? "github_auth_failed"
-        : isMergeRefusal
-          ? "github_merge_refused"
-          : "github_request_failed";
+      const causeCode: MergeBlockCauseCode = rateLimited
+        ? "github_rate_limited"
+        : accountProblem
+          ? "github_auth_failed"
+          : isMergeRefusal
+            ? "github_merge_refused"
+            : "github_request_failed";
       return forgeError(operation, `${summary} ${hint}`, env.GH_TOKEN, causeCode);
     };
     return { ...output, failure };

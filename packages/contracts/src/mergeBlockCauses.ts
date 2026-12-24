@@ -83,6 +83,7 @@ export const MERGE_BLOCK_CAUSE_CODES = [
   "test_metrics_unreadable",
   "daily_usage_unreadable",
   "merge_outcome_unknown",
+  "github_rate_limited",
   "github_auth_failed",
   "github_cli_missing",
   "github_timeout",

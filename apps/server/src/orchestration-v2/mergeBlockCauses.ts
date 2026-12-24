@@ -14,6 +14,7 @@ import * as Schema from "effect/Schema";
 import { sanitizeGovernanceDetail } from "./governanceDetail.ts";
 
 export const MAX_MERGE_FAILURE_CAUSE_CHARS = 200;
+const MAX_NAME_CHARS = 200;
 const MAX_REVIEW_FINDINGS_CHARS = 1000;
 const MAX_EXTERNAL_QUOTE_CHARS = 1000;
 const MAX_SHOWN_FILES = 10;
@@ -22,6 +23,7 @@ const USER_DECIDES_STEP = "The user approves or declines this merge.";
 const MERGE_REFUSED_STEP = "Open this pull request on GitHub and fix what blocks the merge.";
 const REVIEW_REJECTED_STEP = "Fix the review findings and push a new commit.";
 const GITHUB_AUTH_STEP = "Check the GitHub login in Settings > Source control & issues.";
+const FIX_CHECK_STEP = "Fix this check and push a new commit.";
 const TRY_AGAIN_STEP = "Try the merge again.";
 
 type ForgeFailureTarget =
@@ -78,7 +80,7 @@ export interface MergeBlockCauseFactsMap {
   readonly review_unavailable: undefined;
   readonly review_skipped_other_failure: undefined;
   readonly merge_in_flight: undefined;
-  readonly pr_head_changed: { readonly shortSha: string };
+  readonly pr_head_changed: { readonly headSha: string };
   readonly pr_base_changed: { readonly baseRef: string };
   readonly approval_not_valid_for_main: undefined;
   readonly pr_merged_other_commit: { readonly actualSha: string; readonly approvedSha: string };
@@ -94,6 +96,7 @@ export interface MergeBlockCauseFactsMap {
   readonly test_metrics_unreadable: undefined;
   readonly daily_usage_unreadable: undefined;
   readonly merge_outcome_unknown: undefined;
+  readonly github_rate_limited: { readonly target: ForgeFailureTarget };
   readonly github_auth_failed: {
     readonly target: ForgeFailureTarget;
     readonly httpStatus?: string | undefined;
@@ -147,17 +150,20 @@ const shortenText = (text: string, maxChars: number): string => {
   return `${text.slice(0, maxChars - 3).trimEnd()}...`;
 };
 
-/** Removes only control characters, tokens, semicolons, and em-dashes from names. */
-const sanitizeName = (raw: string): string =>
-  raw
+/** Removes control characters, tokens, quotes, semicolons, and em-dashes, and caps length. */
+const sanitizeName = (raw: string): string => {
+  const cleaned = raw
     .replace(/[\p{Cc}\p{Cf}\s]+/gu, " ")
     .replace(/(?:github_pat_|gh[pousr]_)[\w.-]+/gi, "[redacted]")
     .replace(
       /\b(?:authorization\s*:\s*(?:(?:basic|bearer|token)\s+)?|bearer\s+|(?:gh_token|github_token|access_token|token)\s*[=:]\s*)\S+/gi,
       "[redacted]",
     )
+    .replace(/"/g, "'")
     .replace(/[;\u2014]/g, ",")
     .trim();
+  return shortenText(cleaned, MAX_NAME_CHARS);
+};
 
 /** Cleans text from GitHub or a process, removing tokens, URLs, and raw CLI lines. */
 const sanitizeExternalText = (raw: string, maxChars = MAX_EXTERNAL_QUOTE_CHARS): string => {
@@ -263,19 +269,18 @@ export const MERGE_BLOCK_CAUSE_CATALOG: MergeBlockCauseCatalog = {
   },
   required_check_missing: {
     kind: "fix_pr",
-    message: (facts) => `Required check ${sanitizeName(facts.name)} did not run on this commit.`,
-    nextStep: (facts) => `Run check ${sanitizeName(facts.name)} on GitHub.`,
+    message: (facts) => `Required check "${sanitizeName(facts.name)}" did not run on this commit.`,
+    nextStep: () => "Run this check on GitHub.",
   },
   check_failed: {
     kind: "fix_pr",
-    message: (facts) => `Check ${sanitizeName(facts.name)} failed on this commit.`,
-    nextStep: (facts) => `Fix the failure in ${sanitizeName(facts.name)} and push a new commit.`,
+    message: (facts) => `Check "${sanitizeName(facts.name)}" failed on this commit.`,
+    nextStep: () => FIX_CHECK_STEP,
   },
   check_pending: {
     kind: "wait",
-    message: (facts) => `Check ${sanitizeName(facts.name)} still runs on this commit.`,
-    nextStep: (facts) =>
-      `Wait for ${sanitizeName(facts.name)} to finish, then try the merge again.`,
+    message: (facts) => `Check "${sanitizeName(facts.name)}" still runs on this commit.`,
+    nextStep: () => "Wait for this check to finish, then try the merge again.",
   },
   no_trusted_check_app: {
     kind: "change_rule",
@@ -290,18 +295,19 @@ export const MERGE_BLOCK_CAUSE_CATALOG: MergeBlockCauseCatalog = {
   check_untrusted_source: {
     kind: "change_rule",
     message: (facts) =>
-      `Check ${sanitizeName(facts.name)} came from an untrusted GitHub app or commit status.`,
+      `Check "${sanitizeName(facts.name)}" came from an untrusted GitHub app or commit status.`,
     nextStep: () => USER_DECIDES_STEP,
   },
   check_first_run_failed: {
     kind: "fix_pr",
-    message: (facts) => `The first run of check ${sanitizeName(facts.name)} failed on this commit.`,
-    nextStep: (facts) => `Fix ${sanitizeName(facts.name)} and push a new commit.`,
+    message: (facts) =>
+      `The first run of check "${sanitizeName(facts.name)}" failed on this commit.`,
+    nextStep: () => FIX_CHECK_STEP,
   },
   check_run_failed: {
     kind: "fix_pr",
-    message: (facts) => `A run of check ${sanitizeName(facts.name)} failed on this commit.`,
-    nextStep: (facts) => `Fix ${sanitizeName(facts.name)} and push a new commit.`,
+    message: (facts) => `A run of check "${sanitizeName(facts.name)}" failed on this commit.`,
+    nextStep: () => FIX_CHECK_STEP,
   },
   protected_path_changed: {
     kind: "user_must_decide",
@@ -342,8 +348,7 @@ export const MERGE_BLOCK_CAUSE_CATALOG: MergeBlockCauseCatalog = {
   tests_muted: {
     kind: "fix_pr",
     message: (facts) => `This pull request skips or limits tests in ${sanitizeName(facts.path)}.`,
-    nextStep: (facts) =>
-      `Remove the muted test markers in ${sanitizeName(facts.path)} and push a new commit.`,
+    nextStep: () => "Remove the muted test markers and push a new commit.",
   },
   test_metrics_missing: {
     kind: "unreadable_fact",
@@ -388,7 +393,7 @@ export const MERGE_BLOCK_CAUSE_CATALOG: MergeBlockCauseCatalog = {
   pr_behind_base: {
     kind: "fix_pr",
     message: (facts) => `This pull request is behind ${sanitizeName(facts.baseRef)}.`,
-    nextStep: (facts) => `Update this branch from ${sanitizeName(facts.baseRef)} on GitHub.`,
+    nextStep: () => "Update this branch from its base branch on GitHub.",
   },
   pr_has_conflicts: {
     kind: "fix_pr",
@@ -494,15 +499,14 @@ export const MERGE_BLOCK_CAUSE_CATALOG: MergeBlockCauseCatalog = {
   pr_head_changed: {
     kind: "user_must_decide",
     message: (facts) =>
-      `This pull request has new commits (head is now ${sanitizeName(facts.shortSha)}).`,
-    nextStep: (facts) => `Request the merge again for commit ${sanitizeName(facts.shortSha)}.`,
+      `This pull request has new commits (head is now ${sanitizeName(facts.headSha).slice(0, 7)}).`,
+    nextStep: (facts) => `Request the merge again for commit ${sanitizeName(facts.headSha)}.`,
   },
   pr_base_changed: {
     kind: "user_must_decide",
     message: (facts) =>
       `This pull request now targets branch ${sanitizeName(facts.baseRef)} instead of the approved base.`,
-    nextStep: (facts) =>
-      `Request the merge again for target branch ${sanitizeName(facts.baseRef)}.`,
+    nextStep: () => "Request the merge again for the new base branch.",
   },
   approval_not_valid_for_main: {
     kind: "user_must_decide",
@@ -578,6 +582,12 @@ export const MERGE_BLOCK_CAUSE_CATALOG: MergeBlockCauseCatalog = {
     message: () =>
       "The merge call failed, and Deva Code could not read GitHub again to confirm the result.",
     nextStep: () => "Open the pull request on GitHub to check its state.",
+  },
+  github_rate_limited: {
+    kind: "wait",
+    message: (facts) =>
+      `Deva Code could not ${targetAction(facts.target)} because this GitHub login reached its rate limit.`,
+    nextStep: () => "Wait a few minutes, then try the merge again.",
   },
   github_auth_failed: {
     kind: "unreadable_fact",
@@ -717,6 +727,8 @@ export function formatForgeFailure(
   const quotedMessage =
     target.kind === "merge" ? extractMergeRefusalMessage(error.detail) : undefined;
   switch (error.causeCode) {
+    case "github_rate_limited":
+      return renderMergeBlockCause("github_rate_limited", { target });
     case "github_auth_failed":
       return renderMergeBlockCause("github_auth_failed", { target, httpStatus, quotedMessage });
     case "github_cli_missing":
@@ -766,7 +778,7 @@ export function fitMergeErrorForCard(text: string): string {
   const message = cleaned.slice(0, lastBoundary.index + 1).trim();
   const nextStep = cleaned.slice(splitAt).trim();
   const budget = MAX_MERGE_FAILURE_CAUSE_CHARS - nextStep.length - 1;
-  if (budget <= 4) return nextStep;
+  if (budget <= 4) return shortenText(nextStep, MAX_MERGE_FAILURE_CAUSE_CHARS);
   const shortened = message.slice(0, budget - 3).trimEnd();
   const trimmed = shortened.replace(/[.,:;\s]+$/, "");
   return `${trimmed}... ${nextStep}`;
@@ -781,7 +793,9 @@ export function formatMergeFailureForApproval(error: GovernanceError): {
     error._tag === "GovernanceMergeNotReadyError"
   ) {
     const code = error.causes?.[0]?.code ?? null;
-    const text = fitMergeErrorForCard(error.reasons[0] ?? error.message);
+    const raw = error.reasons[0] ?? error.message;
+    const cleaned = sanitizeGovernanceDetail(raw);
+    const text = fitMergeErrorForCard(cleaned.length > 0 ? cleaned : raw);
     return { code, text };
   }
   if (error._tag === "GovernanceOperationError") {
@@ -792,6 +806,13 @@ export function formatMergeFailureForApproval(error: GovernanceError): {
       };
     }
     const isMerge = error.operation === "forge.merge" || error.operation === "merge";
+    const isForge = isMerge || error.operation.startsWith("forge.");
+    if (!isForge && error.causeCode === undefined) {
+      return {
+        code: null,
+        text: "Deva Code could not finish this step. Try the merge again.",
+      };
+    }
     const rendered = formatForgeFailure(
       isMerge ? "github_merge_refused" : "pr_unreadable",
       isMerge ? { kind: "merge" } : { kind: "read", fact: "this pull request" },
@@ -799,7 +820,8 @@ export function formatMergeFailureForApproval(error: GovernanceError): {
     );
     return { code: rendered.cause.code, text: fitMergeErrorForCard(rendered.reason) };
   }
-  return { code: null, text: fitMergeErrorForCard(error.message) };
+  const cleaned = sanitizeGovernanceDetail(error.message);
+  return { code: null, text: fitMergeErrorForCard(cleaned.length > 0 ? cleaned : error.message) };
 }
 
 const StoredMergeErrorJson = Schema.fromJsonString(

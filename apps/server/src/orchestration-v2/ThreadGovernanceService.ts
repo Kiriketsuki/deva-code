@@ -757,9 +757,7 @@ const make = Effect.gen(function* () {
       if (pr.headSha !== input.headSha) {
         return {
           pr,
-          result: deniedCause(
-            renderMergeBlockCause("pr_head_changed", { shortSha: pr.headSha.slice(0, 7) }),
-          ),
+          result: deniedCause(renderMergeBlockCause("pr_head_changed", { headSha: pr.headSha })),
         };
       }
       const constitution = yield* constitutions
@@ -1031,7 +1029,7 @@ const make = Effect.gen(function* () {
             });
             const rendered =
               pr.headSha !== input.headSha
-                ? renderMergeBlockCause("pr_head_changed", { shortSha: pr.headSha.slice(0, 7) })
+                ? renderMergeBlockCause("pr_head_changed", { headSha: pr.headSha })
                 : renderMergeBlockCause("pr_base_changed", { baseRef: pr.baseRef });
             return yield* new GovernanceMergeDeniedError({
               threadId: input.threadId,
@@ -1160,9 +1158,7 @@ const make = Effect.gen(function* () {
                 });
                 const rendered =
                   reread.value.headSha !== input.headSha
-                    ? renderMergeBlockCause("pr_head_changed", {
-                        shortSha: reread.value.headSha.slice(0, 7),
-                      })
+                    ? renderMergeBlockCause("pr_head_changed", { headSha: reread.value.headSha })
                     : renderMergeBlockCause("pr_base_changed", { baseRef: reread.value.baseRef });
                 return yield* new GovernanceMergeDeniedError({
                   threadId: input.threadId,
