@@ -228,15 +228,6 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
         setLocalErrorState(null);
         try {
           await executeLegacy();
-          recordMergeApprovalOutcome(registry, lockKey, { outcome, cause: null });
-          dismissMergeApprovalClosedNotice(registry, lockKey);
-          onResult?.({
-            outcome,
-            steerStatus: "none",
-            prNumber: model.prNumber,
-            baseRef: model.baseRef,
-          });
-          return { result: "ok" as const };
         } catch (cause) {
           setLocalErrorState({
             text: legacyErrorText(cause, fallbackText),
@@ -246,6 +237,15 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
           });
           return { result: "failed" as const };
         }
+        recordMergeApprovalOutcome(registry, lockKey, { outcome, cause: null });
+        dismissMergeApprovalClosedNotice(registry, lockKey);
+        onResult?.({
+          outcome,
+          steerStatus: "none",
+          prNumber: model.prNumber,
+          baseRef: model.baseRef,
+        });
+        return { result: "ok" as const };
       });
       return;
     }
@@ -318,15 +318,6 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
       setLocalErrorState(null);
       try {
         await executeSwitch();
-        recordMergeApprovalOutcome(registry, lockKey, { outcome: "merged", cause: null });
-        dismissMergeApprovalClosedNotice(registry, lockKey);
-        onResult?.({
-          outcome: "merged",
-          steerStatus: "none",
-          prNumber: model.prNumber,
-          baseRef: model.baseRef,
-        });
-        return { result: "ok" as const };
       } catch (cause) {
         setLocalErrorState({
           text: legacyErrorText(cause, fallbackText),
@@ -336,6 +327,15 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
         });
         return { result: "failed" as const };
       }
+      recordMergeApprovalOutcome(registry, lockKey, { outcome: "merged", cause: null });
+      dismissMergeApprovalClosedNotice(registry, lockKey);
+      onResult?.({
+        outcome: "merged",
+        steerStatus: "none",
+        prNumber: model.prNumber,
+        baseRef: model.baseRef,
+      });
+      return { result: "ok" as const };
     });
   };
 
