@@ -1024,6 +1024,7 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
       const foreignThreadId = ThreadId.make("thread-mcp-orchestrator-foreign");
       const parentBaseShell = makeShell({ threadId: parentThreadId, title: "Parent" });
       let foreignParentId: ThreadId | undefined;
+      let turnStart: "started" | "queued" | "starting" = "started";
       const foreignShell = (threadId: ThreadId) => ({
         ...makeShell({ threadId, projectId: foreignProjectId, title: "Foreign" }),
         ...(foreignParentId === undefined ? {} : { hierarchyParentThreadId: foreignParentId }),
@@ -1081,6 +1082,7 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
             expect(ParentRunNotice.threadSendCommandId(input.messageId)).toBe(input.commandId);
             return makeSendResult(input, RunId.make("run-foreign"));
           }),
+        awaitTurnStart: () => Effect.sync(() => turnStart),
       });
 
       yield* Effect.gen(function* () {
@@ -1111,10 +1113,21 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
         // Only the target's parent gets a notice when the run ends.
         expect(sent.completionNotice).toBe("none");
         foreignParentId = parentThreadId;
+        expect(sent).toMatchObject({ delivery: "started" });
+        expect(sent.queuedReason).toBeUndefined();
+        turnStart = "starting";
         const toChild = yield* service.sendToThread(makeScope(), {
           threadId: foreignThreadId,
           message: "review",
         });
+        expect(toChild.delivery).toBe("starting");
+        turnStart = "queued";
+        const held = yield* service.sendToThread(makeScope(), {
+          threadId: foreignThreadId,
+          message: "review again",
+        });
+        expect(held).toMatchObject({ status: "queued", delivery: "queued" });
+        expect(held.queuedReason).toContain("background work");
         expect(toChild.completionNotice).toBe("event");
         foreignParentId = undefined;
 

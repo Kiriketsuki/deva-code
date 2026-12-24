@@ -4311,6 +4311,7 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
         );
         assert.strictEqual(h.claude.latestOptions(), originalOpts);
         assert.lengthOf(h.claude.offers(), 2);
+        assert.isTrue(yield* h.runtime.backgroundWorkBlocksReplacement!);
 
         yield* h.claude.emitAndWait(wakeNotification);
         yield* h.claude.emitAndWait(wakeTurnInit);
@@ -4320,6 +4321,7 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
         yield* h.awaitTerminal(3);
         assert.deepEqual(h.publishedRoster(), []);
         assert.equal(h.claude.processCount(), 1);
+        assert.isFalse(yield* h.runtime.backgroundWorkBlocksReplacement!);
 
         yield* h.startTurn("Request 3", { runtimePolicy: after });
         assert.equal(h.claude.processCount(), 2);

@@ -292,6 +292,34 @@ describe("thread workflows", () => {
     }
   });
 
+  it.each([false, true])("counts a message that waits for background work (held: %s)", (held) => {
+    const state = deriveThreadQueueWorkflowState({
+      thread: { id: "thread", activeProviderThreadId: null },
+      turnItems: [],
+      runs: [
+        {
+          id: "waiting",
+          status: "queued",
+          userMessageId: "message",
+          ordinal: 1,
+          waitsFor: "background_work",
+          ...(held ? { queueHeld: true } : {}),
+        },
+      ],
+      messages: [{ id: "message", text: "Saved message" }],
+      providerThreads: [],
+      providerTurns: [],
+      providerSessions: [],
+    } as never);
+    expect(state.queuedRuns).toHaveLength(1);
+    expect(state.queuedRuns[0]).toMatchObject({
+      waitsForBackgroundWork: !held,
+      startsOwnTurn: true,
+    });
+    expect(state.isHeld).toBe(held);
+    expect(state.canSendNow).toBe(true);
+  });
+
   it("hides automatic completion delivery from the visible queue", () => {
     const state = deriveThreadQueueWorkflowState({
       thread: { id: "thread", activeProviderThreadId: null },

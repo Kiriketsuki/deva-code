@@ -968,6 +968,83 @@ it.effect("forceStopThread refuses once a newer run has started without killing 
   }).pipe(Effect.provide(layer));
 });
 
+it.effect.each(["queued", "starting", "no background work"] as const)(
+  "tells a sender whether background work holds its message back (%s)",
+  (outcome) => {
+    const projectId = ProjectId.make("project:thread-management:turn-start");
+    const threadId = ThreadId.make("thread:thread-management:turn-start");
+    return Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const eventSink = yield* EventSink.EventSinkV2;
+      const threads = yield* ThreadManagementService.ThreadManagementService;
+      const now = yield* DateTime.now;
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("turn-start:create"),
+        threadId,
+        projectId,
+        title: "Turn start",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "web",
+      });
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("turn-start:send"),
+        threadId,
+        messageId: MessageId.make("turn-start:send"),
+        text: "Review",
+        attachments: [],
+        dispatchMode: { type: "start_immediately" },
+        createdBy: "agent",
+        creationSource: "mcp",
+      });
+      const { runs, providerThreads } = yield* orchestrator.getThreadProjection(threadId);
+      const run = runs[0]!;
+      if (outcome !== "no background work") {
+        yield* eventSink.write({
+          events: [
+            {
+              id: EventId.make("turn-start:roster"),
+              type: "provider-thread.updated",
+              threadId,
+              driver,
+              occurredAt: now,
+              payload: {
+                ...providerThreads[0]!,
+                pendingBackgroundTasks: [{ taskId: "build", kind: "command" }],
+              },
+            },
+          ],
+        });
+      }
+      const start = yield* Effect.forkChild(threads.awaitTurnStart({ threadId, run }), {
+        startImmediately: true,
+      });
+      if (outcome === "queued") {
+        yield* eventSink.write({
+          events: [
+            {
+              id: EventId.make("turn-start:returned"),
+              type: "run.updated",
+              threadId,
+              runId: run.id,
+              occurredAt: now,
+              payload: { ...run, status: "queued", queuePosition: 1, waitsFor: "background_work" },
+            },
+          ],
+        });
+      }
+      if (outcome === "starting") yield* TestClock.adjust("10 seconds");
+      expect(yield* Fiber.join(start)).toBe(outcome === "no background work" ? "started" : outcome);
+    }).pipe(Effect.provide(makeLayer()));
+  },
+);
+
 it.effect("item, timeline and transcript reads carry a running command's live output", () => {
   const projectId = ProjectId.make("project:thread-management:live-output");
   const threadId = ThreadId.make("thread:thread-management:live-output");
