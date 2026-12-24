@@ -2,7 +2,9 @@ import { act, useLayoutEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
 
-import { useStaticHtmlPage } from "./staticHtmlPage";
+import { StaticHtmlRefusedError, useStaticHtmlPage } from "./staticHtmlPage";
+
+const refused = () => new StaticHtmlRefusedError({ status: 403 });
 
 async function mountPage(load: (url: string) => Promise<string | null>) {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -33,7 +35,7 @@ async function mountPage(load: (url: string) => Promise<string | null>) {
 
 it("renews the URL one time when the cached one has expired", async () => {
   const { shown, renewed, unmount } = await mountPage(async (url) => {
-    if (url === "expired") throw new Error("refused");
+    if (url === "expired") throw refused();
     return "<p>ready</p>";
   });
   expect(shown.current).toMatchObject({ html: "<p>ready</p>", failed: false });
@@ -43,11 +45,20 @@ it("renews the URL one time when the cached one has expired", async () => {
 
 it("shows the failure when the new URL also fails", async () => {
   const load = vi.fn(async (_url: string): Promise<string | null> => {
-    throw new Error("refused");
+    throw refused();
   });
   const { shown, renewed, unmount } = await mountPage(load);
   expect(shown.current).toMatchObject({ html: null, failed: true });
   expect(renewed).toHaveBeenCalledTimes(1);
   expect(load.mock.calls.map(([url]) => url)).toEqual(["expired", "new"]);
+  unmount();
+});
+
+it("shows a network failure at once and keeps the URL", async () => {
+  const { shown, renewed, unmount } = await mountPage(async () => {
+    throw new Error("offline");
+  });
+  expect(shown.current).toMatchObject({ html: null, failed: true });
+  expect(renewed).not.toHaveBeenCalled();
   unmount();
 });

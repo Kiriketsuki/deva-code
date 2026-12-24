@@ -1,11 +1,20 @@
+import * as Schema from "effect/Schema";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
+
+/** The server answered and refused the page, as it does for an expired URL. */
+export class StaticHtmlRefusedError extends Schema.TaggedError<StaticHtmlRefusedError>()(
+  "StaticHtmlRefusedError",
+  { status: Schema.Number },
+) {}
+
+const isRefused = Schema.is(StaticHtmlRefusedError);
 
 interface StaticHtmlPageInput {
   readonly assetUrl: string | null;
   readonly assetFailed: boolean;
   /** Renews `assetUrl`. */
   readonly refresh: () => Promise<unknown>;
-  /** Null for a page over the size limit. */
+  /** Null for a page over the size limit. Rejects with `StaticHtmlRefusedError` on a refusal. */
   readonly load: (url: string, signal: AbortSignal) => Promise<string | null>;
 }
 
@@ -22,9 +31,9 @@ export function useStaticHtmlPage(input: StaticHtmlPageInput) {
       setRetrying(false);
     });
   };
-  // The cached URL can expire while the app is away, so the first failure asks for a new one.
-  const handleLoadError = useEffectEvent(() => {
-    if (retried.current) {
+  // The cached URL can expire while the app is away, so the first refusal asks for a new one.
+  const handleLoadError = useEffectEvent((cause: unknown) => {
+    if (retried.current || !isRefused(cause)) {
       setPage("failed");
       return;
     }
@@ -40,8 +49,8 @@ export function useStaticHtmlPage(input: StaticHtmlPageInput) {
       (html) => {
         if (!controller.signal.aborted) setPage(html === null ? "too-large" : { html });
       },
-      () => {
-        if (!controller.signal.aborted) handleLoadError();
+      (cause: unknown) => {
+        if (!controller.signal.aborted) handleLoadError(cause);
       },
     );
     return () => controller.abort();

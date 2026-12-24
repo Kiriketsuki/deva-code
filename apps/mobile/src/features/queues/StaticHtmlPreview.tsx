@@ -7,7 +7,7 @@ import { WebView } from "react-native-webview";
 
 import { useAssetUrlState, useRefreshAssetUrl } from "../../state/assets";
 import { useHtmlRenderTheme } from "../threads/HtmlRenderWebView";
-import { useStaticHtmlPage } from "./staticHtmlPage";
+import { StaticHtmlRefusedError, useStaticHtmlPage } from "./staticHtmlPage";
 
 const DOCUMENT_URL = "about:blank";
 // The card shows the page without a tap, so the page must not contact a server that it names.
@@ -64,7 +64,7 @@ async function readPage(response: Awaited<ReturnType<typeof fetch>>): Promise<st
 
 async function loadPage(url: string, signal: AbortSignal): Promise<string | null> {
   const response = await fetch(url, { signal });
-  if (!response.ok) throw new Error("The page is not available.");
+  if (!response.ok) throw new StaticHtmlRefusedError({ status: response.status });
   return readPage(response);
 }
 
