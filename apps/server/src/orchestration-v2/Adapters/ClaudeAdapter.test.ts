@@ -4264,14 +4264,15 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
 
   // regression: #40477, #247 a changed folder list or variable must not fail as a setting change
   it.effect.each(
-    (["workspace", "environment", "both"] as const).flatMap((changed) =>
+    // A read of the login that fails or times out hands the turn no variable at all.
+    (["workspace", "environment", "both", "failed login read"] as const).flatMap((changed) =>
       (["running", "finished before notification"] as const).map((taskState) => ({
         changed,
         taskState,
       })),
     ),
   )(
-    "keeps background shell work when only the $changed of the policy changes ($taskState)",
+    "keeps background shell work when only a variable or folder changes: $changed ($taskState)",
     ({ changed, taskState }) =>
       Effect.gen(function* () {
         const h = yield* makeClaudeHarness();
@@ -4284,11 +4285,13 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
           environment: { GH_TOKEN: Redacted.make("first-test-value") },
         };
         const after = {
-          workspace: changed === "environment" ? folders : undefined,
-          environment:
-            changed === "workspace"
-              ? before.environment
-              : { GH_TOKEN: Redacted.make("next-test-value") },
+          workspace: changed === "workspace" || changed === "both" ? undefined : folders,
+          environment: {
+            workspace: before.environment,
+            environment: { GH_TOKEN: Redacted.make("next-test-value") },
+            both: { GH_TOKEN: Redacted.make("next-test-value") },
+            "failed login read": undefined,
+          }[changed],
         };
         yield* h.startTurn("Request 1", { runtimePolicy: before });
         const originalOpts = h.claude.latestOptions();
@@ -4327,7 +4330,9 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
         assert.equal(h.claude.processCount(), 2);
         assert.isTrue(
           h.claude.latestOptions()?.env?.GH_TOKEN ===
-            (changed === "workspace" ? "first-test-value" : "next-test-value"),
+            (after.environment === undefined
+              ? undefined
+              : Redacted.value(after.environment.GH_TOKEN)),
         );
       }).pipe(Effect.provide(layerAdapterTest)),
   );
