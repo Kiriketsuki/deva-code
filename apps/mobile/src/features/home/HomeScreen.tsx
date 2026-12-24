@@ -140,13 +140,25 @@ import { HomeEmpty } from "./HomeEmpty";
 import { deriveHomeEmptyState } from "./home-empty-state";
 import type { OpenThread } from "./HostPressurePill";
 import { ThreadUndoNotice } from "./ThreadUndoNotice";
+import {
+  GroupCardEnd,
+  GroupCardHeader,
+  GroupCardPartHeader,
+  GroupCardQuietToggle,
+  GroupCardRowShell,
+} from "./GroupCardItems";
 import { GroupScreenHeader } from "./GroupScreenHeader";
 import {
-  groupScreenItems,
+  createGroupScreenItemsCache,
+  groupCardIndentStep,
+  groupCardInnerWidth,
+  groupCardItemsAreEqual,
   homeTileColumns,
   homeTileItems,
   homeTilesItemsAreEqual,
+  isGroupCardItem,
   listsOpenSettledShelf,
+  type GroupCardItem,
   type HomeTilesItem,
 } from "./home-group-items";
 import { homeScrollOffsets, useTabScrollOffset } from "./home-scroll-offsets";
@@ -227,7 +239,7 @@ interface HomeScreenProps {
 
 const ESTIMATED_THREAD_LIST_ROW_HEIGHT = 72;
 
-type HomeListItem = ThreadListRowItem | ThreadListShelfSpacerItem | HomeTilesItem;
+type HomeListItem = ThreadListRowItem | ThreadListShelfSpacerItem | HomeTilesItem | GroupCardItem;
 
 const NO_THREADS: ReadonlyArray<EnvironmentThreadShell> = [];
 const NO_COLLAPSED_GROUPS: ReadonlySet<string> = new Set();
@@ -625,25 +637,52 @@ export function HomeScreen(props: HomeScreenProps) {
   });
   const groupContent = group && rollup ? threadGroupContent(rollup, group.id) : null;
   const [collapsedSectionIds, setCollapsedSectionIds] = useState(NO_COLLAPSED_GROUPS);
+  const [expandedQuietCardIds, setExpandedQuietCardIds] = useState(NO_COLLAPSED_GROUPS);
+  const currentGroupId = group ? (group.id ?? "") : null;
+  const [lastGroupId, setLastGroupId] = useState(currentGroupId);
+  if (lastGroupId !== currentGroupId) {
+    setLastGroupId(currentGroupId);
+    setCollapsedSectionIds(NO_COLLAPSED_GROUPS);
+    setExpandedQuietCardIds(NO_COLLAPSED_GROUPS);
+  }
   const toggleSection = ({ group: { id } }: ThreadListGroupHeading) =>
     setCollapsedSectionIds((current) =>
       current.has(id)
         ? new Set([...current].filter((other) => other !== id))
         : new Set([...current, id]),
     );
+  const toggleQuietCard = (cardId: string) =>
+    setExpandedQuietCardIds((current) =>
+      current.has(cardId)
+        ? new Set([...current].filter((other) => other !== cardId))
+        : new Set([...current, cardId]),
+    );
+  const [readGroupScreenItems] = useState(createGroupScreenItemsCache);
   const tileColumns = homeTileColumns({ width: windowWidth, fontScale });
-  const shownItems = useMemo(
+  const cardIndentStep = groupCardIndentStep({ width: listWidth, fontScale });
+  const shownItems = useMemo<ReadonlyArray<Exclude<HomeListItem, ThreadListShelfSpacerItem>>>(
     () =>
-      groupContent
-        ? groupScreenItems({
+      groupContent && rollup
+        ? readGroupScreenItems({
             rows: threadListItems,
             content: groupContent,
+            stateByThreadKey: rollup.stateByThreadKey,
             collapsedGroupIds: collapsedSectionIds,
+            expandedQuietCardIds,
           })
         : showsTiles && rollup
           ? homeTileItems(threadListItems, rollup.tiles, tileColumns)
           : threadListItems,
-    [groupContent, threadListItems, collapsedSectionIds, showsTiles, rollup, tileColumns],
+    [
+      groupContent,
+      rollup,
+      readGroupScreenItems,
+      threadListItems,
+      collapsedSectionIds,
+      expandedQuietCardIds,
+      showsTiles,
+      tileColumns,
+    ],
   );
   // Called as `props.onSelectThread(...)`, the compiler would cache this handler on the whole
   // props object, which is new on every render of Home's parent.
@@ -757,11 +796,15 @@ export function HomeScreen(props: HomeScreenProps) {
       activeNewTask === null &&
       shelfPreferencesLoaded,
     props.selectedEnvironmentId,
-    scopedProjectGroup?.key ?? null,
+    group ? `group:${group.id ?? ""}` : (scopedProjectGroup?.key ?? null),
     () => listRef.current?.getState(),
   );
   useThreadJumpShortcuts(
-    group ? shownItems.filter(isThreadListRowItem) : threadListItems,
+    group
+      ? shownItems.flatMap((item) =>
+          item.type === "group-card-thread" ? [item.row] : isThreadListRowItem(item) ? [item] : [],
+        )
+      : threadListItems,
     selectThread,
     props.onSelectPendingTask,
   );
@@ -776,6 +819,9 @@ export function HomeScreen(props: HomeScreenProps) {
     }
     if (previous.type === "home-tiles" && item.type === "home-tiles") {
       return homeTilesItemsAreEqual(previous, item);
+    }
+    if (isGroupCardItem(previous) && isGroupCardItem(item)) {
+      return groupCardItemsAreEqual(previous, item);
     }
     if (isThreadListRowItem(previous) && isThreadListRowItem(item)) {
       return threadListRowsAreEqual(previous, item);
@@ -794,6 +840,44 @@ export function HomeScreen(props: HomeScreenProps) {
     }
     if (item.type === "home-tiles") {
       return <ThreadGroupTiles item={item} onOpen={openGroup} />;
+    }
+    if (item.type === "group-card-header") {
+      return (
+        <GroupCardHeader
+          item={item}
+          canEdit={canEditGroup(item.heading)}
+          indentStep={cardIndentStep}
+          onToggle={toggleSection}
+        />
+      );
+    }
+    if (item.type === "group-card-part-header") {
+      return <GroupCardPartHeader item={item} indentStep={cardIndentStep} />;
+    }
+    if (item.type === "group-card-quiet-toggle") {
+      return (
+        <GroupCardQuietToggle item={item} indentStep={cardIndentStep} onToggle={toggleQuietCard} />
+      );
+    }
+    if (item.type === "group-card-end") {
+      return <GroupCardEnd item={item} indentStep={cardIndentStep} />;
+    }
+    if (item.type === "group-card-delegated-task") {
+      return (
+        <GroupCardRowShell rail={item.rail} indentStep={cardIndentStep}>
+          <ThreadListDelegatedTaskRow
+            item={item.row.item}
+            depth={item.row.depth}
+            subTasks={item.row.subTasks}
+            selected={item.row.item.threadKey === openThreadKey}
+            pane="screen"
+            inGroupCard
+            showTrailingDivider={false}
+            onOpen={selectThread}
+            onToggleSubTasks={toggleDelegatedTasks}
+          />
+        </GroupCardRowShell>
+      );
     }
     if (item.type === "list-pending") {
       const pendingScopeKey = scopedProjectKey(
@@ -904,46 +988,54 @@ export function HomeScreen(props: HomeScreenProps) {
         />
       );
     }
-    const thread = item.item.thread;
+    const groupCardItem = item.type === "group-card-thread" ? item : null;
+    const threadRowItem = item.type === "group-card-thread" ? item.row : item;
+    const thread = threadRowItem.item.thread;
     const threadKey = scopedThreadKey(thread.environmentId, thread.id);
     const rowPermissions =
       rowPermissionsByEnvironmentId.get(thread.environmentId) ?? DEFAULT_THREAD_ROW_PERMISSIONS;
-    return (
+    const rowPaneWidth = groupCardItem
+      ? groupCardInnerWidth(listWidth, groupCardItem.rail.depth, cardIndentStep)
+      : listWidth;
+    const threadRowElement = (
       <ThreadListRow
-        delegatedTasks={item.delegatedTasks}
+        delegatedTasks={threadRowItem.delegatedTasks}
         onToggleDelegatedTasks={toggleDelegatedTasks}
         threadSwipes={threadSwipes}
         rowLayout={rowLayout}
         pane={sidebarSurface ? "sidebar" : "screen"}
-        paneWidth={listWidth}
+        paneWidth={rowPaneWidth}
+        groupCardPart={groupCardItem?.part}
+        groupCardState={groupCardItem?.state}
+        groupCardHideMachine={groupCardItem?.hideMachine}
         selected={threadKey === selectedThreadKey}
         selectionMode={selectionMode}
         multiSelected={selectedThreadKeys.has(threadKey)}
         onStartMultiSelect={canSelect ? startSelection : undefined}
         onToggleMultiSelect={toggleSelection}
-        fullSwipeWidth={fullSwipeWidth}
+        fullSwipeWidth={groupCardItem ? rowPaneWidth : fullSwipeWidth}
         onNewThreadOnBranch={props.onNewThreadOnBranch}
         thread={thread}
-        variant={item.item.variant}
-        outline={item.item.outline}
-        groupEnd={item.item.groupEnd}
-        groupActive={item.item.groupActive}
-        coordination={item.item.coordination}
+        variant={threadRowItem.item.variant}
+        outline={threadRowItem.item.outline}
+        groupEnd={threadRowItem.item.groupEnd}
+        groupActive={threadRowItem.item.groupActive}
+        coordination={threadRowItem.item.coordination}
         canGroupThreads={rowPermissions.canGroupThreads}
         threadGroups={listedThreadGroups}
-        hasQueuedMessages={item.hasQueuedMessages}
-        snoozed={item.item.snoozed}
-        pinned={item.item.pinned}
-        wokeAt={item.item.wokeAt}
-        snoozePresetMinute={item.snoozePresetMinute}
+        hasQueuedMessages={threadRowItem.hasQueuedMessages}
+        snoozed={threadRowItem.item.snoozed}
+        pinned={threadRowItem.item.pinned}
+        wokeAt={threadRowItem.item.wokeAt}
+        snoozePresetMinute={threadRowItem.snoozePresetMinute}
         resolvedSnoozePresets={
-          item.snoozePresetMinute === undefined
+          threadRowItem.snoozePresetMinute === undefined
             ? undefined
             : resolvedSnoozePresets.get(thread.environmentId)
         }
-        snoozeWakeLabelText={item.snoozeWakeLabelText}
-        timeLabel={item.timeLabel}
-        showTrailingDivider={item.showTrailingDivider}
+        snoozeWakeLabelText={threadRowItem.snoozeWakeLabelText}
+        timeLabel={threadRowItem.timeLabel}
+        showTrailingDivider={threadRowItem.showTrailingDivider}
         project={projectByKey.get(scopedProjectKey(thread.environmentId, thread.projectId)) ?? null}
         projectIconFallbacks={projectIconFallbacksByKey.get(
           scopedProjectKey(thread.environmentId, thread.projectId),
@@ -983,9 +1075,9 @@ export function HomeScreen(props: HomeScreenProps) {
         snoozePresets={snoozePresetsByEnvironmentId.get(thread.environmentId)}
         pinningSupported={pinningEnvironmentIds.has(thread.environmentId)}
         settlePolicySupported={settlePolicyEnvironmentIds.has(thread.environmentId)}
-        reorderSupported={item.reorderSupported}
-        canMoveUp={item.canMoveUp}
-        canMoveDown={item.canMoveDown}
+        reorderSupported={threadRowItem.reorderSupported}
+        canMoveUp={threadRowItem.canMoveUp}
+        canMoveDown={threadRowItem.canMoveDown}
         onSnoozeThread={handleSnoozeThread}
         onUnsnoozeThread={handleUnsnoozeThread}
         onUnsettleThread={handleUnsettleThread}
@@ -996,8 +1088,15 @@ export function HomeScreen(props: HomeScreenProps) {
         onSwipeableClose={handleSwipeableClose}
         onSwipeableWillOpen={handleSwipeableWillOpen}
         simultaneousSwipeGesture={homeScrollGesture}
-        activationKey={item.key}
+        activationKey={threadRowItem.key}
       />
+    );
+    return groupCardItem ? (
+      <GroupCardRowShell rail={groupCardItem.rail} indentStep={cardIndentStep}>
+        {threadRowElement}
+      </GroupCardRowShell>
+    ) : (
+      threadRowElement
     );
   };
   const keyExtractor = (item: HomeListItem) => item.key;
@@ -1031,6 +1130,8 @@ export function HomeScreen(props: HomeScreenProps) {
     threadSearchMatchByKey,
     rowLayout,
     threadSwipes,
+    groupCardIndentStep: group ? cardIndentStep : 0,
+    groupCardListWidth: group ? listWidth : 0,
   };
 
   // A hidden list gets no layout, so it never reports its rows as laid out.

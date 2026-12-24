@@ -353,6 +353,49 @@ describe("mobile themes", () => {
     expect(unreadable).toEqual([]);
   });
 
+  it("keeps every group card text readable across Dispatch, Atlas, Proof, and all themes", () => {
+    const stylesheet = NodeFS.readFileSync(
+      new URL("../../generated-uniwind-themes.css", import.meta.url),
+      "utf8",
+    );
+    const unreadable: string[] = [];
+    for (const look of ["dispatch", "atlas", "proof"] as const) {
+      for (const themeId of MOBILE_THEME_IDS) {
+        for (const appearance of ["light", "dark"] as const) {
+          const theme =
+            themeId === DEFAULT_MOBILE_THEME_ID ? appearance : `${themeId}-${appearance}`;
+          const adaptive = (name: string) =>
+            new RegExp(`@variant ${theme} \\{[\\s\\S]*?--color-adaptive-${name}: ([^;]+);`, "u")
+              .exec(stylesheet)![1]!
+              .replace(/([\d.]+)%/u, (_, percent: string) => String(Number(percent) / 100));
+          for (const platform of ["ios", "android"]) {
+            const variables = getMobileThemeRuntimeVariables(themeId, appearance, platform, look);
+            const texts = {
+              title: variables["--color-foreground"],
+              muted: variables["--color-foreground-muted"],
+              "needs a look": variables["--color-warning-foreground"],
+              failed: variables["--color-danger-foreground"],
+              working: adaptive("sky-700-400"),
+              done: adaptive("emerald-700-300"),
+            };
+            for (const surface of ["--color-card", "--color-screen"] as const) {
+              const background = flattenThemeColor(variables[surface], variables["--color-screen"]);
+              for (const [text, color] of Object.entries(texts)) {
+                const ratio = themeColorContrastRatio(themeColorToNativeColor(color), background);
+                if (ratio < 4.5) {
+                  unreadable.push(
+                    `${look} ${platform} ${theme}: ${text} on ${surface} ${ratio.toFixed(2)}`,
+                  );
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+    expect(unreadable).toEqual([]);
+  });
+
   it("keeps each text of a working thread row readable, and no louder than an idle row", () => {
     const stylesheet = NodeFS.readFileSync(
       new URL("../../generated-uniwind-themes.css", import.meta.url),

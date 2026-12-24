@@ -1,11 +1,16 @@
 import { useRef } from "react";
+import type { GroupCardItem } from "../home/home-group-items";
 import type { ThreadListRowItem } from "./threadList";
 import type { ThreadListShelfSpacerItem } from "./thread-list-shelf-anchor";
 
 type ScrollAnchorItem =
   | ThreadListRowItem
   | ThreadListShelfSpacerItem
-  | { readonly type: "list-show-more" | "home-tiles"; readonly key: string };
+  | GroupCardItem
+  | {
+      readonly type: "list-show-more" | "home-tiles";
+      readonly key: string;
+    };
 
 interface AnchorSnapshot<ItemT extends ScrollAnchorItem> {
   readonly items: ReadonlyArray<ItemT>;
@@ -81,8 +86,122 @@ export function isSimpleActiveInsertion<ItemT extends ScrollAnchorItem>(
   return i === prev.length;
 }
 
+const NEVER_ANCHOR = () => false;
+const ALWAYS_ANCHOR = () => true;
+
+function isGroupCardAnchorItem(item: ScrollAnchorItem): item is GroupCardItem {
+  return (
+    item.type === "group-card-header" ||
+    item.type === "group-card-part-header" ||
+    item.type === "group-card-thread" ||
+    item.type === "group-card-delegated-task" ||
+    item.type === "group-card-quiet-toggle" ||
+    item.type === "group-card-end"
+  );
+}
+
+function isGroupCardList<ItemT extends ScrollAnchorItem>(items: ReadonlyArray<ItemT>): boolean {
+  return items.length > 0 && items.every(isGroupCardAnchorItem);
+}
+
+function prepareGroupCardAnchorTransition<ItemT extends ScrollAnchorItem>(
+  prev: ReadonlyArray<ItemT>,
+  next: ReadonlyArray<ItemT>,
+): (item: ItemT) => boolean {
+  const prevByKey = new Map<string, ItemT>();
+  for (const item of prev) prevByKey.set(item.key, item);
+  // A user fold or unfold changes the tapped line's own state; refuse anchoring so it stays put.
+  for (const item of next) {
+    const old = prevByKey.get(item.key);
+    if (!old || old.type !== item.type) continue;
+    if (
+      old.type === "group-card-header" &&
+      item.type === "group-card-header" &&
+      old.collapsed !== item.collapsed
+    ) {
+      return NEVER_ANCHOR;
+    }
+    if (
+      old.type === "group-card-quiet-toggle" &&
+      item.type === "group-card-quiet-toggle" &&
+      old.expanded !== item.expanded
+    ) {
+      return NEVER_ANCHOR;
+    }
+    if (
+      old.type === "group-card-thread" &&
+      item.type === "group-card-thread" &&
+      old.row.delegatedTasks !== undefined &&
+      item.row.delegatedTasks !== undefined &&
+      old.row.delegatedTasks.expanded !== item.row.delegatedTasks.expanded
+    ) {
+      return NEVER_ANCHOR;
+    }
+    if (
+      old.type === "group-card-delegated-task" &&
+      item.type === "group-card-delegated-task" &&
+      old.row.subTasks !== undefined &&
+      item.row.subTasks !== undefined &&
+      old.row.subTasks.expanded !== item.row.subTasks.expanded
+    ) {
+      return NEVER_ANCHOR;
+    }
+  }
+  return (item) => {
+    const old = prevByKey.get(item.key);
+    if (!old || old.type !== item.type) return false;
+    switch (item.type) {
+      case "group-card-thread":
+        return (
+          old.type === "group-card-thread" &&
+          old.cardId === item.cardId &&
+          old.part === item.part &&
+          old.row.item.pinned === item.row.item.pinned &&
+          old.row.item.snoozed === item.row.item.snoozed
+        );
+      case "group-card-delegated-task":
+        return (
+          old.type === "group-card-delegated-task" &&
+          old.cardId === item.cardId &&
+          old.part === item.part
+        );
+      case "group-card-header":
+        return (
+          old.type === "group-card-header" &&
+          old.heading.parentGroupId === item.heading.parentGroupId
+        );
+      case "group-card-part-header":
+      case "group-card-quiet-toggle":
+      case "group-card-end":
+        return true;
+      default:
+        return false;
+    }
+  };
+}
+
+function prepareScrollAnchorTransition<ItemT extends ScrollAnchorItem>(
+  prev: ReadonlyArray<ItemT>,
+  next: ReadonlyArray<ItemT>,
+): (item: ItemT) => boolean {
+  if (isGroupCardList(prev) && isGroupCardList(next)) {
+    return prepareGroupCardAnchorTransition(prev, next);
+  }
+  return isSimpleActiveInsertion(prev, next) ? ALWAYS_ANCHOR : NEVER_ANCHOR;
+}
+
+/** Whether `item` in `next` may anchor a scrolled list across a `prev` -> `next` data update. */
+export function shouldRestoreScrollAnchorItem<ItemT extends ScrollAnchorItem>(
+  prev: ReadonlyArray<ItemT>,
+  next: ReadonlyArray<ItemT>,
+  item: ItemT,
+): boolean {
+  if (item.type === "list-shelf-spacer") return false;
+  return prepareScrollAnchorTransition(prev, next)(item);
+}
+
 /**
- * Keeps a scrolled reader's rows in place when new active chats arrive above them. Put
+ * Keeps a scrolled reader's rows in place when content changes above them. Put
  * `bindContainer` on the view that wraps the list.
  */
 export function useThreadListScrollAnchor<ItemT extends ScrollAnchorItem>(
@@ -93,19 +212,21 @@ export function useThreadListScrollAnchor<ItemT extends ScrollAnchorItem>(
   getListState: () => { readonly isAtStart: boolean; readonly scroll: number } | undefined,
 ) {
   const committedRef = useRef<AnchorSnapshot<ItemT> | null>(null);
-  const cachedRef = useRef<{ next: AnchorSnapshot<ItemT>; allowed: boolean } | null>(null);
+  const cachedRef = useRef<{
+    next: AnchorSnapshot<ItemT>;
+    allows: (item: ItemT) => boolean;
+  } | null>(null);
   const next: AnchorSnapshot<ItemT> = { items, enabled, environmentId, projectKey };
   // Runs on the list wrapper in commitLayoutEffects after LegendList reads committedRef.
   const bindContainer = (node: unknown) => {
     if (node !== null) committedRef.current = next;
   };
   const shouldRestorePosition = (item: ItemT, _index: number, data: ReadonlyArray<ItemT>) => {
-    if (item.type === "list-shelf-spacer") return false;
-    if (cachedRef.current?.next === next) return cachedRef.current.allowed;
+    if (item.type === "list-shelf-spacer" || data !== items) return false;
+    if (cachedRef.current?.next === next) return cachedRef.current.allows(item);
     const prev = committedRef.current;
     const state = getListState();
-    const allowed =
-      data === items &&
+    const canAnchor =
       enabled &&
       prev !== null &&
       prev.enabled &&
@@ -113,10 +234,10 @@ export function useThreadListScrollAnchor<ItemT extends ScrollAnchorItem>(
       prev.projectKey === projectKey &&
       state !== undefined &&
       !state.isAtStart &&
-      state.scroll > 0 &&
-      isSimpleActiveInsertion(prev.items, items);
-    cachedRef.current = { next, allowed };
-    return allowed;
+      state.scroll > 0;
+    const allows = canAnchor ? prepareScrollAnchorTransition(prev.items, items) : NEVER_ANCHOR;
+    cachedRef.current = { next, allows };
+    return allows(item);
   };
   return {
     bindContainer,
