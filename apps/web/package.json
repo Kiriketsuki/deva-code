@@ -1,6 +1,6 @@
 {
   "name": "@deva/web",
-  "version": "0.36.56",
+  "version": "0.36.57",
   "private": true,
   "type": "module",
   "scripts": {
