@@ -10,6 +10,7 @@ import * as NodeURL from "node:url";
 import * as NodeUtil from "node:util";
 import * as Schema from "effect/Schema";
 
+import { withMadeUpToken } from "./madeUpToken.ts";
 import { gradeSample, McpToolUseCase, pastedText, worldFilePaths } from "./run.ts";
 
 const { values, positionals } = NodeUtil.parseArgs({
@@ -27,7 +28,10 @@ const lines = (file: string) =>
     .split("\n")
     .filter((line) => line.trim() !== "");
 const cases = new Map(
-  caseFiles.flatMap(lines).map((line) => [decodeCase(line).id, decodeCase(line)]),
+  caseFiles
+    .flatMap(lines)
+    .map(withMadeUpToken)
+    .map((line) => [decodeCase(line).id, decodeCase(line)]),
 );
 
 for (const file of positionals) {

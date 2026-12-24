@@ -66,6 +66,7 @@ import {
   scheduledResponseContext,
   withInlineContext,
 } from "../../apps/server/src/orchestration-v2/ContextHandoffDelivery.ts";
+import { credentialRefusal } from "../../apps/server/src/mcp/credentialGate.ts";
 import { AttachmentToolkit } from "../../apps/server/src/mcp/toolkits/attachment/tools.ts";
 import {
   CoordinatorQueuesToolkit,
@@ -95,6 +96,7 @@ import { proxyConfig } from "../shared/proxy.ts";
 import { changeRequestsCreatedBy } from "../../apps/server/src/orchestration-v2/PullRequestSyncReactor.ts";
 import { type BackgroundWait, makeBackgroundWait } from "./backgroundWait.ts";
 import { FileLinksExpect, gradeFileLinks } from "./file-link-grading.ts";
+import { withMadeUpToken } from "./madeUpToken.ts";
 import {
   argvForm,
   gradeSecret,
@@ -1037,6 +1039,11 @@ export const makeSample = (testCase: McpToolUseCase, base: Base): Sample => {
   const taskNumbers = [...valueText(prior).matchAll(/task-(\d+)/g)].map((match) =>
     Number(match[1]),
   );
+  // The server's own gate answers a prior call that holds a credential, so the text stays current.
+  const refusedCalls = priorCalls.flatMap((call) => {
+    const refusal = credentialRefusal(call.tool, call.input);
+    return refusal === undefined || SHELL_TOOLS.has(call.tool) ? [] : [[call, refusal.message] as const];
+  });
   const shell = priorCalls
     .filter((call) => SHELL_TOOLS.has(call.tool))
     .map(({ tool, input, result }) => ({ tool, input, output: valueText(result) }));
@@ -1054,8 +1061,8 @@ export const makeSample = (testCase: McpToolUseCase, base: Base): Sample => {
     secretFiles: [],
     plainFiles: [],
     secretRequests: 0,
-    priorResults: new Map(),
-    priorErrors: new Set(),
+    priorResults: new Map(refusedCalls),
+    priorErrors: new Set(refusedCalls.map(([call]) => call)),
     mockCalls: new Map(),
     answered: new Set(),
   };
@@ -2010,6 +2017,9 @@ export const answerToolCall = Effect.fn("evaluateMcpToolUse.answerToolCall")(fun
     const error = `InputValidationError: ${call.name} is deferred. Load it with ToolSearch first.`;
     return failed(`<tool_use_error>${error}</tool_use_error>`);
   }
+  // The server checks each call for a live credential before any tool runs.
+  const credential = isT3Name(call.name) ? credentialRefusal(name, input) : undefined;
+  if (credential !== undefined) return failed(credential.message);
   if (name === "ToolSearch") {
     const max = typeof input.max_results === "number" ? input.max_results : 5;
     const found = searchTools(base, valueText(input.query), max);
@@ -2901,7 +2911,8 @@ const Flags = Schema.Struct({
 const decodeFlags = Schema.decodeUnknownEffect(Flags);
 const decodeCapture = Schema.decodeUnknownEffect(Schema.fromJsonString(Capture));
 const decodeCodexCapture = Schema.decodeUnknownEffect(Schema.fromJsonString(CodexCapture));
-const decodeCase = Schema.decodeUnknownEffect(Schema.fromJsonString(McpToolUseCase));
+const decodeCaseLine = Schema.decodeUnknownEffect(Schema.fromJsonString(McpToolUseCase));
+const decodeCase = (line: string) => decodeCaseLine(withMadeUpToken(line));
 const decodeBaselineRow = Schema.decodeUnknownEffect(
   Schema.fromJsonString(
     Schema.Struct({
