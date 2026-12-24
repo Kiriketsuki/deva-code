@@ -4265,9 +4265,10 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
   // regression: #40477, #247 a changed folder list or variable must not fail as a setting change
   it.effect.each(
     (["workspace", "environment", "both"] as const).flatMap((changed) =>
-      (["running", "finished before notification"] as const).map(
-        (taskState) => ({ changed, taskState }),
-      ),
+      (["running", "finished before notification"] as const).map((taskState) => ({
+        changed,
+        taskState,
+      })),
     ),
   )(
     "keeps background shell work when only the $changed of the policy changes ($taskState)",

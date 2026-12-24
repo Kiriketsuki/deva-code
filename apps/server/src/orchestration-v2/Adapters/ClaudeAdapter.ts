@@ -6131,7 +6131,8 @@ interface ClaudeLiveQueryContext {
   readonly query: ClaudeAgentSdkQuerySession;
   readonly queryPolicyKey: string;
   readonly policyFingerprints: ReturnType<typeof claudePolicyFingerprints>;
-  readonly queryPolicyKeyWithoutWorkspace: string;
+  /** The policy key without the folders and variables, which can wait for the next process. */
+  readonly replacementPolicyKey: string;
   selection: CompiledClaudeModelSelection;
   // A model change made during a turn; applied when the turn settles, before a wake can start.
   pendingSelection: CompiledClaudeModelSelection | undefined;
@@ -15587,9 +15588,9 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             turnInput.runtimePolicy.workspace,
             toolsFingerprint,
           );
-          const queryPolicyKeyWithoutWorkspace = claudeEffectiveQueryPolicyKey(
+          const replacementPolicyKey = claudeEffectiveQueryPolicyKey(
             queryPolicy,
-            { ...mcpOverrides, environmentKey },
+            mcpOverrides,
             undefined,
             toolsFingerprint,
           );
@@ -15619,14 +15620,14 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             }
             return existing;
           }
-          // A changed folder list alone must not end background work, including a finished task
-          // whose notification has not arrived yet; a later process picks the folders up.
+          // Changed folders or variables alone must not end background work, including a finished
+          // task whose notification has not arrived yet. The next process picks them up.
           const queryPolicyKey =
             existing !== null &&
             existing.nativeThreadId === nativeThreadId &&
             !existing.stopping &&
             existing.queryPolicyKey !== openedQueryPolicyKey &&
-            existing.queryPolicyKeyWithoutWorkspace === queryPolicyKeyWithoutWorkspace &&
+            existing.replacementPolicyKey === replacementPolicyKey &&
             ((yield* liveProcessRunsBackgroundWork(existing)) ||
               (yield* owedWakeTasksForNativeThread(nativeThreadId)).length > 0)
               ? existing.queryPolicyKey
@@ -16019,7 +16020,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             query: querySession,
             queryPolicyKey: openedQueryPolicyKey,
             policyFingerprints: claudePolicyFingerprints(openedQueryPolicyKey),
-            queryPolicyKeyWithoutWorkspace,
+            replacementPolicyKey,
             selection: compiledSelection,
             pendingSelection: undefined,
             program,
