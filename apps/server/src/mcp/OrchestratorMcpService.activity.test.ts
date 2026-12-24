@@ -348,13 +348,10 @@ function makeSendResult(
       createdAt: now,
       updatedAt: now,
     },
-    run: makeRun({
-      id: runId,
-      threadId: input.threadId,
-      ordinal: 1,
-      status: "queued",
+    run: {
+      ...makeRun({ id: runId, threadId: input.threadId, ordinal: 1, status: "queued" }),
       ...runOverrides,
-    }),
+    },
     turnItem: null,
     delivery: "started",
   };
