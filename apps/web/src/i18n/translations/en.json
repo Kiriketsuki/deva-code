@@ -3573,7 +3573,6 @@
   "98d0ff3cef1caba5": "Paused",
   "f22977370ea583f6": "Main merges are paused on this machine.",
   "194d7651339d80c3": ["Main merges are paused on this machine. Saved rule: ", ["rule"], "."],
-  "ce87c61699f9f315": "Paused on this machine",
   "0f346f174a1463a8": "Blocked by role",
   "72e9f03fa59d852e": "This thread uses a missing custom role, so it cannot merge.",
   "c32c21c8dc39ce52": "This thread's custom role denies merges.",
@@ -10323,10 +10322,10 @@
   "d31c34d173692f9e": "Human only",
   "850fa3b5ae467420": "Standard",
   "c1b9323855d72854": "Autonomous",
-  "e8ff9d312fb2cbc9": [
-    "Pausing stops each merge of Deva Code into the default branch or a protected branch on ",
+  "e037e9a70d03a7aa": [
+    "While paused, Deva Code on ",
     ["machine"],
-    ", also a merge that you approve. Merges on GitHub still work. Each Owner keeps its saved rule."
+    " merges nothing into the default branch or a protected branch. This includes merges that you approve. Merges on GitHub still work. Each Owner keeps its saved rule."
   ],
   "671e9c8153413872": "You approve each merge into main.",
   "babfd92ebf2d0cfe": "Merges into main without asking you, when its saved requirements pass.",
@@ -17338,7 +17337,7 @@
     " commands in Claude shell tools, so merges go through the Deva Code Merge rules. Other providers do not run this check."
   ],
   "5495ccbdb0438c67": "Local merge guard",
-  "3652485ac53c197d": "Pausing stops each merge of Deva Code into the default branch or a protected branch, also a merge that you approve. Merges on GitHub still work. Each Owner keeps its saved rule.",
+  "911d11d40f10aeb1": "While paused, Deva Code on this machine merges nothing into the default branch or a protected branch. This includes merges that you approve. Merges on GitHub still work. Each Owner keeps its saved rule.",
   "c61111dac7c1fc62": "Guard local merges",
   "d9361a2923c3aeb7": "rules merge rules Roles & governance",
   "6e1cf7870eb5af9c": "Paused",

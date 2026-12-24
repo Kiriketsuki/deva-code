@@ -2896,8 +2896,9 @@ describe("Thread constitution UI", () => {
       .element(appliesNow())
       .toHaveAttribute(
         "aria-label",
-        "Applies now. Paused. Main merges are paused on this machine. Saved rule: Standard. Paused on this machine.",
+        "Applies now. Paused. Main merges are paused on this machine. Saved rule: Standard.",
       );
+    await expect.element(panel.getByText("Paused on this machine")).not.toBeInTheDocument();
 
     await screen.rerender(
       <RegistryContext.Provider value={env.registry}>

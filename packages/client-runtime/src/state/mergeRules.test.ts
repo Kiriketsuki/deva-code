@@ -67,6 +67,12 @@ describe("mergeRules", () => {
     for (const preset of MERGE_RULES_PRESETS) {
       expect(mainMergePresetLabel(preset)).toBe(MERGE_RULE_UI_NAMES.presets[preset]);
     }
+    expect(mSource(MERGE_RULES_COPY.pauseDescription)).toBe(
+      "While paused, Deva Code on this machine merges nothing into the default branch or a protected branch. This includes merges that you approve. Merges on GitHub still work. Each Owner keeps its saved rule.",
+    );
+    expect(pauseDescriptionForMachine("Work Mini")).toBe(
+      "While paused, Deva Code on Work Mini merges nothing into the default branch or a protected branch. This includes merges that you approve. Merges on GitHub still work. Each Owner keeps its saved rule.",
+    );
   });
 
   it("resolves every preset from a thread summary", () => {
@@ -197,7 +203,7 @@ describe("mergeRules", () => {
       effectiveLabel: "Paused",
       savedRuleLabel: "Autonomous",
       summary: "Main merges are paused on this machine. Saved rule: Autonomous.",
-      source: "Paused on this machine",
+      source: "",
       tone: "warning",
       state: "paused",
     });
@@ -207,7 +213,7 @@ describe("mergeRules", () => {
       effectiveLabel: "Paused",
       savedRuleLabel: "Human only",
       summary: "Main merges are paused on this machine. Saved rule: Human only.",
-      source: "Paused on this machine",
+      source: "",
       tone: "warning",
       state: "paused",
     });
@@ -238,7 +244,7 @@ describe("mergeRules", () => {
       effectiveLabel: "Paused",
       savedRuleLabel: "Rule not reported",
       summary: "Main merges are paused on this machine.",
-      source: "Paused on this machine",
+      source: "",
       tone: "warning",
       state: "paused",
     });
@@ -428,7 +434,7 @@ describe("mergeRules", () => {
         settled: true,
       }),
     ).toBe(
-      "Owner: Archive-free Settled. Settled. Paused. Main merges are paused on this machine. Saved rule: Human only. Paused on this machine.",
+      "Owner: Archive-free Settled. Settled. Paused. Main merges are paused on this machine. Saved rule: Human only.",
     );
   });
 

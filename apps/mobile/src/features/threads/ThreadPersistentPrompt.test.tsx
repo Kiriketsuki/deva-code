@@ -1,4 +1,5 @@
 import {
+  buildMainMergeGrant,
   BUILTIN_ENVIRONMENT_TEMPLATES,
   DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
@@ -30,15 +31,31 @@ type ButtonProps = {
   children?: ReactNode;
   label?: string;
   accessibilityLabel?: string;
+  accessibilityRole?: string;
+  accessibilityState?: { readonly checked?: boolean; readonly disabled?: boolean };
+  className?: string;
   disabled?: boolean;
   onPress: () => void;
 };
 // The real Button names itself with accessibilityLabel and falls back to its label.
-function Button({ children, label, accessibilityLabel, disabled, onPress }: ButtonProps) {
+function Button({
+  children,
+  label,
+  accessibilityLabel,
+  accessibilityRole,
+  accessibilityState,
+  className,
+  disabled,
+  onPress,
+}: ButtonProps) {
   return (
     <button
       type="button"
+      role={accessibilityRole}
       aria-label={accessibilityLabel ?? label}
+      aria-checked={accessibilityState?.checked}
+      aria-disabled={accessibilityState?.disabled ?? (disabled ? true : undefined)}
+      className={className}
       disabled={disabled}
       onClick={() => onPress()}
     >
@@ -53,10 +70,18 @@ vi.mock("react-native", () => ({
   View: ({
     children,
     accessibilityLabel,
+    accessibilityRole,
+    className,
   }: {
     children?: ReactNode;
     accessibilityLabel?: string;
-  }) => <div aria-label={accessibilityLabel}>{children}</div>,
+    accessibilityRole?: string;
+    className?: string;
+  }) => (
+    <div role={accessibilityRole} aria-label={accessibilityLabel} className={className}>
+      {children}
+    </div>
+  ),
   ScrollView: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
   Pressable: Button,
   Switch: ({ accessibilityLabel }: { accessibilityLabel: string }) => (
@@ -68,9 +93,12 @@ vi.mock("@react-navigation/native", () => ({
 }));
 vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ bottom: 0 }) }));
 vi.mock("../../components/ui/AppBar", () => ({ AppBar: () => null }));
+vi.mock("../../components/ui/NavigationRow", () => ({ NavigationRow: () => null }));
 vi.mock("../../components/ui/ScreenContent", () => ({ ScreenContent: "div" }));
 vi.mock("../../components/ui/SheetHeader", () => ({ SheetHeader: () => null }));
-vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
+vi.mock("../../components/ui/AppSymbol", () => ({
+  SymbolView: ({ name }: { name: string }) => <span data-symbol={name} />,
+}));
 vi.mock("../../components/ui/Button", () => ({ Button }));
 vi.mock("../../components/ui/Menu", () => ({
   Menu: ({
@@ -304,24 +332,67 @@ describe("ThreadConstitutionSheet", () => {
     expect(commands.update).not.toHaveBeenCalled();
   });
 
-  it("previews the Owner merge rule, keeps Applies now on the saved rule, and links to Merge rules", async () => {
+  it("uses SelectionRows for Main merges presets, updates Effective permissions heading on draft, and links to Merge rules", async () => {
     using screen = setup({ ...original, threadRole: "owner" });
     await screen.sheet();
     expect(screen.container.textContent).toContain("Main merges");
     expect(screen.container.textContent).toContain("Main merges preset");
     expect(screen.container.textContent).toContain("Effective permissions");
+    expect(screen.container.textContent).not.toContain("Effective permissions after you save");
     const appliesNowLabel = "Applies now. Human only. You approve each merge into main. Default.";
     expect(screen.named(appliesNowLabel)).toBeDefined();
 
-    await screen.press("Autonomous");
-    expect(screen.container.textContent).toContain("without asking you");
+    const radios = () => [
+      ...screen.container.querySelectorAll<HTMLButtonElement>('[role="radio"]'),
+    ];
+    expect(radios()).toHaveLength(4);
+    const radioByTitle = (title: string) =>
+      radios().find((row) => row.getAttribute("aria-label")?.startsWith(`${title}, `));
+
+    const humanRow = radioByTitle("Human only")!;
+    expect(humanRow.getAttribute("aria-checked")).toBe("true");
+    expect(humanRow.disabled).toBe(false);
+    expect(humanRow.className).toContain("min-h-14");
+    expect(humanRow.querySelector('[data-symbol="checkmark"]')).not.toBeNull();
+    expect(radioByTitle("Standard")?.getAttribute("aria-checked")).toBe("false");
+    expect(radioByTitle("Standard")?.querySelector('[data-symbol="checkmark"]')).toBeNull();
+
+    // Tapping the already-chosen row must not mark the draft dirty.
+    await act(async () => {
+      humanRow.click();
+    });
+    expect(screen.button("Save")?.disabled).toBe(true);
+    expect(screen.container.textContent).not.toContain("Effective permissions after you save");
+
+    const autonomousRow = radioByTitle("Autonomous")!;
+    expect(autonomousRow.textContent).toContain(
+      "Merges into main without asking you, when its saved requirements pass.",
+    );
+    await act(async () => {
+      autonomousRow.click();
+    });
+    expect(radioByTitle("Autonomous")?.getAttribute("aria-checked")).toBe("true");
+    expect(radioByTitle("Autonomous")?.querySelector('[data-symbol="checkmark"]')).not.toBeNull();
+    expect(radioByTitle("Human only")?.getAttribute("aria-checked")).toBe("false");
+    expect(radioByTitle("Autonomous")?.textContent).toContain(
+      "Merges into main without asking you, when CI checks pass and the PR is clean.",
+    );
     expect(screen.container.textContent).toContain(
       "Each merge targets the exact commit and appears in the audit log.",
     );
     expect(screen.container.textContent).toContain("CI checks passing");
     expect(screen.container.textContent).toContain("Daily merge limit: Unlimited");
+    expect(screen.container.textContent).toContain("Effective permissions after you save");
     // Unsaved draft edits must not change the Applies now row.
     expect(screen.named(appliesNowLabel)).toBeDefined();
+
+    // Changing Autonomous limits updates the chosen Autonomous row subtitle live.
+    const lineLimitInput = screen.named("Line limit") as HTMLTextAreaElement;
+    act(() => {
+      lineLimitInput.value = "250";
+      lineLimitInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(radioByTitle("Autonomous")?.textContent).toContain("at most 250 lines");
 
     await screen.press("Merge rules");
     expect(commands.selectEnvironment).toHaveBeenCalledWith(params.environmentId);
@@ -329,10 +400,45 @@ describe("ThreadConstitutionSheet", () => {
       environmentId: params.environmentId,
     });
 
+    await screen.press("Revert");
+    expect(screen.container.textContent).toContain("Effective permissions");
+    expect(screen.container.textContent).not.toContain("Effective permissions after you save");
+
+    await act(async () => {
+      radioByTitle("Autonomous")!.click();
+    });
     await screen.press("Save");
     expect(commands.update.mock.calls[0]?.[1].input.mainMergeGrant).toEqual({
       preset: "autonomous",
     });
+  });
+
+  it("disables preset SelectionRows when read-only while keeping the selected checkmark clear", async () => {
+    const standardOwner: ThreadConstitution = {
+      ...original,
+      threadRole: "owner",
+      mainMergeGrant: buildMainMergeGrant("standard", {
+        updatedAt: "2026-12-19T00:00:00.000Z",
+        updatedBy: "user",
+      }),
+    };
+    using screen = setup(standardOwner, false);
+    await screen.sheet();
+    const radios = [...screen.container.querySelectorAll<HTMLButtonElement>('[role="radio"]')];
+    expect(radios).toHaveLength(4);
+    for (const row of radios) {
+      expect(row.disabled).toBe(true);
+      expect(row.getAttribute("aria-disabled")).toBe("true");
+    }
+    const standardRow = radios.find((row) =>
+      row.getAttribute("aria-label")?.startsWith("Standard, "),
+    )!;
+    expect(standardRow.getAttribute("aria-checked")).toBe("true");
+    const checkmark = standardRow.querySelector('[data-symbol="checkmark"]');
+    expect(checkmark).not.toBeNull();
+    // Only the text wrapper carries opacity-45; the checkmark itself stays at full contrast.
+    expect(standardRow.className).not.toContain("opacity-45");
+    expect(checkmark?.closest(".opacity-45")).toBeNull();
   });
 
   it("ignores a stale cached constitution in Applies now when the shell summary has a higher revision", async () => {
@@ -434,9 +540,10 @@ describe("ThreadConstitutionSheet", () => {
     await screen.sheet();
     expect(
       screen.named(
-        "Applies now. Paused. Main merges are paused on this machine. Saved rule: Human only. Paused on this machine.",
+        "Applies now. Paused. Main merges are paused on this machine. Saved rule: Human only.",
       ),
     ).toBeDefined();
+    expect(screen.container.textContent).not.toContain("Paused on this machine");
   });
   it("names the editor, its document field and the separate Role prompt", async () => {
     using screen = setup({ ...original, promptSnapshot: "Review every change." });

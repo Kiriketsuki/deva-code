@@ -458,7 +458,7 @@ describe("Settings roles and governance", () => {
       await expect
         .element(screen.getByText("Main merges are paused on this machine. Saved rule: Standard."))
         .toBeVisible();
-      await expect.element(screen.getByText("Paused on this machine")).toBeVisible();
+      await expect.element(screen.getByText("Paused on this machine")).not.toBeInTheDocument();
 
       await screen.rerender(
         <RegistryContext.Provider value={registry}>
@@ -629,7 +629,7 @@ describe("Settings roles and governance", () => {
       await expect
         .element(
           screen.getByText(
-            "Pausing stops each merge of Deva Code into the default branch or a protected branch on Remote, also a merge that you approve. Merges on GitHub still work. Each Owner keeps its saved rule.",
+            "While paused, Deva Code on Remote merges nothing into the default branch or a protected branch. This includes merges that you approve. Merges on GitHub still work. Each Owner keeps its saved rule.",
           ),
         )
         .toBeVisible();

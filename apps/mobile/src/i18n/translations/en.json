@@ -1964,7 +1964,6 @@
   "98d0ff3cef1caba5": "Paused",
   "f22977370ea583f6": "Main merges are paused on this machine.",
   "194d7651339d80c3": ["Main merges are paused on this machine. Saved rule: ", ["rule"], "."],
-  "ce87c61699f9f315": "Paused on this machine",
   "0f346f174a1463a8": "Blocked by role",
   "72e9f03fa59d852e": "This thread uses a missing custom role, so it cannot merge.",
   "c32c21c8dc39ce52": "This thread's custom role denies merges.",
@@ -12202,7 +12201,7 @@
   "6b1ae43f702b85c8": "Loading Owners…",
   "71e14e63697c7f76": "No Owner threads on this machine.",
   "5495ccbdb0438c67": "Local merge guard",
-  "3652485ac53c197d": "Pausing stops each merge of Deva Code into the default branch or a protected branch, also a merge that you approve. Merges on GitHub still work. Each Owner keeps its saved rule.",
+  "911d11d40f10aeb1": "While paused, Deva Code on this machine merges nothing into the default branch or a protected branch. This includes merges that you approve. Merges on GitHub still work. Each Owner keeps its saved rule.",
   "1bbe42e24152b0e9": [
     "Blocks raw ",
     ["command"],
@@ -12212,10 +12211,10 @@
   "850fa3b5ae467420": "Standard",
   "329e16bc379d5263": "Strict",
   "c1b9323855d72854": "Autonomous",
-  "e8ff9d312fb2cbc9": [
-    "Pausing stops each merge of Deva Code into the default branch or a protected branch on ",
+  "e037e9a70d03a7aa": [
+    "While paused, Deva Code on ",
     ["machine"],
-    ", also a merge that you approve. Merges on GitHub still work. Each Owner keeps its saved rule."
+    " merges nothing into the default branch or a protected branch. This includes merges that you approve. Merges on GitHub still work. Each Owner keeps its saved rule."
   ],
   "671e9c8153413872": "You approve each merge into main.",
   "babfd92ebf2d0cfe": "Merges into main without asking you, when its saved requirements pass.",
@@ -13207,6 +13206,7 @@
   "7bf6939341fdfb10": "Line limit",
   "89a5c7b33d832dbd": "Daily merge limit",
   "51b7a4502718bb66": "Unlimited",
+  "2f32e47a700813fd": "Effective permissions after you save",
   "2e044d1a2a13d62f": "Effective permissions",
   "ed78bcabbfdca3b4": "Role prompt",
   "190abfbb6a91f14a": "Instructions (THREAD.md)",

@@ -15,19 +15,23 @@ export function NavigationRow({
   subtitleEllipsizeMode,
   leading,
   trailing,
+  keepTrailingClearWhenDisabled = false,
   className,
   ...props
 }: Omit<ComponentProps<typeof Pressable>, "children"> & {
   readonly title: string;
   readonly titleClassName?: string;
   readonly subtitle?: string | null;
-  readonly subtitleNumberOfLines?: ComponentProps<typeof AppText>["numberOfLines"];
+  readonly subtitleNumberOfLines?: ComponentProps<typeof AppText>["numberOfLines"] | null;
   readonly subtitleEllipsizeMode?: ComponentProps<typeof AppText>["ellipsizeMode"];
   readonly leading?: ReactNode;
   readonly trailing?: ReactNode;
+  /** Keeps a trailing selection mark at full contrast while the row itself looks disabled. */
+  readonly keepTrailingClearWhenDisabled?: boolean;
 }) {
   const { themeVariables } = useAppearancePreferences();
   const { smallIconSize } = useAndroidControlSizing();
+  const dimContentOnly = Boolean(props.disabled && keepTrailingClearWhenDisabled);
   return (
     <Pressable
       accessibilityRole="button"
@@ -38,12 +42,16 @@ export function NavigationRow({
       className={cn(
         "flex-row items-center gap-4 overflow-hidden bg-card px-4 py-3",
         subtitle ? "min-h-18" : "min-h-14",
-        props.disabled && "opacity-45",
+        props.disabled && !dimContentOnly && "opacity-45",
         className,
       )}
     >
-      {leading ? <View className="size-6 items-center justify-center">{leading}</View> : null}
-      <View className="min-w-0 flex-1 gap-1">
+      {leading ? (
+        <View className={cn("size-6 items-center justify-center", dimContentOnly && "opacity-45")}>
+          {leading}
+        </View>
+      ) : null}
+      <View className={cn("min-w-0 flex-1 gap-1", dimContentOnly && "opacity-45")}>
         <AppText className={cn("text-base text-foreground", titleClassName)} numberOfLines={2}>
           {title}
         </AppText>
@@ -51,7 +59,9 @@ export function NavigationRow({
           <AppText
             className="text-sm text-foreground-muted"
             ellipsizeMode={subtitleEllipsizeMode}
-            numberOfLines={subtitleNumberOfLines ?? 2}
+            numberOfLines={
+              subtitleNumberOfLines === null ? undefined : (subtitleNumberOfLines ?? 2)
+            }
           >
             {subtitle}
           </AppText>

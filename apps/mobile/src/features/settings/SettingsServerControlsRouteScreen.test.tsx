@@ -618,7 +618,7 @@ describe("SettingsServerControlsRouteScreen", () => {
       ]);
       const mergeRules = section("Merge rules")!;
       expect(mergeRules.dataset.footer).toBe(
-        "Pausing stops each merge of Deva Code into the default branch or a protected branch on Local, also a merge that you approve. Merges on GitHub still work. Each Owner keeps its saved rule.",
+        "While paused, Deva Code on Local merges nothing into the default branch or a protected branch. This includes merges that you approve. Merges on GitHub still work. Each Owner keeps its saved rule.",
       );
       expect(mergeRules.textContent).toContain("Active on Local");
       expect(section("Owners")!.textContent).toContain("No Owner threads on this machine.");
@@ -879,7 +879,7 @@ describe("SettingsServerControlsRouteScreen", () => {
       expect(owners.textContent).toContain(
         "Main merges are paused on this machine. Saved rule: Standard.",
       );
-      expect(owners.textContent).toContain("Paused on this machine");
+      expect(owners.textContent).not.toContain("Paused on this machine");
     });
 
     it("shows an explicit offline message when the selected machine is disconnected", () => {

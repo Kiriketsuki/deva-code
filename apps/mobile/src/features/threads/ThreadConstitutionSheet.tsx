@@ -47,6 +47,7 @@ import { AppText as Text, AppTextInput as TextInput } from "../../components/ui/
 import { Button } from "../../components/ui/Button";
 import { Menu } from "../../components/ui/Menu";
 import { ScreenContent } from "../../components/ui/ScreenContent";
+import { SelectionRow } from "../../components/ui/SelectionRow";
 import { SheetHeader } from "../../components/ui/SheetHeader";
 import { resolveMobileThreadRoleLabel, ROLE_LABELS } from "../../lib/threadRoleLabels";
 import { useQuietThreadShell } from "../../state/entities";
@@ -320,23 +321,32 @@ function ConstitutionEditor({
                   ) : null}
                 </View>
               ) : null}
-              <Text>{gt`Main merges preset`}</Text>
-              <View className="flex-row flex-wrap gap-2">
-                {MERGE_RULES_PRESETS.map((option) => (
-                  <Button
+              <Text className="font-t3-medium text-foreground">{gt`Main merges preset`}</Text>
+              <View
+                accessibilityRole="radiogroup"
+                accessibilityLabel={gt`Main merges preset`}
+                className={Platform.OS === "android" ? "gap-0.5" : undefined}
+              >
+                {MERGE_RULES_PRESETS.map((option, index) => (
+                  <SelectionRow
                     key={option}
-                    label={mainMergePresetLabel(option, m)}
-                    size="compact"
-                    disabled={!editable || preset === option}
-                    onPress={() => changeGrant({ preset: option })}
+                    title={mainMergePresetLabel(option, m)}
+                    subtitle={
+                      option === "autonomous" && grant?.preset === "autonomous"
+                        ? describeAutonomousRequirements(grant, m)
+                        : describeMainMergePreset(option, m)
+                    }
+                    multilineSubtitle
+                    selected={preset === option}
+                    disabled={!editable}
+                    isFirst={index === 0}
+                    isLast={index === MERGE_RULES_PRESETS.length - 1}
+                    onPress={() => {
+                      if (option !== preset) changeGrant({ preset: option });
+                    }}
                   />
                 ))}
               </View>
-              <Text className="text-sm text-foreground-muted">
-                {grant?.preset === "autonomous"
-                  ? describeAutonomousRequirements(grant, m)
-                  : describeMainMergePreset(preset, m)}
-              </Text>
               {grant?.preset === "autonomous" ? (
                 <>
                   <Text className="text-sm text-warning-foreground">
@@ -383,7 +393,9 @@ function ConstitutionEditor({
                   ))}
                 </>
               ) : null}
-              <Text className="font-t3-semibold text-foreground">{gt`Effective permissions`}</Text>
+              <Text className="font-t3-semibold text-foreground">
+                {dirty ? gt`Effective permissions after you save` : gt`Effective permissions`}
+              </Text>
               <Text selectable className="text-xs text-foreground-secondary">
                 {renderEffectiveAuthorityHeader(preview, customRole)}
               </Text>

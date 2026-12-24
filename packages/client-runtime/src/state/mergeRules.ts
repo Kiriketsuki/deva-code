@@ -30,7 +30,7 @@ export const MERGE_RULES_COPY = {
   resumeMainMerges: msg("Resume main merges"),
   localMergeGuard: msg("Local merge guard"),
   pauseDescription: msg(
-    "Pausing stops each merge of Deva Code into the default branch or a protected branch, also a merge that you approve. Merges on GitHub still work. Each Owner keeps its saved rule.",
+    "While paused, Deva Code on this machine merges nothing into the default branch or a protected branch. This includes merges that you approve. Merges on GitHub still work. Each Owner keeps its saved rule.",
   ),
   localMergeGuardDescription: msg`Blocks raw ${{ command: "gh pr merge" }} commands in Claude shell tools, so merges go through the Deva Code Merge rules. Other providers do not run this check.`,
   presets: {
@@ -44,7 +44,7 @@ export const MERGE_RULES_COPY = {
 /** Machine-specific pause copy used when a screen names the selected computer. */
 export function pauseDescriptionForMachine(machineLabel: string, resolve: M = mSource): string {
   return resolve(
-    msg`Pausing stops each merge of Deva Code into the default branch or a protected branch on ${{ machine: machineLabel }}, also a merge that you approve. Merges on GitHub still work. Each Owner keeps its saved rule.`,
+    msg`While paused, Deva Code on ${{ machine: machineLabel }} merges nothing into the default branch or a protected branch. This includes merges that you approve. Merges on GitHub still work. Each Owner keeps its saved rule.`,
   );
 }
 
@@ -349,7 +349,7 @@ export function resolveOwnerMergeRule(
           : resolve(
               msg`Main merges are paused on this machine. Saved rule: ${{ rule: savedRuleLabel }}.`,
             ),
-      source: resolve(msg("Paused on this machine")),
+      source: "",
       tone: "warning",
       state: "paused",
     };
