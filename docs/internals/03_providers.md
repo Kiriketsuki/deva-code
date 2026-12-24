@@ -70,11 +70,6 @@ and permission claims match what the protocol can enforce.
 - **Updates run only through a provably owning installer.** Prove ownership from the resolved
   executable path (or use a self-updater that checks its own install); leave ambiguous, pinned, or
   read-only installs (such as Nix) manual-only.
-- **An outside provider never gets a GitHub login.** `ProviderInstanceRegistry` creates such a driver
-  with a server environment that holds a fixed text in `GH_TOKEN` and `GITHUB_TOKEN`. So each process
-  must start from the `HostProcess.Environment` of the driver's `create`, never from `process.env`.
-  The text must not change between two turns, because a changed value replaces a live process. See
-  [SECURITY.md](../../SECURITY.md#github-login-of-an-agent) for what each provider gets.
 - **Attachments stay outside the project workspace.** Never copy uploads into the project tree to
   bypass a provider's sandbox or approval rules.
 - **MCP tools.** Inject the thread's authenticated MCP server so agents can reach Deva Code tools, and

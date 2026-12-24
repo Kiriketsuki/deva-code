@@ -260,10 +260,11 @@ it.effect(
 );
 
 it.effect("leaves the chosen login out of each turn that an outside provider runs", () => {
+  let token = "work-token";
   const agentEnvironment = Layer.succeed(
     AgentSourceControlEnvironment.AgentSourceControlEnvironment,
     AgentSourceControlEnvironment.AgentSourceControlEnvironment.of({
-      forCheckout: () => Effect.succeed({ GH_TOKEN: Redacted.make("work-token") }),
+      forCheckout: () => Effect.sync(() => ({ GH_TOKEN: Redacted.make(token) })),
     }),
   );
   return Effect.gen(function* () {
@@ -295,15 +296,18 @@ it.effect("leaves the chosen login out of each turn that an outside provider run
     // A child that a first-party parent delegates to an outside provider.
     assert.deepEqual(yield* variablesOf(child, "deepseekHarness"), {});
 
-    // The key of a live process stays the same between two turns, so background work goes on.
-    const turn = policy.resolve({
-      thread: parent,
-      modelSelection: { instanceId: ProviderInstanceId.make("acpRegistry"), model: "test-model" },
-    });
-    assert.equal(
-      ProviderAdapter.runtimePolicyEnvironmentKey(yield* turn),
-      ProviderAdapter.runtimePolicyEnvironmentKey(yield* turn),
-    );
+    // A new token starts a first-party process again, but never the one of an outside provider.
+    const keyOf = (instanceId: string) =>
+      policy
+        .resolve({
+          thread: parent,
+          modelSelection: { instanceId: ProviderInstanceId.make(instanceId), model: "test-model" },
+        })
+        .pipe(Effect.map(ProviderAdapter.runtimePolicyEnvironmentKey));
+    const before = { outside: yield* keyOf("acpRegistry"), firstParty: yield* keyOf("codex") };
+    token = "next-work-token";
+    assert.equal(yield* keyOf("acpRegistry"), before.outside);
+    assert.notEqual(yield* keyOf("codex"), before.firstParty);
   }).pipe(
     Effect.provide(
       layerWithPolicy(undefined, {

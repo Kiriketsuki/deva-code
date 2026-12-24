@@ -50,15 +50,18 @@ An environment is a Deva Code server running as an OS user. It intentionally run
 
 A person can choose a GitHub login for a repository in Settings, Source control. The driver of a provider instance decides what its processes get in `GH_TOKEN` and `GITHUB_TOKEN`.
 
-| Provider                                                        | With a chosen login                    | Without a chosen login                 |
-| --------------------------------------------------------------- | -------------------------------------- | -------------------------------------- |
-| Claude, Codex, Antigravity, OpenCode, Pi                        | `GH_TOKEN` holds the token             | The variables of the server, if any    |
-| DeepSeek Harness, ACP Registry agents, local ACP agents         | The fixed text `withheld-by-deva-code` | The fixed text `withheld-by-deva-code` |
-| Any instance with its own `GH_TOKEN` or `GITHUB_TOKEN` variable | The own value                          | The own value                          |
+| Provider                                                      | With a chosen login                    | Without a chosen login                 |
+| ------------------------------------------------------------- | -------------------------------------- | -------------------------------------- |
+| Claude, Codex, Antigravity, OpenCode, Pi                      | `GH_TOKEN` holds the token             | The variables of the server, if any    |
+| DeepSeek Harness, ACP Registry agents, local ACP agents       | The fixed text `withheld-by-deva-code` | The fixed text `withheld-by-deva-code` |
+| An outside provider with its own `GH_TOKEN` or `GITHUB_TOKEN` | The own value                          | The own value                          |
 
 - The second row holds for each process of the instance: sessions, history imports, titles, probes, sign-in, and the terminals that an agent asks for. It also holds for `${GH_TOKEN}` and `${GITHUB_TOKEN}` in the settings of an MCP server.
 - To give an outside provider access, set a token with few rights as a variable of that provider instance. With one own variable, the other name stays unset.
+- An own variable of a first-party instance replaces only the same name of the server. The chosen login then stays out.
+- A package install of the ACP Registry starts without both variables.
 - This stops an accident, such as an agent that prints its environment. It does not stop an intent. An agent runs as the OS user, so it can still ask `gh`, `git`, or the key store of the system for a login.
+- A shell that reads the profile of the user can set the real token again, for example from an `export GH_TOKEN` line. Deva Code cannot prevent that.
 - Only these two names are withheld. A provider inherits each other variable of the server, such as `GH_ENTERPRISE_TOKEN` or the token of another forge. Deva Code never adds one of those itself.
 - The pull request tools and the merge tools of the server use their own login, not the environment of the agent.
 

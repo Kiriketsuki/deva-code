@@ -92,7 +92,6 @@ import * as McpProviderSessions from "@deva/provider-core/server/McpProviderSess
 import * as OpenCodeRuntime from "@deva/provider-opencode/server/OpenCodeRuntime";
 import * as OpenCodeServerLedger from "@deva/provider-opencode/server/OpenCodeServerLedger";
 import * as ProviderHostLive from "./provider/ProviderHostLive.ts";
-import { layerOutsideHostEnvironment } from "./provider/withheldLogin.ts";
 import * as ProviderAutoUpdate from "./provider/ProviderAutoUpdate.ts";
 import * as ProviderMaintenanceRunner from "./provider/providerMaintenanceRunner.ts";
 import * as DocumentText from "./provider/DocumentText.ts";
@@ -965,12 +964,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
 
 const layerRuntimeCoreDependencies = layerRuntimeCoreDependenciesBase.pipe(
   Layer.provideMerge(layerPtyAdapter),
-  Layer.provideMerge(
-    AcpRegistrySupport.layerFromHost.pipe(
-      Layer.provide(ProviderHostLive.layer),
-      Layer.provide(layerOutsideHostEnvironment),
-    ),
-  ),
+  Layer.provideMerge(AcpRegistrySupport.layerFromHost.pipe(Layer.provide(ProviderHostLive.layer))),
   Layer.provideMerge(
     Layer.mergeAll(
       layerProviderEventLoggers,

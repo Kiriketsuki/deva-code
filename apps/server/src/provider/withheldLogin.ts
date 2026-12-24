@@ -1,7 +1,4 @@
 import type { ProviderInstanceEnvironment } from "@deva/contracts";
-import * as HostProcess from "@deva/shared/HostProcess";
-import * as Effect from "effect/Effect";
-import * as Layer from "effect/Layer";
 
 /** What an outside provider gets in place of a GitHub token. A change restarts live agents. */
 const WITHHELD_LOGIN = "withheld-by-deva-code";
@@ -86,15 +83,3 @@ export function environmentLookupForInstance(
     return typeof own === "string" ? own : login.set[canonical];
   };
 }
-
-/** For the package installs of the ACP Registry, which run scripts of an outside provider. */
-export const layerOutsideHostEnvironment = Layer.effect(
-  HostProcess.Environment,
-  Effect.gen(function* () {
-    return hostEnvironmentForInstance(
-      { driver: "acpRegistry" },
-      yield* HostProcess.Environment,
-      yield* HostProcess.Platform,
-    );
-  }),
-);

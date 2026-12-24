@@ -25,6 +25,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as Stream from "effect/Stream";
 import * as HttpClient from "effect/http/HttpClient";
 
 import { instanceHostEnvironment } from "../../testkit/InstanceHostEnvironment.ts";
@@ -239,6 +240,24 @@ const startPaths: ReadonlyArray<{
   {
     path: "a list of native sessions",
     start: (instance) => untilStarted(instance.acpSessionManagement!.listSessions({ cwd })),
+  },
+  {
+    path: "a sign-in",
+    start: (instance) =>
+      untilStarted(
+        instance
+          .auth!.start("owner", Effect.void, "login")
+          .pipe(
+            Effect.andThen(
+              instance
+                .auth!.subscribe("owner")
+                .pipe(
+                  Stream.filter(({ phase }) => phase === "succeeded" || phase === "failed"),
+                  Stream.runHead,
+                ),
+            ),
+          ),
+      ),
   },
   {
     path: "a sign-out",

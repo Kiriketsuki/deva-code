@@ -331,6 +331,13 @@ function withoutNpmPrefix(
   );
 }
 
+/** An install runs scripts of the agent's vendor, which must not see the user's GitHub token. */
+function withoutGitHubLogin(environment: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  return Object.fromEntries(
+    Object.entries(environment).filter(([key]) => !/^(?:GH|GITHUB)_TOKEN$/iu.test(key)),
+  );
+}
+
 function withPreferredPath(
   environment: NodeJS.ProcessEnv,
   directory: string,
@@ -2135,7 +2142,13 @@ export const makeAcpRegistryCatalog = Effect.fn("AcpRegistryCatalog.make")(funct
         );
       } else {
         yield* withInstallPermit(agent.id)(
-          ensureGlobalPackage(agent, distribution.kind, distribution.packageName!, hostEnvironment),
+          ensureGlobalPackage(
+            agent,
+            distribution.kind,
+            distribution.packageName!,
+            // Read per install, because a provider refresh changes PATH in the live environment.
+            withoutGitHubLogin(hostEnvironment),
+          ),
         );
       }
       return {
