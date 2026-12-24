@@ -71,6 +71,7 @@ vi.mock("react-native", async () => {
     );
   };
   return {
+    AccessibilityInfo: { announceForAccessibilityWithOptions: () => {} },
     Platform: { OS: "android" },
     AppState: { currentState: "active" },
     Keyboard: { dismiss: () => {} },
@@ -213,7 +214,9 @@ vi.mock("../../state/awayNotifications", () => ({
 vi.mock("../../state/coordinatorQueues", () => {
   const command = { run: vi.fn(), permissionAtom: () => permission };
   return {
+    queueConnectedAtom: () => permission,
     coordinatorQueuesEnvironment: {
+      followThreadQueue: command,
       globalSnapshotAtom: () => snapshot,
       threadSnapshotAtom: () => snapshot,
       answerNeedsYouBatch: { ...command, run: harness.send },
