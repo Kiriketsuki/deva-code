@@ -1,5 +1,6 @@
 import {
   GovernanceOperationError,
+  type MergeBlockCauseCode,
   type ModelSelection,
   ProviderInstanceId,
   TrimmedNonEmptyString,
@@ -60,9 +61,11 @@ export class GateReviewRunner extends Context.Service<
   }
 >()("deva/orchestration-v2/GateReviewRunner") {}
 
-const unavailable = (detail: string, cause?: unknown) =>
+const unavailable = (detail: string, causeCode: MergeBlockCauseCode, cause?: unknown) =>
   new GovernanceOperationError({
     operation: "gateReview.run",
+    detail,
+    causeCode,
     cause: cause ?? new Error(detail),
   });
 
@@ -80,7 +83,9 @@ const makeTextGeneratorRunner = Effect.gen(function* () {
     authorFamilies: ReadonlyArray<ModelFamily>,
   ) {
     const current = yield* settings.getSettings.pipe(
-      Effect.mapError((cause) => unavailable("Settings are unreadable.", cause)),
+      Effect.mapError((cause) =>
+        unavailable("Settings are unreadable.", "review_unavailable", cause),
+      ),
     );
     const found: Array<{ readonly selection: ModelSelection; readonly family: ModelFamily }> = [];
     for (const [id, config] of Object.entries(current.textGenerators ?? {})) {
@@ -104,20 +109,32 @@ const makeTextGeneratorRunner = Effect.gen(function* () {
   const run: GateReviewRunner["Service"]["run"] = Effect.fn("GateReviewRunner.run")(
     function* (input) {
       if (input.authorFamilies.length === 0 || input.authorFamilies.includes("unknown")) {
-        return yield* unavailable("An author model family is unknown.");
+        return yield* unavailable(
+          "An author model family is unknown.",
+          "review_no_independent_model",
+        );
       }
       if (maybeGenerators._tag === "None") {
-        return yield* unavailable("No text generator service runs on this server.");
+        return yield* unavailable(
+          "No text generator service runs on this server.",
+          "review_no_independent_model",
+        );
       }
       const generators = maybeGenerators.value;
       const [candidate] = yield* candidates(generators, input.authorFamilies);
       if (candidate === undefined) {
         return yield* unavailable(
           "No read-only reviewer outside every model family that wrote on the thread is set up.",
+          "review_no_independent_model",
         );
       }
       const runner = yield* generators.runner(candidate.selection.instanceId);
-      if (runner === undefined) return yield* unavailable("The reviewer is no longer set up.");
+      if (runner === undefined) {
+        return yield* unavailable(
+          "The reviewer is no longer set up.",
+          "review_no_independent_model",
+        );
+      }
       const payload = yield* runner({
         operation: "generateReviewGuide",
         cwd: process.cwd(),
@@ -125,7 +142,11 @@ const makeTextGeneratorRunner = Effect.gen(function* () {
         outputSchema: GateReviewVerdictPayload,
         modelSelection: candidate.selection,
         responseTimeout: "5 minutes",
-      }).pipe(Effect.mapError((cause) => unavailable("The reviewer call failed.", cause)));
+      }).pipe(
+        Effect.mapError((cause) =>
+          unavailable("The reviewer call failed.", "review_unavailable", cause),
+        ),
+      );
       return {
         reviewerFamily: candidate.family,
         reviewerProvider: candidate.selection.instanceId,

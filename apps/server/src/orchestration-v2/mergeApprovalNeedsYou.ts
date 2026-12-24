@@ -12,12 +12,15 @@ import {
 import { approvalDetailsFromRow, type ApprovalRow } from "./governanceApprovalStore.ts";
 import { sanitizeGovernanceDetail } from "./governanceDetail.ts";
 import { parseGitHubPullRequestUrl } from "./GovernanceForgeGateway.ts";
+import {
+  decodeStoredMergeError,
+  MAX_MERGE_FAILURE_CAUSE_CHARS,
+  renderMergeBlockCause,
+} from "./mergeBlockCauses.ts";
 
 const MERGE_APPROVAL_NEEDS_YOU_PREFIX = "merge-approval:";
 export const MERGE_APPROVAL_APPROVE_OPTION_ID = "approve_once";
 export const MERGE_APPROVAL_DECLINE_OPTION_ID = "decline";
-
-const MAX_MERGE_FAILURE_CAUSE_CHARS = 200;
 
 export interface MergeApprovalQueueRow extends ApprovalRow {
   readonly project_id: string | null;
@@ -49,10 +52,8 @@ const shortRepoName = (repository: string): string => {
   return slash >= 0 ? repository.slice(slash + 1) : repository;
 };
 
-const defaultReasonsForRow = (row: ApprovalRow): ReadonlyArray<string> =>
-  row.decision_note !== null
-    ? ["This merge into the main branch requires human approval."]
-    : ["The Orch has no stakeholder Owner, so the user must approve."];
+const defaultCauseForRow = (row: ApprovalRow) =>
+  renderMergeBlockCause(row.decision_note !== null ? "human_only_rule" : "orch_no_owner_approval");
 
 const statusForRow = (
   row: ApprovalRow,
@@ -105,12 +106,21 @@ export function buildMergeApprovalNeedsYouItem(
   const details = approvalDetailsFromRow(row);
   const prNumber = details?.prNumber ?? parsed?.number ?? 0;
   const prTitle = details?.prTitle ?? "";
+  const fallbackCause = defaultCauseForRow(row);
   const reasons =
-    details && details.reasons.length > 0 ? details.reasons : defaultReasonsForRow(row);
-  const lastError =
-    row.status === "pending" && row.last_merge_error && row.last_merge_error.trim().length > 0
-      ? sanitizeMergeFailureCause(row.last_merge_error)
+    details && details.reasons.length > 0 ? details.reasons : [fallbackCause.reason];
+  const causes =
+    details?.causes && details.causes.length > 0
+      ? details.causes
+      : details && details.reasons.length > 0
+        ? undefined
+        : [fallbackCause.cause];
+  const storedError =
+    row.status === "pending"
+      ? decodeStoredMergeError(row.last_merge_error, sanitizeMergeFailureCause)
       : null;
+  const lastError = storedError?.text ?? null;
+  const lastErrorCode = storedError?.code ?? null;
 
   const title =
     prNumber > 0 && parsed !== undefined
@@ -164,7 +174,9 @@ export function buildMergeApprovalNeedsYouItem(
       ...(details?.checksPassed === undefined ? {} : { checksPassed: details.checksPassed }),
       ...(details?.checksTotal === undefined ? {} : { checksTotal: details.checksTotal }),
       reasons: [...reasons],
+      ...(causes === undefined ? {} : { causes: [...causes] }),
       lastError,
+      lastErrorCode,
     },
     status: state.status,
     chosenOptionId: state.chosenOptionId,
