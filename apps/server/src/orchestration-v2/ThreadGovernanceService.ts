@@ -37,6 +37,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Result from "effect/Result";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ServerSettings from "../serverSettings.ts";
@@ -60,6 +61,7 @@ import {
 } from "./GovernanceForgeGateway.ts";
 import { summarizeChecks } from "./MainMergeGateInvariants.ts";
 import { MainMergeGateService } from "./MainMergeGateService.ts";
+import { sanitizeMergeFailureCause } from "./mergeApprovalNeedsYou.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { ThreadConstitutionService } from "./ThreadConstitutionService.ts";
 
@@ -141,6 +143,40 @@ export const layerThreadDirectory = Layer.effect(
   }),
 );
 
+export interface DecideAndMergeApprovalInput {
+  readonly approvalId: string;
+  readonly decision: "approved" | "rejected";
+}
+
+export type DecideAndMergeApprovalResult =
+  | {
+      readonly outcome: "merged";
+      readonly approval: GovernanceMergeApproval;
+      readonly mergeCommitSha: string | null;
+      readonly threadMessage: string;
+    }
+  | {
+      readonly outcome: "declined";
+      readonly approval: GovernanceMergeApproval;
+      readonly threadMessage: string;
+    }
+  | {
+      readonly outcome: "failed";
+      readonly approval: GovernanceMergeApproval;
+      readonly cause: string;
+      readonly expired: boolean;
+      readonly notifyThread: boolean;
+      readonly threadMessage: string;
+    };
+
+export interface ReconcilePullRequestStateInput {
+  readonly prUrl: string;
+  readonly state: "open" | "closed" | "merged";
+  readonly headSha: string | null;
+  readonly baseRef?: string | null | undefined;
+  readonly readAt: string;
+}
+
 type Service = {
   readonly authorizeMerge: (
     actor: GovernanceActor,
@@ -161,6 +197,14 @@ type Service = {
     actor: GovernanceActor,
     input: GovernanceApprovalsDecideInput,
   ) => Effect.Effect<GovernanceMergeApproval, GovernanceError>;
+  readonly decideAndMergeApproval: (
+    actor: GovernanceActor,
+    input: DecideAndMergeApprovalInput,
+  ) => Effect.Effect<DecideAndMergeApprovalResult, GovernanceError>;
+  readonly reconcilePullRequestState: (
+    input: ReconcilePullRequestStateInput,
+  ) => Effect.Effect<number, GovernanceError>;
+  readonly reconcilePullRequestFromForge: (prUrl: string) => Effect.Effect<number, GovernanceError>;
   readonly checkBranchProtection: (
     threadId: ThreadId,
     baseRef: string,
@@ -207,12 +251,16 @@ const make = Effect.gen(function* () {
   const opError = (operation: string) => (cause: unknown) =>
     new GovernanceOperationError({ operation, cause });
   const nowIso = Effect.map(DateTime.now, (now) => IsoDateTime.make(DateTime.formatIso(now)));
+  const inFlightMerges = new Set<string>();
 
   const emit = (event: GovernanceEvent) => events.publish(event);
 
+  const actorString = (actor: GovernanceActor | "system") =>
+    actor === "system" ? "system" : actorLabel(actor);
+
   const mergeEvent = (
     type: Extract<GovernanceEvent, { readonly prUrl: string }>["type"],
-    actor: GovernanceActor,
+    actor: GovernanceActor | "system",
     input: { readonly threadId: ThreadId; readonly prUrl: string; readonly headSha: string },
     reasons: ReadonlyArray<string>,
     extra?: {
@@ -228,7 +276,7 @@ const make = Effect.gen(function* () {
         emit({
           type,
           occurredAt,
-          actor: actorLabel(actor),
+          actor: actorString(actor),
           threadId: input.threadId,
           prUrl: canonicalPullRequestUrl(input.prUrl),
           headSha: input.headSha,
@@ -243,6 +291,37 @@ const make = Effect.gen(function* () {
         }),
       ),
     );
+
+  // Claim each merge by canonical PR URL so concurrent callers cannot merge twice.
+  const withMergeClaim = <A, E, R>(
+    rawPrUrl: string,
+    threadId: ThreadId,
+    effect: Effect.Effect<A, E, R>,
+  ): Effect.Effect<A, E | GovernanceMergeDeniedError, R> => {
+    const prUrl = canonicalPullRequestUrl(rawPrUrl);
+    // Once claimed, run the merge and database record to completion even if the client disconnects.
+    return Effect.uninterruptible(
+      Effect.suspend(() => {
+        if (inFlightMerges.has(prUrl)) {
+          return Effect.fail(
+            new GovernanceMergeDeniedError({
+              threadId,
+              prUrl,
+              reasons: ["A merge for this pull request is already running."],
+            }),
+          );
+        }
+        inFlightMerges.add(prUrl);
+        return effect.pipe(
+          Effect.ensuring(
+            Effect.sync(() => {
+              inFlightMerges.delete(prUrl);
+            }),
+          ),
+        );
+      }),
+    );
+  };
 
   /** An agent acts only for its own thread. The user can act for any thread. */
   const checkActorThread = (actor: GovernanceActor, threadId: ThreadId) =>
@@ -287,7 +366,7 @@ const make = Effect.gen(function* () {
       ),
     );
 
-  const readApprovals = (where: {
+  const readApprovalRows = (where: {
     readonly id?: string;
     readonly threadId?: ThreadId;
     readonly status?: string;
@@ -302,9 +381,17 @@ const make = Effect.gen(function* () {
         AND (${where.prUrl ?? null} IS NULL OR pr_url = ${where.prUrl ?? null})
         AND (${where.headSha ?? null} IS NULL OR head_sha = ${where.headSha ?? null})
       ORDER BY created_at DESC
-    `.pipe(
+    `.pipe(Effect.mapError(opError("governance.readApprovals")));
+
+  const readApprovals = (where: {
+    readonly id?: string;
+    readonly threadId?: ThreadId;
+    readonly status?: string;
+    readonly prUrl?: string;
+    readonly headSha?: string;
+  }) =>
+    readApprovalRows(where).pipe(
       Effect.map((rows) => rows.flatMap((row) => Option.toArray(approvalFromRow(row)))),
-      Effect.mapError(opError("governance.readApprovals")),
     );
 
   const requestApproval = Effect.fn("ThreadGovernanceService.requestApproval")(function* (
@@ -312,14 +399,25 @@ const make = Effect.gen(function* () {
     pr: GovernancePullRequest,
     capping: ReadonlyArray<ThreadId>,
     details?: MainMergeRequestDetails,
+    isMain = false,
   ) {
-    if (details) {
-      // Pending main requests store their details in decision_note. Integration requests leave it null.
-      yield* sql`
-        UPDATE governance_merge_approvals SET status='expired', decision_note=NULL
-        WHERE thread_id=${input.threadId} AND pr_url=${pr.prUrl} AND head_sha<>${pr.headSha}
-          AND status='pending' AND decision_note IS NOT NULL
+    const now = yield* nowIso;
+    let expiredRows: ReadonlyArray<GovernanceMergeApproval> = [];
+    if (capping.length === 0) {
+      // Main approvals keep details in decision_note. User-decidable Orch approvals use request_details_json.
+      const rows = yield* sql<ApprovalRow>`
+        UPDATE governance_merge_approvals
+        SET status = 'expired',
+          decision_note = CASE WHEN ${isMain ? 1 : 0} = 1 THEN NULL ELSE decision_note END,
+          updated_at = ${now}
+        WHERE thread_id = ${input.threadId}
+          AND pr_url = ${pr.prUrl}
+          AND (head_sha <> ${pr.headSha} OR base_ref <> ${pr.baseRef})
+          AND status = 'pending'
+          AND json_array_length(capping_owner_thread_ids_json) = 0
+        RETURNING *
       `.pipe(Effect.mapError(opError("governance.expireApproval")));
+      expiredRows = rows.flatMap((row) => Option.toArray(approvalFromRow(row)));
     }
     const existing = yield* readApprovals({
       threadId: input.threadId,
@@ -328,28 +426,60 @@ const make = Effect.gen(function* () {
       status: "pending",
     });
     const pending = existing.find(
-      (row) => row.baseRef === pr.baseRef && Boolean(row.mainRequest) === Boolean(details),
+      (row) => row.baseRef === pr.baseRef && Boolean(row.mainRequest) === isMain,
     );
     if (pending) {
-      if (details)
-        yield* sql`UPDATE governance_merge_approvals SET decision_note=${encodeRequest(details)} WHERE id=${pending.id} AND status='pending'`.pipe(
-          Effect.mapError(opError("governance.refreshApproval")),
-        );
-      return pending.id;
+      if (details) {
+        if (isMain) {
+          yield* sql`
+            UPDATE governance_merge_approvals
+            SET decision_note = ${encodeRequest(details)}, updated_at = ${now}
+            WHERE id = ${pending.id} AND status = 'pending'
+          `.pipe(Effect.mapError(opError("governance.refreshApproval")));
+        } else {
+          yield* sql`
+            UPDATE governance_merge_approvals
+            SET request_details_json = ${encodeRequest(details)}, updated_at = ${now}
+            WHERE id = ${pending.id} AND status = 'pending'
+          `.pipe(Effect.mapError(opError("governance.refreshApproval")));
+        }
+      } else {
+        yield* sql`
+          UPDATE governance_merge_approvals
+          SET updated_at = ${now}
+          WHERE id = ${pending.id} AND status = 'pending'
+        `.pipe(Effect.mapError(opError("governance.refreshApproval")));
+      }
+      return { id: pending.id, expiredRows };
     }
     const id = NodeCrypto.randomUUID();
-    const createdAt = yield* nowIso;
     yield* sql`
       INSERT INTO governance_merge_approvals (
         id, thread_id, pr_url, head_sha, base_ref, capping_owner_thread_ids_json,
-        owner_decisions_json, status, created_at,decision_note
+        owner_decisions_json, status, created_at, updated_at, decision_note, request_details_json
       ) VALUES (
         ${id}, ${input.threadId}, ${pr.prUrl}, ${pr.headSha}, ${pr.baseRef},
-        ${encodeIds(capping)}, '{}', 'pending', ${createdAt},${details ? encodeRequest(details) : null}
+        ${encodeIds(capping)}, '{}', 'pending', ${now}, ${now},
+        ${isMain && details ? encodeRequest(details) : null},
+        ${!isMain && details ? encodeRequest(details) : null}
       )
     `.pipe(Effect.mapError(opError("governance.requestApproval")));
-    return id;
+    return { id, expiredRows };
   });
+
+  const emitExpiredRows = (
+    actor: GovernanceActor | "system",
+    rows: ReadonlyArray<GovernanceMergeApproval>,
+  ) =>
+    Effect.forEach(
+      rows,
+      (row) =>
+        mergeEvent("governance.merge.approval_decided", actor, row, ["expired"], {
+          approvalId: row.id,
+          baseRef: row.baseRef,
+        }),
+      { discard: true },
+    );
 
   const authorizeIntegration = Effect.fn("ThreadGovernanceService.authorizeIntegration")(function* (
     actor: GovernanceActor,
@@ -405,14 +535,32 @@ const make = Effect.gen(function* () {
     const capping = constitution.stakeholders
       .filter((edge) => edge.orchMergeMode === "report_to_owner")
       .map((edge) => edge.ownerThreadId);
-    const approvalId = yield* requestApproval(input, pr, capping);
+    const reasons = [
+      capping.length === 0
+        ? "The Orch has no stakeholder Owner, so the user must approve."
+        : `Capping Owners must approve: ${capping.join(", ")}.`,
+    ];
+    let details: MainMergeRequestDetails | undefined;
+    if (capping.length === 0) {
+      const checks = yield* forge.listChecks(pr).pipe(
+        Effect.map(summarizeChecks),
+        Effect.orElseSucceed(() => null),
+      );
+      details = {
+        prNumber: pr.number,
+        prTitle: pr.title,
+        changedLines: pr.additions + pr.deletions,
+        reasons,
+        ...checks,
+      };
+    }
+    const { id: approvalId, expiredRows } = yield* sql
+      .withTransaction(requestApproval(input, pr, capping, details, false))
+      .pipe(Effect.mapError(opError("governance.requestApproval")));
+    yield* emitExpiredRows(actor, expiredRows);
     return {
       decision: "approval_required",
-      reasons: [
-        capping.length === 0
-          ? "The Orch has no stakeholder Owner, so the user must approve."
-          : `Capping Owners must approve: ${capping.join(", ")}.`,
-      ],
+      reasons,
       cappingOwnerThreadIds: capping,
       approvalId,
       ...base,
@@ -476,33 +624,63 @@ const make = Effect.gen(function* () {
   const pauseReason = "The global kill switch has paused main merges.";
 
   /**
-   * A merged or closed pull request cannot use an approval, so its open requests expire. Only a
-   * request created at or before `readAt` expires. A later request can follow a reopen that the
-   * stale read did not see. The event tells each client to withdraw the request card.
+   * Expires open approvals that no longer match the pull request state, head, or base branch.
+   * Only rows created at or before `readAt` expire, so an older GitHub read never closes a newer approval.
    */
+  const expireApprovalsForPr = Effect.fn("ThreadGovernanceService.expireApprovalsForPr")(function* (
+    actor: GovernanceActor | "system",
+    rawPrUrl: string,
+    observed: {
+      readonly state: "open" | "closed" | "merged";
+      readonly headSha: string | null;
+      readonly baseRef?: string | null | undefined;
+      readonly readAt: string;
+    },
+  ) {
+    const prUrl = canonicalPullRequestUrl(rawPrUrl);
+    const open = yield* readApprovals({ prUrl }).pipe(
+      Effect.map((rows) =>
+        rows.filter((row) => {
+          if (row.status !== "pending" && row.status !== "approved") return false;
+          if (row.createdAt > observed.readAt) return false;
+          if (observed.state !== "open") return true;
+          const headMoved = observed.headSha !== null && row.headSha !== observed.headSha;
+          const baseMoved =
+            observed.baseRef !== undefined &&
+            observed.baseRef !== null &&
+            row.baseRef !== observed.baseRef;
+          return headMoved || baseMoved;
+        }),
+      ),
+    );
+    let expiredCount = 0;
+    const now = yield* nowIso;
+    for (const row of open) {
+      const rows = yield* sql<{ readonly id: string }>`
+        UPDATE governance_merge_approvals
+        SET status = 'expired', updated_at = ${now}
+        WHERE id = ${row.id} AND status IN ('pending', 'approved') AND created_at <= ${observed.readAt}
+        RETURNING id
+      `.pipe(Effect.mapError(opError("governance.expireApproval")));
+      if (rows.length === 0) continue;
+      expiredCount += 1;
+      // Old clients decode this event type, and the reason names the new status.
+      yield* mergeEvent("governance.merge.approval_decided", actor, row, ["expired"], {
+        approvalId: row.id,
+        baseRef: row.baseRef,
+      });
+    }
+    return expiredCount;
+  });
+
   const expireClosedApprovals = Effect.fn("ThreadGovernanceService.expireClosedApprovals")(
     function* (actor: GovernanceActor, pr: GovernancePullRequest, readAt: string) {
-      const open = yield* readApprovals({ prUrl: pr.prUrl }).pipe(
-        Effect.map((rows) =>
-          rows.filter(
-            (row) =>
-              (row.status === "pending" || row.status === "approved") && row.createdAt <= readAt,
-          ),
-        ),
-      );
-      for (const row of open) {
-        const rows = yield* sql<{ readonly id: string }>`
-          UPDATE governance_merge_approvals SET status='expired'
-          WHERE id=${row.id} AND status IN ('pending','approved') AND created_at <= ${readAt}
-          RETURNING id
-        `.pipe(Effect.mapError(opError("governance.expireApproval")));
-        if (rows.length === 0) continue;
-        // Old clients decode this event type, and the reason names the new status.
-        yield* mergeEvent("governance.merge.approval_decided", actor, row, ["expired"], {
-          approvalId: row.id,
-          baseRef: row.baseRef,
-        });
-      }
+      yield* expireApprovalsForPr(actor, pr.prUrl, {
+        state: pr.state,
+        headSha: pr.headSha,
+        baseRef: pr.baseRef,
+        readAt,
+      });
     },
   );
   const evaluateAuthorization = Effect.fn("ThreadGovernanceService.evaluateAuthorization")(
@@ -597,59 +775,6 @@ const make = Effect.gen(function* () {
     }
   });
 
-  const executeWithApproval = Effect.fn("ThreadGovernanceService.executeWithApproval")(function* (
-    actor: GovernanceActor,
-    input: GovernanceMergeExecuteInput,
-    approvalId: string,
-  ) {
-    yield* checkActorThread(actor, input.threadId);
-    yield* recheckMergeRole(actor, input);
-    const [approval] = yield* readApprovals({ id: approvalId });
-    const matches =
-      approval !== undefined &&
-      approval.status === "approved" &&
-      approval.threadId === input.threadId &&
-      approval.prUrl === input.prUrl &&
-      approval.headSha === input.headSha;
-    if (!matches) {
-      return yield* new GovernanceMergeDeniedError({
-        threadId: input.threadId,
-        prUrl: input.prUrl,
-        reasons: ["The approval is not approved for this thread, pull request, and head."],
-      });
-    }
-    const readAt = yield* nowIso;
-    const pr = yield* forge.readPullRequest(input.prUrl);
-    if (pr.state !== "open") yield* expireClosedApprovals(actor, pr, readAt);
-    const baseClass = yield* classifyBase(pr);
-    if (
-      pr.state !== "open" ||
-      pr.headSha !== input.headSha ||
-      approval.baseRef !== pr.baseRef ||
-      (baseClass === "main" &&
-        (approval.decidedByActor !== "user" || approval.cappingOwnerThreadIds.length !== 0))
-    ) {
-      return yield* new GovernanceMergeDeniedError({
-        threadId: input.threadId,
-        prUrl: input.prUrl,
-        reasons: ["The pull request changed since the approval. Ask again."],
-      });
-    }
-    if (baseClass === "main" && (yield* paused))
-      return yield* new GovernanceMergeDeniedError({
-        threadId: input.threadId,
-        prUrl: input.prUrl,
-        reasons: [pauseReason],
-      });
-    return {
-      pr,
-      baseClass,
-      grant: null as MainMergeGrant | null,
-      reasons: [`Approved by ${approval.decidedByActor}.`],
-      reserve: false,
-    };
-  });
-
   const requestMainApproval = Effect.fn("ThreadGovernanceService.requestMainApproval")(function* (
     actor: GovernanceActor,
     input: GovernanceMergeExecuteInput,
@@ -667,9 +792,10 @@ const make = Effect.gen(function* () {
       reasons,
       ...checks,
     };
-    const approvalId = yield* sql
-      .withTransaction(requestApproval({ ...input, baseRef: pr.baseRef }, pr, [], details))
+    const { id: approvalId, expiredRows } = yield* sql
+      .withTransaction(requestApproval({ ...input, baseRef: pr.baseRef }, pr, [], details, true))
       .pipe(Effect.mapError(opError("governance.requestApproval")));
+    yield* emitExpiredRows(actor, expiredRows);
     yield* mergeEvent("governance.merge.approval_requested", actor, input, reasons, {
       approvalId,
       baseBranchClass: "main",
@@ -683,13 +809,11 @@ const make = Effect.gen(function* () {
       reasons,
     });
   });
+
   const executeTarget = Effect.fn("ThreadGovernanceService.executeTarget")(function* (
     actor: GovernanceActor,
     input: GovernanceMergeExecuteInput,
   ) {
-    if (input.approvalId !== undefined) {
-      return yield* executeWithApproval(actor, input, input.approvalId);
-    }
     const enforcePolicy = actor.kind === "user" && input.enforceOwnerPolicy === true;
     // One call runs one evaluation on one PR read. The caller retries a not-ready refusal.
     // The policy actor applies the Owner policy, and the real actor stays the audit actor.
@@ -712,10 +836,16 @@ const make = Effect.gen(function* () {
       });
     }
     if (result.decision === "approval_required" && result.approvalId !== undefined) {
+      yield* mergeEvent("governance.merge.approval_requested", actor, input, result.reasons, {
+        approvalId: result.approvalId,
+        baseBranchClass: result.baseBranchClass,
+        ...(pr ? { baseRef: pr.baseRef } : {}),
+      });
       return yield* new GovernanceApprovalRequiredError({
         threadId: input.threadId,
         prUrl: input.prUrl,
         approvalId: result.approvalId,
+        reasons: result.reasons,
       });
     }
     if (result.decision !== "allowed" || pr === null) {
@@ -763,58 +893,291 @@ const make = Effect.gen(function* () {
     return date;
   });
 
-  /** Gives the slot back unless the forge merged the PR after all, as a timeout can hide. */
-  const releaseMainSlot = (input: GovernanceMergeExecuteInput, date: string) =>
-    forge.readPullRequest(input.prUrl).pipe(
-      Effect.map((pr) => pr.state === "merged"),
-      Effect.orElseSucceed(() => false),
-      Effect.flatMap((merged) =>
-        merged ? Effect.void : gate.releaseMerge(input.threadId, date).pipe(Effect.ignore),
-      ),
+  /**
+   * One shared merge path for executeMerge and decideAndMergeApproval.
+   * Claims the canonical PR URL, verifies live PR state, base class, and kill switch, merges,
+   * handles unknown forge outcomes, expires open approvals, and emits governance events.
+   */
+  const runVerifiedMerge = Effect.fn("ThreadGovernanceService.runVerifiedMerge")(function* (input: {
+    readonly actor: GovernanceActor;
+    readonly threadId: ThreadId;
+    readonly prUrl: string;
+    readonly headSha: string;
+    readonly baseRef?: string | undefined;
+    readonly preReadPr?: GovernancePullRequest | undefined;
+    readonly preBaseClass?: GovernanceBaseBranchClass | undefined;
+    readonly reasons: ReadonlyArray<string>;
+    readonly approvalId?: string | undefined;
+    readonly approval?: GovernanceMergeApproval | undefined;
+    readonly markApprovalDecidedByUser?: boolean | undefined;
+    readonly reserveGrant?: MainMergeGrant | null | undefined;
+    readonly reserve?: boolean | undefined;
+    readonly beforeMergeCheck?: () => Effect.Effect<void, GovernanceError>;
+  }) {
+    const prUrl = canonicalPullRequestUrl(input.prUrl);
+    return yield* withMergeClaim(
+      prUrl,
+      input.threadId,
+      Effect.gen(function* () {
+        if (input.beforeMergeCheck) yield* input.beforeMergeCheck();
+        let pr = input.preReadPr;
+        if (pr === undefined) {
+          const readAt = yield* nowIso;
+          pr = yield* forge.readPullRequest(prUrl);
+          if (pr.state !== "open") {
+            yield* expireApprovalsForPr(input.actor, prUrl, {
+              state: pr.state,
+              headSha: pr.headSha,
+              baseRef: pr.baseRef,
+              readAt,
+            });
+            return yield* new GovernanceMergeDeniedError({
+              threadId: input.threadId,
+              prUrl,
+              reasons: [
+                pr.state === "merged"
+                  ? "The pull request is already merged."
+                  : "The pull request is closed.",
+              ],
+            });
+          }
+          if (
+            pr.headSha !== input.headSha ||
+            (input.baseRef !== undefined && pr.baseRef !== input.baseRef)
+          ) {
+            yield* expireApprovalsForPr(input.actor, prUrl, {
+              state: "open",
+              headSha: pr.headSha,
+              baseRef: pr.baseRef,
+              readAt,
+            });
+            return yield* new GovernanceMergeDeniedError({
+              threadId: input.threadId,
+              prUrl,
+              reasons: [
+                pr.headSha !== input.headSha
+                  ? `The pull request changed to commit ${pr.headSha.slice(0, 7)}. Ask again for that commit.`
+                  : `The pull request base branch changed to ${pr.baseRef}. Ask again for that target.`,
+              ],
+            });
+          }
+        }
+        const baseClass = input.preBaseClass ?? (yield* classifyBase(pr));
+        if (
+          input.approval !== undefined &&
+          baseClass === "main" &&
+          (input.approval.decidedByActor !== "user" ||
+            input.approval.cappingOwnerThreadIds.length !== 0)
+        ) {
+          return yield* new GovernanceMergeDeniedError({
+            threadId: input.threadId,
+            prUrl,
+            reasons: ["The pull request changed since the approval. Ask again."],
+          });
+        }
+        if (baseClass === "main" && (yield* paused)) {
+          return yield* new GovernanceMergeDeniedError({
+            threadId: input.threadId,
+            prUrl,
+            reasons: [pauseReason],
+          });
+        }
+        const slot =
+          baseClass === "main" &&
+          input.reserve === true &&
+          input.reserveGrant?.maxAutoMergesPerDay !== null
+            ? yield* reserveMainSlot(
+                { threadId: input.threadId, prUrl, headSha: input.headSha },
+                input.reserveGrant ?? null,
+              ).pipe(
+                Effect.catchTags({
+                  GovernanceMergeDeniedError: (error) =>
+                    requestMainApproval(
+                      input.actor,
+                      { threadId: input.threadId, prUrl, headSha: input.headSha },
+                      pr,
+                      error.reasons,
+                    ),
+                }),
+              )
+            : null;
+        // Re-check the kill switch right before calling the forge.
+        if (baseClass === "main" && (yield* paused)) {
+          if (slot !== null) yield* gate.releaseMerge(input.threadId, slot).pipe(Effect.ignore);
+          return yield* new GovernanceMergeDeniedError({
+            threadId: input.threadId,
+            prUrl,
+            reasons: [pauseReason],
+          });
+        }
+        // The forge merges only while the head is still the authorized one.
+        const mergeAttempt = yield* forge.merge(pr, input.headSha).pipe(Effect.result);
+        let mergeCommitSha: string | null = null;
+        if (Result.isSuccess(mergeAttempt)) {
+          mergeCommitSha = mergeAttempt.success.mergeCommitSha;
+        } else {
+          const rereadAt = yield* nowIso;
+          const reread = yield* forge.readPullRequest(prUrl).pipe(Effect.option);
+          if (Option.isSome(reread)) {
+            if (reread.value.state === "merged") {
+              mergeCommitSha = null;
+            } else {
+              if (slot !== null) yield* gate.releaseMerge(input.threadId, slot).pipe(Effect.ignore);
+              if (reread.value.state !== "open") {
+                yield* expireApprovalsForPr(input.actor, prUrl, {
+                  state: reread.value.state,
+                  headSha: reread.value.headSha,
+                  baseRef: reread.value.baseRef,
+                  readAt: rereadAt,
+                });
+                return yield* new GovernanceMergeDeniedError({
+                  threadId: input.threadId,
+                  prUrl,
+                  reasons: ["The pull request is closed."],
+                });
+              }
+              if (
+                reread.value.headSha !== input.headSha ||
+                (input.baseRef !== undefined && reread.value.baseRef !== input.baseRef)
+              ) {
+                yield* expireApprovalsForPr(input.actor, prUrl, {
+                  state: "open",
+                  headSha: reread.value.headSha,
+                  baseRef: reread.value.baseRef,
+                  readAt: rereadAt,
+                });
+                return yield* new GovernanceMergeDeniedError({
+                  threadId: input.threadId,
+                  prUrl,
+                  reasons: [
+                    reread.value.headSha !== input.headSha
+                      ? `The pull request changed to commit ${reread.value.headSha.slice(0, 7)}. Ask again for that commit.`
+                      : `The pull request base branch changed to ${reread.value.baseRef}. Ask again for that target.`,
+                  ],
+                });
+              }
+              return yield* mergeAttempt.failure;
+            }
+          } else {
+            return yield* new GovernanceOperationError({
+              operation: "forge.merge",
+              detail:
+                "The merge call failed and GitHub could not be read again, so the merge result is not known.",
+              cause: mergeAttempt.failure,
+            });
+          }
+        }
+        const mergedAt = yield* nowIso;
+        if (input.markApprovalDecidedByUser && input.approvalId !== undefined) {
+          const note = mergeCommitSha ? `Merged at ${mergeCommitSha.slice(0, 7)}.` : "Merged.";
+          yield* sql`
+            UPDATE governance_merge_approvals
+            SET status = 'expired',
+              decided_by_actor = ${actorLabel(input.actor)},
+              decision_note = ${note},
+              last_merge_error = NULL,
+              updated_at = ${mergedAt},
+              decided_at = ${mergedAt}
+            WHERE id = ${input.approvalId} AND status IN ('pending', 'approved')
+          `.pipe(Effect.ignore);
+          yield* mergeEvent(
+            "governance.merge.approval_decided",
+            input.actor,
+            { threadId: input.threadId, prUrl, headSha: input.headSha },
+            ["approved"],
+            { approvalId: input.approvalId, baseRef: pr.baseRef },
+          );
+        }
+        const expiredOther = yield* sql<ApprovalRow>`
+          UPDATE governance_merge_approvals
+          SET status = 'expired', updated_at = ${mergedAt}
+          WHERE pr_url = ${prUrl} AND status IN ('pending', 'approved')
+          RETURNING *
+        `.pipe(
+          Effect.map((rows) => rows.flatMap((row) => Option.toArray(approvalFromRow(row)))),
+          Effect.orElseSucceed(() => [] as ReadonlyArray<GovernanceMergeApproval>),
+        );
+        yield* emitExpiredRows(input.actor, expiredOther);
+        yield* mergeEvent(
+          "governance.merge.executed",
+          input.actor,
+          { threadId: input.threadId, prUrl, headSha: input.headSha },
+          [...input.reasons, `Merged at ${mergeCommitSha ?? "an unknown commit"}.`],
+          {
+            ...(input.approvalId ? { approvalId: input.approvalId } : {}),
+            baseRef: pr.baseRef,
+            baseBranchClass: baseClass,
+            mergeCommitSha,
+          },
+        );
+        return { merged: true, mergeCommitSha, pr, baseClass };
+      }),
     );
+  });
 
   const executeMerge: Service["executeMerge"] = Effect.fn("ThreadGovernanceService.executeMerge")(
     function* (actor, rawInput) {
       const input = { ...rawInput, prUrl: canonicalPullRequestUrl(rawInput.prUrl) };
-      const target = yield* executeTarget(actor, input);
-      const slot =
-        target.baseClass === "main" && target.reserve && target.grant?.maxAutoMergesPerDay !== null
-          ? yield* reserveMainSlot(input, target.grant).pipe(
-              Effect.catchTags({
-                GovernanceMergeDeniedError: (error) =>
-                  requestMainApproval(actor, input, target.pr, error.reasons),
-              }),
-            )
-          : null;
-      // A review can take long enough for a human to pause merges.
-      if (target.baseClass === "main" && (yield* paused)) {
-        if (slot !== null) yield* gate.releaseMerge(input.threadId, slot);
-        return yield* new GovernanceMergeDeniedError({
+      if (input.approvalId !== undefined) {
+        yield* checkActorThread(actor, input.threadId);
+        yield* recheckMergeRole(actor, input);
+        const approvalId = input.approvalId;
+        const [approval] = yield* readApprovals({ id: approvalId });
+        const matches =
+          approval !== undefined &&
+          approval.status === "approved" &&
+          approval.threadId === input.threadId &&
+          approval.prUrl === input.prUrl &&
+          approval.headSha === input.headSha;
+        if (!matches) {
+          return yield* new GovernanceMergeDeniedError({
+            threadId: input.threadId,
+            prUrl: input.prUrl,
+            reasons: ["The approval is not approved for this thread, pull request, and head."],
+          });
+        }
+        const result = yield* runVerifiedMerge({
+          actor,
           threadId: input.threadId,
           prUrl: input.prUrl,
-          reasons: [pauseReason],
+          headSha: input.headSha,
+          baseRef: approval.baseRef,
+          reasons: [`Approved by ${approval.decidedByActor}.`],
+          approvalId,
+          approval,
+          beforeMergeCheck: () =>
+            readApprovals({ id: approvalId }).pipe(
+              Effect.flatMap(([current]) =>
+                current !== undefined && current.status === "approved"
+                  ? Effect.void
+                  : Effect.fail(
+                      new GovernanceMergeDeniedError({
+                        threadId: input.threadId,
+                        prUrl: input.prUrl,
+                        reasons: [
+                          "The approval is not approved for this thread, pull request, and head.",
+                        ],
+                      }),
+                    ),
+              ),
+            ),
         });
+        return { merged: result.merged, mergeCommitSha: result.mergeCommitSha };
       }
-      // The forge merges only while the head is still the authorized one.
-      const merged = yield* forge
-        .merge(target.pr, input.headSha)
-        .pipe(Effect.tapError(() => (slot === null ? Effect.void : releaseMainSlot(input, slot))));
-      yield* sql`UPDATE governance_merge_approvals SET status='expired' WHERE pr_url=${input.prUrl} AND status IN ('pending','approved')`.pipe(
-        Effect.ignore,
-      );
-      yield* mergeEvent(
-        "governance.merge.executed",
+      const target = yield* executeTarget(actor, input);
+      const result = yield* runVerifiedMerge({
         actor,
-        input,
-        [...target.reasons, `Merged at ${merged.mergeCommitSha ?? "an unknown commit"}.`],
-        {
-          ...(input.approvalId ? { approvalId: input.approvalId } : {}),
-          baseRef: target.pr.baseRef,
-          baseBranchClass: target.baseClass,
-          mergeCommitSha: merged.mergeCommitSha,
-        },
-      );
-      return { merged: true, mergeCommitSha: merged.mergeCommitSha };
+        threadId: input.threadId,
+        prUrl: input.prUrl,
+        headSha: input.headSha,
+        baseRef: target.pr.baseRef,
+        preReadPr: target.pr,
+        preBaseClass: target.baseClass,
+        reasons: target.reasons,
+        reserveGrant: target.grant,
+        reserve: target.reserve,
+      });
+      return { merged: result.merged, mergeCommitSha: result.mergeCommitSha };
     },
   );
 
@@ -856,6 +1219,14 @@ const make = Effect.gen(function* () {
     if (approval === undefined || approval.status !== "pending") {
       return yield* notPending;
     }
+    const prUrl = canonicalPullRequestUrl(approval.prUrl);
+    if (inFlightMerges.has(prUrl)) {
+      return yield* new GovernanceMergeDeniedError({
+        threadId: approval.threadId,
+        prUrl,
+        reasons: ["A merge for this pull request is already running."],
+      });
+    }
     if (actor.kind !== "user") {
       const decider = actor.threadId;
       const capping = decider !== undefined && approval.cappingOwnerThreadIds.includes(decider);
@@ -887,6 +1258,7 @@ const make = Effect.gen(function* () {
           SET status = ${next.status}, owner_decisions_json = ${encodeDecisions(next.ownerDecisions)},
             decided_by_actor = ${final ? actorLabel(actor) : null},
             decision_note = ${final ? (input.note ?? null) : null},
+            updated_at = ${decidedAt},
             decided_at = ${final ? decidedAt : null}
           WHERE id = ${current.id} AND status = 'pending'
         `;
@@ -913,6 +1285,196 @@ const make = Effect.gen(function* () {
           }),
         ),
       );
+  });
+
+  const prLabelOf = (prUrl: string) => {
+    const parsed = parseGitHubPullRequestUrl(prUrl);
+    return parsed ? `PR #${parsed.number} (${parsed.repository})` : prUrl;
+  };
+
+  const failureReasonOf = (error: GovernanceError): string => {
+    if (error._tag === "GovernanceMergeDeniedError") {
+      return sanitizeMergeFailureCause(error.reasons.join(" "));
+    }
+    if (error._tag === "GovernanceOperationError") {
+      return sanitizeMergeFailureCause(error.detail ?? error.message);
+    }
+    return sanitizeMergeFailureCause(error.message);
+  };
+
+  const decideAndMergeApproval: Service["decideAndMergeApproval"] = Effect.fn(
+    "ThreadGovernanceService.decideAndMergeApproval",
+  )(function* (actor, input) {
+    if (actor.kind !== "user") {
+      return yield* new ThreadConstitutionEscalationForbiddenError({
+        threadId: actor.threadId ?? ThreadId.make("unknown"),
+        reason: "Only the user can decide this merge approval.",
+      });
+    }
+    const [rawRow] = yield* readApprovalRows({ id: input.approvalId });
+    const approval = rawRow ? Option.getOrUndefined(approvalFromRow(rawRow)) : undefined;
+    if (rawRow === undefined || approval === undefined) {
+      return yield* new GovernanceOperationError({
+        operation: "governance.decideAndMergeApproval",
+        detail: "The merge approval was not found.",
+      });
+    }
+    if (approval.status !== "pending") {
+      return yield* new GovernanceOperationError({
+        operation: "governance.decideAndMergeApproval",
+        detail: `The merge approval is already ${approval.status}.`,
+      });
+    }
+    if (approval.cappingOwnerThreadIds.length !== 0) {
+      return yield* new ThreadConstitutionEscalationForbiddenError({
+        threadId: approval.threadId,
+        reason: "This approval waits on a capping Owner.",
+      });
+    }
+    const prUrl = canonicalPullRequestUrl(approval.prUrl);
+    const prLabel = prLabelOf(prUrl);
+
+    if (input.decision === "rejected") {
+      return yield* withMergeClaim(
+        prUrl,
+        approval.threadId,
+        Effect.gen(function* () {
+          const decidedAt = yield* nowIso;
+          const updated = yield* sql<ApprovalRow>`
+            UPDATE governance_merge_approvals
+            SET status = 'rejected',
+              decided_by_actor = 'user',
+              decision_note = NULL,
+              last_merge_error = NULL,
+              updated_at = ${decidedAt},
+              decided_at = ${decidedAt}
+            WHERE id = ${approval.id} AND status = 'pending'
+            RETURNING *
+          `.pipe(Effect.mapError(opError("governance.decideAndMergeApproval")));
+          const next = updated[0] ? Option.getOrUndefined(approvalFromRow(updated[0])) : undefined;
+          if (next === undefined) return yield* notPending;
+          yield* mergeEvent("governance.merge.approval_decided", actor, next, ["rejected"], {
+            approvalId: next.id,
+            baseRef: next.baseRef,
+          });
+          return {
+            outcome: "declined" as const,
+            approval: next,
+            threadMessage: `The user declined the merge of ${prLabel} into ${approval.baseRef}.`,
+          };
+        }),
+      );
+    }
+
+    const previousCause =
+      rawRow.last_merge_error && rawRow.last_merge_error.trim().length > 0
+        ? sanitizeMergeFailureCause(rawRow.last_merge_error)
+        : null;
+
+    if (inFlightMerges.has(prUrl)) {
+      return yield* new GovernanceMergeDeniedError({
+        threadId: approval.threadId,
+        prUrl,
+        reasons: ["A merge for this pull request is already running."],
+      });
+    }
+
+    const merged = yield* runVerifiedMerge({
+      actor,
+      threadId: approval.threadId,
+      prUrl,
+      headSha: approval.headSha,
+      baseRef: approval.baseRef,
+      reasons: ["Approved by user."],
+      approvalId: approval.id,
+      markApprovalDecidedByUser: true,
+      beforeMergeCheck: () =>
+        readApprovals({ id: approval.id }).pipe(
+          Effect.flatMap(([current]) =>
+            current !== undefined && current.status === "pending"
+              ? Effect.void
+              : Effect.fail(notPending),
+          ),
+        ),
+    }).pipe(Effect.result);
+
+    if (Result.isSuccess(merged)) {
+      const [latest] = yield* readApprovals({ id: approval.id });
+      const shaText = merged.success.mergeCommitSha
+        ? ` at ${merged.success.mergeCommitSha.slice(0, 7)}`
+        : "";
+      return {
+        outcome: "merged" as const,
+        approval: latest ?? { ...approval, status: "expired", decidedByActor: "user" },
+        mergeCommitSha: merged.success.mergeCommitSha,
+        threadMessage: `Merged ${prLabel} into ${approval.baseRef}${shaText}.`,
+      };
+    }
+
+    const failure = merged.failure;
+    // Propagate concurrency conflicts directly without recording a merge error on the card.
+    if (
+      failure._tag === "GovernanceMergeDeniedError" &&
+      failure.reasons.some((reason) => reason.includes("already running"))
+    ) {
+      return yield* failure;
+    }
+    if (failure === notPending) {
+      return yield* failure;
+    }
+
+    const cause = failureReasonOf(failure);
+    const [afterRow] = yield* readApprovalRows({ id: approval.id });
+    const afterApproval = afterRow ? Option.getOrUndefined(approvalFromRow(afterRow)) : undefined;
+    if (afterApproval !== undefined && afterApproval.status !== "pending") {
+      return {
+        outcome: "failed" as const,
+        approval: afterApproval,
+        cause,
+        expired: true,
+        notifyThread: true,
+        threadMessage: `Merge approval closed for ${prLabel} into ${approval.baseRef}. ${cause}`,
+      };
+    }
+
+    const now = yield* nowIso;
+    yield* sql`
+      UPDATE governance_merge_approvals
+      SET last_merge_error = ${cause}, updated_at = ${now}
+      WHERE id = ${approval.id} AND status = 'pending'
+    `.pipe(Effect.mapError(opError("governance.recordMergeFailure")));
+
+    const [updated] = yield* readApprovals({ id: approval.id });
+    return {
+      outcome: "failed" as const,
+      approval: updated ?? approval,
+      cause,
+      expired: false,
+      notifyThread: cause !== previousCause,
+      threadMessage: `Not merged: ${prLabel} into ${approval.baseRef}. ${cause}`,
+    };
+  });
+
+  const reconcilePullRequestState: Service["reconcilePullRequestState"] = Effect.fn(
+    "ThreadGovernanceService.reconcilePullRequestState",
+  )(function* (input) {
+    return yield* expireApprovalsForPr("system", input.prUrl, input);
+  });
+
+  const reconcilePullRequestFromForge: Service["reconcilePullRequestFromForge"] = Effect.fn(
+    "ThreadGovernanceService.reconcilePullRequestFromForge",
+  )(function* (rawPrUrl) {
+    const prUrl = canonicalPullRequestUrl(rawPrUrl);
+    const readAt = yield* nowIso;
+    const read = yield* forge.readPullRequest(prUrl).pipe(Effect.option);
+    if (Option.isNone(read)) return 0;
+    const pr = read.value;
+    return yield* expireApprovalsForPr("system", pr.prUrl, {
+      state: pr.state,
+      headSha: pr.headSha,
+      baseRef: pr.baseRef,
+      readAt,
+    });
   });
 
   const checkBranchProtection: Service["checkBranchProtection"] = Effect.fn(
@@ -986,6 +1548,9 @@ const make = Effect.gen(function* () {
     revertMerge,
     listApprovals,
     decideApproval,
+    decideAndMergeApproval,
+    reconcilePullRequestState,
+    reconcilePullRequestFromForge,
     checkBranchProtection,
     setKillSwitch,
   });
