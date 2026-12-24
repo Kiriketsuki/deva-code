@@ -56,13 +56,6 @@ model.
   picks its own modes, so only a caller at the broadest mode a thread may run in here (full access,
   or an administrator's ceiling below it) can start or change runs, change what workflows store, or
   read webhook paths. Narrower callers can still read runs.
-- **No agent tool call may carry a live credential.** The gate in
-  [`McpToolAccess.ts`](../../apps/server/src/mcp/McpToolAccess.ts) reads every text of a call,
-  before the handler and before the call goes to a linked environment. It runs ahead of the role
-  check, which skips outside clients. A new tool is covered without extra work. A field that takes
-  a secret on purpose goes into `SECRET_FIELDS` in
-  [`credentialGate.ts`](../../apps/server/src/mcp/credentialGate.ts). The paste check of the
-  composer reads the same list of forms. See [SECURITY.md](../../SECURITY.md#live-credentials-in-agent-tool-calls).
 - **A project's worktree layout commands run only as a person approved them.** The commands come
   from the project folder's `t3.json` and run as the server's OS user, so each runs only after a
   client session holding `terminal:operate` approved its exact text for that project.
