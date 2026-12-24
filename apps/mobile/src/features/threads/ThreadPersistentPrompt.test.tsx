@@ -572,7 +572,8 @@ describe("ThreadConstitutionSheet", () => {
     expect(computeMainMergesScrollY(109, 0)).toBe(93);
     expect(computeMainMergesScrollY(10, 0)).toBe(0);
     expect(computeMainMergesScrollY(109, 56)).toBe(37);
-    expect(computeMainMergesScrollY(40, 56)).toBe(-56);
+    expect(computeMainMergesScrollY(40, 56)).toBe(-32);
+    expect(computeMainMergesScrollY(10, 56)).toBe(-56);
   });
 
   it("waits for initial load before scrolling to Main merges and accounts for bar overlap", async () => {
