@@ -114,9 +114,10 @@ describe("findCredentialKinds", () => {
 
   it("names each kind once and never a value", () => {
     const token = withChecksum("ghp_");
-    expect(
-      findCredentialKinds(`${token} ${token} AKIA${random(16, BASE32)}`),
-    ).toEqual(["GitHub token", "AWS access key"]);
+    expect(findCredentialKinds(`${token} ${token} AKIA${random(16, BASE32)}`)).toEqual([
+      "GitHub token",
+      "AWS access key",
+    ]);
   });
 
   it.each([
@@ -127,7 +128,10 @@ describe("findCredentialKinds", () => {
     ["a pattern", "/^(gh[pousr]_)[A-Za-z0-9]{36}$/ and /AKIA[A-Z0-9]{16}/"],
     ["the alphabet as a body", "gho_abcdefghijklmnopqrstuvwxyz0123456789"],
     ["a repeated body", `gho_${"aB3dE6".repeat(6)}`],
-    ["letters and digits in turn", `sk-ant-api03-${"a1b2c3d4e5f6g7h8i9j0".repeat(5).slice(0, 93)}AA`],
+    [
+      "letters and digits in turn",
+      `sk-ant-api03-${"a1b2c3d4e5f6g7h8i9j0".repeat(5).slice(0, 93)}AA`,
+    ],
     ["words as a body", `sk-ant-api03-${"your-anthropic-key-goes-here-".repeat(4).slice(0, 93)}AA`],
     ["an identifier", `hf_${"loadPretrainedModelFromHubDirectory".slice(0, 34)}`],
     ["the AWS documentation key id", "AKIAIOSFODNN7EXAMPLE"],
@@ -136,7 +140,10 @@ describe("findCredentialKinds", () => {
       "aws_secret_access_key = wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
     ],
     ["a Slack sample", `xoxb-${"123456789012-".repeat(2)}abcdefghijklmnopqrstuvwx`],
-    ["a private key header in prose", "It begins with -----BEGIN PRIVATE KEY----- and a real body."],
+    [
+      "a private key header in prose",
+      "It begins with -----BEGIN PRIVATE KEY----- and a real body.",
+    ],
     [
       "a private key with a cut body",
       "-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA...\n-----END RSA PRIVATE KEY-----",
@@ -145,7 +152,10 @@ describe("findCredentialKinds", () => {
       "a private key with a filler body",
       `-----BEGIN PRIVATE KEY-----\n${`${"abc123".repeat(11).slice(0, 64)}\n`.repeat(4)}-----END PRIVATE KEY-----`,
     ],
-    ["a public key", `-----BEGIN PUBLIC KEY-----\n${random(64)}\n${random(64)}\n-----END PUBLIC KEY-----`],
+    [
+      "a public key",
+      `-----BEGIN PUBLIC KEY-----\n${random(64)}\n${random(64)}\n-----END PUBLIC KEY-----`,
+    ],
     // Forms that are often public or expired.
     ["a Google key", `AIza${random(35, URL_SAFE)}`],
     ["a JWT", jwtLike],

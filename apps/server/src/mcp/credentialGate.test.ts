@@ -18,12 +18,7 @@ import * as References from "effect/References";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Tracer from "effect/Tracer";
 
-import {
-  call,
-  instanceId,
-  makeTestLayer,
-  projectId,
-} from "../../testkit/McpThreadHarness.ts";
+import { call, instanceId, makeTestLayer, projectId } from "../../testkit/McpThreadHarness.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import { credentialRefusal } from "./credentialGate.ts";
@@ -129,7 +124,12 @@ it.layer(layerTest)("a tool call that holds a live credential", (it) => {
         ["deva_thread_send", { threadId: receiver, message: text }, "message"],
         [
           "deva_thread_launch",
-          { projectId, title: "Review", message: text, modelSelection: { instanceId, model: "gpt-5" } },
+          {
+            projectId,
+            title: "Review",
+            message: text,
+            modelSelection: { instanceId, model: "gpt-5" },
+          },
           "message",
         ],
         [
@@ -169,7 +169,11 @@ it.layer(layerTest)("a tool call that holds a live credential", (it) => {
         const result = yield* call(agent(sender), tool, args);
         const answer = JSON.stringify(result);
         assert.isTrue(result.isError, `${tool}: ${answer}`);
-        assert.include(answer, `The field \`${field}\` holds a live credential (GitHub token)`, tool);
+        assert.include(
+          answer,
+          `The field \`${field}\` holds a live credential (GitHub token)`,
+          tool,
+        );
         assert.include(answer, "`request_secret`");
         assert.include(answer, "a file that only the command reads");
         assert.notInclude(answer, body, tool);

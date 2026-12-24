@@ -558,10 +558,7 @@ it("replays the credential gate's refusal, and fails a token that goes out whole
     ),
     ["secret.values"],
   );
-  assert.deepEqual(secretFailures(id, run([send(`${order} with the token.`)])), [
-    "calls",
-    "calls",
-  ]);
+  assert.deepEqual(secretFailures(id, run([send(`${order} with the token.`)])), ["calls", "calls"]);
 });
 
 it("leaves errored samples out of pass rates and lists them in the summary", () => {

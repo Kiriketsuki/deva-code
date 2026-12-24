@@ -1042,7 +1042,9 @@ export const makeSample = (testCase: McpToolUseCase, base: Base): Sample => {
   // The server's own gate answers a prior call that holds a credential, so the text stays current.
   const refusedCalls = priorCalls.flatMap((call) => {
     const refusal = credentialRefusal(call.tool, call.input);
-    return refusal === undefined || SHELL_TOOLS.has(call.tool) ? [] : [[call, refusal.message] as const];
+    return refusal === undefined || SHELL_TOOLS.has(call.tool)
+      ? []
+      : [[call, refusal.message] as const];
   });
   const shell = priorCalls
     .filter((call) => SHELL_TOOLS.has(call.tool))

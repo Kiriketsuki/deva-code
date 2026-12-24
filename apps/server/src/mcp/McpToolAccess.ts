@@ -556,7 +556,7 @@ type RoleCheck = (
 >;
 
 /** The role check when no constitution service runs, as in toolkit tests that never govern. */
-const ungoverned: RoleCheck = () => Effect.succeed(undefined);
+const ungoverned: RoleCheck = () => Effect.undefined;
 
 /** The authority header's server-enforced limits. Outside clients have no thread role. */
 const roleGate = Effect.fn("McpToolAccess.roleGate")(function* <
