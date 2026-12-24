@@ -10,6 +10,10 @@ import {
   ThreadId,
   TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
+import {
+  ForwardCompatibleMergeBlockCauses,
+  ForwardCompatibleNullableMergeBlockCauseCode,
+} from "./mergeBlockCauses.ts";
 
 export const CoordinatorWaitId = TrimmedNonEmptyString.pipe(Schema.brand("CoordinatorWaitId"));
 export type CoordinatorWaitId = typeof CoordinatorWaitId.Type;
@@ -172,7 +176,9 @@ export const CoordinatorNeedsYouMergeApproval = Schema.Struct({
   checksPassed: Schema.optionalKey(NonNegativeInt),
   checksTotal: Schema.optionalKey(NonNegativeInt),
   reasons: Schema.Array(Schema.String),
+  causes: Schema.optionalKey(ForwardCompatibleMergeBlockCauses),
   lastError: Schema.NullOr(Schema.String),
+  lastErrorCode: Schema.optionalKey(ForwardCompatibleNullableMergeBlockCauseCode),
 });
 export type CoordinatorNeedsYouMergeApproval = typeof CoordinatorNeedsYouMergeApproval.Type;
 

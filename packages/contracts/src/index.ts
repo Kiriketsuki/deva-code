@@ -51,6 +51,7 @@ export * from "./orchestratorMcp.ts";
 export * from "./peerLink.ts";
 export * from "./threadMetadataMcp.ts";
 export * from "./governanceRoles.ts";
+export * from "./mergeBlockCauses.ts";
 export * from "./governance.ts";
 export * from "./governanceShellGuard.ts";
 export * from "./threadConstitution.ts";
