@@ -3,16 +3,17 @@ import { ProviderInstanceId, ScheduledTaskId, ThreadId } from "@deva/contracts";
 import * as Effect from "effect/Effect";
 
 import { ClaudeBackgroundWorkBlocksQueryReplacementError } from "../src/orchestration-v2/Adapters/ClaudeAdapter.ts";
-import { Provider, Story, type Steps, Thread } from "../testkit/story/Story.ts";
+import { Provider, Story, type StoryOptions, type Steps, Thread } from "../testkit/story/Story.ts";
 
 const model = { instanceId: ProviderInstanceId.make("claude"), model: "claude-sonnet-4-6" };
 const buildTask = { taskId: "build", kind: "command" as const, description: "Build" };
 
 /** A thread whose idle provider process runs one background command until `end` clears it. */
-const holdStory = (name: string) => {
+const holdStory = (name: string, options: Pick<StoryOptions, "wrapProjectionStore"> = {}) => {
   const work = { running: true };
   const story = Story.make({
     name,
+    ...options,
     defaultModel: model,
     providers: {
       claude: {
@@ -249,6 +250,44 @@ describe("Spec: a message waits for background work", () => {
       ...h.end,
       ...h.finishes("edited"),
       Story.runs(h.t1, ["completed", "completed", "cancelled"]),
+    );
+  });
+
+  it.effect("ends the run as failed if it cannot return to the queue", () => {
+    let breaksNextRead = false;
+    const h = holdStory("hold-write-fails", {
+      wrapProjectionStore: (store) => ({
+        ...store,
+        getThreadRecords: (threadId, records, filter) => {
+          const returnsRun =
+            breaksNextRead &&
+            records.length === 1 &&
+            records[0] === "turnItems" &&
+            filter?.turnItemTypes?.[0] === "user_message" &&
+            filter.turnItemRunIds?.length === 1;
+          if (!returnsRun) return store.getThreadRecords(threadId, records, filter);
+          breaksNextRead = false;
+          return Effect.die("made-up read failure");
+        },
+      }),
+    });
+    return h.story(
+      ...h.begin,
+      Story.when(Thread.send(h.t1, "held")),
+      Story.call(Provider.startTurn, { threadId: h.t1, text: "held" }),
+      Story.projection(h.t1, () => {
+        breaksNextRead = true;
+      }),
+      Story.fail(
+        Provider.startTurn,
+        Provider.startError(new ClaudeBackgroundWorkBlocksQueryReplacementError()),
+      ),
+      Story.runs(h.t1, ["completed", "failed"]),
+      Story.projection(h.t1, (p) => {
+        assert.isFalse(breaksNextRead);
+        assert.isNotNull(p.runs[1]!.completedAt);
+        assert.isTrue(p.turnItems.some((item) => item.type === "error"));
+      }),
     );
   });
 
