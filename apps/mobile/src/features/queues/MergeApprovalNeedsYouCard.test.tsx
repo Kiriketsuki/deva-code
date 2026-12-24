@@ -1038,4 +1038,117 @@ describe("MergeApprovalNeedsYouCard (mobile)", () => {
     expect(h.container.textContent).not.toContain("Not merged:");
     expect(h.buttonByText("Dismiss")).toBeUndefined();
   });
+
+  it("checks includeResolved in chat on a closed refusal so a PR merged on another device never shows Not merged (R2-2)", async () => {
+    const openItem = makeMergeItem({
+      mergeApproval: { approvalId: "appr-mobile-r2-2", prNumber: NonNegativeInt.make(456) },
+    });
+    const mergedElsewhere: CoordinatorNeedsYouItem = {
+      ...openItem,
+      status: "resolved",
+      chosenOptionId: MERGE_APPROVAL_APPROVE_OPTION_ID,
+      humanNote: "Merged at abc1234.",
+      updatedAt: IsoDateTime.make("2026-12-24T10:05:00.000Z"),
+    };
+    using h = createHarness([openItem]);
+    let requestedIncludeResolved = false;
+    const baseQueues = h.queues;
+    const trackedQueues = {
+      ...baseQueues,
+      threadSnapshotAtom: (
+        env: EnvironmentId,
+        tid: ThreadId,
+        options?: { readonly includeResolved?: boolean },
+      ) => {
+        if (options?.includeResolved) requestedIncludeResolved = true;
+        return baseQueues.threadSnapshotAtom(env, tid, options);
+      },
+    } as typeof baseQueues;
+
+    mocks.resolveNeedsYou.mockReturnValue(
+      Effect.fail(
+        new CoordinatorQueueConflictError({
+          entity: "needs_you",
+          id: openItem.id,
+          reason: "already resolved",
+        }),
+      ),
+    );
+    const governance = {
+      listApprovals: { run: mocks.listApprovals, permissionAtom: () => Atom.make(false) },
+      decideApproval: { run: mocks.decideApproval, permissionAtom: () => Atom.make(true) },
+      executeMerge: { run: mocks.executeMerge, permissionAtom: () => Atom.make(true) },
+      approvalEvents: () => Atom.make(AsyncResult.initial()),
+    } as unknown as Parameters<typeof GovernanceMergeApprovalCard>[0]["governance"];
+    const constitution = {
+      get: { run: mocks.constitutionGet },
+      update: { run: mocks.constitutionUpdate, permissionAtom: () => Atom.make(true) },
+      cachedAtom: () => Atom.make(null),
+    } as unknown as Parameters<typeof GovernanceMergeApprovalCard>[0]["constitution"];
+
+    await h.render(
+      <GovernanceMergeApprovalCard
+        environmentId={ENV}
+        threadId={THREAD}
+        threadRole="orch"
+        queues={trackedQueues}
+        governance={governance}
+        constitution={constitution}
+      />,
+    );
+    h.advanceGuard(600);
+
+    // User taps Approve and merge while the open snapshot still shows the card, server refuses "already resolved" and closes it.
+    await act(async () => {
+      h.buttonByText("Approve and merge")!.click();
+    });
+    await act(async () => {
+      h.publish([]);
+    });
+    expect(requestedIncludeResolved).toBe(true);
+
+    // Resolved snapshot arrives with the merged item -> chat clears the closed refusal notice.
+    await act(async () => {
+      h.publishResolved([mergedElsewhere]);
+    });
+    expect(h.container.textContent).not.toContain("Not merged:");
+    expect(h.container.textContent).not.toContain("Merge #456 into main, shop-app");
+    expect(h.buttonByText("Dismiss")).toBeUndefined();
+  });
+
+  it("uses standard solid danger and warning notice surfaces instead of translucent /15 fills on mobile", async () => {
+    const refusedItem = makeMergeItem({
+      mergeApproval: {
+        lastError: "GitHub refused the merge (HTTP 409).",
+        lastErrorCode: "github_merge_refused",
+      },
+    });
+    using h = createHarness([refusedItem]);
+    mocks.resolveNeedsYou.mockReturnValue(Effect.interrupt);
+    await h.render(
+      <MergeApprovalNeedsYouCard environmentId={ENV} item={refusedItem} queues={h.queues} />,
+    );
+    const dangerBox = [...h.container.querySelectorAll("div")].find(
+      (div) =>
+        div.className.includes("rounded-xl") &&
+        div.textContent?.includes("Not merged: GitHub refused the merge (HTTP 409)."),
+    );
+    expect(dangerBox?.className).toContain("bg-danger");
+    expect(dangerBox?.className).toContain("border-danger-border");
+    expect(dangerBox?.className).not.toContain("bg-danger/15");
+
+    // Trigger connection_lost to check the warning notice surface too.
+    h.advanceGuard(600);
+    await act(async () => {
+      h.buttonByText("Try again")!.click();
+    });
+    const warningBox = [...h.container.querySelectorAll("div")].find(
+      (div) =>
+        div.className.includes("rounded-xl") &&
+        div.textContent?.includes("Connection lost. Deva Code checks the result."),
+    );
+    expect(warningBox?.className).toContain("bg-warning");
+    expect(warningBox?.className).toContain("border-warning-border");
+    expect(warningBox?.className).not.toContain("bg-warning/15");
+  });
 });

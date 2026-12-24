@@ -241,6 +241,10 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
     cardGuard.beginPress(now, layoutGuard?.isBlocked(now) ?? false);
   };
 
+  const cancelActionPress = () => {
+    cardGuard.cancelPress();
+  };
+
   const allowActionPress = () => {
     const now = nowForMergeGuard();
     return cardGuard.allowPressAction(now, layoutGuard?.isBlocked(now) ?? false);
@@ -426,7 +430,7 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
         </Text>
       ) : null}
       {model.state === "connection_lost" ? (
-        <View className="rounded-xl bg-warning/15 px-3 py-2">
+        <View className="rounded-xl border border-warning-border bg-warning px-3 py-2">
           <Text textRole="footnote" className="font-t3-medium text-warning-foreground">
             {gt`Connection lost. Deva Code checks the result.`}
           </Text>
@@ -440,7 +444,7 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
         </View>
       ) : null}
       {model.state === "not_merged" && model.errorText ? (
-        <View className="rounded-xl bg-danger/15 px-3 py-2">
+        <View className="rounded-xl border border-danger-border bg-danger px-3 py-2">
           <Text textRole="footnote" className="font-t3-medium text-danger-foreground">
             {prefixNotMerged ? gt`Not merged: ${{ cause: model.errorText }}` : model.errorText}
           </Text>
@@ -450,7 +454,7 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
         <View
           className={
             model.closedOutcome === "not_merged"
-              ? "rounded-xl bg-danger/15 px-3 py-2"
+              ? "rounded-xl border border-danger-border bg-danger px-3 py-2"
               : model.closedOutcome === "merged"
                 ? "rounded-xl bg-update px-3 py-2"
                 : "rounded-xl bg-subtle-strong px-3 py-2"
@@ -497,6 +501,7 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
             busyAppearance="active"
             disabled={primaryDisabled}
             onPressIn={beginActionPress}
+            onPressCancel={cancelActionPress}
             onPress={() => void runDecision("approve")}
           />
           {model.showOpenMergeRules && onOpenMergeRules ? (
@@ -517,6 +522,7 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
               fullWidth
               disabled={model.switchAutonomousDisabled}
               onPressIn={beginActionPress}
+              onPressCancel={cancelActionPress}
               onPress={() => void runSwitchAutonomous()}
             />
           ) : null}
@@ -544,6 +550,7 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
               busyAppearance="active"
               disabled={declineDisabled}
               onPressIn={beginActionPress}
+              onPressCancel={cancelActionPress}
               onPress={() => void runDecision("decline")}
             />
           ) : null}

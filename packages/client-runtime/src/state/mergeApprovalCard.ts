@@ -64,6 +64,7 @@ export interface MergeActionTapGuard {
   readonly syncKeys: (signature: string, now?: number) => void;
   readonly isBlocked: (now?: number) => boolean;
   readonly beginPress: (now?: number, externalBlocked?: boolean) => boolean;
+  readonly cancelPress: () => void;
   readonly allowPressAction: (now?: number, externalBlocked?: boolean) => boolean;
 }
 
@@ -76,7 +77,7 @@ export function createMergeActionTapGuard(
   windowMs: number = MERGE_ACTION_SETTLE_MS,
 ): MergeActionTapGuard {
   let blockedUntil = initialNow + windowMs;
-  let startedBlocked: boolean | null = null;
+  let startedBlockedUntil: number | null = null;
   let lastKeys: string | null = null;
   const bump = (now = nowForMergeGuard()) => {
     blockedUntil = Math.max(blockedUntil, now + windowMs);
@@ -94,13 +95,16 @@ export function createMergeActionTapGuard(
     },
     beginPress(now = nowForMergeGuard(), externalBlocked = false) {
       const blocked = now < blockedUntil || externalBlocked;
-      startedBlocked = blocked;
+      startedBlockedUntil = blocked ? Math.max(blockedUntil + windowMs, now + windowMs * 2) : null;
       return !blocked;
     },
+    cancelPress() {
+      startedBlockedUntil = null;
+    },
     allowPressAction(now = nowForMergeGuard(), externalBlocked = false) {
-      const wasBlocked = startedBlocked;
-      startedBlocked = null;
-      if (wasBlocked === true) return false;
+      const blockedUntilPress = startedBlockedUntil;
+      startedBlockedUntil = null;
+      if (blockedUntilPress !== null && now < blockedUntilPress) return false;
       return now >= blockedUntil && !externalBlocked;
     },
   };
@@ -1001,19 +1005,32 @@ export const mergeApprovalOutcomesAtom = Atom.make<
   ReadonlyMap<string, MergeApprovalRecordedOutcome>
 >(new Map()).pipe(Atom.keepAlive, Atom.withLabel("merge-approval-outcomes"));
 
+interface ObservedMergeSnapshot {
+  readonly snapshot: CoordinatorQueueSnapshot;
+  readonly threadId: ThreadId | null;
+}
+
 const mergeObservedSnapshotsAtom = Atom.make<
-  ReadonlyMap<EnvironmentId, ReadonlyArray<CoordinatorQueueSnapshot>>
+  ReadonlyMap<EnvironmentId, ReadonlyArray<ObservedMergeSnapshot>>
 >(new Map()).pipe(Atom.keepAlive, Atom.withLabel("merge-observed-snapshots"));
 
 function observeMergeSnapshot(
   registry: AtomRegistry.AtomRegistry,
   environmentId: EnvironmentId,
   snapshot: CoordinatorQueueSnapshot,
+  threadId: ThreadId | null = null,
 ): void {
   const current = registry.get(mergeObservedSnapshotsAtom);
   const existing = current.get(environmentId);
-  if (existing !== undefined && existing.includes(snapshot)) return;
-  const snapshots = [...(existing ?? []), snapshot].slice(-MAX_OBSERVED_SNAPSHOTS_PER_ENV);
+  if (
+    existing !== undefined &&
+    existing.some((entry) => entry.snapshot === snapshot && entry.threadId === threadId)
+  ) {
+    return;
+  }
+  const snapshots = [...(existing ?? []), { snapshot, threadId }].slice(
+    -MAX_OBSERVED_SNAPSHOTS_PER_ENV,
+  );
   const next = new Map(current);
   next.set(environmentId, snapshots);
   registry.set(mergeObservedSnapshotsAtom, next);
@@ -1023,9 +1040,15 @@ function collectKnownSnapshots(
   registry: AtomRegistry.AtomRegistry,
   environmentId: EnvironmentId,
   directSnapshots: ReadonlyArray<CoordinatorQueueSnapshot>,
+  threadId?: ThreadId,
 ): ReadonlySet<CoordinatorQueueSnapshot> {
   const observed = registry.get(mergeObservedSnapshotsAtom).get(environmentId);
-  const snapshots = new Set<CoordinatorQueueSnapshot>(observed ?? []);
+  const snapshots = new Set<CoordinatorQueueSnapshot>();
+  for (const entry of observed ?? []) {
+    if (entry.threadId === null || (threadId !== undefined && entry.threadId === threadId)) {
+      snapshots.add(entry.snapshot);
+    }
+  }
   for (const snapshot of directSnapshots) snapshots.add(snapshot);
   return snapshots;
 }
@@ -1080,9 +1103,10 @@ export function releaseMergeApprovalsOnSnapshot(
   registry: AtomRegistry.AtomRegistry,
   environmentId: EnvironmentId,
   snapshot: CoordinatorQueueSnapshot | null,
+  options?: { readonly threadId?: ThreadId },
 ): void {
   if (snapshot === null) return;
-  observeMergeSnapshot(registry, environmentId, snapshot);
+  observeMergeSnapshot(registry, environmentId, snapshot, options?.threadId ?? null);
   const current = registry.get(mergeApprovalsInFlightAtom);
   let changed = false;
   const next = new Map(current);
@@ -1110,7 +1134,7 @@ export function syncMergeApprovalsWithSnapshot(
   options?: { readonly threadId?: ThreadId },
 ): void {
   if (snapshot === null) return;
-  releaseMergeApprovalsOnSnapshot(registry, environmentId, snapshot);
+  releaseMergeApprovalsOnSnapshot(registry, environmentId, snapshot, options);
 
   const current = registry.get(mergeApprovalOutcomesAtom);
   const notices = registry.get(mergeApprovalClosedNoticesAtom);
@@ -1245,6 +1269,7 @@ export async function executeMergeApprovalDecision(input: {
     registry,
     environmentId,
     input.getCurrentSnapshots(),
+    item.threadId,
   );
   const run = await runMergeApprovalExclusive<MergeApprovalDecisionResult>(
     registry,
@@ -1286,7 +1311,12 @@ export async function executeMergeApprovalDecision(input: {
         };
       }
       if (isAtomCommandOutcomeUnknown(result) || isAtomCommandInterrupted(result)) {
-        const known = collectKnownSnapshots(registry, environmentId, input.getCurrentSnapshots());
+        const known = collectKnownSnapshots(
+          registry,
+          environmentId,
+          input.getCurrentSnapshots(),
+          item.threadId,
+        );
         return {
           result: { kind: "connection_lost" as const },
           connectionLost: { seenSnapshots: [...known] },
@@ -1295,7 +1325,12 @@ export async function executeMergeApprovalDecision(input: {
       const error = squashAtomCommandFailure(result);
       const cause = extractConflictReason(error) ?? input.formatError(error);
       const snapshotsNow = input.getCurrentSnapshots();
-      const knownAfter = collectKnownSnapshots(registry, environmentId, snapshotsNow);
+      const knownAfter = collectKnownSnapshots(
+        registry,
+        environmentId,
+        snapshotsNow,
+        item.threadId,
+      );
       const newSnapshotsSinceTap = [...knownAfter].filter((snap) => !knownBeforeTap.has(snap));
       const snapshotsToInspect = [...snapshotsNow, ...newSnapshotsSinceTap];
 
@@ -1319,19 +1354,22 @@ export async function executeMergeApprovalDecision(input: {
         return { result: { kind: "refused_closed" as const, cause } };
       }
 
+      // Check only snapshots covering this item's scope so another thread's snapshot cannot mark it gone.
       const newestPostTapSnap = newSnapshotsSinceTap.at(-1);
+      const sameScopeSnapshots =
+        snapshotsNow.length > 0
+          ? snapshotsNow
+          : newestPostTapSnap !== undefined
+            ? [newestPostTapSnap]
+            : [];
       const alreadyGone =
         isCoordinatorQueueNotFoundError(error) ||
         closedMatch !== undefined ||
-        (snapshotsNow.length > 0 &&
-          !snapshotsNow.some((snap) =>
+        (sameScopeSnapshots.length > 0 &&
+          !sameScopeSnapshots.some((snap) =>
             snap.needsYou.some(
               (candidate) => candidate.id === item.id && candidate.status === "open",
             ),
-          )) ||
-        (newestPostTapSnap !== undefined &&
-          !newestPostTapSnap.needsYou.some(
-            (candidate) => candidate.id === item.id && candidate.status === "open",
           ));
 
       if (alreadyGone) {
