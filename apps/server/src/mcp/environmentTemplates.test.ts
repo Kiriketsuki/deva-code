@@ -10,6 +10,7 @@ import {
   DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
   EventId,
+  IsoDateTime,
   type EnvironmentTemplate,
   MessageId,
   type ModelSelection,
@@ -535,7 +536,7 @@ it.layer(makeLayerAllAdvertisedTools())("DEVA_TOOL_TO_TOOLKIT coverage", (it) =>
       `;
         yield* sink.publish({
           type: "governance.merge.approval_requested",
-          occurredAt: DateTime.makeUnsafe("2026-12-24T00:00:00.000Z"),
+          occurredAt: IsoDateTime.make("2026-12-24T00:00:00.000Z"),
           actor: "user",
           approvalId,
           threadId,

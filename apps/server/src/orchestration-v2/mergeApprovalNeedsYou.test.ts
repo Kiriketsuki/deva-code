@@ -16,6 +16,8 @@ import {
   CoordinatorVisualArtifact,
   CoordinatorWaitItem,
   ForwardCompatibleArray,
+  type GovernanceApprovalRequiredError,
+  type GovernanceError,
   GovernanceOperationError,
   IsoDateTime,
   MessageId,
@@ -186,14 +188,58 @@ const makeStack = (forge: FakeForge, sentRef?: Ref.Ref<ReadonlyArray<SentMessage
 const updateRole = (input: ThreadConstitutionUpdateInput) =>
   Effect.flatMap(ThreadConstitutionService, (service) => service.update(input, USER));
 
+const expectApprovalRequired = (error: GovernanceError): GovernanceApprovalRequiredError => {
+  if (error._tag !== "GovernanceApprovalRequiredError") {
+    return assert.fail(`Expected GovernanceApprovalRequiredError, got ${error._tag}`);
+  }
+  return error;
+};
+
+const LegacyNeedsYouItem = Schema.Struct({
+  id: CoordinatorNeedsYouId,
+  threadId: ThreadId,
+  projectId: Schema.NullOr(ProjectId),
+  title: TrimmedNonEmptyString,
+  summary: Schema.String,
+  category: CoordinatorNeedsYouCategory,
+  priority: CoordinatorNeedsYouPriority,
+  options: Schema.Array(CoordinatorNeedsYouOption),
+  questions: Schema.optionalKey(Schema.Array(CoordinatorNeedsYouQuestion)),
+  dedupeKey: Schema.optionalKey(Schema.NullOr(TrimmedNonEmptyString)),
+  revision: Schema.optionalKey(PositiveInt),
+  answers: Schema.optionalKey(Schema.Array(CoordinatorNeedsYouAnswer)),
+  allowCustomAnswer: Schema.Boolean,
+  defaultTaken: Schema.NullOr(Schema.String),
+  visualArtifact: Schema.NullOr(CoordinatorVisualArtifact),
+  status: CoordinatorNeedsYouStatus,
+  chosenOptionId: Schema.NullOr(TrimmedNonEmptyString),
+  humanNote: Schema.NullOr(Schema.String),
+  steerStatus: CoordinatorSteerStatus,
+  steerDelivery: Schema.NullOr(CoordinatorSteerDelivery),
+  steerRunId: Schema.NullOr(RunId),
+  steerError: Schema.NullOr(Schema.String),
+  createdAt: IsoDateTime,
+  updatedAt: IsoDateTime,
+  resolvedAt: Schema.NullOr(IsoDateTime),
+});
+const LegacySnapshot = Schema.Struct({
+  sequence: Schema.Int,
+  counts: CoordinatorQueueCounts,
+  waits: ForwardCompatibleArray(CoordinatorWaitItem),
+  needsYou: ForwardCompatibleArray(LegacyNeedsYouItem),
+  decisions: ForwardCompatibleArray(CoordinatorDecisionItem),
+});
+const decodeLegacySnapshot = Schema.decodeUnknownEffect(LegacySnapshot);
+
 const openMainApproval = (prUrl = PR_URL, headSha = HEAD_SHA) =>
   Effect.gen(function* () {
     const governance = yield* ThreadGovernanceService;
     yield* updateRole({ threadId: OWNER, threadRole: "owner" });
-    const error = yield* Effect.flip(
-      governance.executeMerge(agent(OWNER), { threadId: OWNER, prUrl, headSha }),
+    const error = expectApprovalRequired(
+      yield* Effect.flip(
+        governance.executeMerge(agent(OWNER), { threadId: OWNER, prUrl, headSha }),
+      ),
     );
-    assert.strictEqual(error._tag, "GovernanceApprovalRequiredError");
     return error.approvalId;
   });
 
@@ -331,7 +377,7 @@ describe("merge approval in Needs You", () => {
           const approvalId = yield* openMainApproval();
           const itemId = mergeApprovalNeedsYouId(approvalId);
 
-          const attempts = [
+          const attempts: ReadonlyArray<Effect.Effect<unknown, unknown>> = [
             queues.resolveNeedsYou({
               maker: agent(OWNER),
               id: itemId,
@@ -626,14 +672,15 @@ describe("merge approval in Needs You", () => {
               { ownerThreadId: OWNER_B, orchMergeMode: "report_to_owner" },
             ],
           });
-          const orchErr = yield* Effect.flip(
-            governance.executeMerge(agent(ORCH), {
-              threadId: ORCH,
-              prUrl: PR_URL_2,
-              headSha: HEAD_SHA,
-            }),
+          const orchErr = expectApprovalRequired(
+            yield* Effect.flip(
+              governance.executeMerge(agent(ORCH), {
+                threadId: ORCH,
+                prUrl: PR_URL_2,
+                headSha: HEAD_SHA,
+              }),
+            ),
           );
-          assert.strictEqual(orchErr._tag, "GovernanceApprovalRequiredError");
           const orchApprovalId = orchErr.approvalId;
 
           const [voteA, voteB] = yield* Effect.all(
@@ -1006,14 +1053,15 @@ describe("merge approval in Needs You", () => {
             threadRole: "orch",
             stakeholders: [{ ownerThreadId: OWNER_B, orchMergeMode: "report_to_owner" }],
           });
-          const cappedError = yield* Effect.flip(
-            governance.executeMerge(agent(ORCH), {
-              threadId: ORCH,
-              prUrl: PR_URL,
-              headSha: HEAD_SHA,
-            }),
+          const cappedError = expectApprovalRequired(
+            yield* Effect.flip(
+              governance.executeMerge(agent(ORCH), {
+                threadId: ORCH,
+                prUrl: PR_URL,
+                headSha: HEAD_SHA,
+              }),
+            ),
           );
-          assert.strictEqual(cappedError._tag, "GovernanceApprovalRequiredError");
           assert.strictEqual(cappedError.inNeedsYou, false);
           assert.include(cappedError.message, "capping-Owner approval request");
           assert.notInclude(cappedError.message, "Needs You");
@@ -1023,14 +1071,15 @@ describe("merge approval in Needs You", () => {
           // Unowned Orch approval shows in Needs You with details, Needs You text, and without mainRequest.
           forge.pr = { ...forge.pr, prUrl: PR_URL_2, number: 8 };
           yield* updateRole({ threadId: ORCH, threadRole: "orch", stakeholders: [] });
-          const unownedError = yield* Effect.flip(
-            governance.executeMerge(agent(ORCH), {
-              threadId: ORCH,
-              prUrl: PR_URL_2,
-              headSha: HEAD_SHA,
-            }),
+          const unownedError = expectApprovalRequired(
+            yield* Effect.flip(
+              governance.executeMerge(agent(ORCH), {
+                threadId: ORCH,
+                prUrl: PR_URL_2,
+                headSha: HEAD_SHA,
+              }),
+            ),
           );
-          assert.strictEqual(unownedError._tag, "GovernanceApprovalRequiredError");
           assert.strictEqual(unownedError.inNeedsYou, true);
           assert.include(unownedError.message, "in Needs You");
           assert.include(unownedError.message, "Do not add a deva_needs_you card");
@@ -1081,42 +1130,8 @@ describe("merge approval in Needs You", () => {
         );
 
         // Pre-PR1 client schema without mergeApproval decodes the snapshot cleanly.
-        const LegacyNeedsYouItem = Schema.Struct({
-          id: CoordinatorNeedsYouId,
-          threadId: ThreadId,
-          projectId: Schema.NullOr(ProjectId),
-          title: TrimmedNonEmptyString,
-          summary: Schema.String,
-          category: CoordinatorNeedsYouCategory,
-          priority: CoordinatorNeedsYouPriority,
-          options: Schema.Array(CoordinatorNeedsYouOption),
-          questions: Schema.optionalKey(Schema.Array(CoordinatorNeedsYouQuestion)),
-          dedupeKey: Schema.optionalKey(Schema.NullOr(TrimmedNonEmptyString)),
-          revision: Schema.optionalKey(PositiveInt),
-          answers: Schema.optionalKey(Schema.Array(CoordinatorNeedsYouAnswer)),
-          allowCustomAnswer: Schema.Boolean,
-          defaultTaken: Schema.NullOr(Schema.String),
-          visualArtifact: Schema.NullOr(CoordinatorVisualArtifact),
-          status: CoordinatorNeedsYouStatus,
-          chosenOptionId: Schema.NullOr(TrimmedNonEmptyString),
-          humanNote: Schema.NullOr(Schema.String),
-          steerStatus: CoordinatorSteerStatus,
-          steerDelivery: Schema.NullOr(CoordinatorSteerDelivery),
-          steerRunId: Schema.NullOr(RunId),
-          steerError: Schema.NullOr(Schema.String),
-          createdAt: IsoDateTime,
-          updatedAt: IsoDateTime,
-          resolvedAt: Schema.NullOr(IsoDateTime),
-        });
-        const LegacySnapshot = Schema.Struct({
-          sequence: Schema.Int,
-          counts: CoordinatorQueueCounts,
-          waits: ForwardCompatibleArray(CoordinatorWaitItem),
-          needsYou: ForwardCompatibleArray(LegacyNeedsYouItem),
-          decisions: ForwardCompatibleArray(CoordinatorDecisionItem),
-        });
         const wire = JSON.parse(JSON.stringify(snap)) as unknown;
-        const decoded = Schema.decodeUnknownSync(LegacySnapshot)(wire);
+        const decoded = yield* decodeLegacySnapshot(wire);
         assert.strictEqual(decoded.needsYou.length, 2);
         assert.strictEqual(decoded.needsYou[0]?.options.length, 2);
       }).pipe(Effect.provide(makeStack(forge)));
@@ -1211,7 +1226,7 @@ describe("merge approval in Needs You", () => {
                 'newer-after-read', ${OWNER}, ${PR_URL}, ${newerHead}, 'main', '[]', '{}', 'pending', ${later}
               )
             `;
-          });
+          }).pipe(Effect.orDie);
           yield* governance.reconcilePullRequestFromForge(PR_URL);
           forge.afterRead = undefined;
           const afterOldRead = yield* queues.listNeedsYou({ status: "open" });

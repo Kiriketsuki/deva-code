@@ -33,12 +33,12 @@ import {
   resolveStrictestOrchMergeMode,
 } from "@deva/contracts";
 import * as Context from "effect/Context";
-import * as Data from "effect/Data";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Result from "effect/Result";
+import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ServerSettings from "../serverSettings.ts";
@@ -170,10 +170,10 @@ export type DecideAndMergeApprovalResult =
       readonly threadMessage: string;
     };
 
-class MergeInFlightError extends Data.TaggedError("MergeInFlightError")<{
-  readonly threadId: ThreadId;
-  readonly prUrl: string;
-}> {}
+class MergeInFlightError extends Schema.TaggedError<MergeInFlightError>()("MergeInFlightError", {
+  threadId: ThreadId,
+  prUrl: Schema.String,
+}) {}
 
 const toMergeInFlightDenied = (error: MergeInFlightError) =>
   new GovernanceMergeDeniedError({
@@ -303,7 +303,7 @@ const make = Effect.gen(function* () {
     const prUrl = canonicalPullRequestUrl(rawPrUrl);
     // Once claimed, run the merge and database record to completion even if the client disconnects.
     return Effect.uninterruptible(
-      Effect.suspend(() => {
+      Effect.suspend((): Effect.Effect<A, E | MergeInFlightError, R> => {
         if (inFlightMerges.has(prUrl)) {
           return Effect.fail(new MergeInFlightError({ threadId, prUrl }));
         }
