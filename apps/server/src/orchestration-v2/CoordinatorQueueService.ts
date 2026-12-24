@@ -769,6 +769,11 @@ const make = Effect.gen(function* () {
     Effect.asVoid,
   );
 
+  if (Option.isNone(governanceOption)) {
+    yield* Effect.logWarning(
+      "ThreadGovernanceService is unavailable. Merge approval actions in Needs You are disabled.",
+    );
+  }
   if (Option.isSome(governanceEventsOption)) {
     yield* governanceEventsOption.value.subscribe.pipe(
       Stream.runForEach((event) =>
@@ -779,6 +784,10 @@ const make = Effect.gen(function* () {
           : Effect.void,
       ),
       Effect.forkScoped({ startImmediately: true }),
+    );
+  } else {
+    yield* Effect.logWarning(
+      "GovernanceEventSink is unavailable. Merge approval live updates in Needs You are disabled.",
     );
   }
 
@@ -988,12 +997,10 @@ const make = Effect.gen(function* () {
     if (input.category !== undefined && input.category !== "risk") {
       return normalItems;
     }
-    const approvalItems = (
-      yield* readMergeApprovalNeedsYouRows({
-        threadId: input.threadId ?? null,
-        openOnly: input.status === "open",
-      })
-    ).filter((item) => input.status === undefined || item.status === input.status);
+    const approvalItems = (yield* readMergeApprovalNeedsYouRows({
+      threadId: input.threadId ?? null,
+      openOnly: input.status === "open",
+    })).filter((item) => input.status === undefined || item.status === input.status);
     if (approvalItems.length === 0) return normalItems;
     return [...normalItems, ...approvalItems].toSorted(compareNeedsYouItems);
   });
@@ -1093,8 +1100,7 @@ const make = Effect.gen(function* () {
     return {
       sequence,
       counts: {
-        openNeedsYou:
-          (needsYouCountRows[0]?.count ?? 0) + (mergeApprovalCountRows[0]?.count ?? 0),
+        openNeedsYou: (needsYouCountRows[0]?.count ?? 0) + (mergeApprovalCountRows[0]?.count ?? 0),
         openWaits: waitCountRows[0]?.count ?? 0,
         activeDecisions: decisionCountRows[0]?.count ?? 0,
       },
@@ -1691,7 +1697,10 @@ const make = Effect.gen(function* () {
           if (batch.threadId !== undefined && existing.threadId !== batch.threadId) {
             return yield* invalid("threadId", "All items must belong to the specified thread.");
           }
-          if (input.expectedRevision !== undefined && input.expectedRevision !== existing.revision) {
+          if (
+            input.expectedRevision !== undefined &&
+            input.expectedRevision !== existing.revision
+          ) {
             return yield* new CoordinatorQueueConflictError({
               entity: "needs_you",
               id: input.id,
@@ -1823,11 +1832,45 @@ const make = Effect.gen(function* () {
 
         const result = outcome.success;
         if (result.outcome === "merged" || result.outcome === "declined") {
+          const fallbackNow = DateTime.formatIso(yield* DateTime.now);
+          const fallbackDecision: CoordinatorDecisionItem = {
+            id: CoordinatorDecisionId.make(`decision:merge-approval:${entry.approvalId}`),
+            threadId: entry.item.threadId,
+            projectId: entry.item.projectId,
+            sourceNeedsYouId: entry.item.id,
+            actor: "user",
+            category: "risk",
+            title: entry.item.title,
+            chosenOption: entry.decision === "approved" ? "Approve once" : "Decline",
+            rationale: result.threadMessage,
+            alternatives: [entry.decision === "approved" ? "Decline" : "Approve once"],
+            reversible: entry.decision !== "approved",
+            visualArtifact: null,
+            status: "active",
+            version: 1,
+            overrideChoice: null,
+            overrideNote: null,
+            overriddenAt: null,
+            steerStatus: "none",
+            steerDelivery: null,
+            steerRunId: null,
+            steerError: null,
+            createdAt: fallbackNow,
+            updatedAt: fallbackNow,
+          };
+          // Never fail or stop later merges after a merge or decline already succeeded.
           const decisionRecord = yield* recordMergeApprovalDecision({
             item: entry.item,
             decision: entry.decision,
             rationale: result.threadMessage,
-          });
+          }).pipe(
+            Effect.catch((cause) =>
+              Effect.logWarning("Failed to persist merge approval decision", {
+                approvalId: entry.approvalId,
+                cause,
+              }).pipe(Effect.as(fallbackDecision)),
+            ),
+          );
           let steerStatus: CoordinatorSteerStatus = shouldSteer ? "sent" : "skipped";
           let steerDelivery: CoordinatorSteerDelivery | null = null;
           let steerRunId: RunId | null = null;
@@ -1847,7 +1890,14 @@ const make = Effect.gen(function* () {
           yield* notifyChanged;
           const [latestItem] = yield* readMergeApprovalNeedsYouRows({
             approvalId: entry.approvalId,
-          });
+          }).pipe(
+            Effect.catch((cause) =>
+              Effect.logWarning("Failed to re-read merge approval after completion", {
+                approvalId: entry.approvalId,
+                cause,
+              }).pipe(Effect.as([] as ReadonlyArray<CoordinatorNeedsYouItem>)),
+            ),
+          );
           const resolvedItem: CoordinatorNeedsYouItem = {
             ...(latestItem ?? entry.item),
             status: result.outcome === "merged" ? "resolved" : "dismissed",
@@ -1875,7 +1925,14 @@ const make = Effect.gen(function* () {
           }
           const [latestItem] = yield* readMergeApprovalNeedsYouRows({
             approvalId: entry.approvalId,
-          });
+          }).pipe(
+            Effect.catch((cause) =>
+              Effect.logWarning("Failed to re-read merge approval after failure", {
+                approvalId: entry.approvalId,
+                cause,
+              }).pipe(Effect.as([] as ReadonlyArray<CoordinatorNeedsYouItem>)),
+            ),
+          );
           itemsByPosition.set(entry.position, latestItem ?? entry.item);
           firstMergeFailure ??= new CoordinatorQueueConflictError({
             entity: "needs_you",
@@ -1953,7 +2010,14 @@ const make = Effect.gen(function* () {
         key: "declined",
         text: result.threadMessage,
       });
-      const [latestItem] = yield* readMergeApprovalNeedsYouRows({ approvalId });
+      const [latestItem] = yield* readMergeApprovalNeedsYouRows({ approvalId }).pipe(
+        Effect.catch((cause) =>
+          Effect.logWarning("Failed to re-read merge approval after dismiss", {
+            approvalId,
+            cause,
+          }).pipe(Effect.as([] as ReadonlyArray<CoordinatorNeedsYouItem>)),
+        ),
+      );
       return {
         item: {
           ...(latestItem ?? existingItem),

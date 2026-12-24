@@ -496,9 +496,15 @@ export class GovernanceApprovalRequiredError extends Schema.TaggedError<Governan
     prUrl: Schema.String,
     approvalId: Schema.String,
     reasons: Schema.optional(Schema.Array(Schema.String)),
+    /** False when capping Owners decide instead of the user in Needs You. */
+    inNeedsYou: Schema.optional(Schema.Boolean),
   },
 ) {
   override get message(): string {
+    if (this.inNeedsYou === false) {
+      const prefix = this.reasons && this.reasons.length > 0 ? `${this.reasons.join(" ")} ` : "";
+      return `${prefix}Opened a capping-Owner approval request for ${this.prUrl} (${this.approvalId}).`;
+    }
     if (this.reasons)
       return `${this.reasons.join(" ")} Opened a one-click human approval request in Needs You for ${this.prUrl} (${this.approvalId}). Do not add a deva_needs_you card for this approval.`;
     return `The merge of ${this.prUrl} needs a human approval in Needs You (${this.approvalId}). Do not add a deva_needs_you card for this approval.`;

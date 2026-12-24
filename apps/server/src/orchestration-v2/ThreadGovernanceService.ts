@@ -33,6 +33,7 @@ import {
   resolveStrictestOrchMergeMode,
 } from "@deva/contracts";
 import * as Context from "effect/Context";
+import * as Data from "effect/Data";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -169,13 +170,17 @@ export type DecideAndMergeApprovalResult =
       readonly threadMessage: string;
     };
 
-export interface ReconcilePullRequestStateInput {
+class MergeInFlightError extends Data.TaggedError("MergeInFlightError")<{
+  readonly threadId: ThreadId;
   readonly prUrl: string;
-  readonly state: "open" | "closed" | "merged";
-  readonly headSha: string | null;
-  readonly baseRef?: string | null | undefined;
-  readonly readAt: string;
-}
+}> {}
+
+const toMergeInFlightDenied = (error: MergeInFlightError) =>
+  new GovernanceMergeDeniedError({
+    threadId: error.threadId,
+    prUrl: error.prUrl,
+    reasons: ["A merge for this pull request is already running."],
+  });
 
 type Service = {
   readonly authorizeMerge: (
@@ -201,9 +206,6 @@ type Service = {
     actor: GovernanceActor,
     input: DecideAndMergeApprovalInput,
   ) => Effect.Effect<DecideAndMergeApprovalResult, GovernanceError>;
-  readonly reconcilePullRequestState: (
-    input: ReconcilePullRequestStateInput,
-  ) => Effect.Effect<number, GovernanceError>;
   readonly reconcilePullRequestFromForge: (prUrl: string) => Effect.Effect<number, GovernanceError>;
   readonly checkBranchProtection: (
     threadId: ThreadId,
@@ -297,19 +299,13 @@ const make = Effect.gen(function* () {
     rawPrUrl: string,
     threadId: ThreadId,
     effect: Effect.Effect<A, E, R>,
-  ): Effect.Effect<A, E | GovernanceMergeDeniedError, R> => {
+  ): Effect.Effect<A, E | MergeInFlightError, R> => {
     const prUrl = canonicalPullRequestUrl(rawPrUrl);
     // Once claimed, run the merge and database record to completion even if the client disconnects.
     return Effect.uninterruptible(
       Effect.suspend(() => {
         if (inFlightMerges.has(prUrl)) {
-          return Effect.fail(
-            new GovernanceMergeDeniedError({
-              threadId,
-              prUrl,
-              reasons: ["A merge for this pull request is already running."],
-            }),
-          );
+          return Effect.fail(new MergeInFlightError({ threadId, prUrl }));
         }
         inFlightMerges.add(prUrl);
         return effect.pipe(
@@ -807,6 +803,7 @@ const make = Effect.gen(function* () {
       prUrl: input.prUrl,
       approvalId,
       reasons,
+      inNeedsYou: true,
     });
   });
 
@@ -846,6 +843,7 @@ const make = Effect.gen(function* () {
         prUrl: input.prUrl,
         approvalId: result.approvalId,
         reasons: result.reasons,
+        inNeedsYou: result.cappingOwnerThreadIds.length === 0,
       });
     }
     if (result.decision !== "allowed" || pr === null) {
@@ -1020,7 +1018,28 @@ const make = Effect.gen(function* () {
           const reread = yield* forge.readPullRequest(prUrl).pipe(Effect.option);
           if (Option.isSome(reread)) {
             if (reread.value.state === "merged") {
-              mergeCommitSha = null;
+              if (
+                reread.value.headSha === input.headSha &&
+                (input.baseRef === undefined || reread.value.baseRef === input.baseRef)
+              ) {
+                mergeCommitSha = null;
+              } else {
+                if (slot !== null)
+                  yield* gate.releaseMerge(input.threadId, slot).pipe(Effect.ignore);
+                yield* expireApprovalsForPr(input.actor, prUrl, {
+                  state: reread.value.state,
+                  headSha: reread.value.headSha,
+                  baseRef: reread.value.baseRef,
+                  readAt: rereadAt,
+                });
+                return yield* new GovernanceMergeDeniedError({
+                  threadId: input.threadId,
+                  prUrl,
+                  reasons: [
+                    `The pull request merged at commit ${reread.value.headSha.slice(0, 7)}, not the approved commit ${input.headSha.slice(0, 7)}.`,
+                  ],
+                });
+              }
             } else {
               if (slot !== null) yield* gate.releaseMerge(input.threadId, slot).pipe(Effect.ignore);
               if (reread.value.state !== "open") {
@@ -1059,6 +1078,8 @@ const make = Effect.gen(function* () {
               return yield* mergeAttempt.failure;
             }
           } else {
+            // Preserve prior gate behavior: release the daily cap slot when re-read fails.
+            if (slot !== null) yield* gate.releaseMerge(input.threadId, slot).pipe(Effect.ignore);
             return yield* new GovernanceOperationError({
               operation: "forge.merge",
               detail:
@@ -1161,7 +1182,11 @@ const make = Effect.gen(function* () {
                     ),
               ),
             ),
-        });
+        }).pipe(
+          Effect.catchTags({
+            MergeInFlightError: (error) => Effect.fail(toMergeInFlightDenied(error)),
+          }),
+        );
         return { merged: result.merged, mergeCommitSha: result.mergeCommitSha };
       }
       const target = yield* executeTarget(actor, input);
@@ -1176,7 +1201,11 @@ const make = Effect.gen(function* () {
         reasons: target.reasons,
         reserveGrant: target.grant,
         reserve: target.reserve,
-      });
+      }).pipe(
+        Effect.catchTags({
+          MergeInFlightError: (error) => Effect.fail(toMergeInFlightDenied(error)),
+        }),
+      );
       return { merged: result.merged, mergeCommitSha: result.mergeCommitSha };
     },
   );
@@ -1251,6 +1280,12 @@ const make = Effect.gen(function* () {
         Effect.gen(function* () {
           const [current] = yield* readApprovals({ id: approval.id });
           if (current === undefined || current.status !== "pending") return yield* notPending;
+          // Re-check inside the transaction right before UPDATE so a merge claim and decline cannot race.
+          if (inFlightMerges.has(prUrl)) {
+            return yield* toMergeInFlightDenied(
+              new MergeInFlightError({ threadId: current.threadId, prUrl }),
+            );
+          }
           const next = applyApprovalDecision(current, actor, input.decision);
           const final = next.status !== "pending";
           yield* sql`
@@ -1274,7 +1309,7 @@ const make = Effect.gen(function* () {
       )
       .pipe(
         Effect.mapError((error) =>
-          error._tag === "GovernanceOperationError"
+          error._tag === "GovernanceOperationError" || error._tag === "GovernanceMergeDeniedError"
             ? error
             : opError("governance.decideApproval")(error),
         ),
@@ -1363,6 +1398,10 @@ const make = Effect.gen(function* () {
             threadMessage: `The user declined the merge of ${prLabel} into ${approval.baseRef}.`,
           };
         }),
+      ).pipe(
+        Effect.catchTags({
+          MergeInFlightError: (error) => Effect.fail(toMergeInFlightDenied(error)),
+        }),
       );
     }
 
@@ -1370,14 +1409,6 @@ const make = Effect.gen(function* () {
       rawRow.last_merge_error && rawRow.last_merge_error.trim().length > 0
         ? sanitizeMergeFailureCause(rawRow.last_merge_error)
         : null;
-
-    if (inFlightMerges.has(prUrl)) {
-      return yield* new GovernanceMergeDeniedError({
-        threadId: approval.threadId,
-        prUrl,
-        reasons: ["A merge for this pull request is already running."],
-      });
-    }
 
     const merged = yield* runVerifiedMerge({
       actor,
@@ -1413,11 +1444,8 @@ const make = Effect.gen(function* () {
 
     const failure = merged.failure;
     // Propagate concurrency conflicts directly without recording a merge error on the card.
-    if (
-      failure._tag === "GovernanceMergeDeniedError" &&
-      failure.reasons.some((reason) => reason.includes("already running"))
-    ) {
-      return yield* failure;
+    if (failure._tag === "MergeInFlightError") {
+      return yield* toMergeInFlightDenied(failure);
     }
     if (failure === notPending) {
       return yield* failure;
@@ -1453,12 +1481,6 @@ const make = Effect.gen(function* () {
       notifyThread: cause !== previousCause,
       threadMessage: `Not merged: ${prLabel} into ${approval.baseRef}. ${cause}`,
     };
-  });
-
-  const reconcilePullRequestState: Service["reconcilePullRequestState"] = Effect.fn(
-    "ThreadGovernanceService.reconcilePullRequestState",
-  )(function* (input) {
-    return yield* expireApprovalsForPr("system", input.prUrl, input);
   });
 
   const reconcilePullRequestFromForge: Service["reconcilePullRequestFromForge"] = Effect.fn(
@@ -1549,7 +1571,6 @@ const make = Effect.gen(function* () {
     listApprovals,
     decideApproval,
     decideAndMergeApproval,
-    reconcilePullRequestState,
     reconcilePullRequestFromForge,
     checkBranchProtection,
     setKillSwitch,

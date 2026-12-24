@@ -235,8 +235,6 @@ interface ReadOptions {
   readonly force: boolean;
   /** Set only inside an adaptive retry fiber, which must never interrupt itself. */
   readonly fromAdaptiveRetry?: boolean;
-  /** Timestamp captured before the fingerprint read began. */
-  readonly fingerprintReadAt?: IsoDateTime | undefined;
 }
 
 interface WatchLife {
@@ -593,6 +591,11 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
   const governanceOption = yield* Effect.serviceOption(
     ThreadGovernanceService.ThreadGovernanceService,
   );
+  if (Option.isNone(governanceOption)) {
+    yield* Effect.logWarning(
+      "ThreadGovernanceService is unavailable. Open merge approvals will not reconcile on PR watch sweeps.",
+    );
+  }
   const random = yield* SecureRandom.SecureRandom;
   const bootedAt = yield* Clock.currentTimeMillis;
   const lives = new Map<string, WatchLife>();
@@ -1006,23 +1009,47 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
       ? Effect.void
       : FiberMap.remove(adaptiveRetries, prKey);
 
-  const reconcileApprovalState = (input: {
-    readonly prUrl: string;
-    readonly state: "open" | "closed" | "merged";
-    readonly headSha: string | null;
-    readonly baseRef?: string | null | undefined;
-    readonly readAt: IsoDateTime;
-  }) =>
-    Option.isNone(governanceOption)
-      ? Effect.void
-      : governanceOption.value
-          .reconcilePullRequestState(input)
-          .pipe(
-            Effect.asVoid,
-            Effect.catchCause(
-              logFailure("governance approval reconciliation failed", { prUrl: input.prUrl }),
-            ),
-          );
+  /**
+   * Cached fingerprint or detail reads are only hints. When one disagrees with an open approval,
+   * confirm against GitHub without cache before expiring any row.
+   */
+  const reconcileApprovalHint = Effect.fn("PullRequestWatchReactor.reconcileApprovalHint")(
+    function* (input: {
+      readonly prUrl: string;
+      readonly state: "open" | "closed" | "merged";
+      readonly headSha: string | null;
+      readonly baseRef?: string | null | undefined;
+    }) {
+      if (Option.isNone(governanceOption)) return;
+      const governance = governanceOption.value;
+      const canonical = canonicalPullRequestUrl(input.prUrl);
+      const pending = yield* governance
+        .listApprovals({ status: "pending" })
+        .pipe(Effect.orElseSucceed(() => []));
+      const disagrees = pending.some((approval) => {
+        if (canonicalPullRequestUrl(approval.prUrl) !== canonical) return false;
+        if (input.state !== "open") return true;
+        if (input.headSha !== null && approval.headSha !== input.headSha) return true;
+        if (
+          input.baseRef !== undefined &&
+          input.baseRef !== null &&
+          approval.baseRef !== input.baseRef
+        ) {
+          return true;
+        }
+        return false;
+      });
+      if (!disagrees) return;
+      yield* governance
+        .reconcilePullRequestFromForge(canonical)
+        .pipe(
+          Effect.asVoid,
+          Effect.catchCause(
+            logFailure("governance approval forge reconciliation failed", { prUrl: canonical }),
+          ),
+        );
+    },
+  );
 
   interface ApprovalWatchTarget {
     readonly prUrl: string;
@@ -1030,6 +1057,7 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
     readonly number: number;
     readonly threadId: ThreadId;
     readonly headShas: ReadonlyArray<string>;
+    readonly baseRefs: ReadonlyArray<string>;
   }
 
   const listPendingApprovalTargets = (
@@ -1046,6 +1074,7 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
             readonly number: number;
             readonly threadId: ThreadId;
             readonly headShas: Set<string>;
+            readonly baseRefs: Set<string>;
           }
         >();
         for (const approval of approvals) {
@@ -1055,6 +1084,7 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
           const existing = byUrl.get(parsed.canonicalUrl);
           if (existing !== undefined) {
             existing.headShas.add(approval.headSha);
+            existing.baseRefs.add(approval.baseRef);
             continue;
           }
           byUrl.set(parsed.canonicalUrl, {
@@ -1063,6 +1093,7 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
             number: parsed.number,
             threadId: approval.threadId,
             headShas: new Set([approval.headSha]),
+            baseRefs: new Set([approval.baseRef]),
           });
         }
         return [...byUrl.values()].map((entry) => ({
@@ -1071,6 +1102,7 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
           number: entry.number,
           threadId: entry.threadId,
           headShas: [...entry.headShas],
+          baseRefs: [...entry.baseRefs],
         }));
       }),
       Effect.orElseSucceed(() => [] as ReadonlyArray<ApprovalWatchTarget>),
@@ -1082,7 +1114,6 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
   )(function* (target: ApprovalWatchTarget, forceInvalidate: boolean) {
     if (Option.isNone(governanceOption)) return;
     const governance = governanceOption.value;
-    const readAt = isoFromMillis(yield* Clock.currentTimeMillis);
     const shell = yield* projections
       .getThreadShell(target.threadId)
       .pipe(Effect.orElseSucceed(() => null));
@@ -1103,12 +1134,15 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
           const headMoved =
             fp.headSha !== undefined && target.headShas.some((sha) => sha !== fp.headSha);
           if (fp.state !== "open" || headMoved) {
-            yield* reconcileApprovalState({
-              prUrl: target.prUrl,
-              state: fp.state,
-              headSha: fp.headSha ?? null,
-              readAt,
-            });
+            // Confirm with an uncached forge read so a cached fingerprint never expires a newer approval.
+            yield* governance.reconcilePullRequestFromForge(target.prUrl).pipe(
+              Effect.asVoid,
+              Effect.catchCause(
+                logFailure("governance approval forge reconciliation failed", {
+                  prUrl: target.prUrl,
+                }),
+              ),
+            );
           }
           return;
         }
@@ -1117,13 +1151,19 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
         );
         if (Exit.isSuccess(detailExit)) {
           const detail = detailExit.value;
-          yield* reconcileApprovalState({
-            prUrl: target.prUrl,
-            state: detail.state,
-            headSha: detail.headSha ?? null,
-            baseRef: detail.baseBranch,
-            readAt,
-          });
+          const headMoved =
+            detail.headSha !== undefined && target.headShas.some((sha) => sha !== detail.headSha);
+          const baseMoved = target.baseRefs.some((baseRef) => baseRef !== detail.baseBranch);
+          if (detail.state !== "open" || headMoved || baseMoved) {
+            yield* governance.reconcilePullRequestFromForge(target.prUrl).pipe(
+              Effect.asVoid,
+              Effect.catchCause(
+                logFailure("governance approval forge reconciliation failed", {
+                  prUrl: target.prUrl,
+                }),
+              ),
+            );
+          }
           return;
         }
       }
@@ -1153,11 +1193,10 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
     const plan = planRead(group, last, prevDurable, fingerprint, now, options.force);
     if (!plan.detail) {
       if (fingerprint !== null && fingerprint.state !== undefined) {
-        yield* reconcileApprovalState({
+        yield* reconcileApprovalHint({
           prUrl: group.targets[0]!.link.url,
           state: fingerprint.state,
           headSha: fingerprint.headSha ?? null,
-          readAt: options.fingerprintReadAt ?? nowIso,
         });
       }
       return;
@@ -1180,7 +1219,6 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
     if (options.force || fingerprint !== null || restart) {
       yield* pullRequests.invalidate({ reference });
     }
-    const readAt = isoFromMillis(yield* Clock.currentTimeMillis);
     const [detailRead, activityRead] = yield* Effect.all(
       [
         Effect.exit(pullRequests.detail({ ...reference, allowStale: false })),
@@ -1298,12 +1336,11 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
     }
 
     const detail = detailRead.value;
-    yield* reconcileApprovalState({
+    yield* reconcileApprovalHint({
       prUrl: firstTarget.link.url,
       state: detail.state,
       headSha: detail.headSha ?? null,
       baseRef: detail.baseBranch,
-      readAt,
     });
     for (const target of group.targets) {
       const life = lifeOf(target);
@@ -1877,7 +1914,6 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
             Effect.gen(function* () {
               // The host just reported a change or a refresh was requested, so a cached fingerprint may predate it.
               if (forceRead) yield* pullRequests.invalidate({ reference: referenceOf(group) });
-              const fingerprintReadAt = isoFromMillis(yield* Clock.currentTimeMillis);
               const fingerprint = yield* fingerprintOf(group);
               const last = lastReads.get(group.key);
               // Open pull request views refresh only when the host state moved.
@@ -1902,7 +1938,6 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
                 readGroup(group, fingerprint === "paused" ? null : fingerprint, {
                   ...options,
                   force: forceRead,
-                  fingerprintReadAt,
                 }).pipe(
                   Effect.catchCause(
                     logFailure("pull request watch check failed", { pullRequest: group.key }),

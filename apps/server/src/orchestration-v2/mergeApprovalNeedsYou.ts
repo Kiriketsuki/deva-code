@@ -105,7 +105,8 @@ export function buildMergeApprovalNeedsYouItem(
   const details = approvalDetailsFromRow(row);
   const prNumber = details?.prNumber ?? parsed?.number ?? 0;
   const prTitle = details?.prTitle ?? "";
-  const reasons = details && details.reasons.length > 0 ? details.reasons : defaultReasonsForRow(row);
+  const reasons =
+    details && details.reasons.length > 0 ? details.reasons : defaultReasonsForRow(row);
   const lastError =
     row.status === "pending" && row.last_merge_error && row.last_merge_error.trim().length > 0
       ? sanitizeMergeFailureCause(row.last_merge_error)
