@@ -25,6 +25,7 @@ import { expect, it, vi } from "vite-plus/test";
 const mocks = vi.hoisted(() => ({
   send: vi.fn(),
   follow: vi.fn(),
+  speak: vi.fn(),
   retry: vi.fn(),
   dismiss: vi.fn(),
   resolveWait: vi.fn(),
@@ -41,7 +42,7 @@ const mocks = vi.hoisted(() => ({
 type Children = { children?: ReactNode };
 /* oxlint-disable deva/no-mock-soup-in-tests -- jsdom needs substitutes for native views, navigation and the device connection. The registry and command runner are real. */
 vi.mock("react-native", () => ({
-  AccessibilityInfo: { announceForAccessibilityWithOptions: () => {} },
+  AccessibilityInfo: { announceForAccessibilityWithOptions: mocks.speak },
   Platform: { OS: "android" },
   View: ({ children }: Children) => <div>{children}</div>,
   ScrollView: (props: Children & { keyboardShouldPersistTaps?: string }) => (
@@ -962,19 +963,16 @@ it("closes the draft of an overridden decision when the user hides resolved item
 });
 
 const down = new CoordinatorQueuePersistenceError({ operation: "test" });
+type ReplyError = CoordinatorQueuePersistenceError | CoordinatorQueueConflictError;
 /** A command whose reply the test sends. */
 function hold(mock: { mockReturnValue: (value: unknown) => unknown }) {
-  let settle = (_: Effect.Effect<unknown, CoordinatorQueuePersistenceError>) => {};
+  let settle = (_: Effect.Effect<unknown, ReplyError>) => {};
   mock.mockReturnValue(
     Effect.promise(
-      () =>
-        new Promise<Effect.Effect<unknown, CoordinatorQueuePersistenceError>>(
-          (resolve) => (settle = resolve),
-        ),
+      () => new Promise<Effect.Effect<unknown, ReplyError>>((resolve) => (settle = resolve)),
     ).pipe(Effect.flatten),
   );
-  return (reply: Effect.Effect<unknown, CoordinatorQueuePersistenceError>) =>
-    act(async () => settle(reply));
+  return (reply: Effect.Effect<unknown, ReplyError>) => act(async () => settle(reply));
 }
 const undelivered = overridden({ steerStatus: "failed" });
 const remounts: Record<string, (screen: ReturnType<typeof setup>) => Promise<void>> = {
@@ -1105,6 +1103,26 @@ it("shows the sign only on the card that works, and on the thread card of the sa
   expect(labels()).toEqual(["Sending", "Send answers", "Sending"]);
   await reply(Effect.fail(down));
   expect(labels()).toEqual(["Send answers", "Send answers", "Send answers"]);
+});
+
+it("leaves a conflict to the toast, so a screen reader hears it one time", async () => {
+  using screen = setup({ needsYou: [question] });
+  const reply = hold(mocks.send);
+  await screen.render(screenFor("needs-you"));
+  await pressAnswer(screen, "Red");
+  await screen.press("Send answers");
+  await act(async () => screen.publish({}));
+  await reply(
+    Effect.fail(
+      new CoordinatorQueueConflictError({
+        entity: "needs_you",
+        id: question.id,
+        reason: "Already resolved",
+      }),
+    ),
+  );
+  expect(screen.container.querySelector("output")?.textContent).toContain("Already resolved");
+  expect(mocks.speak.mock.calls.map(([text]) => text)).toEqual(["Sending"]);
 });
 
 it("reads the result of a retry whose reply was lost", async () => {

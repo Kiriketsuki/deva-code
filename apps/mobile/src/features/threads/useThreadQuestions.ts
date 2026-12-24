@@ -63,6 +63,8 @@ interface Notice {
   readonly text: string;
   readonly tone: "danger" | "info";
   readonly itemIds: readonly ItemId[];
+  /** The list also shows it in a toast, and the toast speaks. */
+  readonly toasted: boolean;
 }
 // The result can arrive while no card is mounted.
 const noticeByThread = Atom.family((_key: string) =>
@@ -170,16 +172,25 @@ export function useThreadQuestions({
     );
     return () => clearTimeout(timer);
   }, [notice, noticeOnPage, setNotice]);
-  useSpokenOnce(notice?.at ?? null, notice?.text ?? null);
+  useSpokenOnce(notice && !notice.toasted ? notice.at : null, notice?.text ?? null);
 
+  const tell = (
+    text: string,
+    tone: Notice["tone"],
+    itemIds: readonly ItemId[],
+    /** The item can leave the list, so the list must say it too. */
+    closed: boolean,
+  ) => {
+    const toasted = closed && onClosed !== undefined;
+    setNotice({ at: Date.now(), text, tone, itemIds, toasted });
+    if (toasted) onClosed(text, ...(tone === "danger" ? [tone] : []));
+  };
   const fail = (
     result: Extract<AtomCommandResult<unknown, unknown>, { _tag: "Failure" }>,
     itemIds: readonly ItemId[],
   ) => {
-    const text = atomCommandFailureMessage(result, m);
-    setNotice({ at: Date.now(), text, tone: "danger", itemIds });
-    if (isCoordinatorQueueConflictError(squashAtomCommandFailure(result)))
-      onClosed?.(text, "danger");
+    const closed = isCoordinatorQueueConflictError(squashAtomCommandFailure(result));
+    tell(atomCommandFailureMessage(result, m), "danger", itemIds, closed);
   };
   /** Runs one command and returns the saved item, or null when it said why there is none. */
   const perform = async <A, E>(
@@ -208,16 +219,10 @@ export function useThreadQuestions({
       return null;
     }
     if (end.outcome.kind !== "saved") {
-      const text = m(queueItemOutcomeLine(end.outcome.kind, attempt.action));
-      setNotice({ at: Date.now(), text, tone: "danger", itemIds });
-      onClosed?.(text, "danger");
+      tell(m(queueItemOutcomeLine(end.outcome.kind, attempt.action)), "danger", itemIds, true);
       return null;
     }
-    if (attempt.action === "dismiss") {
-      const text = m(DISMISSED_LINE);
-      setNotice({ at: Date.now(), text, tone: "info", itemIds });
-      onClosed?.(text);
-    }
+    if (attempt.action === "dismiss") tell(m(DISMISSED_LINE), "info", itemIds, true);
     return end.outcome.item;
   };
 
