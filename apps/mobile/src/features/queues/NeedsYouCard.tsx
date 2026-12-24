@@ -60,13 +60,15 @@ function ClosedAnswers({ item }: { readonly item: CoordinatorNeedsYouItem }) {
   );
 }
 
-export function NeedsYouCard(props: {
+type NeedsYouCardProps = {
   readonly entry: ScopedCoordinatorNeedsYouItem;
   readonly onOpenThread: OpenQueueThread | null;
   readonly onOpenPullRequest?: (url: string) => void;
   readonly onOpenMergeRules?: () => void;
   readonly onUndelivered: () => void;
-}) {
+};
+
+export function NeedsYouCard(props: NeedsYouCardProps) {
   const { environmentId, item } = props.entry;
   if (hasCompleteMergeApproval(item)) {
     return (
@@ -80,6 +82,11 @@ export function NeedsYouCard(props: {
       />
     );
   }
+  return <StandardNeedsYouCard {...props} />;
+}
+
+function StandardNeedsYouCard(props: NeedsYouCardProps) {
+  const { environmentId, item } = props.entry;
   const gt = useGT();
   const m = useMessages();
   const notify = use(QueueNoticeContext);

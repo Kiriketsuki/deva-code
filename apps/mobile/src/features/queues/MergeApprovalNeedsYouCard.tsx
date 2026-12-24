@@ -31,8 +31,8 @@ import type {
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { AsyncResult } from "effect/reactivity";
 import { part, plural, useGT, useMessages } from "gt-react-native";
-import { useContext, useEffect, useRef, useState } from "react";
-import { AccessibilityInfo, Pressable, View } from "react-native";
+import { useContext, useState } from "react";
+import { Pressable, View } from "react-native";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
@@ -41,6 +41,7 @@ import { coordinatorQueuesEnvironment } from "../../state/coordinatorQueues";
 import { useQuietThreadShell } from "../../state/entities";
 import { useAtomCommand } from "../../state/use-atom-command";
 import type { OpenQueueThread } from "./QueueCard";
+import { useSpokenOnce } from "./useQueueItemCommand";
 
 export interface MergeApprovalActionFeedback {
   readonly outcome: "merged" | "declined";
@@ -150,8 +151,6 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
     readonly forLastError: string | null;
   } | null>(null);
 
-  const lastAnnouncedRef = useRef<string | null>(null);
-
   const serverLastError = hasCompleteMergeApproval(item) ? item.mergeApproval.lastError : null;
   const localError =
     localErrorState !== null &&
@@ -210,12 +209,10 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
     return null;
   })();
 
-  // oxlint-disable-next-line deva/no-unreasoned-state-sync -- Announces state transitions once to VoiceOver and TalkBack.
-  useEffect(() => {
-    if (announcement === null || lastAnnouncedRef.current === announcement) return;
-    lastAnnouncedRef.current = announcement;
-    AccessibilityInfo?.announceForAccessibility?.(announcement);
-  }, [announcement]);
+  useSpokenOnce(
+    model === null || announcement === null ? null : `${lockKey}:${item.updatedAt}:${model.state}`,
+    announcement,
+  );
 
   if (model === null || !hasCompleteMergeApproval(item)) return null;
 
@@ -437,22 +434,14 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
       ) : null}
       {model.state === "connection_lost" ? (
         <View className="rounded-xl bg-warning/15 px-3 py-2">
-          <Text
-            accessibilityLiveRegion="polite"
-            textRole="footnote"
-            className="font-t3-medium text-warning-foreground"
-          >
+          <Text textRole="footnote" className="font-t3-medium text-warning-foreground">
             {gt`Connection lost. Deva Code checks the result.`}
           </Text>
         </View>
       ) : null}
       {model.state === "not_merged" && model.errorText ? (
         <View className="rounded-xl bg-danger/15 px-3 py-2">
-          <Text
-            accessibilityRole="alert"
-            textRole="footnote"
-            className="font-t3-medium text-danger-foreground"
-          >
+          <Text textRole="footnote" className="font-t3-medium text-danger-foreground">
             {gt`Not merged: ${{ cause: model.errorText }}`}
           </Text>
         </View>
@@ -468,7 +457,6 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
           }
         >
           <Text
-            accessibilityLiveRegion="polite"
             textRole="footnote"
             className={
               model.closedOutcome === "not_merged"

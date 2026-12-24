@@ -103,7 +103,7 @@ export function GovernanceMergeApprovalCard({
       : EMPTY_APPROVALS_ATOM,
   );
   const legacyRequests = useAtomValue(legacyAtom);
-  const seenQueueIdsRef = useRef<Set<string>>(new Set());
+  const [seenQueueIds, setSeenQueueIds] = useState<ReadonlySet<string>>(() => new Set());
   const prevOpenItemsRef = useRef<ReadonlyMap<string, MergeApprovalNeedsYouItem>>(new Map());
   const [notice, setNotice] = useState<{
     readonly message: string;
@@ -129,9 +129,7 @@ export function GovernanceMergeApprovalCard({
       if (item.threadId !== threadId || item.status !== "open" || !hasCompleteMergeApproval(item)) {
         continue;
       }
-      const approvalId = item.mergeApproval.approvalId;
-      seenQueueIdsRef.current.add(approvalId);
-      openNow.set(mergeApprovalLockKey(environmentId, approvalId), item);
+      openNow.set(mergeApprovalLockKey(environmentId, item.mergeApproval.approvalId), item);
     }
 
     for (const [key, priorItem] of prevOpenItemsRef.current) {
@@ -152,19 +150,25 @@ export function GovernanceMergeApprovalCard({
   const openQueueItems: ReadonlyArray<MergeApprovalNeedsYouItem> =
     snapshot === null
       ? []
-      : snapshot.needsYou
-          .filter(
+      : [
+          ...snapshot.needsYou.filter(
             (item): item is MergeApprovalNeedsYouItem =>
               item.threadId === threadId &&
               item.status === "open" &&
               hasCompleteMergeApproval(item),
-          )
-          .toSorted((left, right) =>
-            compareMergeApprovalOrder(
-              { environmentId, item: left },
-              { environmentId, item: right },
-            ),
-          );
+          ),
+        ].sort((left, right) =>
+          compareMergeApprovalOrder({ environmentId, item: left }, { environmentId, item: right }),
+        );
+
+  const unseenQueueIds = openQueueItems
+    .map((item) => item.mergeApproval.approvalId)
+    .filter((id) => !seenQueueIds.has(id));
+  if (unseenQueueIds.length > 0) {
+    const next = new Set(seenQueueIds);
+    for (const id of unseenQueueIds) next.add(id);
+    setSeenQueueIds(next);
+  }
 
   // oxlint-disable-next-line deva/no-unreasoned-state-sync -- Loads Owner constitution once so "Switch to Autonomous" reflects the live preset.
   useEffect(() => {
@@ -189,7 +193,7 @@ export function GovernanceMergeApprovalCard({
           if (
             approval.threadId !== threadId ||
             openApprovalIds.has(approval.id) ||
-            seenQueueIdsRef.current.has(approval.id)
+            seenQueueIds.has(approval.id)
           ) {
             return [];
           }

@@ -43,7 +43,10 @@ type Children = { children?: ReactNode };
 /* oxlint-disable deva/no-mock-soup-in-tests -- jsdom needs substitutes for React Native views and native accessibility announcements. The registry and card state are real. */
 vi.mock("react-native", () => ({
   Platform: { OS: "ios" },
-  AccessibilityInfo: { announceForAccessibility: mocks.announce },
+  AccessibilityInfo: {
+    announceForAccessibility: mocks.announce,
+    announceForAccessibilityWithOptions: (text: string) => mocks.announce(text),
+  },
   useWindowDimensions: () => ({ width: 390, height: 844, scale: 2, fontScale: mocks.fontScale }),
   View: ({ children, className }: Children & { className?: string }) => (
     <div className={className}>{children}</div>
@@ -76,6 +79,16 @@ vi.mock("../../native/useOpenPullRequest", () => ({
 vi.mock("../../state/entities", () => ({
   useQuietThreadShell: () => ({ title: "Owner: Shop" }),
   readThreadShell: () => ({ projectId: "proj-1" }),
+}));
+vi.mock("../../state/coordinatorQueues", () => ({
+  coordinatorQueuesEnvironment: {},
+  queueConnectedAtom: () => Atom.make(true),
+}));
+vi.mock("../../state/threadConstitution", () => ({
+  threadConstitutionEnvironment: {},
+}));
+vi.mock("../../state/threadGovernance", () => ({
+  threadGovernanceEnvironment: {},
 }));
 vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
 vi.mock("../../components/ui/AppActivityIndicator", () => ({

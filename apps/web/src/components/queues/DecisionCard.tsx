@@ -19,13 +19,15 @@ import {
 } from "./coordinatorQueues.logic";
 import { VisualArtifactPreview } from "./VisualArtifactPreview";
 
-export function DecisionCard(props: {
+type DecisionCardProps = {
   readonly environmentId: EnvironmentId;
   readonly item: CoordinatorNeedsYouItem;
   readonly showThreadLink?: boolean;
   readonly onOpenThread?: ((threadRef: ScopedThreadRef) => void) | undefined;
   readonly onNavigateAway?: (() => void) | undefined;
-}) {
+};
+
+export function DecisionCard(props: DecisionCardProps) {
   const { environmentId, item, showThreadLink = false, onOpenThread, onNavigateAway } = props;
   if (hasCompleteMergeApproval(item)) {
     return (
@@ -39,6 +41,11 @@ export function DecisionCard(props: {
       />
     );
   }
+  return <StandardDecisionCard {...props} />;
+}
+
+function StandardDecisionCard(props: DecisionCardProps) {
+  const { environmentId, item, showThreadLink = false, onOpenThread } = props;
   const messages = useMessages();
   const threadRef = scopeThreadRef(environmentId, item.threadId);
   const { retry, retrying, canRetry } = useQuestionDelivery(environmentId);

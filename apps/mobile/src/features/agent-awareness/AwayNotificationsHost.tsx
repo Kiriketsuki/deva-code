@@ -19,13 +19,13 @@ import * as Schema from "effect/Schema";
 import * as Notifications from "expo-notifications";
 import { useGT, useMessages, part, plural } from "gt-react-native";
 import { useContext, useEffect, useState } from "react";
-import { AppState, Linking, Platform, View } from "react-native";
+import { AppState, Linking, Platform, Pressable, View } from "react-native";
+import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text, AppTextInput } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import * as Dialog from "../../components/ui/Dialog";
 import { Sheet } from "../../components/ui/Sheet";
 import { SheetScrollView } from "../../components/ui/SheetScrollView";
-import { Toast } from "../../components/ui/Toast";
 import { away, selectedDigestAtom, pendingDigestsAtom } from "../../state/awayNotifications";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { coordinatorQueuesEnvironment as queues } from "../../state/coordinatorQueues";
@@ -113,6 +113,56 @@ export function AwayNotificationsHost({ navigate }: { navigate: (href: string) =
   );
 }
 
+function MergeResultBanner(props: {
+  readonly message: string;
+  readonly description?: string;
+  readonly tone?: "danger";
+  readonly onDismiss: () => void;
+}) {
+  const gt = useGT();
+  const danger = props.tone === "danger";
+  return (
+    <View
+      className={
+        danger
+          ? "flex-row items-start gap-2 rounded-2xl border border-danger-border bg-danger/15 px-3.5 py-3"
+          : "flex-row items-start gap-2 rounded-2xl border border-border bg-card px-3.5 py-3"
+      }
+    >
+      <View className="min-w-0 flex-1 gap-0.5">
+        <Text
+          textRole="footnote"
+          className={
+            danger ? "font-t3-medium text-danger-foreground" : "font-t3-medium text-foreground"
+          }
+        >
+          {props.message}
+        </Text>
+        {props.description ? (
+          <Text
+            textRole="footnote"
+            className={danger ? "text-danger-foreground" : "text-foreground-secondary"}
+          >
+            {props.description}
+          </Text>
+        ) : null}
+      </View>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={gt`Dismiss message`}
+        onPress={props.onDismiss}
+        className="min-h-6 min-w-6 items-center justify-center active:opacity-60"
+      >
+        <SymbolView
+          name="xmark"
+          size={14}
+          tintColorClassName={danger ? "accent-danger-foreground" : "accent-icon-muted"}
+        />
+      </Pressable>
+    </View>
+  );
+}
+
 function CardSheet({ target, close }: { target: typeof AwayCardTarget.Type; close: () => void }) {
   const gt = useGT();
   const registry = useContext(RegistryContext);
@@ -147,10 +197,10 @@ function CardSheet({ target, close }: { target: typeof AwayCardTarget.Type; clos
         contentContainerStyle={{ padding: 20, gap: 12 }}
       >
         {notice ? (
-          <Toast
+          <MergeResultBanner
             message={notice.message}
             {...(notice.description === undefined ? {} : { description: notice.description })}
-            tone={notice.tone ?? "success"}
+            {...(notice.tone === undefined ? {} : { tone: notice.tone })}
             onDismiss={() => setNotice(null)}
           />
         ) : null}
@@ -236,10 +286,10 @@ function DigestSheet({
       >
         <Text className="text-foreground-muted">{gt`Away for ${{ duration }} · ${plural({ count }, { one: part`${{ count }} update`, other: part`${{ count }} updates` })}`}</Text>
         {notice ? (
-          <Toast
+          <MergeResultBanner
             message={notice.message}
             {...(notice.description === undefined ? {} : { description: notice.description })}
-            tone={notice.tone ?? "success"}
+            {...(notice.tone === undefined ? {} : { tone: notice.tone })}
             onDismiss={() => setNotice(null)}
           />
         ) : null}

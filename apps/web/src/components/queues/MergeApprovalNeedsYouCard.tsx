@@ -37,12 +37,12 @@ import {
   ArrowUpRightIcon,
   CheckIcon,
   ExternalLinkIcon,
-  GitMergeIcon,
   Settings2Icon,
   XIcon,
 } from "lucide-react";
-import { use, useContext, useState } from "react";
+import { Fragment, use, useContext, useState } from "react";
 
+import { PullRequestGlyph } from "~/components/pullRequest/pullRequestIcons";
 import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
 import { Spinner } from "~/components/ui/spinner";
@@ -352,26 +352,21 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
     : gt`Decline #${{ number }} into ${{ branch }}, ${{ repo }}`;
   const openPrA11yLabel = gt`Open PR #${{ number }}, ${{ repo }}`;
 
+  // Only announce transitions that do not already render a visible role="status" or role="alert".
   const liveAnnouncement =
     model.state === "running"
       ? model.runningAction === "decline"
         ? gt`Declining #${{ number }} into ${{ branch }}, ${{ repo }}.`
         : gt`Merging #${{ number }} into ${{ branch }}, ${{ repo }}.`
-      : model.state === "connection_lost"
-        ? gt`Connection lost. Deva Code checks the result.`
-        : model.state === "not_merged" && model.errorText
-          ? gt`Not merged: ${{ cause: model.errorText }}`
-          : model.state === "closed"
-            ? model.closedOutcome === "merged"
-              ? gt`Merged #${{ number }} into ${{ branch }}.`
-              : model.closedOutcome === "declined"
-                ? gt`Declined #${{ number }}.`
-                : model.closedOutcome === "approved"
-                  ? gt`Approved #${{ number }}.`
-                  : model.closedOutcome === "not_merged" && model.errorText
-                    ? gt`Not merged: ${{ cause: model.errorText }}`
-                    : (model.errorText ?? gt`Approval closed.`)
-            : "";
+      : model.state === "closed" && !model.errorText
+        ? model.closedOutcome === "merged"
+          ? gt`Merged #${{ number }} into ${{ branch }}.`
+          : model.closedOutcome === "declined"
+            ? gt`Declined #${{ number }}.`
+            : model.closedOutcome === "approved"
+              ? gt`Approved #${{ number }}.`
+              : gt`Approval closed.`
+        : "";
 
   const primaryDisabled =
     model.primaryDisabled || (legacyActions !== undefined && !legacyActions.canApprove);
@@ -390,7 +385,10 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
       </span>
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="flex min-w-0 flex-1 items-center gap-1.5">
-          <GitMergeIcon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
+          <PullRequestGlyph.merged
+            aria-hidden="true"
+            className="size-4 shrink-0 text-muted-foreground"
+          />
           <h3 className="min-w-0 wrap-anywhere font-medium text-foreground text-sm leading-snug">
             {heading}
           </h3>
@@ -446,7 +444,13 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
 
       {model.reasons.length > 0 && model.state !== "closed" ? (
         <p className="wrap-anywhere text-muted-foreground text-xs leading-relaxed">
-          {gt`Why you: ${{ reasons: model.reasons.join(" ") }}`}
+          <T>Why you:</T>{" "}
+          {model.reasons.map((reason, index) => (
+            <Fragment key={reason}>
+              {index > 0 ? " " : null}
+              <span>{reason}</span>
+            </Fragment>
+          ))}
         </p>
       ) : null}
 

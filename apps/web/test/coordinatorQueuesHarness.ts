@@ -7,7 +7,11 @@ import {
   type PreparedConnection,
   type SupervisorConnectionState,
 } from "@deva/client-runtime/connection";
-import { layerRemoteHttpClient, type RpcSession } from "@deva/client-runtime/rpc";
+import {
+  type EnvironmentRpcUnavailableError,
+  layerRemoteHttpClient,
+  type RpcSession,
+} from "@deva/client-runtime/rpc";
 import { createAwayNotificationsEnvironmentAtoms } from "@deva/client-runtime/state/away-notifications";
 import {
   createCoordinatorQueuesEnvironmentAtoms,
@@ -19,6 +23,7 @@ import {
   AuthOrchestrationOperateScope,
   CoordinatorDecisionId,
   CoordinatorQueueConflictError,
+  type CoordinatorQueueNotFoundError,
   CoordinatorNeedsYouId,
   CoordinatorWaitId,
   EnvironmentId,
@@ -184,7 +189,12 @@ export function createPanelTestHarness(options: {
   readonly deferResolveNeedsYou?: boolean;
   readonly conflictOnce?: boolean;
   readonly failDelivery?: boolean;
-  readonly onResolveNeedsYou?: (payload: unknown) => Effect.Effect<unknown, unknown>;
+  readonly onResolveNeedsYou?: (
+    payload: unknown,
+  ) => Effect.Effect<
+    unknown,
+    CoordinatorQueueConflictError | CoordinatorQueueNotFoundError | EnvironmentRpcUnavailableError
+  >;
   /** The host's queues, which `publish` replaces while the subscription stays open. */
   readonly snapshot?: CoordinatorQueueSnapshot;
   /** The client lists the host, so the global queues and the group counts read it. */

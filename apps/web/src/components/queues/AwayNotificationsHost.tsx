@@ -106,10 +106,11 @@ function AwayCardDialog({ target, onClose }: { target: CardTarget; onClose: () =
     clearOutcomesForOpenMergeItems(registry, target.environmentId, snapshot.needsYou);
   }, [registry, target.environmentId, snapshot]);
   const card = snapshot?.needsYou.find((item) => item.id === target.needsYouId);
+  const cardId = card?.id;
   // oxlint-disable-next-line deva/no-unreasoned-state-sync -- Scrolls the targeted card into view once opened from an alert click.
   useEffect(() => {
-    if (card !== undefined) cardRef.current?.scrollIntoView({ block: "nearest" });
-  }, [card?.id]);
+    if (cardId !== undefined) cardRef.current?.scrollIntoView({ block: "nearest" });
+  }, [cardId]);
   const mergeKey =
     card !== undefined && hasCompleteMergeApproval(card)
       ? mergeApprovalLockKey(target.environmentId, card.mergeApproval.approvalId)

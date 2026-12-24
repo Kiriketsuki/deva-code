@@ -361,12 +361,12 @@ describe("MergeApprovalNeedsYouCard (web)", () => {
       decideApproval: { run: vi.fn(), permissionAtom: () => Atom.make(true) },
       executeMerge: { run: vi.fn(), permissionAtom: () => Atom.make(true) },
       approvalEvents: () => Atom.make(AsyncResult.initial()),
-    } as unknown as Parameters<typeof GovernancePendingMergeCard>[0]["governance"];
+    } as unknown as NonNullable<Parameters<typeof GovernancePendingMergeCard>[0]["governance"]>;
     const constitution = {
       get: { run: vi.fn() },
       update: { run: vi.fn(), permissionAtom: () => Atom.make(true) },
       cachedAtom: () => Atom.make(null),
-    } as unknown as Parameters<typeof GovernancePendingMergeCard>[0]["constitution"];
+    } as unknown as NonNullable<Parameters<typeof GovernancePendingMergeCard>[0]["constitution"]>;
 
     await using screen = await render(
       <RegistryContext value={harness.registry}>
