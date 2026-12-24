@@ -12624,6 +12624,12 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 SELECT 1 FROM coordinator_needs_you_items card
                 WHERE card.thread_id = t.thread_id AND card.status = 'open'
               )
+              AND NOT EXISTS (
+                SELECT 1 FROM governance_merge_approvals approval
+                WHERE approval.thread_id = t.thread_id
+                  AND approval.status = 'pending'
+                  AND json_array_length(approval.capping_owner_thread_ids_json) = 0
+              )
               AND (
                 ${indexedField("$.lineage.relationshipToParent")} IS NOT 'subagent'
                 OR NOT EXISTS (

@@ -42,6 +42,8 @@ import {
   CoordinatorWaitKind,
   CoordinatorWaitStatus,
   type CoordinatorWaitItem,
+  type GovernanceError,
+  type MessageEnvelope,
   MessageId,
   ProjectId,
   RunId,
@@ -53,6 +55,7 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
@@ -69,6 +72,15 @@ import {
 } from "../attachmentStore.ts";
 import * as ServerConfig from "../config.ts";
 import { SAFE_IMAGE_FILE_EXTENSIONS } from "../imageMime.ts";
+import * as GovernanceEventSink from "./GovernanceEventSink.ts";
+import {
+  buildMergeApprovalNeedsYouItem,
+  MERGE_APPROVAL_APPROVE_OPTION_ID,
+  MERGE_APPROVAL_DECLINE_OPTION_ID,
+  type MergeApprovalQueueRow,
+  parseMergeApprovalNeedsYouId,
+} from "./mergeApprovalNeedsYou.ts";
+import * as ThreadGovernanceService from "./ThreadGovernanceService.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 
 const MAX_OPEN_WAITS_PER_THREAD = 100;
@@ -188,7 +200,7 @@ export class CoordinatorQueueService extends Context.Service<
       input: CoordinatorQueuesResolveNeedsYouInput & { readonly maker: QueueMaker },
     ) => Effect.Effect<CoordinatorQueuesResolveNeedsYouResult, CoordinatorQueueError>;
     readonly dismissNeedsYou: (
-      input: CoordinatorQueuesDismissNeedsYouInput,
+      input: CoordinatorQueuesDismissNeedsYouInput & { readonly maker?: QueueMaker | undefined },
     ) => Effect.Effect<CoordinatorQueuesDismissNeedsYouResult, CoordinatorQueueError>;
     readonly listNeedsYou: (
       input?: ListNeedsYouInput,
@@ -633,12 +645,121 @@ const DECISION_SELECT_COLUMNS = `
   updated_at AS "updatedAt"
 `;
 
+const PRIORITY_RANK: Readonly<Record<CoordinatorNeedsYouPriority, number>> = {
+  urgent: 0,
+  high: 1,
+  normal: 2,
+  low: 3,
+};
+
+const compareNeedsYouItems = (
+  left: CoordinatorNeedsYouItem,
+  right: CoordinatorNeedsYouItem,
+): number => {
+  const statusDiff = (left.status === "open" ? 0 : 1) - (right.status === "open" ? 0 : 1);
+  if (statusDiff !== 0) return statusDiff;
+  const priorityDiff = PRIORITY_RANK[left.priority] - PRIORITY_RANK[right.priority];
+  if (priorityDiff !== 0) return priorityDiff;
+  return right.createdAt.localeCompare(left.createdAt);
+};
+
+const parseMergeApprovalDecision = Effect.fnUntraced(function* (
+  item: CoordinatorNeedsYouItem,
+  input: AnswerInput,
+  maker: QueueMaker | undefined,
+) {
+  if (maker === undefined || maker.kind !== "user") {
+    return yield* invalid("maker", "Only the user can decide a merge approval.");
+  }
+  if (input.expectedRevision !== undefined && input.expectedRevision !== (item.revision ?? 1)) {
+    return yield* new CoordinatorQueueConflictError({
+      entity: "needs_you",
+      id: item.id,
+      reason: `Expected revision ${input.expectedRevision}, but the current revision is ${item.revision ?? 1}.`,
+    });
+  }
+  if (input.humanNote !== undefined && input.humanNote.trim().length > 0) {
+    return yield* invalid("humanNote", "Choose Approve once or Decline without a custom note.");
+  }
+  let chosenOptionId: string | undefined;
+  if (input.answers !== undefined) {
+    if (input.chosenOptionId !== undefined) {
+      return yield* invalid("answers", "Use one answer format per item.");
+    }
+    if (input.answers.length !== 1) {
+      return yield* invalid("answers", "Answer the merge approval with one option.");
+    }
+    const answer = input.answers[0]!;
+    if (answer.questionId !== item.id) {
+      return yield* invalid("answers", `Unexpected question id '${answer.questionId}'.`);
+    }
+    if (answer.customText !== undefined && answer.customText.trim().length > 0) {
+      return yield* invalid("answers", "Custom text is not allowed for a merge approval.");
+    }
+    if (answer.optionIds.length !== 1) {
+      return yield* invalid("answers", "Choose Approve once or Decline.");
+    }
+    chosenOptionId = answer.optionIds[0];
+  } else {
+    chosenOptionId = input.chosenOptionId?.trim();
+  }
+  if (chosenOptionId === MERGE_APPROVAL_APPROVE_OPTION_ID) return "approved" as const;
+  if (chosenOptionId === MERGE_APPROVAL_DECLINE_OPTION_ID) return "rejected" as const;
+  return yield* invalid("chosenOptionId", "Choose Approve once or Decline.");
+});
+
+const governanceErrorToQueueError = (
+  id: CoordinatorNeedsYouId,
+  error: GovernanceError,
+): CoordinatorQueueError => {
+  if (error._tag === "ThreadConstitutionEscalationForbiddenError") {
+    return invalid("maker", error.reason);
+  }
+  if (error._tag === "GovernanceMergeDeniedError") {
+    return new CoordinatorQueueConflictError({
+      entity: "needs_you",
+      id,
+      reason: error.reasons.join(" "),
+    });
+  }
+  return new CoordinatorQueueConflictError({
+    entity: "needs_you",
+    id,
+    reason: error.message,
+  });
+};
+
+const MERGE_APPROVAL_SELECT_COLUMNS = `
+  a.id,
+  a.thread_id,
+  a.pr_url,
+  a.head_sha,
+  a.base_ref,
+  a.capping_owner_thread_ids_json,
+  a.owner_decisions_json,
+  a.status,
+  a.decided_by_actor,
+  a.decision_note,
+  a.request_details_json,
+  a.last_merge_error,
+  a.created_at,
+  a.updated_at,
+  a.decided_at,
+  t.project_id
+`;
+
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const random = yield* SecureRandom.SecureRandom;
   const config = yield* ServerConfig.ServerConfig;
   const path = yield* Path.Path;
   const threads = yield* ThreadManagementService.ThreadManagementService;
+  const governanceOption = yield* Effect.serviceOption(
+    ThreadGovernanceService.ThreadGovernanceService,
+  );
+  const governanceEventsOption = yield* Effect.serviceOption(
+    GovernanceEventSink.GovernanceEventSink,
+  );
 
   const sequenceRef = yield* Ref.make(0);
   // Every change re-emits the current snapshot, so slow subscribers coalesce to the latest signal.
@@ -647,6 +768,19 @@ const make = Effect.gen(function* () {
     Effect.andThen(PubSub.publish(changes, undefined)),
     Effect.asVoid,
   );
+
+  if (Option.isSome(governanceEventsOption)) {
+    yield* governanceEventsOption.value.subscribe.pipe(
+      Stream.runForEach((event) =>
+        event.type === "governance.merge.approval_requested" ||
+        event.type === "governance.merge.approval_decided" ||
+        event.type === "governance.merge.executed"
+          ? notifyChanged
+          : Effect.void,
+      ),
+      Effect.forkScoped({ startImmediately: true }),
+    );
+  }
 
   // Untraced: internal helper shared by public traced service operations.
   const resolveProjectId = Effect.fnUntraced(function* (
@@ -719,6 +853,7 @@ const make = Effect.gen(function* () {
     readonly messageId: MessageId;
     readonly text: string;
     readonly createdBy: "user" | "system";
+    readonly envelope?: MessageEnvelope | undefined;
   }) {
     const projectId = yield* resolveProjectId(input.threadId, input.projectId);
     if (projectId === null) {
@@ -738,6 +873,7 @@ const make = Effect.gen(function* () {
         mode: "auto",
         createdBy: input.createdBy,
         creationSource: "server",
+        ...(input.envelope === undefined ? {} : { envelope: input.envelope }),
       })
       .pipe(Effect.result);
     if (Result.isSuccess(sent)) {
@@ -753,10 +889,50 @@ const make = Effect.gen(function* () {
     };
   });
 
+  // Untraced: internal helper shared by listNeedsYou, getSnapshot, resolveBatch, and dismissNeedsYou.
+  const readMergeApprovalNeedsYouRows = Effect.fnUntraced(function* (where: {
+    readonly approvalId?: string | undefined;
+    readonly threadId?: ThreadId | null | undefined;
+    readonly openOnly?: boolean | undefined;
+  }) {
+    const rows = yield* sql<MergeApprovalQueueRow>`
+      SELECT ${sql.unsafe(MERGE_APPROVAL_SELECT_COLUMNS)}
+      FROM governance_merge_approvals a
+      LEFT JOIN orchestration_v2_projection_threads t
+        ON t.thread_id = a.thread_id AND t.deleted_at IS NULL
+      WHERE json_array_length(a.capping_owner_thread_ids_json) = 0
+        AND (${where.approvalId ?? null} IS NULL OR a.id = ${where.approvalId ?? null})
+        AND (${where.threadId ?? null} IS NULL OR a.thread_id = ${where.threadId ?? null})
+        AND (${where.openOnly === true ? 1 : 0} = 0 OR a.status = 'pending')
+      ORDER BY a.created_at DESC
+    `.pipe(NodeSqliteClient.readOnly, mapPersistenceError("readMergeApprovals"));
+    return yield* Effect.forEach(rows, (row) =>
+      Effect.gen(function* () {
+        const projectId =
+          row.project_id !== null
+            ? row.project_id
+            : yield* resolveProjectId(ThreadId.make(row.thread_id), null);
+        return buildMergeApprovalNeedsYouItem({ ...row, project_id: projectId });
+      }),
+    );
+  });
+
   const itemOwner = Effect.fn("CoordinatorQueueService.itemOwner")(function* (
     entity: QueueEntity,
     id: string,
   ) {
+    if (entity === "needs_you") {
+      const approvalId = parseMergeApprovalNeedsYouId(id);
+      if (approvalId !== null) {
+        const [approvalRow] = yield* sql<{ threadId: ThreadId }>`
+          SELECT thread_id AS "threadId" FROM governance_merge_approvals WHERE id = ${approvalId}
+        `.pipe(NodeSqliteClient.readOnly, mapPersistenceError("itemOwner"));
+        if (approvalRow === undefined) {
+          return yield* new CoordinatorQueueNotFoundError({ entity, id });
+        }
+        return approvalRow.threadId;
+      }
+    }
     const query =
       entity === "decision"
         ? sql<{
@@ -808,7 +984,18 @@ const make = Effect.gen(function* () {
         created_at DESC
     `.pipe(NodeSqliteClient.readOnly, mapPersistenceError("listNeedsYou"));
     const decoded = yield* decodeNeedsYouRows(rows).pipe(mapPersistenceError("listNeedsYou"));
-    return decoded.map(toNeedsYouItem);
+    const normalItems = decoded.map(toNeedsYouItem);
+    if (input.category !== undefined && input.category !== "risk") {
+      return normalItems;
+    }
+    const approvalItems = (
+      yield* readMergeApprovalNeedsYouRows({
+        threadId: input.threadId ?? null,
+        openOnly: input.status === "open",
+      })
+    ).filter((item) => input.status === undefined || item.status === input.status);
+    if (approvalItems.length === 0) return normalItems;
+    return [...normalItems, ...approvalItems].toSorted(compareNeedsYouItems);
   });
 
   const listDecisions: CoordinatorQueueService["Service"]["listDecisions"] = Effect.fn(
@@ -835,6 +1022,7 @@ const make = Effect.gen(function* () {
     const [
       waitCountRows,
       needsYouCountRows,
+      mergeApprovalCountRows,
       decisionCountRows,
       waitRows,
       needsYouRows,
@@ -849,6 +1037,13 @@ const make = Effect.gen(function* () {
           SELECT COUNT(*) AS "count"
           FROM coordinator_needs_you_items
           WHERE status = 'open' AND (${threadId} IS NULL OR thread_id = ${threadId})
+        `.pipe(NodeSqliteClient.readOnly),
+      sql<{ readonly count: number }>`
+          SELECT COUNT(*) AS "count"
+          FROM governance_merge_approvals
+          WHERE status = 'pending'
+            AND json_array_length(capping_owner_thread_ids_json) = 0
+            AND (${threadId} IS NULL OR thread_id = ${threadId})
         `.pipe(NodeSqliteClient.readOnly),
       sql<{ readonly count: number }>`
           SELECT COUNT(*) AS "count"
@@ -885,20 +1080,26 @@ const make = Effect.gen(function* () {
           ORDER BY updated_at DESC
         `.pipe(NodeSqliteClient.readOnly),
     ]).pipe(mapPersistenceError("getSnapshot"));
-    const [waits, needsYou, decisions] = yield* Effect.all([
+    const [waits, needsYou, decisions, mergeApprovals] = yield* Effect.all([
       decodeWaitRows(waitRows),
       decodeNeedsYouRows(needsYouRows),
       decodeDecisionRows(decisionRows),
+      readMergeApprovalNeedsYouRows({ threadId, openOnly: !includeResolved }),
     ]).pipe(mapPersistenceError("getSnapshot"));
+    const allNeedsYou =
+      mergeApprovals.length === 0
+        ? needsYou.map(toNeedsYouItem)
+        : [...needsYou.map(toNeedsYouItem), ...mergeApprovals].toSorted(compareNeedsYouItems);
     return {
       sequence,
       counts: {
-        openNeedsYou: needsYouCountRows[0]?.count ?? 0,
+        openNeedsYou:
+          (needsYouCountRows[0]?.count ?? 0) + (mergeApprovalCountRows[0]?.count ?? 0),
         openWaits: waitCountRows[0]?.count ?? 0,
         activeDecisions: decisionCountRows[0]?.count ?? 0,
       },
       waits: waits.map(toWaitItem),
-      needsYou: needsYou.map(toNeedsYouItem),
+      needsYou: allNeedsYou,
       decisions: decisions.map(toDecisionItem),
     };
   });
@@ -1120,6 +1321,9 @@ const make = Effect.gen(function* () {
   const addNeedsYou: CoordinatorQueueService["Service"]["addNeedsYou"] = Effect.fn(
     "CoordinatorQueueService.addNeedsYou",
   )(function* (input) {
+    if (input.id !== undefined && parseMergeApprovalNeedsYouId(input.id) !== null) {
+      return yield* invalid("id", "Merge approval ids are reserved for the governance gate.");
+    }
     const title = input.title.trim();
     if (title.length === 0) {
       return yield* new CoordinatorQueueValidationError({
@@ -1307,6 +1511,83 @@ const make = Effect.gen(function* () {
     }));
   });
 
+  // Untraced: sends a non-human system_event notice so the asking thread hears the merge result
+  // without receiving human merge override authority.
+  const deliverMergeResultNotice = Effect.fnUntraced(function* (input: {
+    readonly approvalId: string;
+    readonly item: CoordinatorNeedsYouItem;
+    readonly key: string;
+    readonly text: string;
+  }) {
+    const idKey = `coord:merge-approval:${input.approvalId}:${input.key}`;
+    return yield* deliverSteer({
+      threadId: input.item.threadId,
+      projectId: input.item.projectId,
+      commandId: CommandId.make(idKey),
+      messageId: MessageId.make(idKey),
+      text: input.text,
+      createdBy: "system",
+      envelope: {
+        origin: "system_event",
+        eventType: "governance_merge_result",
+        sourceId: input.approvalId,
+        summary: input.text,
+      },
+    });
+  });
+
+  // Untraced: persists one coordinator decision row when a user merges or declines a merge approval.
+  const recordMergeApprovalDecision = Effect.fnUntraced(function* (input: {
+    readonly item: CoordinatorNeedsYouItem;
+    readonly decision: "approved" | "rejected";
+    readonly rationale: string;
+  }) {
+    const now = DateTime.formatIso(yield* DateTime.now);
+    const decisionId = CoordinatorDecisionId.make(`decision:${yield* random.uuidV4()}`);
+    const chosenOption = input.decision === "approved" ? "Approve once" : "Decline";
+    const alternativesJson = yield* encodeAlternatives([
+      input.decision === "approved" ? "Decline" : "Approve once",
+    ]).pipe(mapPersistenceError("recordMergeApprovalDecision"));
+    const reversible = input.decision === "approved" ? 0 : 1;
+    const rows = yield* sql`
+      INSERT INTO coordinator_decisions (
+        decision_id, thread_id, project_id, source_needs_you_id, actor, category,
+        title, chosen_option, rationale, alternatives_json, reversible, visual_artifact_json,
+        status, version, override_choice, override_note, overridden_at,
+        steer_status, steer_delivery, steer_run_id, steer_error,
+        created_at, updated_at
+      )
+      VALUES (
+        ${decisionId}, ${input.item.threadId}, ${input.item.projectId}, ${input.item.id},
+        'user', 'risk', ${input.item.title}, ${chosenOption},
+        ${input.rationale}, ${alternativesJson}, ${reversible}, NULL,
+        'active', 1, NULL, NULL, NULL,
+        'none', NULL, NULL, NULL,
+        ${now}, ${now}
+      )
+      ON CONFLICT(source_needs_you_id) DO NOTHING
+      RETURNING ${sql.unsafe(DECISION_SELECT_COLUMNS)}
+    `.pipe(mapPersistenceError("recordMergeApprovalDecision"));
+    const selected =
+      rows.length > 0
+        ? rows
+        : yield* sql`
+            SELECT ${sql.unsafe(DECISION_SELECT_COLUMNS)}
+            FROM coordinator_decisions
+            WHERE source_needs_you_id = ${input.item.id}
+            LIMIT 1
+          `.pipe(NodeSqliteClient.readOnly, mapPersistenceError("recordMergeApprovalDecision"));
+    const [decoded] = yield* decodeDecisionRows(selected).pipe(
+      mapPersistenceError("recordMergeApprovalDecision"),
+    );
+    if (decoded === undefined) {
+      return yield* new CoordinatorQueuePersistenceError({
+        operation: "recordMergeApprovalDecision",
+      });
+    }
+    return toDecisionItem(decoded);
+  });
+
   const resolveBatch = Effect.fnUntraced(function* (
     batch: Omit<CoordinatorQueuesAnswerNeedsYouBatchInput, "threadId"> & {
       readonly maker: QueueMaker;
@@ -1319,131 +1600,305 @@ const make = Effect.gen(function* () {
     const initialSteerStatus: CoordinatorSteerStatus = shouldSteer ? "pending" : "skipped";
     const now = DateTime.formatIso(yield* DateTime.now);
 
-    const write = Effect.forEach(batch.items, (input, position) =>
-      Effect.gen(function* () {
-        const existingRows = yield* sql`
-          SELECT ${sql.unsafe(NEEDS_YOU_SELECT_COLUMNS)}
-          FROM coordinator_needs_you_items
-          WHERE item_id = ${input.id}
-        `;
-        const [existingDecoded] = yield* decodeNeedsYouRows(existingRows);
-        if (existingDecoded === undefined) {
-          return yield* new CoordinatorQueueNotFoundError({ entity: "needs_you", id: input.id });
+    const indexed = batch.items.map((input, position) => ({
+      input,
+      position,
+      approvalId: parseMergeApprovalNeedsYouId(input.id),
+    }));
+    const normalEntries = indexed.filter((entry) => entry.approvalId === null);
+    const mergeEntries = indexed.filter(
+      (entry): entry is typeof entry & { readonly approvalId: string } => entry.approvalId !== null,
+    );
+
+    // Validate every merge approval entry before saving normal answers or calling GitHub.
+    const validatedMerges: Array<{
+      readonly position: number;
+      readonly approvalId: string;
+      readonly item: CoordinatorNeedsYouItem;
+      readonly decision: "approved" | "rejected";
+    }> = [];
+    if (mergeEntries.length > 0) {
+      if (batch.maker === undefined || batch.maker.kind !== "user") {
+        return yield* invalid("maker", "Only the user can decide a merge approval.");
+      }
+      if (Option.isNone(governanceOption)) {
+        return yield* new CoordinatorQueueConflictError({
+          entity: "needs_you",
+          id: mergeEntries[0]!.input.id,
+          reason: "Governance service is unavailable.",
+        });
+      }
+      const seenMergeIds = new Set<string>();
+      for (const entry of mergeEntries) {
+        if (seenMergeIds.has(entry.approvalId)) {
+          return yield* invalid("items", "Duplicate merge approval item in batch.");
         }
-        const existing = toNeedsYouItem(existingDecoded);
-        if (existing.status !== "open") {
-          return yield* new CoordinatorQueueConflictError({
+        seenMergeIds.add(entry.approvalId);
+        const [approvalItem] = yield* readMergeApprovalNeedsYouRows({
+          approvalId: entry.approvalId,
+        });
+        if (approvalItem === undefined) {
+          return yield* new CoordinatorQueueNotFoundError({
             entity: "needs_you",
-            id: input.id,
-            reason: `Needs-you item is already ${existing.status}.`,
+            id: entry.input.id,
           });
         }
-
-        if (batch.threadId !== undefined && existing.threadId !== batch.threadId) {
+        if (approvalItem.status !== "open") {
+          return yield* new CoordinatorQueueConflictError({
+            entity: "needs_you",
+            id: entry.input.id,
+            reason: `Needs-you item is already ${approvalItem.status}.`,
+          });
+        }
+        if (batch.threadId !== undefined && approvalItem.threadId !== batch.threadId) {
           return yield* invalid("threadId", "All items must belong to the specified thread.");
         }
-        if (input.expectedRevision !== undefined && input.expectedRevision !== existing.revision) {
-          return yield* new CoordinatorQueueConflictError({
-            entity: "needs_you",
-            id: input.id,
-            reason: `Expected revision ${input.expectedRevision}, but the current revision is ${existing.revision}. Review the revised questions and submit again.`,
-          });
-        }
-        const { chosenOptionId, humanNote } = yield* validateAnswer(
-          existing,
-          input,
-          batch.threadId === undefined,
-        );
-        const matchedOption = existing.options.find((option) => option.id === chosenOptionId);
-        const answersJson = yield* encodeAnswers({
-          batchId: first.id,
-          position,
-          ...(input.answers ? { answers: input.answers } : {}),
+        const decision = yield* parseMergeApprovalDecision(approvalItem, entry.input, batch.maker);
+        validatedMerges.push({
+          position: entry.position,
+          approvalId: entry.approvalId,
+          item: approvalItem,
+          decision,
         });
-        const updatedRows = yield* sql`
-          UPDATE coordinator_needs_you_items
-          SET status = 'resolved',
-            answers_json = ${answersJson},
-            chosen_option_id = ${chosenOptionId},
-            human_note = ${humanNote},
-            steer_status = ${initialSteerStatus},
-            steer_delivery = NULL,
-            steer_run_id = NULL,
-            steer_error = NULL,
-            updated_at = ${now},
-            resolved_at = ${now}
-          WHERE item_id = ${input.id} AND status = 'open'
-          RETURNING ${sql.unsafe(NEEDS_YOU_SELECT_COLUMNS)}
-        `;
-        if (updatedRows.length === 0) {
-          return yield* new CoordinatorQueueConflictError({
+      }
+    }
+
+    const itemsByPosition = new Map<number, CoordinatorNeedsYouItem>();
+    const decisionsByPosition = new Map<number, CoordinatorDecisionItem>();
+
+    if (normalEntries.length > 0) {
+      const firstNormalId = normalEntries[0]!.input.id;
+      const write = Effect.forEach(normalEntries, ({ input }, normalPosition) =>
+        Effect.gen(function* () {
+          const existingRows = yield* sql`
+            SELECT ${sql.unsafe(NEEDS_YOU_SELECT_COLUMNS)}
+            FROM coordinator_needs_you_items
+            WHERE item_id = ${input.id}
+          `;
+          const [existingDecoded] = yield* decodeNeedsYouRows(existingRows);
+          if (existingDecoded === undefined) {
+            return yield* new CoordinatorQueueNotFoundError({ entity: "needs_you", id: input.id });
+          }
+          const existing = toNeedsYouItem(existingDecoded);
+          if (existing.status !== "open") {
+            return yield* new CoordinatorQueueConflictError({
+              entity: "needs_you",
+              id: input.id,
+              reason: `Needs-you item is already ${existing.status}.`,
+            });
+          }
+
+          if (batch.threadId !== undefined && existing.threadId !== batch.threadId) {
+            return yield* invalid("threadId", "All items must belong to the specified thread.");
+          }
+          if (input.expectedRevision !== undefined && input.expectedRevision !== existing.revision) {
+            return yield* new CoordinatorQueueConflictError({
+              entity: "needs_you",
+              id: input.id,
+              reason: `Expected revision ${input.expectedRevision}, but the current revision is ${existing.revision}. Review the revised questions and submit again.`,
+            });
+          }
+          const { chosenOptionId, humanNote } = yield* validateAnswer(
+            existing,
+            input,
+            batch.threadId === undefined,
+          );
+          const matchedOption = existing.options.find((option) => option.id === chosenOptionId);
+          const answersJson = yield* encodeAnswers({
+            batchId: firstNormalId,
+            position: normalPosition,
+            ...(input.answers ? { answers: input.answers } : {}),
+          });
+          const updatedRows = yield* sql`
+            UPDATE coordinator_needs_you_items
+            SET status = 'resolved',
+              answers_json = ${answersJson},
+              chosen_option_id = ${chosenOptionId},
+              human_note = ${humanNote},
+              steer_status = ${initialSteerStatus},
+              steer_delivery = NULL,
+              steer_run_id = NULL,
+              steer_error = NULL,
+              updated_at = ${now},
+              resolved_at = ${now}
+            WHERE item_id = ${input.id} AND status = 'open'
+            RETURNING ${sql.unsafe(NEEDS_YOU_SELECT_COLUMNS)}
+          `;
+          if (updatedRows.length === 0) {
+            return yield* new CoordinatorQueueConflictError({
+              entity: "needs_you",
+              id: input.id,
+              reason: "Needs-you item was already resolved concurrently.",
+            });
+          }
+          const [updatedDecoded] = yield* decodeNeedsYouRows(updatedRows);
+          if (updatedDecoded === undefined) {
+            return yield* new CoordinatorQueuePersistenceError({ operation: "resolveNeedsYou" });
+          }
+          const resolvedItem = toNeedsYouItem(updatedDecoded);
+
+          const decisionId = CoordinatorDecisionId.make(`decision:${yield* random.uuidV4()}`);
+          const chosenOptionLabel = existing.questions
+            ? formatAnswerLines(resolvedItem).join("\n")
+            : (matchedOption?.label ??
+              chosenOptionId ??
+              (humanNote ?? "Custom answer").slice(0, 200));
+          const rationale =
+            humanNote ??
+            matchedOption?.description ??
+            `Resolved by ${batch.maker.kind} from Needs-You queue.`;
+          const alternatives = existing.options
+            .filter((option) => option.id !== chosenOptionId)
+            .map((option) => option.label);
+          const alternativesJson = yield* encodeAlternatives(alternatives);
+          const visualArtifactJson =
+            existing.visualArtifact === null
+              ? null
+              : yield* encodeVisualArtifact(existing.visualArtifact);
+
+          const insertedDecisions = yield* sql`
+            INSERT INTO coordinator_decisions (
+              decision_id, thread_id, project_id, source_needs_you_id, actor, category,
+              title, chosen_option, rationale, alternatives_json, reversible, visual_artifact_json,
+              status, version, override_choice, override_note, overridden_at,
+              steer_status, steer_delivery, steer_run_id, steer_error,
+              created_at, updated_at
+            )
+            VALUES (
+              ${decisionId}, ${resolvedItem.threadId}, ${resolvedItem.projectId}, ${resolvedItem.id},
+              ${batch.maker.kind}, ${resolvedItem.category}, ${resolvedItem.title}, ${chosenOptionLabel},
+              ${rationale}, ${alternativesJson}, 1, ${visualArtifactJson},
+              'active', 1, NULL, NULL, NULL,
+              'none', NULL, NULL, NULL,
+              ${now}, ${now}
+            )
+            RETURNING ${sql.unsafe(DECISION_SELECT_COLUMNS)}
+          `;
+          const [decisionDecoded] = yield* decodeDecisionRows(insertedDecisions);
+          if (decisionDecoded === undefined) {
+            return yield* new CoordinatorQueuePersistenceError({
+              operation: "resolveNeedsYou.decision",
+            });
+          }
+          return { item: resolvedItem, decision: toDecisionItem(decisionDecoded) };
+        }),
+      );
+
+      const committed = yield* sql.withTransaction(write).pipe(
+        mapPersistenceError("resolveNeedsYou"),
+        Effect.tap(() => notifyChanged),
+      );
+      const committedItems = committed.map((entry) => entry.item);
+      const steeredItems = shouldSteer
+        ? yield* deliverNeedsYouSteer(committedItems, batch.maker)
+        : committedItems;
+      for (let index = 0; index < normalEntries.length; index += 1) {
+        const position = normalEntries[index]!.position;
+        itemsByPosition.set(position, steeredItems[index]!);
+        decisionsByPosition.set(position, committed[index]!.decision);
+      }
+    }
+
+    // Run each merge approval sequentially outside any SQLite transaction.
+    let firstMergeFailure: CoordinatorQueueError | null = null;
+    if (validatedMerges.length > 0 && Option.isSome(governanceOption)) {
+      const governance = governanceOption.value;
+      for (const entry of validatedMerges) {
+        const outcome = yield* governance
+          .decideAndMergeApproval(
+            { kind: "user" },
+            { approvalId: entry.approvalId, decision: entry.decision },
+          )
+          .pipe(Effect.result);
+
+        if (Result.isFailure(outcome)) {
+          const queueError = governanceErrorToQueueError(entry.item.id, outcome.failure);
+          firstMergeFailure ??= queueError;
+          const [latestItem] = yield* readMergeApprovalNeedsYouRows({
+            approvalId: entry.approvalId,
+          });
+          itemsByPosition.set(entry.position, latestItem ?? entry.item);
+          continue;
+        }
+
+        const result = outcome.success;
+        if (result.outcome === "merged" || result.outcome === "declined") {
+          const decisionRecord = yield* recordMergeApprovalDecision({
+            item: entry.item,
+            decision: entry.decision,
+            rationale: result.threadMessage,
+          });
+          let steerStatus: CoordinatorSteerStatus = shouldSteer ? "sent" : "skipped";
+          let steerDelivery: CoordinatorSteerDelivery | null = null;
+          let steerRunId: RunId | null = null;
+          let steerError: string | null = null;
+          if (shouldSteer) {
+            const delivered = yield* deliverMergeResultNotice({
+              approvalId: entry.approvalId,
+              item: entry.item,
+              key: result.outcome,
+              text: result.threadMessage,
+            });
+            steerStatus = delivered.ok ? "sent" : "failed";
+            steerDelivery = delivered.ok ? delivered.delivery : null;
+            steerRunId = delivered.ok ? delivered.runId : null;
+            steerError = delivered.ok ? null : delivered.error;
+          }
+          yield* notifyChanged;
+          const [latestItem] = yield* readMergeApprovalNeedsYouRows({
+            approvalId: entry.approvalId,
+          });
+          const resolvedItem: CoordinatorNeedsYouItem = {
+            ...(latestItem ?? entry.item),
+            status: result.outcome === "merged" ? "resolved" : "dismissed",
+            chosenOptionId:
+              result.outcome === "merged"
+                ? MERGE_APPROVAL_APPROVE_OPTION_ID
+                : MERGE_APPROVAL_DECLINE_OPTION_ID,
+            steerStatus,
+            steerDelivery,
+            steerRunId,
+            steerError,
+          };
+          itemsByPosition.set(entry.position, resolvedItem);
+          decisionsByPosition.set(entry.position, decisionRecord);
+        } else {
+          yield* notifyChanged;
+          if (shouldSteer && result.notifyThread) {
+            const causeKey = canonicalJsonDigest(result.cause).slice(0, 16);
+            yield* deliverMergeResultNotice({
+              approvalId: entry.approvalId,
+              item: entry.item,
+              key: `failed:${causeKey}`,
+              text: result.threadMessage,
+            });
+          }
+          const [latestItem] = yield* readMergeApprovalNeedsYouRows({
+            approvalId: entry.approvalId,
+          });
+          itemsByPosition.set(entry.position, latestItem ?? entry.item);
+          firstMergeFailure ??= new CoordinatorQueueConflictError({
             entity: "needs_you",
-            id: input.id,
-            reason: "Needs-you item was already resolved concurrently.",
+            id: entry.item.id,
+            reason: result.cause,
           });
         }
-        const [updatedDecoded] = yield* decodeNeedsYouRows(updatedRows);
-        if (updatedDecoded === undefined) {
-          return yield* new CoordinatorQueuePersistenceError({ operation: "resolveNeedsYou" });
-        }
-        const resolvedItem = toNeedsYouItem(updatedDecoded);
+      }
+    }
 
-        const decisionId = CoordinatorDecisionId.make(`decision:${yield* random.uuidV4()}`);
-        const chosenOptionLabel = existing.questions
-          ? formatAnswerLines(resolvedItem).join("\n")
-          : (matchedOption?.label ??
-            chosenOptionId ??
-            (humanNote ?? "Custom answer").slice(0, 200));
-        const rationale =
-          humanNote ??
-          matchedOption?.description ??
-          `Resolved by ${batch.maker.kind} from Needs-You queue.`;
-        const alternatives = existing.options
-          .filter((option) => option.id !== chosenOptionId)
-          .map((option) => option.label);
-        const alternativesJson = yield* encodeAlternatives(alternatives);
-        const visualArtifactJson =
-          existing.visualArtifact === null
-            ? null
-            : yield* encodeVisualArtifact(existing.visualArtifact);
+    if (normalEntries.length === 0 && firstMergeFailure !== null) {
+      return yield* firstMergeFailure;
+    }
 
-        const insertedDecisions = yield* sql`
-          INSERT INTO coordinator_decisions (
-            decision_id, thread_id, project_id, source_needs_you_id, actor, category,
-            title, chosen_option, rationale, alternatives_json, reversible, visual_artifact_json,
-            status, version, override_choice, override_note, overridden_at,
-            steer_status, steer_delivery, steer_run_id, steer_error,
-            created_at, updated_at
-          )
-          VALUES (
-            ${decisionId}, ${resolvedItem.threadId}, ${resolvedItem.projectId}, ${resolvedItem.id},
-            ${batch.maker.kind}, ${resolvedItem.category}, ${resolvedItem.title}, ${chosenOptionLabel},
-            ${rationale}, ${alternativesJson}, 1, ${visualArtifactJson},
-            'active', 1, NULL, NULL, NULL,
-            'none', NULL, NULL, NULL,
-            ${now}, ${now}
-          )
-          RETURNING ${sql.unsafe(DECISION_SELECT_COLUMNS)}
-        `;
-        const [decisionDecoded] = yield* decodeDecisionRows(insertedDecisions);
-        if (decisionDecoded === undefined) {
-          return yield* new CoordinatorQueuePersistenceError({
-            operation: "resolveNeedsYou.decision",
-          });
-        }
-        return { item: resolvedItem, decision: toDecisionItem(decisionDecoded) };
-      }),
-    );
-
-    const committed = yield* sql.withTransaction(write).pipe(
-      mapPersistenceError("resolveNeedsYou"),
-      Effect.tap(() => notifyChanged),
-    );
-    const items = committed.map((entry) => entry.item);
-    return {
-      items: shouldSteer ? yield* deliverNeedsYouSteer(items, batch.maker) : items,
-      decisions: committed.map((entry) => entry.decision),
-    };
+    const items: Array<CoordinatorNeedsYouItem> = [];
+    const decisions: Array<CoordinatorDecisionItem> = [];
+    for (let position = 0; position < batch.items.length; position += 1) {
+      const item = itemsByPosition.get(position);
+      if (item !== undefined) items.push(item);
+      const decision = decisionsByPosition.get(position);
+      if (decision !== undefined) decisions.push(decision);
+    }
+    return { items, decisions };
   }, Effect.uninterruptible);
 
   const answerNeedsYouBatch: CoordinatorQueueService["Service"]["answerNeedsYouBatch"] = Effect.fn(
@@ -1462,7 +1917,57 @@ const make = Effect.gen(function* () {
   const dismissNeedsYou: CoordinatorQueueService["Service"]["dismissNeedsYou"] = Effect.fn(
     "CoordinatorQueueService.dismissNeedsYou",
   )(function* (input) {
-    const humanNote = trimOrNull(input.humanNote);
+    const approvalId = parseMergeApprovalNeedsYouId(input.id);
+    if (approvalId !== null) {
+      if (input.maker === undefined || input.maker.kind !== "user") {
+        return yield* invalid("maker", "Only the user can dismiss a merge approval.");
+      }
+      if (input.humanNote !== undefined && input.humanNote.trim().length > 0) {
+        return yield* invalid("humanNote", "Dismissing a merge approval takes no custom note.");
+      }
+      if (Option.isNone(governanceOption)) {
+        return yield* new CoordinatorQueueConflictError({
+          entity: "needs_you",
+          id: input.id,
+          reason: "Governance service is unavailable.",
+        });
+      }
+      const [existingItem] = yield* readMergeApprovalNeedsYouRows({ approvalId });
+      if (existingItem === undefined) {
+        return yield* new CoordinatorQueueNotFoundError({ entity: "needs_you", id: input.id });
+      }
+      if (existingItem.status !== "open") {
+        return yield* new CoordinatorQueueConflictError({
+          entity: "needs_you",
+          id: input.id,
+          reason: `Needs-you item is already ${existingItem.status}.`,
+        });
+      }
+      const result = yield* governanceOption.value
+        .decideAndMergeApproval({ kind: "user" }, { approvalId, decision: "rejected" })
+        .pipe(Effect.mapError((error) => governanceErrorToQueueError(input.id, error)));
+      yield* notifyChanged;
+      const delivered = yield* deliverMergeResultNotice({
+        approvalId,
+        item: existingItem,
+        key: "declined",
+        text: result.threadMessage,
+      });
+      const [latestItem] = yield* readMergeApprovalNeedsYouRows({ approvalId });
+      return {
+        item: {
+          ...(latestItem ?? existingItem),
+          status: "dismissed" as const,
+          chosenOptionId: MERGE_APPROVAL_DECLINE_OPTION_ID,
+          steerStatus: delivered.ok ? ("sent" as const) : ("failed" as const),
+          steerDelivery: delivered.ok ? delivered.delivery : null,
+          steerRunId: delivered.ok ? delivered.runId : null,
+          steerError: delivered.ok ? null : delivered.error,
+        },
+      };
+    }
+
+    const humanNote = input.maker?.kind === "agent" ? null : trimOrNull(input.humanNote);
     const now = DateTime.formatIso(yield* DateTime.now);
 
     const write = Effect.gen(function* () {
