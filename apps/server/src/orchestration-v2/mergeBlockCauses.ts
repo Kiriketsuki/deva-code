@@ -582,7 +582,8 @@ export const MERGE_BLOCK_CAUSE_CATALOG: MergeBlockCauseCatalog = {
         facts.target.kind === "merge" && facts.quotedMessage
           ? sanitizeExternalText(facts.quotedMessage).replace(/\.+$/, "")
           : "";
-      const prefix = `Deva Code could not ${targetAction(facts.target)} because GitHub refused access${statusPart}`;
+      const action = targetAction(facts.target);
+      const prefix = `Deva Code could not ${action} because GitHub refused access${statusPart}`;
       return quoted.length > 0 ? `${prefix}: ${quoted}.` : `${prefix}.`;
     },
     nextStep: () => GITHUB_AUTH_STEP,
@@ -761,7 +762,8 @@ export function fitMergeErrorForCard(text: string): string {
   const nextStep = cleaned.slice(splitAt).trim();
   const budget = MAX_MERGE_FAILURE_CAUSE_CHARS - nextStep.length - 1;
   if (budget <= 4) return nextStep;
-  const trimmed = message.slice(0, budget - 3).trimEnd().replace(/[.,:;\s]+$/, "");
+  const shortened = message.slice(0, budget - 3).trimEnd();
+  const trimmed = shortened.replace(/[.,:;\s]+$/, "");
   return `${trimmed}... ${nextStep}`;
 }
 
