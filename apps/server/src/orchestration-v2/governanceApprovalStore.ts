@@ -20,12 +20,15 @@ export interface ApprovalRow {
   readonly status: string;
   readonly decided_by_actor: string | null;
   readonly decision_note: string | null;
+  readonly request_details_json?: string | null;
+  readonly last_merge_error?: string | null;
   readonly created_at: string;
+  readonly updated_at?: string | null;
   readonly decided_at: string | null;
 }
 
 const OwnerDecisions = Schema.Record(ThreadId, GovernanceOwnerDecisionSchema);
-// Until a human decides, the note holds the request details for reconnecting clients.
+// Main approvals store details in decision_note while pending. Orch approvals use request_details_json.
 const requestDetails = Schema.fromJsonString(MainMergeRequestDetails);
 const decodeRequest = Schema.decodeUnknownOption(requestDetails);
 export const encodeRequest = Schema.encodeSync(requestDetails);
@@ -34,6 +37,16 @@ const decodeIds = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Array(
 const decodeDecisions = Schema.decodeUnknownOption(Schema.fromJsonString(OwnerDecisions));
 export const encodeIds = Schema.encodeSync(Schema.fromJsonString(Schema.Array(ThreadId)));
 export const encodeDecisions = Schema.encodeSync(Schema.fromJsonString(OwnerDecisions));
+
+export const approvalDetailsFromRow = (row: ApprovalRow): MainMergeRequestDetails | undefined => {
+  if (row.status === "pending" && row.decision_note) {
+    const main = Option.getOrUndefined(decodeRequest(row.decision_note));
+    if (main !== undefined) return main;
+  }
+  return row.request_details_json
+    ? Option.getOrUndefined(decodeRequest(row.request_details_json))
+    : undefined;
+};
 
 export const approvalFromRow = (row: ApprovalRow) =>
   decodeApproval({

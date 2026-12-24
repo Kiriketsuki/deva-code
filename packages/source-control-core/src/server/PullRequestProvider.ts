@@ -79,6 +79,10 @@ export interface ProviderChangeRequestWatchFingerprint {
   readonly remarks: string;
   /** True when `status` changes with every check and mergeability change, so pending work needs no detail read. */
   readonly coversDetail?: boolean;
+  /** Pull request state already read by the fingerprint query. */
+  readonly state?: PullRequestState | undefined;
+  /** Head commit OID already read by the fingerprint query. */
+  readonly headSha?: string | undefined;
 }
 
 export interface PullRequestProviderFailure {

@@ -4354,7 +4354,9 @@ const layerWsRpc = (
             Effect.annotateCurrentSpan({ "coordinator_needs_you.id": input.id }).pipe(
               Effect.andThen(
                 coordinatorQueues.dismissNeedsYou(
-                  sessionActor.kind === "user" ? input : { id: input.id },
+                  sessionActor.kind === "user"
+                    ? { ...input, maker: sessionActor }
+                    : { id: input.id, maker: sessionActor },
                 ),
               ),
             ),
