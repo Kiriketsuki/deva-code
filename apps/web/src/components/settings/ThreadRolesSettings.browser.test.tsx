@@ -426,6 +426,18 @@ describe("Settings roles and governance", () => {
         mainMergePreset: "standard",
       },
     });
+    const settledBilling = makeOwnerCandidate({
+      id: "owner-billing",
+      title: "Owner: Billing",
+      settledOverride: "settled",
+      constitutionSummary: {
+        threadRole: "owner",
+        revision: 1,
+        promptRevision: 1,
+        hasThreadDoc: false,
+        mainMergePreset: "strict",
+      },
+    });
     const deniedOwner = makeOwnerCandidate({
       id: "owner-safe",
       title: "Owner: Safe",
@@ -444,7 +456,7 @@ describe("Settings roles and governance", () => {
         <RegistryContext.Provider value={registry}>
           <OwnerMergeRulesList
             environmentId={ENV_LOCAL}
-            threads={[shop]}
+            threads={[shop, settledBilling]}
             machinePaused
             serverPresetSupport="supported"
             customRoles={[]}
@@ -454,10 +466,14 @@ describe("Settings roles and governance", () => {
         </RegistryContext.Provider>,
       );
 
-      await expect.element(screen.getByText("Paused", { exact: true })).toBeVisible();
+      await expect.element(screen.getByText("Paused", { exact: true }).first()).toBeVisible();
       await expect
         .element(screen.getByText("Main merges are paused on this machine. Saved rule: Standard."))
         .toBeVisible();
+      await expect
+        .element(screen.getByText("Main merges are paused on this machine. Saved rule: Strict."))
+        .toBeVisible();
+      await expect.element(screen.getByText("Settled", { exact: true })).toBeVisible();
       await expect.element(screen.getByText("Paused on this machine")).not.toBeInTheDocument();
 
       await screen.rerender(

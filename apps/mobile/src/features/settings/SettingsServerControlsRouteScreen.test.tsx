@@ -854,7 +854,7 @@ describe("SettingsServerControlsRouteScreen", () => {
       expect(section("Owners")!.textContent).not.toContain("Owner: Local Only");
     });
 
-    it("shows Paused on every Owner row while main merges are paused", () => {
+    it("shows Paused on every Owner row while main merges are paused and keeps Settled visible", () => {
       mocks.targets[0]!.serverConfig.settings.governanceMainAutoMergePaused = true;
       mocks.threadShells = [
         {
@@ -872,12 +872,37 @@ describe("SettingsServerControlsRouteScreen", () => {
             mainMergePreset: "standard",
           },
         },
+        {
+          id: ThreadId.make("owner-billing"),
+          environmentId: EnvironmentId.make("local"),
+          title: "Owner: Billing",
+          archivedAt: null,
+          settledOverride: "settled",
+          settledAt: "2026-12-23T00:00:00.000Z",
+          constitutionSummary: {
+            threadRole: "owner",
+            revision: 1,
+            promptRevision: 1,
+            hasThreadDoc: false,
+            mainMergePreset: "strict",
+          },
+        },
       ];
       act(() => root.render(<SettingsGovernanceRouteScreen route={{ params: undefined }} />));
       const owners = section("Owners")!;
-      expect(owners.textContent).toContain("Paused");
-      expect(owners.textContent).toContain(
+      const rows = [...owners.querySelectorAll<HTMLButtonElement>("button")];
+      expect(rows).toHaveLength(2);
+      expect(rows[0]!.textContent).toContain("Paused");
+      expect(rows[0]!.textContent).toContain(
         "Main merges are paused on this machine. Saved rule: Standard.",
+      );
+      expect(rows[0]!.textContent).not.toContain("Settled");
+      expect(rows[1]!.textContent).toContain(
+        "Main merges are paused on this machine. Saved rule: Strict.",
+      );
+      expect(rows[1]!.textContent).toContain("Settled");
+      expect(rows[1]!.getAttribute("aria-label")).toBe(
+        "Owner: Billing. Settled. Paused. Main merges are paused on this machine. Saved rule: Strict.",
       );
       expect(owners.textContent).not.toContain("Paused on this machine");
     });
