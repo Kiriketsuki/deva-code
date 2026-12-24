@@ -53,14 +53,33 @@ export function isMainMergePreset(value: string): value is MainMergeGrantPreset 
   );
 }
 
-export function serverReportsMainMergePreset(
-  databaseMigration: number | null | undefined,
-): boolean {
-  return (
-    databaseMigration === undefined ||
-    databaseMigration === null ||
-    databaseMigration >= MERGE_RULES_MIN_DATABASE_MIGRATION
-  );
+export type ServerPresetSupport = "loading" | "supported" | "unsupported";
+
+/**
+ * Older servers omit `databaseMigration`, so an absent number on a loaded descriptor means the
+ * server may not report `mainMergePreset`. A null/undefined descriptor means config still loads.
+ */
+export function resolveServerPresetSupport(
+  environment: { readonly databaseMigration?: number | null | undefined } | null | undefined,
+): ServerPresetSupport {
+  if (environment === null || environment === undefined) return "loading";
+  const migration = environment.databaseMigration;
+  if (migration === null || migration === undefined) return "unsupported";
+  return migration >= MERGE_RULES_MIN_DATABASE_MIGRATION ? "supported" : "unsupported";
+}
+
+function sameSortedStrings(left: ReadonlyArray<string>, right: ReadonlyArray<string>): boolean {
+  if (left.length !== right.length) return false;
+  const a = [...left].sort();
+  const b = [...right].sort();
+  return a.every((value, index) => value === b[index]);
+}
+
+function sameSortedNumbers(left: ReadonlyArray<number>, right: ReadonlyArray<number>): boolean {
+  if (left.length !== right.length) return false;
+  const a = [...left].sort((x, y) => x - y);
+  const b = [...right].sort((x, y) => x - y);
+  return a.every((value, index) => value === b[index]);
 }
 
 export function mainMergePresetLabel(preset: MainMergeGrantPreset, resolve: M = mSource): string {
@@ -79,8 +98,8 @@ export function isCustomizedAutonomousGrant(grant: MainMergeGrant): boolean {
     grant.requireTestsForNonDoc !== defaults.requireTestsForNonDoc ||
     grant.maxChangedLines !== defaults.maxChangedLines ||
     grant.maxAutoMergesPerDay !== defaults.maxAutoMergesPerDay ||
-    grant.protectedPaths.length !== defaults.protectedPaths.length ||
-    grant.allowedCheckAppIds.length !== defaults.allowedCheckAppIds.length
+    !sameSortedStrings(grant.protectedPaths, defaults.protectedPaths) ||
+    !sameSortedNumbers(grant.allowedCheckAppIds, defaults.allowedCheckAppIds)
   );
 }
 
@@ -161,6 +180,7 @@ export function describeAutonomousRequirements(
   return resolve(msg`Merges into main with custom requirements: ${{ details: parts.join(", ") }}.`);
 }
 
+/** Reports custom-role merge blocks only when the machine's custom-role list is loaded. */
 export function resolveOwnerCustomRoleMergeStatus(
   customRoleId: string | null | undefined,
   customRoles: ReadonlyArray<RoleDefinition> | null | undefined,
@@ -168,10 +188,10 @@ export function resolveOwnerCustomRoleMergeStatus(
   readonly customRoleDeniedMerge: boolean;
   readonly customRoleMissing: boolean;
 } {
-  if (!customRoleId) {
+  if (!customRoleId || customRoles === null || customRoles === undefined) {
     return { customRoleDeniedMerge: false, customRoleMissing: false };
   }
-  const matched = customRoles?.find((role) => role.id === customRoleId);
+  const matched = customRoles.find((role) => role.id === customRoleId);
   if (matched === undefined) {
     return { customRoleDeniedMerge: true, customRoleMissing: true };
   }
@@ -180,6 +200,7 @@ export function resolveOwnerCustomRoleMergeStatus(
 }
 
 export type OwnerMergeRuleState =
+  | "loading"
   | "paused"
   | "role_blocked"
   | "human_only"
@@ -197,8 +218,10 @@ export interface ResolveOwnerMergeRuleInput {
   readonly savedGrant?: MainMergeGrant | null | undefined;
   /** True when the thread has no `constitutionSummary` to read from. */
   readonly summaryMissing?: boolean | undefined;
-  /** False when connected to an older server that does not send `mainMergePreset`. */
-  readonly serverReportsPreset?: boolean | undefined;
+  /** Whether the server config is still loading, supports `mainMergePreset`, or is an older server. */
+  readonly serverPresetSupport?: ServerPresetSupport | undefined;
+  /** True while server settings or constitution data are not yet ready, preventing a false flash. */
+  readonly loading?: boolean | undefined;
   readonly machinePaused: boolean;
   readonly customRoleDeniedMerge?: boolean | undefined;
   readonly customRoleMissing?: boolean | undefined;
@@ -218,7 +241,18 @@ export function resolveOwnerMergeRule(
   input: ResolveOwnerMergeRuleInput,
   resolve: M = mSource,
 ): OwnerMergeRuleView {
-  let savedState: Exclude<OwnerMergeRuleState, "paused" | "role_blocked">;
+  if (input.loading === true || input.serverPresetSupport === "loading") {
+    return {
+      effectiveLabel: "",
+      savedRuleLabel: null,
+      summary: resolve(msg("Loading merge rule…")),
+      source: "",
+      tone: "muted",
+      state: "loading",
+    };
+  }
+
+  let savedState: Exclude<OwnerMergeRuleState, "loading" | "paused" | "role_blocked">;
   let savedRuleLabel: string;
   let savedSummary: string;
   let savedSource: string;
@@ -269,14 +303,14 @@ export function resolveOwnerMergeRule(
       );
       savedSource = resolve(msg("Set in: this thread"));
     }
-  } else if (input.summaryMissing === true || input.serverReportsPreset === false) {
+  } else if (input.summaryMissing === true || input.serverPresetSupport === "unsupported") {
     savedState = "not_reported";
     savedRuleLabel = resolve(msg("Rule not reported"));
     savedSummary = resolve(
       msg("This server does not report the merge rule here. Open this thread to check it."),
     );
     savedSource =
-      input.serverReportsPreset === false
+      input.serverPresetSupport === "unsupported"
         ? resolve(msg("Older server"))
         : resolve(msg("Not reported"));
   } else {

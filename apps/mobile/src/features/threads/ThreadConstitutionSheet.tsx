@@ -1,4 +1,14 @@
 import { scopeThreadRef } from "@deva/client-runtime/environment";
+import {
+  describeAutonomousRequirements,
+  describeMainMergePreset,
+  formatOwnerMergeRuleAccessibilityLabel,
+  mainMergePresetLabel,
+  MERGE_RULES_COPY,
+  MERGE_RULES_PRESETS,
+  resolveOwnerCustomRoleMergeStatus,
+  resolveOwnerMergeRule,
+} from "@deva/client-runtime/state/merge-rules";
 import { runAtomCommand, squashAtomCommandFailure } from "@deva/client-runtime/state/runtime";
 import {
   buildConstitutionPatch,
@@ -17,7 +27,6 @@ import {
 import {
   renderThreadConstitutionPrompt,
   renderEffectiveAuthorityHeader,
-  buildMainMergeGrant,
   resolveMainMergeGrant,
   type MainMergeGrantInput,
   THREAD_CONSTITUTION_HARD_MAX_BYTES,
@@ -27,7 +36,7 @@ import {
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { useGT, useMessages } from "gt-react-native";
-import { use, useEffect, useState } from "react";
+import { use, useEffect, useRef, useState } from "react";
 import { Platform, ScrollView, View, Switch } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -43,23 +52,36 @@ import { serverEnvironment } from "../../state/server";
 import { threadConstitutionEnvironment } from "../../state/threadConstitution";
 import { useAtomCommand } from "../../state/use-atom-command";
 
-export function ThreadConstitutionSheet({ route }: StaticScreenProps<ScopedThreadRef>) {
-  const { environmentId, threadId } = route.params;
+export type ThreadConstitutionRouteParams = ScopedThreadRef & {
+  readonly focusSection?: "main-merges" | undefined;
+};
+
+export function ThreadConstitutionSheet({
+  route,
+}: StaticScreenProps<ThreadConstitutionRouteParams>) {
+  const { environmentId, threadId, focusSection } = route.params;
   return (
     <ConstitutionEditor
-      key={JSON.stringify([environmentId, threadId])}
+      key={JSON.stringify([environmentId, threadId, focusSection ?? null])}
       environmentId={environmentId}
       threadId={threadId}
+      focusSection={focusSection}
     />
   );
 }
 
-function ConstitutionEditor({ environmentId, threadId }: ScopedThreadRef) {
+function ConstitutionEditor({
+  environmentId,
+  threadId,
+  focusSection,
+}: ThreadConstitutionRouteParams) {
   const gt = useGT();
   const m = useMessages();
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
   const registry = use(RegistryContext);
+  const scrollViewRef = useRef<ScrollView>(null);
+  const scrolledToFocusRef = useRef(false);
   const ref = scopeThreadRef(environmentId, threadId);
   const cached = useAtomValue(threadConstitutionEnvironment.cachedAtom(ref));
   const summary = useQuietThreadShell(ref)?.constitutionSummary;
@@ -113,16 +135,17 @@ function ConstitutionEditor({ environmentId, threadId }: ScopedThreadRef) {
     ? resolveMainMergeGrant(edits.grant, { updatedAt: edits.base.updatedAt, updatedBy: "preview" })
     : (original?.mainMergeGrant ?? null);
   const preset = grant?.preset ?? "human_only";
-  const limits = buildMainMergeGrant(preset, {
-    updatedAt: "1970-01-01T00:00:00.000Z",
-    updatedBy: "preview",
-  });
-  const presets = {
-    human_only: gt`Human only`,
-    standard: gt`Standard`,
-    strict: gt`Strict`,
-    autonomous: gt`Autonomous`,
-  };
+  const effectiveRule = original
+    ? resolveOwnerMergeRule(
+        {
+          savedGrant: original.mainMergeGrant,
+          loading: settings === null,
+          machinePaused: settings?.governanceMainAutoMergePaused ?? false,
+          ...resolveOwnerCustomRoleMergeStatus(original.customRoleId, settings?.threadCustomRoles),
+        },
+        m,
+      )
+    : null;
   const changeGrant = (next: MainMergeGrantInput) => {
     if (original && editable) setEdits({ base: original, draft, grant: next });
   };
@@ -183,6 +206,7 @@ function ConstitutionEditor({ environmentId, threadId }: ScopedThreadRef) {
 
   const content = (
     <ScrollView
+      ref={scrollViewRef}
       className="flex-1"
       contentInsetAdjustmentBehavior="automatic"
       automaticallyAdjustKeyboardInsets
@@ -224,14 +248,57 @@ function ConstitutionEditor({ environmentId, threadId }: ScopedThreadRef) {
             </View>
           </Menu>
           {original.threadRole === "owner" ? (
-            <>
-              <Text className="font-t3-semibold text-foreground">{gt`Main merges`}</Text>
+            <View
+              className="gap-3"
+              onLayout={(event) => {
+                if (focusSection === "main-merges" && !scrolledToFocusRef.current) {
+                  scrolledToFocusRef.current = true;
+                  scrollViewRef.current?.scrollTo({
+                    y: event.nativeEvent.layout.y,
+                    animated: true,
+                  });
+                }
+              }}
+            >
+              <View className="flex-row flex-wrap items-center justify-between gap-2">
+                <Text className="font-t3-semibold text-foreground">{gt`Main merges`}</Text>
+                <Button
+                  size="compact"
+                  tone="text"
+                  label={m(MERGE_RULES_COPY.mergeRulesTitle)}
+                  accessibilityLabel={gt`Open Merge rules`}
+                  onPress={() => navigation.navigate("SettingsGovernance")}
+                />
+              </View>
+              {effectiveRule ? (
+                <View
+                  accessible
+                  accessibilityLabel={formatOwnerMergeRuleAccessibilityLabel(
+                    { threadTitle: gt`Applies now`, rule: effectiveRule },
+                    m,
+                  )}
+                  className="gap-1 rounded-2xl bg-grouped-card px-4 py-3"
+                >
+                  <View className="flex-row flex-wrap items-center justify-between gap-2">
+                    <Text className="text-xs text-foreground-muted">{gt`Applies now`}</Text>
+                    {effectiveRule.effectiveLabel.length > 0 ? (
+                      <Text className="font-t3-medium text-sm text-foreground">
+                        {effectiveRule.effectiveLabel}
+                      </Text>
+                    ) : null}
+                  </View>
+                  <Text className="text-sm text-foreground-muted">{effectiveRule.summary}</Text>
+                  {effectiveRule.source.length > 0 ? (
+                    <Text className="text-xs text-foreground-muted">{effectiveRule.source}</Text>
+                  ) : null}
+                </View>
+              ) : null}
               <Text>{gt`Main merges preset`}</Text>
               <View className="flex-row flex-wrap gap-2">
-                {(["human_only", "standard", "strict", "autonomous"] as const).map((option) => (
+                {MERGE_RULES_PRESETS.map((option) => (
                   <Button
                     key={option}
-                    label={presets[option]}
+                    label={mainMergePresetLabel(option, m)}
                     size="compact"
                     disabled={!editable || preset === option}
                     onPress={() => changeGrant({ preset: option })}
@@ -239,13 +306,9 @@ function ConstitutionEditor({ environmentId, threadId }: ScopedThreadRef) {
                 ))}
               </View>
               <Text className="text-sm text-foreground-muted">
-                {preset === "human_only"
-                  ? gt`A human approves each merge.`
-                  : preset === "autonomous"
-                    ? gt`The Owner can merge without asking you. Each merge targets the exact commit and appears in the audit log.`
-                    : limits.requireTestsForNonDoc
-                      ? gt`At most ${{ lines: String(limits.maxChangedLines) }} changed lines and ${{ merges: String(limits.maxAutoMergesPerDay) }} automatic merges a day. Code changes must include tests. CI, coverage and independent review must pass.`
-                      : gt`At most ${{ lines: String(limits.maxChangedLines) }} changed lines and ${{ merges: String(limits.maxAutoMergesPerDay) }} automatic merges a day. CI, coverage and independent review must pass.`}
+                {grant?.preset === "autonomous"
+                  ? describeAutonomousRequirements(grant, m)
+                  : describeMainMergePreset(preset, m)}
               </Text>
               {grant?.preset === "autonomous" ? (
                 <>
@@ -294,7 +357,7 @@ function ConstitutionEditor({ environmentId, threadId }: ScopedThreadRef) {
               <Text selectable className="text-xs text-foreground-secondary">
                 {renderEffectiveAuthorityHeader(preview, customRole)}
               </Text>
-            </>
+            </View>
           ) : null}
           {promptSnapshot ? (
             <>

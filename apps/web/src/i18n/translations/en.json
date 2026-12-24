@@ -10370,6 +10370,7 @@
   "e25924696d12dc82": "protected paths set",
   "346b9ff3897e89e8": "trusted CI apps set",
   "2bbfbaf6ce047652": ["Merges into main with custom requirements: ", ["details"], "."],
+  "822514b5ab2d630b": "Loading merge rule…",
   "329e16bc379d5263": "Strict",
   "85c2d61fe802c994": "Only a human merges into the default branch.",
   "21d734b73fec4b21": "The Owner can merge without asking you when the selected requirements pass.",

@@ -21,8 +21,8 @@ import {
   pauseDescriptionForMachine,
   resolveOwnerCustomRoleMergeStatus,
   resolveOwnerMergeRule,
+  resolveServerPresetSupport,
   selectEnvironmentOwnerThreads,
-  serverReportsMainMergePreset,
   type OwnerMergeRuleThreadCandidate,
 } from "./mergeRules.ts";
 
@@ -34,7 +34,7 @@ const FORBIDDEN_MERGE_WORDS =
   /\b(?:governance|governed|policy|policies|grant|grants|granted|kill switch)\b/i;
 
 function makeThread(
-  overrides: Partial<OwnerMergeRuleThreadCandidate> & {
+  overrides: Partial<Omit<OwnerMergeRuleThreadCandidate, "id">> & {
     readonly id: string;
     readonly title: string;
   },
@@ -187,9 +187,26 @@ describe("mergeRules", () => {
       state: "paused",
     });
 
+    const changedPathsAndApps = resolveMainMergeGrant(
+      {
+        preset: "autonomous",
+        protectedPaths: ["secrets/**"],
+        allowedCheckAppIds: [15368],
+      },
+      STAMP,
+    );
+    expect(isCustomizedAutonomousGrant(changedPathsAndApps)).toBe(true);
+    const resolvedPathsAndApps = resolveOwnerMergeRule({
+      savedGrant: changedPathsAndApps,
+      machinePaused: false,
+    });
+    expect(resolvedPathsAndApps.effectiveLabel).toBe("Autonomous (custom)");
+    expect(resolvedPathsAndApps.summary).toContain("protected paths set");
+    expect(resolvedPathsAndApps.summary).toContain("trusted CI apps set");
+
     const pausedUnreported = resolveOwnerMergeRule({
       preset: undefined,
-      serverReportsPreset: false,
+      serverPresetSupport: "unsupported",
       machinePaused: true,
     });
     expect(pausedUnreported).toEqual({
@@ -199,6 +216,49 @@ describe("mergeRules", () => {
       source: "Paused on this machine",
       tone: "warning",
       state: "paused",
+    });
+  });
+
+  it("shows loading before config or settings are ready, and never flashes a false rule", () => {
+    expect(resolveServerPresetSupport(undefined)).toBe("loading");
+    expect(resolveServerPresetSupport(null)).toBe("loading");
+    expect(resolveServerPresetSupport({})).toBe("unsupported");
+    expect(resolveServerPresetSupport({ databaseMigration: undefined })).toBe("unsupported");
+    expect(
+      resolveServerPresetSupport({ databaseMigration: MERGE_RULES_MIN_DATABASE_MIGRATION - 1 }),
+    ).toBe("unsupported");
+    expect(
+      resolveServerPresetSupport({ databaseMigration: MERGE_RULES_MIN_DATABASE_MIGRATION }),
+    ).toBe("supported");
+
+    expect(
+      resolveOwnerMergeRule({
+        preset: undefined,
+        serverPresetSupport: "loading",
+        machinePaused: false,
+      }),
+    ).toEqual({
+      effectiveLabel: "",
+      savedRuleLabel: null,
+      summary: "Loading merge rule…",
+      source: "",
+      tone: "muted",
+      state: "loading",
+    });
+
+    expect(
+      resolveOwnerMergeRule({
+        preset: "standard",
+        loading: true,
+        machinePaused: true,
+      }),
+    ).toEqual({
+      effectiveLabel: "",
+      savedRuleLabel: null,
+      summary: "Loading merge rule…",
+      source: "",
+      tone: "muted",
+      state: "loading",
     });
   });
 
@@ -212,7 +272,7 @@ describe("mergeRules", () => {
 
     const older = resolveOwnerMergeRule({
       preset: undefined,
-      serverReportsPreset: false,
+      serverPresetSupport: "unsupported",
       machinePaused: false,
     });
     expect(older.state).toBe("not_reported");
@@ -228,13 +288,18 @@ describe("mergeRules", () => {
     expect(missingSummary.state).toBe("not_reported");
     expect(missingSummary.effectiveLabel).toBe("Rule not reported");
     expect(missingSummary.source).toBe("Not reported");
-
-    expect(serverReportsMainMergePreset(MERGE_RULES_MIN_DATABASE_MIGRATION - 1)).toBe(false);
-    expect(serverReportsMainMergePreset(MERGE_RULES_MIN_DATABASE_MIGRATION)).toBe(true);
-    expect(serverReportsMainMergePreset(undefined)).toBe(true);
   });
 
-  it("reports custom roles that deny merge or are missing from settings", () => {
+  it("reports custom roles that deny merge or are missing only after roles are loaded", () => {
+    expect(resolveOwnerCustomRoleMergeStatus("safe-owner", undefined)).toEqual({
+      customRoleDeniedMerge: false,
+      customRoleMissing: false,
+    });
+    expect(resolveOwnerCustomRoleMergeStatus("safe-owner", null)).toEqual({
+      customRoleDeniedMerge: false,
+      customRoleMissing: false,
+    });
+
     const roles: ReadonlyArray<RoleDefinition> = [
       { id: "safe-owner", name: "Safe Owner", baseRole: "owner", deny: ["merge"], prompt: "" },
       { id: "full-owner", name: "Full Owner", baseRole: "owner", deny: [], prompt: "" },
@@ -383,7 +448,12 @@ describe("mergeRules", () => {
       resolveOwnerMergeRule({ preset: "future_preset", machinePaused: false }),
       resolveOwnerMergeRule({
         preset: undefined,
-        serverReportsPreset: false,
+        serverPresetSupport: "unsupported",
+        machinePaused: false,
+      }),
+      resolveOwnerMergeRule({
+        preset: undefined,
+        serverPresetSupport: "loading",
         machinePaused: false,
       }),
       resolveOwnerMergeRule({ preset: undefined, summaryMissing: true, machinePaused: false }),

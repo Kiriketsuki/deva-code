@@ -1,11 +1,13 @@
 import {
   BUILTIN_ENVIRONMENT_TEMPLATES,
+  DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
   IsoDateTime,
   NonNegativeInt,
   summarizeThreadConstitution,
   ThreadConstitutionRevisionConflictError,
   ThreadId,
+  type ServerSettings,
   type ThreadConstitution,
   type ThreadConstitutionSummary,
 } from "@deva/contracts";
@@ -47,8 +49,14 @@ function Button({ children, label, accessibilityLabel, disabled, onPress }: Butt
 /* oxlint-disable deva/no-mock-soup-in-tests -- jsdom cannot load native views, navigation or the device connection. Keep the real registry and command runner. */
 vi.mock("react-native", () => ({
   Platform: { OS: "ios" },
-  View: ({ children }: { children: ReactNode }) => <div>{children}</div>,
-  ScrollView: ({ children }: { children: ReactNode }) => <div>{children}</div>,
+  View: ({
+    children,
+    accessibilityLabel,
+  }: {
+    children?: ReactNode;
+    accessibilityLabel?: string;
+  }) => <div aria-label={accessibilityLabel}>{children}</div>,
+  ScrollView: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
   Pressable: Button,
   Switch: ({ accessibilityLabel }: { accessibilityLabel: string }) => (
     <span>{accessibilityLabel}</span>
@@ -107,7 +115,7 @@ vi.mock("../../state/threadConstitution", () => ({
 import { ThreadConstitutionSheet } from "./ThreadConstitutionSheet";
 import { ThreadPersistentPromptCard } from "./ThreadPersistentPromptCard";
 
-const settings = Atom.make(null);
+const settings = Atom.make<ServerSettings | null>(null);
 const cached = Atom.make<ThreadConstitution | null>(null);
 const permission = Atom.make(true);
 const params = { environmentId: EnvironmentId.make("env"), threadId: ThreadId.make("thread") };
@@ -125,9 +133,14 @@ const original: ThreadConstitution = {
 };
 const latest = { ...original, threadDoc: "New instructions.", revision: NonNegativeInt.make(2) };
 
-function setup(initial: ThreadConstitution | null, canEdit = true) {
+function setup(
+  initial: ThreadConstitution | null,
+  canEdit = true,
+  initialSettings: ServerSettings | null = DEFAULT_SERVER_SETTINGS,
+) {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const registry = AtomRegistry.make();
+  registry.set(settings, initialSettings);
   registry.set(cached, initial);
   registry.set(permission, canEdit);
   const respond = (constitution: ThreadConstitution) =>
@@ -274,19 +287,50 @@ describe("ThreadConstitutionSheet", () => {
     expect(commands.update).not.toHaveBeenCalled();
   });
 
-  it("previews the Owner policy and saves Autonomous", async () => {
+  it("previews the Owner merge rule, keeps Applies now on the saved rule, and links to Merge rules", async () => {
     using screen = setup({ ...original, threadRole: "owner" });
     await screen.sheet();
     expect(screen.container.textContent).toContain("Main merges");
     expect(screen.container.textContent).toContain("Main merges preset");
     expect(screen.container.textContent).toContain("Effective permissions");
+    const appliesNowLabel = "Applies now. Human only. You approve each merge into main. Default.";
+    expect(screen.named(appliesNowLabel)).toBeDefined();
+
     await screen.press("Autonomous");
     expect(screen.container.textContent).toContain("CI checks passing");
     expect(screen.container.textContent).toContain("Daily merge limit: Unlimited");
+    // Unsaved draft edits must not change the Applies now row.
+    expect(screen.named(appliesNowLabel)).toBeDefined();
+
+    await screen.press("Merge rules");
+    expect(commands.navigate).toHaveBeenCalledWith("SettingsGovernance");
+
     await screen.press("Save");
     expect(commands.update.mock.calls[0]?.[1].input.mainMergeGrant).toEqual({
       preset: "autonomous",
     });
+  });
+
+  it("holds the Applies now row in loading state until server settings arrive", async () => {
+    using screen = setup({ ...original, threadRole: "owner" }, true, null);
+    await screen.sheet();
+    expect(screen.container.textContent).toContain("Loading merge rule…");
+    expect(
+      screen.named("Applies now. Human only. You approve each merge into main. Default."),
+    ).toBeUndefined();
+  });
+
+  it("shows Paused in Applies now when main merges are paused on the machine", async () => {
+    using screen = setup({ ...original, threadRole: "owner" }, true, {
+      ...DEFAULT_SERVER_SETTINGS,
+      governanceMainAutoMergePaused: true,
+    });
+    await screen.sheet();
+    expect(
+      screen.named(
+        "Applies now. Paused. Main merges are paused on this machine. Saved rule: Human only. Paused on this machine.",
+      ),
+    ).toBeDefined();
   });
   it("names the editor, its document field and the separate Role prompt", async () => {
     using screen = setup({ ...original, promptSnapshot: "Review every change." });
