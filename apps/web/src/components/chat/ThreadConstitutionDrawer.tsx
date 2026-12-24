@@ -56,7 +56,7 @@ import { useStableCallback } from "~/hooks/useStableCallback";
 import { OwnerWindowContext } from "~/lib/ownerWindow";
 import { useNativeTitlebarHeight } from "~/lib/windowControlsOverlay";
 import { useQuietThreadShell } from "~/state/entities";
-import { serverEnvironment } from "~/state/server";
+import { serverEnvironment as defaultServerEnvironment } from "~/state/server";
 import {
   threadConstitutionEnvironment,
   type ThreadConstitutionFocusSection,
@@ -134,6 +134,9 @@ export interface ThreadConstitutionDrawerProps {
   /** Optional runtime override for isolated tests; defaults to the app singleton. */
   readonly constitutionEnvironment?: typeof threadConstitutionEnvironment | undefined;
   readonly governanceEnvironment?: typeof threadGovernanceEnvironment | undefined;
+  readonly serverEnvironment?:
+    | Pick<typeof defaultServerEnvironment, "settingsValueAtom" | "configValueAtom">
+    | undefined;
   /** Optional settings override for isolated tests; defaults to the environment's settings. */
   readonly roleSettings?: ThreadRoleSettings | undefined;
   /** Optional machine pause override for isolated tests. */
@@ -170,6 +173,7 @@ export function ThreadConstitutionDrawer({
   shellRevision,
   constitutionEnvironment = threadConstitutionEnvironment,
   governanceEnvironment = threadGovernanceEnvironment,
+  serverEnvironment = defaultServerEnvironment,
   roleSettings,
   machinePaused,
   focusSection,

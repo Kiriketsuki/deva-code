@@ -13,6 +13,7 @@ import {
   type HierarchyRequestError,
   type AuthSessionState,
   type ServerConfig,
+  type ServerSettings,
   type ThreadConstitution,
   type ThreadConstitutionError,
   type ThreadConstitutionGetInput,
@@ -44,7 +45,7 @@ import * as SubscriptionRef from "effect/SubscriptionRef";
 import { Atom, AtomRegistry } from "effect/reactivity";
 import { expect } from "vite-plus/test";
 import type { EnvironmentThreadShell } from "@deva/client-runtime/state/shell";
-import { serverEnvironment } from "~/state/server";
+import { environmentCatalog } from "~/connection/catalog";
 import { environmentThreadShells } from "~/state/threads";
 
 export const ENVIRONMENT_ID = EnvironmentId.make("env-web-constitution");
@@ -202,17 +203,25 @@ export async function createConstitutionHarness(options: {
     ),
   );
   const shellAtom = environmentThreadShells.quietThreadShellAtom(THREAD_REF);
-  const configAtom = serverEnvironment.configValueAtom(ENVIRONMENT_ID);
+  const liveShellAtom = environmentThreadShells.threadShellAtom(THREAD_REF);
   const registry = AtomRegistry.make({
     initialValues: [
+      Atom.initialValue(
+        environmentCatalog.catalogValueAtom,
+        { isReady: true, entries: new Map() },
+        { skipInitialRun: true },
+      ),
+      Atom.initialValue(liveShellAtom, options.shell ?? null, { skipInitialRun: true }),
       Atom.initialValue(shellAtom, options.shell ?? null, { skipInitialRun: true }),
-      ...(options.serverConfig !== undefined
-        ? [Atom.initialValue(configAtom, options.serverConfig, { skipInitialRun: true })]
-        : []),
     ],
   });
+  const unmountCatalog = registry.mount(environmentCatalog.catalogValueAtom);
+  const unmountLiveShell = registry.mount(liveShellAtom);
   const unmountShell = registry.mount(shellAtom);
-  const unmountConfig = options.serverConfig !== undefined ? registry.mount(configAtom) : undefined;
+  const serverConfigAtom = Atom.make<ServerConfig | null>(options.serverConfig ?? null);
+  const serverSettingsAtom = Atom.make<ServerSettings | null>(
+    options.serverConfig?.settings ?? null,
+  );
   const sessionAtom = createEnvironmentSessionAtoms(runtime).sessionStateAtom(ENVIRONMENT_ID);
   const unmountSession = registry.mount(sessionAtom);
   const sessionResult = await executeAtomQuery(registry, sessionAtom);
@@ -229,9 +238,14 @@ export async function createConstitutionHarness(options: {
     queuesEnvironment: createCoordinatorQueuesEnvironmentAtoms(runtime),
     hierarchyEnvironment: createHierarchyEnvironmentAtoms(runtime),
     governanceEnvironment: createThreadGovernanceEnvironmentAtoms(runtime),
+    serverEnvironment: {
+      configValueAtom: () => serverConfigAtom,
+      settingsValueAtom: () => serverSettingsAtom,
+    },
     [Symbol.dispose]: () => {
-      unmountConfig?.();
       unmountShell();
+      unmountLiveShell();
+      unmountCatalog();
       unmountSession();
       registry.dispose();
     },

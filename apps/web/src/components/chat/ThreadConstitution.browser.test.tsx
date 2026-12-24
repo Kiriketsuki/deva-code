@@ -2996,6 +2996,7 @@ describe("Thread constitution UI", () => {
             shellRevision={2}
             constitutionEnvironment={env.constitutionEnvironment}
             governanceEnvironment={env.governanceEnvironment}
+            serverEnvironment={env.serverEnvironment}
             roleSettings={{}}
           />
         </ToastProvider>
@@ -3048,6 +3049,7 @@ describe("Thread constitution UI", () => {
             shellRevision={2}
             constitutionEnvironment={env.constitutionEnvironment}
             governanceEnvironment={env.governanceEnvironment}
+            serverEnvironment={env.serverEnvironment}
             roleSettings={{}}
           />
         </ToastProvider>
