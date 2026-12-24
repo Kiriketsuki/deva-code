@@ -13,6 +13,7 @@ import {
 } from "@deva/contracts";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
@@ -311,6 +312,77 @@ describe("coordinatorQueues client-runtime state", () => {
       expect(restarted.sequence).toBe(0);
       expect(restarted.counts.activeDecisions).toBe(2);
     }),
+  );
+
+  it.effect(
+    "follows the queue of a thread through a new session until the reader has its answer",
+    () =>
+      Effect.gen(function* () {
+        const inputs: Array<unknown> = [];
+        const session = (sequence: number) =>
+          ({
+            closed: Effect.never,
+            client: {
+              [WS_METHODS.coordinatorQueuesSubscribe]: (input: unknown) => {
+                inputs.push(input);
+                return Stream.concat(
+                  Stream.make(
+                    makeSnapshot(sequence, { openNeedsYou: 0, openWaits: 0, activeDecisions: 0 }),
+                  ),
+                  Stream.never,
+                );
+              },
+            },
+          }) as unknown as RpcSession;
+        const sessionRef = yield* SubscriptionRef.make(Option.none<RpcSession>());
+        const supervisor = EnvironmentSupervisor.EnvironmentSupervisor.of({
+          target: makeCatalogEntry(ENV_PRIMARY).target,
+          state: yield* SubscriptionRef.make(makeConnectionState("backoff")),
+          session: sessionRef,
+          prepared: yield* SubscriptionRef.make(Option.some(makePrepared(ENV_PRIMARY))),
+          connect: Effect.void,
+          disconnect: Effect.void,
+          retryNow: Effect.void,
+        } satisfies EnvironmentSupervisor.EnvironmentSupervisor["Service"]);
+        const followStream: EnvironmentRegistry.EnvironmentRegistry["Service"]["followStream"] = (
+          _environmentId,
+          stream,
+        ) => Stream.provideService(stream, EnvironmentSupervisor.EnvironmentSupervisor, supervisor);
+        const queues = createCoordinatorQueuesEnvironmentAtoms(
+          Atom.runtime(
+            Layer.succeed(
+              EnvironmentRegistry.EnvironmentRegistry,
+              EnvironmentRegistry.EnvironmentRegistry.of({
+                followStream,
+              } as unknown as EnvironmentRegistry.EnvironmentRegistry["Service"]),
+            ),
+          ),
+        );
+        const atoms = yield* Effect.acquireRelease(Effect.sync(AtomRegistry.make), (reg) =>
+          Effect.sync(() => reg.dispose()),
+        );
+        const read = yield* Queue.unbounded<number>();
+        const following = yield* queues.followThreadQueue
+          .run(atoms, {
+            environmentId: ENV_PRIMARY,
+            threadId: THREAD_A,
+            until: ({ sequence }) => {
+              Queue.offerUnsafe(read, sequence);
+              return sequence === 1;
+            },
+          })
+          .pipe(Effect.forkChild);
+        yield* SubscriptionRef.set(sessionRef, Option.some(session(7)));
+        expect(yield* Queue.take(read)).toBe(7);
+        yield* SubscriptionRef.set(sessionRef, Option.none());
+        yield* SubscriptionRef.set(sessionRef, Option.some(session(1)));
+        expect(yield* Queue.take(read)).toBe(1);
+        yield* Fiber.join(following);
+        expect(inputs).toEqual([
+          { threadId: THREAD_A, includeResolved: true },
+          { threadId: THREAD_A, includeResolved: true },
+        ]);
+      }),
   );
 
   it.effect(

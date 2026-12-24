@@ -6,11 +6,13 @@ import {
 } from "@deva/client-runtime/state/coordinator-queue-items";
 import { needsYouQuestions, type CoordinatorNeedsYouItem } from "@deva/contracts";
 import { useGT, useMessages } from "gt-react-native";
+import { use } from "react";
 import { View } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
 import { answerDeliveryLabel, ThreadQuestionsCard } from "../threads/ThreadQuestionsCard";
 import { QueueBadge, QueueCard, QueueSteerStatus, type OpenQueueThread } from "./QueueCard";
+import { QueueNoticeContext } from "./queueNotice";
 import { useDeliveryNotice, useQueueCommand } from "./useQueueCommand";
 import { VisualArtifactPreview } from "./VisualArtifactPreview";
 
@@ -64,14 +66,16 @@ export function NeedsYouCard(props: {
   const { environmentId, item } = props.entry;
   const gt = useGT();
   const m = useMessages();
+  const notify = use(QueueNoticeContext);
   const identity = {
     environmentId,
+    threadId: item.threadId,
     target: { targetKind: "needs_you" as const, id: item.id },
     name: item.title,
     onUndelivered: props.onUndelivered,
   };
   const announce = useDeliveryNotice(identity);
-  const { pending, allowRetry, retry } = useQueueCommand(identity);
+  const { pending, sign, allowRetry, retry } = useQueueCommand(identity);
   const open = item.status === "open";
   const titleIsPrompt = needsYouQuestions(item)[0]?.prompt === item.title;
   const urgent = item.priority === "urgent" || item.priority === "high";
@@ -108,6 +112,9 @@ export function NeedsYouCard(props: {
             threadId={item.threadId}
             item={item}
             onInputFocusChange={() => {}}
+            onClosed={(message, tone) =>
+              notify({ message, description: item.title, ...(tone ? { tone } : {}) })
+            }
             onAnswered={(answered) =>
               announce(
                 answered.steerStatus,
@@ -138,6 +145,7 @@ export function NeedsYouCard(props: {
         error={item.steerError}
         allowRetry={allowRetry}
         pending={pending}
+        sign={sign}
         onRetry={() => void retry()}
       />
     </QueueCard>

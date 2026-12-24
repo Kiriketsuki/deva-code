@@ -4,26 +4,27 @@ import { Atom, type AtomRegistry } from "effect/reactivity";
 import { useContext } from "react";
 
 // Outlives the cards and the sheet. Both can unmount while a command still runs.
-const inFlightAtom = Atom.make<ReadonlySet<string>>(new Set<string>()).pipe(
+export const inFlightAtom = Atom.make<ReadonlySet<string>>(new Set<string>()).pipe(
   Atom.keepAlive,
   Atom.withLabel("mobile-queue-items-in-flight"),
 );
 
-/** Runs `work` alone for its key. Returns null when other work holds the key. */
+/** Runs `work` alone for all of its keys. Returns null when other work holds one of them. */
 export async function runExclusive<A>(
   registry: AtomRegistry.AtomRegistry,
-  key: string,
+  key: string | readonly string[],
   work: () => Promise<A>,
 ): Promise<A | null> {
+  const keys = typeof key === "string" ? [key] : key;
   const held = registry.get(inFlightAtom);
-  if (held.has(key)) return null;
-  registry.set(inFlightAtom, new Set(held).add(key));
+  if (keys.some((entry) => held.has(entry))) return null;
+  registry.set(inFlightAtom, new Set([...held, ...keys]));
   try {
     return await work();
   } finally {
     registry.set(
       inFlightAtom,
-      new Set([...registry.get(inFlightAtom)].filter((other) => other !== key)),
+      new Set([...registry.get(inFlightAtom)].filter((other) => !keys.includes(other))),
     );
   }
 }

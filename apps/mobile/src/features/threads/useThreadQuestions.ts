@@ -1,5 +1,17 @@
 import { openThreadQuestions } from "@deva/client-runtime/state/coordinator-queues";
-import { atomCommandFailureMessage } from "@deva/client-runtime/state/runtime";
+import { isCoordinatorQueueConflictError } from "@deva/client-runtime/state/coordinator-queue-items";
+import {
+  DISMISSED_LINE,
+  queueItemOutcomeLine,
+  type QueueItemAction,
+  type QueueItemAttempt,
+} from "@deva/client-runtime/state/queue-item-command";
+import {
+  atomCommandFailureMessage,
+  isAtomCommandOutcomeUnknown,
+  squashAtomCommandFailure,
+  type AtomCommandResult,
+} from "@deva/client-runtime/state/runtime";
 import type {
   CoordinatorNeedsYouAnswer,
   CoordinatorNeedsYouItem,
@@ -12,8 +24,16 @@ import { useEffect, useState } from "react";
 
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import { coordinatorQueuesEnvironment as queues } from "../../state/coordinatorQueues";
-import { queueItemKey, useExclusiveCommand } from "../../state/queueItemsInFlight";
+import { queueItemKey } from "../../state/queueItemsInFlight";
 import { useAtomCommand } from "../../state/use-atom-command";
+import {
+  speak,
+  useQueueItemCommand,
+  useQueueItemsLocked,
+  useQueueItemSign,
+  useSpokenOnce,
+  useRunQueueItemCommand,
+} from "../queues/useQueueItemCommand";
 import {
   completedItems,
   editAnswer,
@@ -21,10 +41,13 @@ import {
   type QuestionDrafts,
 } from "./threadQuestions";
 
-type Receipt = Pick<CoordinatorNeedsYouItem, "id" | "steerStatus" | "steerDelivery">;
+type ItemId = CoordinatorNeedsYouItem["id"];
+type Receipt = Pick<CoordinatorNeedsYouItem, "id" | "steerStatus" | "steerDelivery"> & {
+  readonly at: number;
+};
 
-function deliveryReceipt({ id, steerStatus, steerDelivery }: Receipt): Receipt {
-  return { id, steerStatus, steerDelivery };
+function deliveryReceipt({ id, steerStatus, steerDelivery }: Omit<Receipt, "at">): Receipt {
+  return { id, steerStatus, steerDelivery, at: Date.now() };
 }
 
 const draftsByThread = Atom.family((_key: string) =>
@@ -34,8 +57,19 @@ const deliveriesByThread = Atom.family((_key: string) =>
   Atom.make<readonly Receipt[]>([]).pipe(Atom.keepAlive),
 );
 
-let lastFormId = 0;
-const nextFormKey = () => `question-form:${++lastFormId}`;
+/** How a command ended when no delivery receipt can say it. */
+interface Notice {
+  readonly at: number;
+  readonly text: string;
+  readonly tone: "danger" | "info";
+  readonly itemIds: readonly ItemId[];
+}
+// The result can arrive while no card is mounted.
+const noticeByThread = Atom.family((_key: string) =>
+  Atom.make<Notice | null>(null).pipe(Atom.keepAlive),
+);
+const RECEIPT_MS = 4_500;
+const CLOSED_ITEM_NOTICE_MS = 10_000;
 const NO_QUERY = Atom.make(AsyncResult.initial<never>());
 
 export function useThreadQuestions({
@@ -44,10 +78,12 @@ export function useThreadQuestions({
   requestId: request,
   item: given,
   onAnswered,
+  onClosed,
 }: ScopedThreadRef & {
   requestId?: CoordinatorNeedsYouItem["id"];
   item?: CoordinatorNeedsYouItem;
   onAnswered?: (item: CoordinatorNeedsYouItem) => void;
+  onClosed?: (message: string, tone?: "danger") => void;
 }) {
   const m = useMessages();
   const requestId = given?.id ?? request;
@@ -74,16 +110,13 @@ export function useThreadQuestions({
   // oxlint-disable-next-line deva/no-unreasoned-state-sync -- Keep failed deliveries available for retry after the server removes the open items.
   useEffect(() => {
     if (!receipt || receipt.steerStatus === "failed") return;
-    const timer = setTimeout(() => setDeliveries((all) => all.filter((r) => r !== receipt)), 4500);
+    const timer = setTimeout(
+      () => setDeliveries((all) => all.filter((r) => r !== receipt)),
+      RECEIPT_MS,
+    );
     return () => clearTimeout(timer);
   }, [receipt, setDeliveries]);
 
-  // A queue card shares the guard of its item. Every other form guards only itself.
-  const [formKey] = useState(nextFormKey);
-  const { pending: busy, exclusive } = useExclusiveCommand(
-    given ? queueItemKey(environmentId, { targetKind: "needs_you", id: given.id }) : formKey,
-  );
-  const [error, setError] = useState<string | null>(null);
   const [cursor, setCursor] = useState<string | null>(null);
   const pages = (items ?? []).flatMap((item) =>
     item.questions.map((question, i) => ({
@@ -94,10 +127,30 @@ export function useThreadQuestions({
       updated: drafts.get(item.id)!.updated,
     })),
   );
-  const position = pages.findIndex((page) => page.key === cursor);
-  const index = position < 0 ? 0 : position;
-  const page = pages[index];
+  const itemKey = (id: ItemId) => queueItemKey(environmentId, { targetKind: "needs_you", id });
   const ready = completedItems(drafts);
+  const position = pages.findIndex((page) => page.key === cursor);
+  const readyKeys = ready.map(({ id }) => itemKey(id));
+  const shownId = pages[Math.max(position, 0)]?.item.id;
+  // The form key finds the command after the server closed its items and before it replied.
+  const command = useQueueItemCommand([
+    ...(receipt ? [itemKey(receipt.id)] : []),
+    ...(shownId ? [itemKey(shownId)] : []),
+    key,
+    ...readyKeys,
+  ]);
+  const pageCommand = useQueueItemCommand(shownId ? [itemKey(shownId)] : []);
+  const sign = useQueueItemSign(environmentId, command);
+  // A card that mounts again during a send opens at the button that the user tapped.
+  const lastKey = pages.at(-1)?.key;
+  if (position < 0 && sign?.action === "send" && lastKey) setCursor(lastKey);
+  const index = Math.max(position, 0);
+  const page = pages[index];
+  const pageKeys = [...(page ? [itemKey(page.item.id)] : []), ...(given ? [] : [key])];
+  const pageLocked = useQueueItemsLocked(pageKeys);
+  const sendLocked = useQueueItemsLocked(readyKeys);
+  const retryLocked = useQueueItemsLocked(receipt ? [itemKey(receipt.id)] : []);
+  const locked = pageLocked || sign?.locked === true;
   const canSend = useAtomValue(queues.answerNeedsYouBatch.permissionAtom(environmentId));
   const canDismiss = useAtomValue(queues.dismissNeedsYou.permissionAtom(environmentId));
   const canRetry = useAtomValue(queues.retrySteer.permissionAtom(environmentId));
@@ -105,35 +158,105 @@ export function useThreadQuestions({
   const dismiss = useAtomCommand(queues.dismissNeedsYou);
   const retry = useAtomCommand(queues.retrySteer);
 
-  const perform = async (action: "send" | "dismiss" | "retry") => {
-    setError(null);
+  const run = useRunQueueItemCommand(environmentId, threadId);
+  const [notice, setNotice] = useAtom(noticeByThread(key));
+  const noticeOnPage = notice?.itemIds.some((id) => pages.some(({ item }) => item.id === id));
+  // oxlint-disable-next-line deva/no-unreasoned-state-sync -- expires on a timer the result of an item that left the card
+  useEffect(() => {
+    if (!notice || (noticeOnPage && notice.tone === "danger")) return;
+    const timer = setTimeout(
+      () => setNotice((current) => (current === notice ? null : current)),
+      notice.tone === "info" ? RECEIPT_MS : CLOSED_ITEM_NOTICE_MS,
+    );
+    return () => clearTimeout(timer);
+  }, [notice, noticeOnPage, setNotice]);
+  useSpokenOnce(notice?.at ?? null, notice?.text ?? null);
+
+  const fail = (
+    result: Extract<AtomCommandResult<unknown, unknown>, { _tag: "Failure" }>,
+    itemIds: readonly ItemId[],
+  ) => {
+    const text = atomCommandFailureMessage(result, m);
+    setNotice({ at: Date.now(), text, tone: "danger", itemIds });
+    if (isCoordinatorQueueConflictError(squashAtomCommandFailure(result)))
+      onClosed?.(text, "danger");
+  };
+  /** Runs one command and returns the saved item, or null when it said why there is none. */
+  const perform = async <A, E>(
+    itemIds: readonly ItemId[],
+    attempt: QueueItemAttempt,
+    execute: () => Promise<AtomCommandResult<A, E>>,
+    savedItem: (value: A) => CoordinatorNeedsYouItem | null,
+  ): Promise<CoordinatorNeedsYouItem | null> => {
+    const end = await run({
+      keys: [...itemIds.map(itemKey), ...(given ? [] : [key])],
+      attempt,
+      execute: () => {
+        setNotice(null);
+        return execute();
+      },
+      onUnconfirmed: (failure) => {
+        if (failure._tag === "Failure" && !isAtomCommandOutcomeUnknown(failure)) {
+          fail(failure, itemIds);
+        }
+      },
+    });
+    if (end === null) return null;
+    if (end.kind === "reply") {
+      if (end.result._tag === "Success") return savedItem(end.result.value);
+      fail(end.result, itemIds);
+      return null;
+    }
+    if (end.outcome.kind !== "saved") {
+      const text = m(queueItemOutcomeLine(end.outcome.kind, attempt.action));
+      setNotice({ at: Date.now(), text, tone: "danger", itemIds });
+      onClosed?.(text, "danger");
+      return null;
+    }
+    if (attempt.action === "dismiss") {
+      const text = m(DISMISSED_LINE);
+      setNotice({ at: Date.now(), text, tone: "info", itemIds });
+      onClosed?.(text);
+    }
+    return end.outcome.item;
+  };
+
+  const submit = async (action: QueueItemAction) => {
     if (action === "dismiss" && page && canDismiss) {
-      const result = await dismiss({ environmentId, input: { id: page.item.id } });
-      if (result._tag === "Failure") setError(atomCommandFailureMessage(result, m));
+      const { id } = page.item;
+      await perform(
+        [id],
+        { action, id },
+        () => dismiss({ environmentId, input: { id } }),
+        () => {
+          // The item leaves the card, and nothing on the screen says why.
+          speak(m(DISMISSED_LINE));
+          return null;
+        },
+      );
     } else if (action === "send" && ready.length && canSend) {
-      const result = await send({ environmentId, input: { threadId, items: ready } });
-      if (result._tag === "Failure") {
-        setError(atomCommandFailureMessage(result, m));
-      } else {
-        // One steer delivers the whole batch. Retrying any one item retries all of them.
-        const first = result.value.items[0];
-        if (first && onAnswered) onAnswered(first);
-        else if (first) setDeliveries((all) => [...all, deliveryReceipt(first)]);
-      }
+      // One steer delivers the whole batch. Retrying any one item retries all of them.
+      const first = await perform(
+        ready.map(({ id }) => id),
+        { action, items: ready },
+        () => send({ environmentId, input: { threadId, items: ready } }),
+        ({ items: [item] }) => item ?? null,
+      );
+      if (first && onAnswered) onAnswered(first);
+      else if (first) setDeliveries((all) => [...all, deliveryReceipt(first)]);
     } else if (action === "retry" && receipt && canRetry) {
-      const result = await retry({
-        environmentId,
-        input: { targetKind: "needs_you", id: receipt.id },
-      });
-      if (result._tag === "Failure") {
-        setError(atomCommandFailureMessage(result, m));
-      } else if (result.value.targetKind === "needs_you") {
-        const { item } = result.value;
+      const target = { targetKind: "needs_you", id: receipt.id } as const;
+      const item = await perform(
+        [receipt.id],
+        { action, target },
+        () => retry({ environmentId, input: target }),
+        (value) => (value.targetKind === "needs_you" ? value.item : null),
+      );
+      if (item) {
         setDeliveries((all) => all.map((r) => (r === receipt ? deliveryReceipt(item) : r)));
       }
     }
   };
-  const submit = (action: Parameters<typeof perform>[0]) => exclusive(() => perform(action));
 
   return {
     page,
@@ -144,11 +267,14 @@ export function useThreadQuestions({
       if (page) setDrafts(editAnswer(drafts, page.item.id, answer));
     },
     submit,
-    error,
+    notice,
+    sign,
+    /** The command runs for the question on screen, so its own button shows it. */
+    signOnPage: page !== undefined && command !== null && command === pageCommand,
     receipt,
-    editable: canSend && !busy,
-    canSend: canSend && !busy && ready.length > 0 && items !== null,
-    canDismiss: canDismiss && !busy,
-    canRetry: canRetry && !busy,
+    editable: canSend && !locked,
+    canSend: canSend && !locked && !sendLocked && ready.length > 0 && items !== null,
+    canDismiss: canDismiss && !locked,
+    canRetry: canRetry && !locked && !retryLocked,
   };
 }

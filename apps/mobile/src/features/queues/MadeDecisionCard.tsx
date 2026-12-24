@@ -45,8 +45,9 @@ export function MadeDecisionCard(props: {
   const m = useMessages();
   const canOverride = useAtomValue(queues.overrideDecision.permissionAtom(environmentId));
   const overrideDecision = useAtomCommand(queues.overrideDecision, { reportFailure: false });
-  const { pending, run, allowRetry, retry } = useQueueCommand({
+  const { pending, sign, run, allowRetry, retry } = useQueueCommand({
     environmentId,
+    threadId: item.threadId,
     target: { targetKind: "decision", id: item.id },
     name: item.title,
     onUndelivered: props.onUndelivered,
@@ -238,6 +239,7 @@ export function MadeDecisionCard(props: {
         error={item.steerError}
         allowRetry={allowRetry}
         pending={pending}
+        sign={sign}
         onRetry={() => void retry()}
       />
     </QueueCard>

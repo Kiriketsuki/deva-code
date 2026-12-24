@@ -21,7 +21,12 @@ import { scopeThreadRef, scopedThreadKey } from "../environment/scoped.ts";
 import { subscribeDynamicWithSession } from "../rpc/client.ts";
 import type { RpcSession } from "../rpc/session.ts";
 import { type EnvironmentCatalogState, enabledEnvironmentIds } from "./connections.ts";
-import { createEnvironmentRpcCommand, createEnvironmentSubscriptionAtomFamily } from "./runtime.ts";
+import { followStreamInEnvironment } from "./environmentStreams.ts";
+import {
+  createEnvironmentRpcCommand,
+  createEnvironmentSubscriptionAtomFamily,
+  createRuntimeCommand,
+} from "./runtime.ts";
 
 // Each count stays separate. A wait is passive, so no surface may add it to the Needs You count.
 export interface CoordinatorQueuesAggregateCounts {
@@ -121,6 +126,27 @@ export function createCoordinatorQueuesEnvironmentAtoms<R, E>(
   return {
     globalSnapshotAtom,
     threadSnapshotAtom,
+    /**
+     * Reads the queues of one thread, with the resolved items, until `until` returns true. It
+     * subscribes again on each connection, so it also waits through a time without one.
+     */
+    followThreadQueue: createRuntimeCommand(runtime, {
+      label: "environment-data:coordinator-queues:follow-thread",
+      execute: (input: {
+        readonly environmentId: EnvironmentId;
+        readonly threadId: ThreadId;
+        readonly until: (snapshot: CoordinatorQueueSnapshot) => boolean;
+      }) =>
+        followStreamInEnvironment(
+          input.environmentId,
+          subscribeDynamicWithSession(WS_METHODS.coordinatorQueuesSubscribe, () =>
+            Effect.succeed({ threadId: input.threadId, includeResolved: true }),
+          ),
+        ).pipe(
+          Stream.takeUntil(([, snapshot]) => input.until(snapshot)),
+          Stream.runDrain,
+        ),
+    }),
     answerNeedsYouBatch: createEnvironmentRpcCommand(runtime, {
       label: "environment-command:coordinator-queues:answer-needs-you-batch",
       tag: WS_METHODS.coordinatorQueuesAnswerNeedsYouBatch,

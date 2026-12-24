@@ -24,6 +24,7 @@ import { expect, it, vi } from "vite-plus/test";
 
 const mocks = vi.hoisted(() => ({
   send: vi.fn(),
+  follow: vi.fn(),
   retry: vi.fn(),
   dismiss: vi.fn(),
   resolveWait: vi.fn(),
@@ -40,6 +41,7 @@ const mocks = vi.hoisted(() => ({
 type Children = { children?: ReactNode };
 /* oxlint-disable deva/no-mock-soup-in-tests -- jsdom needs substitutes for native views, navigation and the device connection. The registry and command runner are real. */
 vi.mock("react-native", () => ({
+  AccessibilityInfo: { announceForAccessibilityWithOptions: () => {} },
   Platform: { OS: "android" },
   View: ({ children }: Children) => <div>{children}</div>,
   ScrollView: (props: Children & { keyboardShouldPersistTaps?: string }) => (
@@ -113,6 +115,7 @@ vi.mock("../../native/useOpenPullRequest", () => ({
   },
 }));
 vi.mock("../../lib/openExternalUrl", () => ({ tryOpenExternalUrl: mocks.openUrl }));
+vi.mock("../../components/ui/BusyMark", () => ({ BusyMark: () => null }));
 vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
 vi.mock("../../components/ui/AppActivityIndicator", () => ({
   AppActivityIndicator: () => <i>spinner</i>,
@@ -238,6 +241,7 @@ vi.mock("../../state/coordinatorQueues", async () => {
   });
   return {
     coordinatorQueuesGlobal,
+    queueConnectedAtom: () => Atom.make(true),
     threadGroupNameAtom: groupQueues.groupNameAtom,
     queueViewAtom: createQueueViewAtom({
       listedEnvironmentIdsAtom: coordinatorQueuesGlobal.listedEnvironmentIdsAtom,
@@ -248,6 +252,7 @@ vi.mock("../../state/coordinatorQueues", async () => {
     coordinatorQueuesEnvironment: {
       globalSnapshotAtom,
       threadSnapshotAtom,
+      followThreadQueue: { run: mocks.follow },
       answerNeedsYouBatch: command(mocks.send),
       retrySteer: command(mocks.retry),
       dismissNeedsYou: command(mocks.dismiss),
@@ -258,6 +263,7 @@ vi.mock("../../state/coordinatorQueues", async () => {
 });
 
 /* oxlint-enable deva/no-mock-soup-in-tests */
+import { ThreadQuestionsCard } from "../threads/ThreadQuestionsCard";
 import { QueueControls } from "./QueueControls";
 import { QueuesScreen } from "./QueuesScreen";
 import { ThreadWaitsPill } from "./ThreadWaitsPill";
@@ -994,9 +1000,9 @@ it.each(Object.keys(remounts))("keeps a retry exclusive through %s", async (name
   await screen.press("Show resolved");
   await screen.press("Retry steer");
   await remounts[name]!(screen);
-  expect(screen.button("Retry steer")?.disabled).toBe(true);
+  expect(screen.button("Retrying")?.disabled).toBe(true);
   expect(screen.button("Override & steer")?.disabled).toBe(true);
-  await screen.press("Retry steer");
+  await screen.press("Retrying");
   await screen.press("Override & steer");
   expect(mocks.retry).toHaveBeenCalledOnce();
   expect(field(screen, "New decision choice")).toBeUndefined();
@@ -1069,10 +1075,61 @@ it("keeps an answer and a resolved wait exclusive through close and reopen", asy
   await screen.render(screenFor("waiting-for"));
   expect(screen.button("Resolve")?.disabled).toBe(true);
   await screen.press("Needs You, 1");
-  expect(screen.button("Send answers")?.disabled).toBe(true);
+  expect(screen.button("Sending")?.disabled).toBe(true);
   expect(screen.button("Dismiss")?.disabled).toBe(true);
   await replyToAnswer(Effect.fail(down));
   expect(screen.button("Send answers")?.disabled).toBe(false);
+});
+
+it("shows the sign only on the card that works, and on the thread card of the same item", async () => {
+  const second = { ...question, id: "second", title: "Shape?" } as CoordinatorNeedsYouItem;
+  using screen = setup({ needsYou: [question, second] });
+  const reply = hold(mocks.send);
+  await screen.render(
+    <>
+      {screenFor("needs-you")}
+      <ThreadQuestionsCard
+        environmentId={environmentId}
+        threadId={threadId}
+        requestId={question.id}
+        onInputFocusChange={() => {}}
+      />
+    </>,
+  );
+  await pressAnswer(screen, "Red");
+  await screen.press("Send answers");
+  const labels = () =>
+    [...screen.container.querySelectorAll("button")]
+      .map((element) => element.getAttribute("aria-label"))
+      .filter((label) => label === "Sending" || label === "Send answers");
+  expect(labels()).toEqual(["Sending", "Send answers", "Sending"]);
+  await reply(Effect.fail(down));
+  expect(labels()).toEqual(["Send answers", "Send answers", "Send answers"]);
+});
+
+it("reads the result of a retry whose reply was lost", async () => {
+  using screen = setup({ decisions: [undelivered] });
+  let read = (_: Items) => {};
+  mocks.follow.mockImplementation(
+    (_registry: unknown, input: { until: (value: CoordinatorQueueSnapshot) => boolean }) =>
+      Effect.callback<void>((resume) => {
+        read = (items) => {
+          if (input.until(snapshot(items))) resume(Effect.void);
+        };
+      }),
+  );
+  mocks.retry.mockReturnValue(Effect.interrupt);
+  await screen.render(screenFor("made-decisions"));
+  await screen.press("Show resolved");
+  await screen.press("Retry steer");
+  expect(screen.text()).toContain("Checking with the server.");
+  expect(screen.button("Override & steer")?.disabled).toBe(true);
+  await act(async () => read({ decisions: [undelivered] }));
+  expect(screen.text()).toContain("Not delivered yet");
+  expect(screen.button("Retry steer")?.disabled).toBe(false);
+  await act(async () => read({ decisions: [overridden()] }));
+  expect(screen.text()).toContain("Steer retried");
+  expect(mocks.retry).toHaveBeenCalledOnce();
 });
 
 const MOBILE = { id: "mobile", name: "Mobile" };
