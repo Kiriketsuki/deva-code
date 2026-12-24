@@ -215,7 +215,7 @@ describe("file metadata", () => {
       expect(h.batches).toHaveLength(2);
 
       h.registry.set(screenPollingPausedAtom, false);
-      yield* wait(0);
+      yield* wait(2_000);
       expect(yield* h.read("/workspace/later")).toEqual({ kind: "directory" });
       expect(h.batches).toHaveLength(3);
     }),

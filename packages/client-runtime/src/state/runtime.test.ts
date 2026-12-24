@@ -2319,6 +2319,7 @@ describe("environment query lifecycle", () => {
 
 describe("paused screen polling", () => {
   const INTERVAL_MS = 60_000;
+  const RESUME_DELAY_MS = 2_000;
 
   const makePollHarness = Effect.fn("TestPausedPolling.make")(function* (
     options: {
@@ -2351,6 +2352,7 @@ describe("paused screen polling", () => {
     yield* Effect.addFinalizer(() => Effect.sync(() => registry.dispose()));
     return {
       registry,
+      supervisorState: harness.supervisorState,
       atom: harness.atom,
       executions: () => executions,
       setPaused: (paused: boolean) => registry.set(screenPollingPausedAtom, paused),
@@ -2384,6 +2386,30 @@ describe("paused screen polling", () => {
       yield* poll.advance(INTERVAL_MS + 30_000);
 
       poll.setPaused(false);
+      yield* poll.advance(RESUME_DELAY_MS);
+      expect(poll.executions()).toBe(2);
+      yield* poll.advance(INTERVAL_MS - 1);
+      expect(poll.executions()).toBe(2);
+      yield* poll.advance(1);
+      expect(poll.executions()).toBe(3);
+    }),
+  );
+
+  it.effect("reads old data one time when the connection also confirms the return", () =>
+    Effect.gen(function* () {
+      const poll = yield* makePollHarness();
+      poll.registry.mount(poll.atom);
+      yield* poll.advance(0);
+      poll.setPaused(true);
+      yield* poll.advance(2 * INTERVAL_MS);
+
+      poll.setPaused(false);
+      yield* poll.advance(1_500);
+      expect(poll.executions()).toBe(1);
+      yield* SubscriptionRef.set(
+        poll.supervisorState,
+        queryConnectionState({ confirmedResumes: 1 }),
+      );
       yield* poll.advance(0);
       expect(poll.executions()).toBe(2);
       yield* poll.advance(INTERVAL_MS - 1);
@@ -2464,7 +2490,7 @@ describe("paused screen polling", () => {
       expect(vi.getTimerCount()).toBe(0);
 
       poll.setPaused(false);
-      yield* poll.advance(0);
+      yield* poll.advance(RESUME_DELAY_MS);
       expect(poll.executions()).toBe(2);
     }),
   );
@@ -2482,7 +2508,7 @@ describe("paused screen polling", () => {
       poll.setPaused(true);
       yield* poll.advance(INTERVAL_MS / 2);
       poll.setPaused(false);
-      yield* poll.advance(0);
+      yield* poll.advance(RESUME_DELAY_MS);
       expect(poll.executions()).toBe(2);
 
       finish.openUnsafe();
@@ -2504,7 +2530,7 @@ describe("paused screen polling", () => {
       poll.setPaused(true);
       yield* poll.advance(5_000);
       poll.setPaused(false);
-      yield* poll.advance(0);
+      yield* poll.advance(RESUME_DELAY_MS);
       expect(poll.executions()).toBe(2);
     }),
   );
@@ -2528,7 +2554,7 @@ describe("paused screen polling", () => {
       expect(vi.getTimerCount()).toBe(0);
       registry.set(screenPollingPausedAtom, false);
       expect(seen).toHaveLength(2);
-      vi.advanceTimersByTime(6_000);
+      vi.advanceTimersByTime(10_000);
       expect(seen).toEqual(["0:1", "0:2", "0:3"]);
 
       registry.set(screenPollingPausedAtom, true);
@@ -2537,7 +2563,7 @@ describe("paused screen polling", () => {
       expect(seen.slice(3)).toEqual(["1:4"]);
       vi.advanceTimersByTime(60_000);
       registry.set(screenPollingPausedAtom, false);
-      vi.advanceTimersByTime(0);
+      vi.advanceTimersByTime(10_000);
       expect(seen.slice(4)).toEqual(["1:5"]);
       expect(vi.getTimerCount()).toBe(1);
     }),
