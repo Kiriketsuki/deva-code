@@ -9,6 +9,7 @@ import {
   type TurnTokenUsage,
 } from "@deva/contracts";
 import * as HostProcess from "@deva/shared/HostProcess";
+import * as NodeSqliteClient from "@deva/shared/nodeSqliteClient";
 import { harnessRoute } from "@deva/provider-deepseek-harness/server";
 import { DeepSeekHarnessSettings } from "@deva/provider-deepseek-harness/settings";
 import { SecretResolver } from "@deva/secret-provider-core/server/SecretResolver";
@@ -17,6 +18,7 @@ import { resolveModelAliases } from "./usageAggregation.ts";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as Equal from "effect/Equal";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -121,6 +123,13 @@ function freeRoute(config: ServerSettings, provider: string, model: string | und
 
 type MeteredTurn = Charge & { driver: string; metered: boolean };
 
+/**
+ * A longer gap loads all turns again. No index helps the event range, and each row holds a large
+ * payload. In #384 the range cost about 50 us for each event and the full load 919 ms, so both
+ * ways cost the same near 20,000 events.
+ */
+export const MAX_EVENT_GAP = 20_000;
+
 export class MoneyRates extends Context.Service<MoneyRates, Effect.Effect<RateTable>>()(
   "deva/usage/MoneyManager/MoneyRates",
 ) {}
@@ -140,6 +149,7 @@ const make = Effect.gen(function* () {
   let sequence: number | undefined;
   const noRates: RateTable = new Map();
   let cache: { key: string; rates: RateTable; ledger: ReturnType<typeof createLedger> } | undefined;
+  // The reads can take seconds, so they must not hold the worker that does all writes.
   const refresh = Effect.fn("MoneyManager.refresh")(function* (
     config: ServerSettings,
     auth: ReadonlyMap<string, string | undefined>,
@@ -148,8 +158,9 @@ const make = Effect.gen(function* () {
       sequence: number;
     }>`SELECT COALESCE(MAX(sequence),0) AS sequence FROM orchestration_events`;
     const end = latest?.sequence ?? 0;
+    const skipEvents = sequence === undefined || end - sequence > MAX_EVENT_GAP;
     const changes =
-      sequence === undefined || sequence === end
+      skipEvents || sequence === end
         ? []
         : yield* sql<{ thread: string; kind: string; id: string }>`
       SELECT stream_id AS thread, event_type AS kind, json_extract(payload_json,'$.id') AS id
@@ -161,7 +172,7 @@ const make = Effect.gen(function* () {
       SELECT last_sequence FROM orchestration_v2_projection_metadata
       WHERE projection_name = ${EVENT_LOG_PRUNED_THROUGH}
     `;
-    const initial = sequence === undefined || (pruned?.last_sequence ?? 0) > sequence;
+    const initial = skipEvents || sequence === undefined || (pruned?.last_sequence ?? 0) > sequence;
     if (!initial && sequence === end) return [];
     const changedThreads = new Set<string>();
     const deleted = new Set<string>();
@@ -194,8 +205,10 @@ const make = Effect.gen(function* () {
       !initial && !ids.size
         ? []
         : yield* sql<
-            Pick<Charge, "thread" | "provider" | "run" | "model"> & {
+            Pick<Charge, "thread" | "provider" | "run"> & {
               id: string;
+              reported: string | null;
+              selected: string;
               at: string;
               tokens: string;
               billing: number | null;
@@ -203,8 +216,8 @@ const make = Effect.gen(function* () {
           >`
       SELECT t.provider_turn_id AS id, t.thread_id AS thread, a.provider_instance_id AS provider, a.run_id AS run,
         COALESCE(json_extract(t.payload_json,'$.model'),
-          json_extract(t.payload_json,'$.turnTokenUsage.models[0]'),
-          json_extract(h.payload_json,'$.modelSelection.model'),'unknown') AS model,
+          json_extract(t.payload_json,'$.turnTokenUsage.models[0]')) AS reported,
+        COALESCE(json_extract(h.payload_json,'$.modelSelection.model'),'unknown') AS selected,
         COALESCE(t.completed_at,t.started_at,json_extract(a.payload_json,'$.startedAt'),h.created_at) AS at,
         json_extract(a.payload_json,'$.metered') AS billing,
         json_extract(t.payload_json,'$.turnTokenUsage') AS tokens
@@ -214,20 +227,37 @@ const make = Effect.gen(function* () {
       WHERE ${initial ? sql`` : sql`t.provider_turn_id IN (SELECT value FROM json_each(${encodeJson([...ids])})) AND`}
         json_extract(t.payload_json,'$.turnTokenUsage') IS NOT NULL
     `;
-    const charges = rows.map(({ id, tokens, at, billing, ...row }) => {
+    const charges = rows.map(({ id, tokens, at: time, billing, reported, selected, ...row }) => {
+      const at = Date.parse(time);
+      const usage = decodeJson(tokens) as TurnTokenUsage;
+      const old = turns.get(id);
+      // The delta leaves a turn without an event alone. A new load must do the same, because the
+      // present settings and the present model of the thread can give an old turn another price.
+      if (
+        initial &&
+        old?.thread === row.thread &&
+        old.provider === row.provider &&
+        old.run === row.run &&
+        old.at === at &&
+        (reported === null || reported === old.model) &&
+        Equal.equals(old.usage, usage)
+      )
+        return { id, ...old };
+      const model = reported ?? selected;
       const driver = driverFor(config, row.provider);
-      const rateModel = rateModelResolver(driver, row.model);
+      const rateModel = rateModelResolver(driver, model);
       return {
         id,
         ...row,
+        model,
         driver,
         ...(rateModel === undefined ? {} : { rateModel }),
-        at: Date.parse(at),
-        usage: decodeJson(tokens) as TurnTokenUsage,
-        freeOrSubscription: freeRoute(config, row.provider, row.model),
+        at,
+        usage,
+        freeOrSubscription: freeRoute(config, row.provider, model),
         metered:
           billing === null
-            ? (turns.get(id)?.metered ?? metered(config, row.provider, env, auth.get(row.provider)))
+            ? (old?.metered ?? metered(config, row.provider, env, auth.get(row.provider)))
             : billing === 1,
       };
     });
@@ -251,7 +281,7 @@ const make = Effect.gen(function* () {
     for (const { id, ...charge } of charges) turns.set(id, charge);
     sequence = end;
     return [...ids];
-  });
+  }, NodeSqliteClient.readOnly);
 
   const authTypes = providers.getProviders.pipe(
     Effect.map(
@@ -473,7 +503,7 @@ const make = Effect.gen(function* () {
               AND json_extract(m.payload_json, '$.notification') IS NOT NULL
               AND json_extract(m.payload_json, '$.delegatedCompletion') IS NULL)
         )
-      `.pipe(Effect.mapError(unavailable))).some(
+      `.pipe(NodeSqliteClient.readOnly, Effect.mapError(unavailable))).some(
         (run) =>
           metered(config, run.provider, env, auth.get(run.provider)) &&
           !freeRoute(config, run.provider, run.model) &&

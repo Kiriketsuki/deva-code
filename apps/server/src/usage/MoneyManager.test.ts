@@ -14,9 +14,16 @@ import * as Stream from "effect/Stream";
 import * as Schema from "effect/Schema";
 import { expect, it } from "@effect/vitest";
 import { vi } from "vite-plus/test";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as Statement from "effect/sql/Statement";
+import type * as Tracer from "effect/Tracer";
 import * as NodeSqliteClient from "@deva/shared/nodeSqliteClient";
 import * as ServerSettingsLayer from "../serverSettings.ts";
 import * as MoneyManager from "./MoneyManager.ts";
@@ -177,24 +184,23 @@ it("caches balances, skips disabled or unconfigured providers and drops HTTP err
   expect(http).toHaveBeenCalledTimes(3);
 });
 
-const database = NodeSqliteClient.layer({ filename: ":memory:" }).pipe(
-  Layer.tap((context) =>
-    Effect.gen(function* () {
-      const sql = Context.get(context, SqlClient.SqlClient);
-      yield* sql`CREATE TABLE orchestration_v2_projection_metadata(projection_name TEXT PRIMARY KEY,last_sequence INTEGER)`;
-      yield* sql`CREATE TABLE orchestration_events(sequence INTEGER,event_type TEXT,stream_id TEXT,payload_json TEXT)`;
-      yield* sql`CREATE TABLE orchestration_v2_projection_threads(thread_id TEXT,project_id TEXT,provider_instance_id TEXT,created_at TEXT,payload_json TEXT)`;
-      yield* sql`CREATE TABLE orchestration_v2_projection_messages(message_id TEXT PRIMARY KEY,payload_json TEXT)`;
-      yield* sql`CREATE TABLE orchestration_v2_projection_runs(run_id TEXT,requested_at TEXT,payload_json TEXT,thread_id TEXT,status TEXT)`;
-      yield* sql`CREATE TABLE orchestration_v2_projection_provider_turns(provider_turn_id TEXT PRIMARY KEY,thread_id TEXT,run_attempt_id TEXT,completed_at TEXT,started_at TEXT,payload_json TEXT)`;
-      yield* sql`CREATE TABLE orchestration_v2_projection_run_attempts(attempt_id TEXT,run_id TEXT,provider_instance_id TEXT,payload_json TEXT)`;
-      yield* sql`INSERT INTO orchestration_v2_projection_threads VALUES ('root','work','pi','1970-01-01T00:00:00Z','{}'),('child','work','pi','1970-01-01T00:00:00Z','{"launchedByThreadId":"root","modelSelection":{"model":"alias"}}')`;
-      yield* sql`INSERT INTO orchestration_v2_projection_runs VALUES ('run','1970-01-01T00:00:00Z','{"modelSelection":{"model":"test","instanceId":"pi"}}','child','queued')`;
-      yield* sql`INSERT INTO orchestration_v2_projection_run_attempts VALUES ('attempt','run','pi','{}')`;
-      yield* sql`INSERT INTO orchestration_v2_projection_provider_turns VALUES ('turn','child','attempt',NULL,NULL,${JSON.stringify({ turnTokenUsage: turns[0]?.usage })})`;
-    }),
-  ),
-);
+const createTables = (context: Context.Context<SqlClient.SqlClient>) =>
+  Effect.gen(function* () {
+    const sql = Context.get(context, SqlClient.SqlClient);
+    // The reader workers refuse a file outside WAL mode. A database in memory ignores this.
+    yield* sql`PRAGMA journal_mode = WAL`;
+    yield* sql`CREATE TABLE orchestration_v2_projection_metadata(projection_name TEXT PRIMARY KEY,last_sequence INTEGER)`;
+    yield* sql`CREATE TABLE orchestration_events(sequence INTEGER,event_type TEXT,stream_id TEXT,payload_json TEXT)`;
+    yield* sql`CREATE TABLE orchestration_v2_projection_threads(thread_id TEXT,project_id TEXT,provider_instance_id TEXT,created_at TEXT,payload_json TEXT)`;
+    yield* sql`CREATE TABLE orchestration_v2_projection_messages(message_id TEXT PRIMARY KEY,payload_json TEXT)`;
+    yield* sql`CREATE TABLE orchestration_v2_projection_runs(run_id TEXT,requested_at TEXT,payload_json TEXT,thread_id TEXT,status TEXT)`;
+    yield* sql`CREATE TABLE orchestration_v2_projection_provider_turns(provider_turn_id TEXT PRIMARY KEY,thread_id TEXT,run_attempt_id TEXT,completed_at TEXT,started_at TEXT,payload_json TEXT)`;
+    yield* sql`CREATE TABLE orchestration_v2_projection_run_attempts(attempt_id TEXT,run_id TEXT,provider_instance_id TEXT,payload_json TEXT)`;
+    yield* sql`INSERT INTO orchestration_v2_projection_threads VALUES ('root','work','pi','1970-01-01T00:00:00Z','{}'),('child','work','pi','1970-01-01T00:00:00Z','{"launchedByThreadId":"root","modelSelection":{"model":"alias"}}')`;
+    yield* sql`INSERT INTO orchestration_v2_projection_runs VALUES ('run','1970-01-01T00:00:00Z','{"modelSelection":{"model":"test","instanceId":"pi"}}','child','queued')`;
+    yield* sql`INSERT INTO orchestration_v2_projection_run_attempts VALUES ('attempt','run','pi','{}')`;
+    yield* sql`INSERT INTO orchestration_v2_projection_provider_turns VALUES ('turn','child','attempt',NULL,NULL,${JSON.stringify({ turnTokenUsage: turns[0]?.usage })})`;
+  });
 const scopes = [
   budget,
   ...(["global", "provider", "project", "thread"] as const).map((scope, i) => ({
@@ -204,8 +210,7 @@ const scopes = [
     target: ["global", "pi", "work", "child"][i]!,
   })),
 ];
-const managerLayer = MoneyManager.layerWithRates.pipe(
-  Layer.provideMerge(database),
+const managerWithoutDatabase = MoneyManager.layerWithRates.pipe(
   Layer.provide(ProviderRegistry.layerEmpty),
   Layer.provide(
     Layer.succeed(SecretResolver.SecretResolver, {
@@ -243,6 +248,13 @@ const managerLayer = MoneyManager.layerWithRates.pipe(
   ),
   Layer.provide(Layer.succeed(MoneyManager.MoneyRates, Effect.succeed(rates))),
 );
+const makeManagerLayer = (config: NodeSqliteClient.SqliteClientConfig) =>
+  managerWithoutDatabase.pipe(
+    Layer.provideMerge(NodeSqliteClient.layer(config).pipe(Layer.tap(createTables))),
+  );
+const managerLayer = makeManagerLayer({ filename: ":memory:" });
+const readsEventRange = (query: string) =>
+  query.includes("FROM orchestration_events") && !query.includes("MAX(sequence)");
 it.effect("keeps deleted top-level launch spend in every scope and applies only turn deltas", () =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
@@ -306,21 +318,165 @@ it.effect("retains metered attempt spend after the provider instance disappears"
   }).pipe(Effect.provide(managerLayer)),
 );
 
-it.effect("reloads final turn usage when pruning passes the ledger cursor", () =>
+const prune = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql`DELETE FROM orchestration_events WHERE sequence=1`;
+  yield* sql`INSERT INTO orchestration_v2_projection_metadata VALUES ('event-log-pruned-through',1)`;
+});
+it.effect.each(["before the read", "just before the read of the events"])(
+  "reloads final turn usage when pruning passes the ledger cursor %s",
+  (moment) =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const manager = yield* MoneyManager.MoneyManager;
+      expect(yield* manager.check("child", "pi", "test", "message.dispatch")).toMatchObject({
+        spent: 10,
+      });
+      yield* sql`UPDATE orchestration_v2_projection_provider_turns SET payload_json=json_set(payload_json,'$.turnTokenUsage.outputTokens',3000000)`;
+      yield* sql`INSERT INTO orchestration_events VALUES (1,'provider-turn.updated','child','{"id":"turn"}'),(2,'run.updated','child','{}')`;
+      if (moment === "before the read") yield* prune;
+      let pruned = moment === "before the read";
+      const pruneOnRead: Statement.Transformer = (statement) => {
+        if (pruned || !readsEventRange(statement.compile()[0])) return Effect.succeed(statement);
+        pruned = true;
+        return prune.pipe(
+          Effect.provideService(SqlClient.SqlClient, sql),
+          Effect.orDie,
+          Effect.as(statement),
+        );
+      };
+      expect(
+        yield* manager
+          .check("child", "pi", "test", "message.dispatch")
+          .pipe(Effect.provideService(Statement.CurrentTransformer, pruneOnRead)),
+      ).toMatchObject({ spent: 12 });
+      expect(pruned).toBe(true);
+    }).pipe(Effect.provide(managerLayer)),
+);
+
+const pi = (driver: string) => ({
+  operation: "upsert" as const,
+  instanceId: ProviderInstanceId.make("pi"),
+  instance: { driver: ProviderDriverKind.make(driver), config: {} },
+});
+/** One history of turns. Only the length of the gap decides how the manager reads it. */
+const reportAfterGap = (gap: number) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const manager = yield* MoneyManager.MoneyManager;
-    expect(yield* manager.check("child", "pi", "test", "message.dispatch")).toMatchObject({
-      spent: 10,
+    const settings = yield* ServerSettingsLayer.ServerSettingsService;
+    for (const cap of scopes) yield* manager.update({ type: "save", budget: cap }, true);
+    const addTurn = (id: string, attempt: string, payload: object) =>
+      sql`INSERT INTO orchestration_v2_projection_provider_turns VALUES (${id},'child',${attempt},NULL,NULL,${JSON.stringify(payload)})`;
+    yield* sql`INSERT INTO orchestration_v2_projection_run_attempts VALUES ('billed','run2','pi','{"metered":true}'),('unbilled','run3','pi','{"metered":false}')`;
+    yield* addTurn("changed", "billed", {
+      model: "test",
+      turnTokenUsage: { inputTokens: 1e6 },
     });
-    yield* sql`UPDATE orchestration_v2_projection_provider_turns SET payload_json=json_set(payload_json,'$.turnTokenUsage.outputTokens',3000000)`;
-    yield* sql`INSERT INTO orchestration_events VALUES (1,'provider-turn.updated','child','{"id":"turn"}'),(2,'run.updated','child','{}')`;
-    yield* sql`DELETE FROM orchestration_events WHERE sequence=1`;
-    yield* sql`INSERT INTO orchestration_v2_projection_metadata VALUES ('event-log-pruned-through',1)`;
-    expect(yield* manager.check("child", "pi", "test", "message.dispatch")).toMatchObject({
-      spent: 12,
-    });
-  }).pipe(Effect.provide(managerLayer)),
+    yield* sql`INSERT INTO orchestration_events VALUES (1,'provider-turn.updated','child','{"id":"changed"}')`;
+    expect(yield* Stream.runHead(manager.watch())).toMatchObject({ value: { total: 11 } });
+
+    // From here "pi" is a subscription, and the thread has another model. The turn of the start
+    // has no billing record and no model of its own, so it must keep its first values.
+    yield* settings.updateProviderInstance(pi("antigravity"));
+    yield* sql`UPDATE orchestration_v2_projection_threads SET payload_json=json_set(payload_json,'$.modelSelection.model','deepseek-chat') WHERE thread_id='child'`;
+    yield* sql`UPDATE orchestration_v2_projection_provider_turns SET payload_json=json_set(payload_json,'$.turnTokenUsage.inputTokens',3000000) WHERE provider_turn_id='changed'`;
+    yield* addTurn("billed", "billed", { turnTokenUsage: { inputTokens: 5e6 } });
+    yield* addTurn("unbilled", "unbilled", { turnTokenUsage: { inputTokens: 5e6 } });
+    yield* addTurn("legacy", "attempt", { turnTokenUsage: { inputTokens: 7e6 } });
+    yield* sql`INSERT INTO orchestration_v2_projection_threads VALUES ('late','other','pi','1970-01-01T00:00:00Z','{"hierarchyParentThreadId":"root"}')`;
+    yield* sql`INSERT INTO orchestration_v2_projection_run_attempts VALUES ('late','run4','harness','{"metered":true}')`;
+    yield* sql`INSERT INTO orchestration_v2_projection_provider_turns VALUES ('late','late','late',NULL,NULL,'{"model":"test","turnTokenUsage":{"inputTokens":2000000}}')`;
+    yield* sql`INSERT INTO orchestration_events VALUES
+      (2,'thread.metadata-updated','child','{}'),
+      (3,'provider-turn.updated','child','{"id":"changed"}'),
+      (4,'provider-turn.updated','child','{"id":"billed"}'),
+      (5,'provider-turn.updated','child','{"id":"unbilled"}'),
+      (6,'provider-turn.updated','child','{"id":"legacy"}'),
+      (7,'thread.created','late','{}'),
+      (8,'provider-turn.updated','late','{"id":"late"}'),
+      (${1 + gap},'run.updated','child','{}')`;
+    const queries: string[] = [];
+    const summaries = yield* Effect.forEach([undefined, "root", "child", "late"], (thread) =>
+      Stream.runHead(manager.watch(thread)),
+    ).pipe(
+      Effect.provideService(Statement.CurrentTransformer, (statement) => {
+        queries.push(statement.compile()[0]);
+        return Effect.succeed(statement);
+      }),
+    );
+    const denials = yield* Effect.forEach(["root", "child", "late"], (thread) =>
+      manager.check(thread, "harness", "test", "delegate_task"),
+    );
+    return { summaries, denials, ranges: queries.filter(readsEventRange).length };
+  }).pipe(Effect.provide(managerLayer));
+it.effect("reports the same costs from the events and from a new load after a large gap", () =>
+  Effect.gen(function* () {
+    const events = yield* reportAfterGap(MoneyManager.MAX_EVENT_GAP);
+    const load = yield* reportAfterGap(MoneyManager.MAX_EVENT_GAP + 1);
+    expect(events.ranges).toBe(1);
+    expect(load.ranges).toBe(0);
+    // 10 of the start, 3 changed, 5 billed and 2 late. The subscription turns cost nothing.
+    expect(events.summaries[0]).toMatchObject({ value: { total: 20, unpriced: 0 } });
+    expect(events.denials.map((denial) => denial?.spent)).toEqual([20, 20, 20]);
+    expect(load.summaries).toEqual(events.summaries);
+    expect(load.denials).toEqual(events.denials);
+  }),
+);
+
+it.effect("reads on the reader workers and never waits for the writer", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const directory = yield* fs.makeTempDirectoryScoped({ prefix: "deva-money-" });
+    const reads: Array<{ query: string; span: Tracer.Span }> = [];
+    const observe: Statement.Transformer = (statement, _sql, _fiber, span) => {
+      const [query] = statement.compile();
+      if (query.trimStart().startsWith("SELECT")) reads.push({ query, span });
+      return Effect.succeed(statement);
+    };
+    yield* Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const manager = yield* MoneyManager.MoneyManager;
+      const readAll = Effect.gen(function* () {
+        expect(yield* manager.check("child", "pi", "test", "message.dispatch")).toBeDefined();
+        expect(yield* Stream.runHead(manager.watch("child"))).toMatchObject({
+          value: { total: 10, waitingForBudget: true },
+        });
+      });
+      yield* sql`INSERT INTO orchestration_events VALUES (1,'thread.deleted','child','{}')`;
+      yield* readAll;
+      yield* sql`INSERT INTO orchestration_events VALUES (${MoneyManager.MAX_EVENT_GAP + 2},'run.updated','child','{}')`;
+      yield* readAll;
+      expect(reads.some(({ query }) => readsEventRange(query))).toBe(true);
+      expect(
+        reads
+          .filter(({ span }) => span.attributes.get("db.connection") !== "reader")
+          .map(({ query }) => query),
+      ).toEqual([]);
+
+      const held = yield* Deferred.make<void>();
+      const summary = yield* Deferred.await(held).pipe(Effect.andThen(readAll), Effect.forkChild);
+      yield* sql.withTransaction(
+        Effect.gen(function* () {
+          yield* sql`INSERT INTO orchestration_events VALUES (${MoneyManager.MAX_EVENT_GAP + 3},'run.updated','child','{}')`;
+          yield* Deferred.succeed(held, undefined);
+          // A read on the writer would wait here for this transaction, and the join for the read.
+          yield* Fiber.join(summary);
+        }),
+      );
+    }).pipe(
+      Effect.provide(
+        makeManagerLayer({
+          filename: path.join(directory, "state.sqlite"),
+          readerWorker: true,
+          writerWorker: true,
+        }),
+      ),
+      Effect.provideService(Statement.CurrentTransformer, observe),
+      Effect.provideService(Statement.SpanPropagationEnabled, true),
+    );
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
 it.effect("prices harness routes from the thread and refuses the next start at the hard cap", () =>
