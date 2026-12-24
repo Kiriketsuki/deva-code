@@ -707,7 +707,7 @@ it.effect("refuses deva_needs_you dismiss on a pending merge approval and leaves
       { action: "dismiss", id: mergeApprovalNeedsYouId("mcp-approval-1") },
       scope,
     );
-    assert.isFalse(response.isFailure);
+    assert.isTrue(response.isFailure);
     expect(response.result).toMatchObject({
       code: "invalid_request",
     });

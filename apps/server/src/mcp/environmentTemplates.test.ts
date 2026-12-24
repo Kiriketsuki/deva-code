@@ -48,6 +48,7 @@ import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import { McpSchema, McpServer, Tool, Toolkit } from "effect/ai";
 import { HttpBody, HttpClient, HttpClientResponse, HttpRouter, HttpServer } from "effect/http";
@@ -78,9 +79,15 @@ import * as MilestoneHub from "../milestones/MilestoneHub.ts";
 import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as CommandOutputHub from "../orchestration-v2/CommandOutputHub.ts";
 import { withInlineContext } from "../orchestration-v2/ContextHandoffDelivery.ts";
+import * as CoordinatorQueueService from "../orchestration-v2/CoordinatorQueueService.ts";
 import * as EffectOutbox from "../orchestration-v2/EffectOutbox.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as EventStore from "../orchestration-v2/EventStore.ts";
+import { GovernanceEventSink } from "../orchestration-v2/GovernanceEventSink.ts";
+import {
+  MERGE_APPROVAL_DECLINE_OPTION_ID,
+  mergeApprovalNeedsYouId,
+} from "../orchestration-v2/mergeApprovalNeedsYou.ts";
 import * as PendingSettleScripts from "../orchestration-v2/PendingSettleScripts.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ProjectionStoreV2 from "../orchestration-v2/ProjectionStore.ts";
@@ -92,6 +99,7 @@ import * as PullRequestWatchReactor from "../orchestration-v2/PullRequestWatchRe
 import { isStarterPromptTurn } from "../orchestration-v2/ProviderTurnStartService.ts";
 import * as RuntimeLayer from "../orchestration-v2/runtimeLayer.ts";
 import * as ThreadConstitutionService from "../orchestration-v2/ThreadConstitutionService.ts";
+import { ThreadGovernanceService } from "../orchestration-v2/ThreadGovernanceService.ts";
 import * as ThreadCommandExecutor from "../orchestration-v2/ThreadCommandExecutor.ts";
 import * as ThreadIssueService from "../orchestration-v2/ThreadIssueService.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
@@ -500,6 +508,56 @@ it.layer(makeLayerAllAdvertisedTools())("DEVA_TOOL_TO_TOOLKIT coverage", (it) =>
       expect(result.isError).toBe(true);
       expect(text).toContain("read-only");
     }),
+  );
+
+  it.effect(
+    "wires governance and CoordinatorQueueService together on RuntimeLayer.layerProduction",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const queues = yield* CoordinatorQueueService.CoordinatorQueueService;
+        const governance = yield* ThreadGovernanceService;
+        const sink = yield* GovernanceEventSink;
+        const reactor = yield* PullRequestWatchReactor.PullRequestWatchReactor;
+        const threadId = ThreadId.make("thread:prod-merge-ny");
+        const approvalId = "prod-wiring-approval-1";
+        const itemId = mergeApprovalNeedsYouId(approvalId);
+
+        yield* sql`
+        INSERT INTO governance_merge_approvals (
+          id, thread_id, pr_url, head_sha, base_ref, capping_owner_thread_ids_json,
+          owner_decisions_json, status, created_at
+        ) VALUES (
+          ${approvalId}, ${threadId}, 'https://github.com/acme/app/pull/42',
+          'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'main', '[]', '{}', 'pending',
+          '2026-12-24T00:00:00.000Z'
+        )
+      `;
+        yield* sink.publish({
+          type: "governance.merge.approval_requested",
+          occurredAt: DateTime.makeUnsafe("2026-12-24T00:00:00.000Z"),
+          actor: "user",
+          approvalId,
+          threadId,
+          prUrl: "https://github.com/acme/app/pull/42",
+          headSha: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          reasons: ["Human approval required."],
+        });
+
+        const open = yield* queues.listNeedsYou({ status: "open" });
+        expect(open.some((item) => item.id === itemId)).toBe(true);
+
+        const resolved = yield* queues.resolveNeedsYou({
+          maker: { kind: "user" },
+          id: itemId,
+          chosenOptionId: MERGE_APPROVAL_DECLINE_OPTION_ID,
+        });
+        expect(resolved.item.status).toBe("dismissed");
+
+        const [stored] = yield* governance.listApprovals({ threadId, status: "rejected" });
+        expect(stored?.id).toBe(approvalId);
+        yield* reactor.sweep;
+      }),
   );
 });
 

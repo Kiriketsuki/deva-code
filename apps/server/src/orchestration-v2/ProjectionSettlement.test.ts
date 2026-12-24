@@ -762,7 +762,9 @@ it.effect("sql: an open user-decidable merge approval holds a thread out of sett
     const userApproval = yield* createThread("merge-user-approval");
     const cappedApproval = yield* createThread("merge-capped-approval");
     const ids = () =>
-      store.getSettlementCandidates().pipe(Effect.map((rows) => new Set(rows.map((row) => row.id))));
+      store
+        .getSettlementCandidates()
+        .pipe(Effect.map((rows) => new Set(rows.map((row) => row.id))));
 
     yield* sql`
       INSERT INTO governance_merge_approvals (

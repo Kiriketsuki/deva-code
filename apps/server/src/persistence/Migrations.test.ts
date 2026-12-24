@@ -282,15 +282,64 @@ describe("runMigrations", () => {
   it.effect("adds standing authority and durable digest state at 174", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
-      assert.strictEqual(BUILD_MIGRATION_HEAD, 174);
-      assert.deepStrictEqual(migrationManifest.at(-1), [174, "AwayAlertsDigest"]);
+      assert.deepStrictEqual(
+        migrationManifest.find(([id]) => id === 174),
+        [174, "AwayAlertsDigest"],
+      );
       yield* runMigrations({ toMigrationInclusive: 173 });
-      yield* runMigrations();
+      assert.deepStrictEqual(yield* runMigrations({ toMigrationInclusive: 174 }), [
+        [174, "AwayAlertsDigest"],
+      ]);
       yield* sql`SELECT standing_authority FROM thread_constitutions`;
       assert.deepStrictEqual(
         yield* sql`SELECT away_started_at,away_watermark_at,last_digest_ack_at,pending_json FROM away_digest_state`,
         [],
       );
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect("adds merge approval details and failure state at 175", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      assert.strictEqual(BUILD_MIGRATION_HEAD, 175);
+      assert.deepStrictEqual(migrationManifest.at(-1), [175, "GovernanceMergeApprovalDetails"]);
+      yield* runMigrations({ toMigrationInclusive: 174 });
+      yield* sql`
+        INSERT INTO governance_merge_approvals (
+          id, thread_id, pr_url, head_sha, base_ref, capping_owner_thread_ids_json,
+          owner_decisions_json, status, decided_by_actor, decision_note, created_at, decided_at
+        ) VALUES (
+          'pre-175', 'thread-1', 'https://github.com/acme/app/pull/7',
+          'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'main', '[]', '{}',
+          'pending', NULL, 'note-1', '2026-12-20T00:00:00.000Z', NULL
+        )
+      `;
+      assert.deepStrictEqual(yield* runMigrations(), [[175, "GovernanceMergeApprovalDetails"]]);
+      assert.deepStrictEqual(
+        yield* sql`
+          SELECT
+            id, thread_id, pr_url, head_sha, base_ref, status, decision_note, created_at,
+            request_details_json, last_merge_error, updated_at
+          FROM governance_merge_approvals
+          WHERE id = 'pre-175'
+        `,
+        [
+          {
+            id: "pre-175",
+            thread_id: "thread-1",
+            pr_url: "https://github.com/acme/app/pull/7",
+            head_sha: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            base_ref: "main",
+            status: "pending",
+            decision_note: "note-1",
+            created_at: "2026-12-20T00:00:00.000Z",
+            request_details_json: null,
+            last_merge_error: null,
+            updated_at: null,
+          },
+        ],
+      );
+      assert.deepStrictEqual(yield* runMigrations(), []);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 

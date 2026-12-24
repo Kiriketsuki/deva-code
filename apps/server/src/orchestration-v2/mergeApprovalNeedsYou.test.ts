@@ -55,6 +55,7 @@ import * as AwayAlertService from "../notifications/AwayAlertService.ts";
 import * as CoordinatorQueueService from "./CoordinatorQueueService.ts";
 import * as EventSink from "./EventSink.ts";
 import {
+  CHECK_APP_ID,
   HEAD_SHA,
   ORCH,
   OWNER,
@@ -68,6 +69,7 @@ import {
   type FakeForge,
 } from "./governance.testkit.ts";
 import * as HumanPresenceService from "./HumanPresenceService.ts";
+import { MainMergeGateService } from "./MainMergeGateService.ts";
 import {
   MERGE_APPROVAL_APPROVE_OPTION_ID,
   MERGE_APPROVAL_DECLINE_OPTION_ID,
@@ -163,8 +165,7 @@ const makeStack = (forge: FakeForge, sentRef?: Ref.Ref<ReadonlyArray<SentMessage
                 text: input.text,
                 createdBy: input.createdBy,
                 origin: envelope.origin,
-                mergeOverride:
-                  envelope.origin === "human" ? envelope.mergeOverride : undefined,
+                mergeOverride: envelope.origin === "human" ? envelope.mergeOverride : undefined,
               },
             ]);
             return makeStubSendResult(input, index);
@@ -191,21 +192,6 @@ const openMainApproval = (prUrl = PR_URL, headSha = HEAD_SHA) =>
     yield* updateRole({ threadId: OWNER, threadRole: "owner" });
     const error = yield* Effect.flip(
       governance.executeMerge(agent(OWNER), { threadId: OWNER, prUrl, headSha }),
-    );
-    assert.strictEqual(error._tag, "GovernanceApprovalRequiredError");
-    return error.approvalId;
-  });
-
-const openOrchApproval = (stakeholders: ThreadConstitutionUpdateInput["stakeholders"]) =>
-  Effect.gen(function* () {
-    const governance = yield* ThreadGovernanceService;
-    yield* updateRole({
-      threadId: ORCH,
-      threadRole: "orch",
-      ...(stakeholders === undefined ? {} : { stakeholders }),
-    });
-    const error = yield* Effect.flip(
-      governance.executeMerge(agent(ORCH), { threadId: ORCH, prUrl: PR_URL, headSha: HEAD_SHA }),
     );
     assert.strictEqual(error._tag, "GovernanceApprovalRequiredError");
     return error.approvalId;
@@ -539,67 +525,139 @@ describe("merge approval in Needs You", () => {
     }),
   );
 
-  it.effect("refuses decline and dismiss while a merge is running and completes if interrupted", () =>
-    Effect.gen(function* () {
-      const forge = makeFakeForge();
-      const entered = yield* Deferred.make<void>();
-      const release = yield* Deferred.make<void>();
-      forge.onMerge = (pr, headSha) =>
-        Effect.gen(function* () {
-          yield* Deferred.succeed(entered, undefined);
-          yield* Deferred.await(release);
-          forge.merges.push({ prUrl: pr.prUrl, headSha });
-          return { mergeCommitSha: "c".repeat(40) };
-        });
+  it.effect(
+    "refuses decline and dismiss while a merge is running and completes if interrupted",
+    () =>
+      Effect.gen(function* () {
+        const forge = makeFakeForge();
+        const entered = yield* Deferred.make<void>();
+        const release = yield* Deferred.make<void>();
+        forge.onMerge = (pr, headSha) =>
+          Effect.gen(function* () {
+            yield* Deferred.succeed(entered, undefined);
+            yield* Deferred.await(release);
+            forge.merges.push({ prUrl: pr.prUrl, headSha });
+            return { mergeCommitSha: "c".repeat(40) };
+          });
 
-      return yield* Effect.gen(function* () {
-        const queues = yield* CoordinatorQueueService.CoordinatorQueueService;
-        const governance = yield* ThreadGovernanceService;
-        const approvalId = yield* openMainApproval();
-        const itemId = mergeApprovalNeedsYouId(approvalId);
+        return yield* Effect.gen(function* () {
+          const queues = yield* CoordinatorQueueService.CoordinatorQueueService;
+          const governance = yield* ThreadGovernanceService;
+          const approvalId = yield* openMainApproval();
+          const itemId = mergeApprovalNeedsYouId(approvalId);
 
-        const mergeFiber = yield* Effect.forkChild(
-          queues.resolveNeedsYou({
-            maker: USER,
-            id: itemId,
-            chosenOptionId: MERGE_APPROVAL_APPROVE_OPTION_ID,
-          }),
-        );
-        yield* Deferred.await(entered);
+          const mergeFiber = yield* Effect.forkChild(
+            queues.resolveNeedsYou({
+              maker: USER,
+              id: itemId,
+              chosenOptionId: MERGE_APPROVAL_APPROVE_OPTION_ID,
+            }),
+          );
+          yield* Deferred.await(entered);
 
-        assert.isTrue(
-          Exit.isFailure(
-            yield* Effect.exit(queues.dismissNeedsYou({ maker: USER, id: itemId })),
-          ),
-        );
-        assert.isTrue(
-          Exit.isFailure(
-            yield* Effect.exit(
-              queues.resolveNeedsYou({
-                maker: USER,
-                id: itemId,
-                chosenOptionId: MERGE_APPROVAL_DECLINE_OPTION_ID,
+          assert.isTrue(
+            Exit.isFailure(yield* Effect.exit(queues.dismissNeedsYou({ maker: USER, id: itemId }))),
+          );
+          assert.isTrue(
+            Exit.isFailure(
+              yield* Effect.exit(
+                queues.resolveNeedsYou({
+                  maker: USER,
+                  id: itemId,
+                  chosenOptionId: MERGE_APPROVAL_DECLINE_OPTION_ID,
+                }),
+              ),
+            ),
+          );
+          assert.isTrue(
+            Exit.isFailure(
+              yield* Effect.exit(
+                governance.decideApproval(USER, { approvalId, decision: "rejected" }),
+              ),
+            ),
+          );
+
+          // Interruption simulates a dropped phone connection after the merge was claimed.
+          const interruptFiber = yield* Effect.forkChild(Fiber.interrupt(mergeFiber));
+          yield* Deferred.succeed(release, undefined);
+          yield* Fiber.join(interruptFiber);
+
+          assert.strictEqual(forge.merges.length, 1);
+          assert.deepStrictEqual(yield* queues.listNeedsYou({ status: "open" }), []);
+        }).pipe(Effect.provide(makeStack(forge)));
+      }),
+  );
+
+  it.effect(
+    "decline committing before merge prevents the merge and two capping Owners voting at once still both count",
+    () =>
+      Effect.gen(function* () {
+        const forge = makeFakeForge();
+        return yield* Effect.gen(function* () {
+          const queues = yield* CoordinatorQueueService.CoordinatorQueueService;
+          const governance = yield* ThreadGovernanceService;
+
+          // Order B: decline commits first, then a merge attempt sees rejected and merges nothing.
+          const approvalId = yield* openMainApproval();
+          const itemId = mergeApprovalNeedsYouId(approvalId);
+          yield* governance.decideApproval(USER, { approvalId, decision: "rejected" });
+          assert.isTrue(
+            Exit.isFailure(
+              yield* Effect.exit(
+                queues.resolveNeedsYou({
+                  maker: USER,
+                  id: itemId,
+                  chosenOptionId: MERGE_APPROVAL_APPROVE_OPTION_ID,
+                }),
+              ),
+            ),
+          );
+          assert.strictEqual(forge.merges.length, 0);
+
+          // Two capping Owners voting concurrently on an Orch approval both count.
+          forge.pr = { ...forge.pr, baseRef: "integration", prUrl: PR_URL_2, number: 8 };
+          yield* updateRole({ threadId: OWNER, threadRole: "owner" });
+          yield* updateRole({ threadId: OWNER_B, threadRole: "owner" });
+          yield* updateRole({
+            threadId: ORCH,
+            threadRole: "orch",
+            stakeholders: [
+              { ownerThreadId: OWNER, orchMergeMode: "report_to_owner" },
+              { ownerThreadId: OWNER_B, orchMergeMode: "report_to_owner" },
+            ],
+          });
+          const orchErr = yield* Effect.flip(
+            governance.executeMerge(agent(ORCH), {
+              threadId: ORCH,
+              prUrl: PR_URL_2,
+              headSha: HEAD_SHA,
+            }),
+          );
+          assert.strictEqual(orchErr._tag, "GovernanceApprovalRequiredError");
+          const orchApprovalId = orchErr.approvalId;
+
+          const [voteA, voteB] = yield* Effect.all(
+            [
+              governance.decideApproval(agent(OWNER), {
+                approvalId: orchApprovalId,
+                decision: "approved",
               }),
-            ),
-          ),
-        );
-        assert.isTrue(
-          Exit.isFailure(
-            yield* Effect.exit(
-              governance.decideApproval(USER, { approvalId, decision: "rejected" }),
-            ),
-          ),
-        );
-
-        // Interruption simulates a dropped phone connection after the merge was claimed.
-        const interruptFiber = yield* Effect.forkChild(Fiber.interrupt(mergeFiber));
-        yield* Deferred.succeed(release, undefined);
-        yield* Fiber.join(interruptFiber);
-
-        assert.strictEqual(forge.merges.length, 1);
-        assert.deepStrictEqual(yield* queues.listNeedsYou({ status: "open" }), []);
-      }).pipe(Effect.provide(makeStack(forge)));
-    }),
+              governance.decideApproval(agent(OWNER_B), {
+                approvalId: orchApprovalId,
+                decision: "approved",
+              }),
+            ],
+            { concurrency: "unbounded" },
+          );
+          assert.isTrue(voteA.status === "approved" || voteB.status === "approved");
+          const [stored] = yield* governance.listApprovals({ threadId: ORCH, status: "approved" });
+          assert.strictEqual(stored?.id, orchApprovalId);
+          assert.deepStrictEqual(stored?.ownerDecisions, {
+            [OWNER]: "approved",
+            [OWNER_B]: "approved",
+          });
+        }).pipe(Effect.provide(makeStack(forge)));
+      }),
   );
 
   it.effect(
@@ -726,6 +784,122 @@ describe("merge approval in Needs You", () => {
           const [stillOpen] = yield* queues.listNeedsYou({ status: "open" });
           assert.strictEqual(stillOpen?.id, mergeApprovalNeedsYouId(unknownId));
           assert.include(stillOpen?.summary ?? "", "not known");
+
+          // If the PR merged at a different head commit, expire the approval and fail.
+          forge.fail = new Set();
+          forge.onMerge = undefined;
+          const pr3 = "https://github.com/acme/widgets/pull/9";
+          forge.pr = { ...forge.pr, state: "open", prUrl: pr3, number: 9, headSha: HEAD_SHA };
+          const otherHeadId = yield* openMainApproval(pr3);
+          const newerSha = "d".repeat(40);
+          forge.onMerge = () =>
+            Effect.suspend(() => {
+              forge.pr = { ...forge.pr, state: "merged", headSha: newerSha };
+              return Effect.fail(
+                new GovernanceOperationError({ operation: "forge.merge", detail: "conflict" }),
+              );
+            });
+          const otherHeadErr = yield* Effect.flip(
+            queues.resolveNeedsYou({
+              maker: USER,
+              id: mergeApprovalNeedsYouId(otherHeadId),
+              chosenOptionId: MERGE_APPROVAL_APPROVE_OPTION_ID,
+            }),
+          );
+          assert.strictEqual(otherHeadErr._tag, "CoordinatorQueueConflictError");
+          assert.include(otherHeadErr.message, newerSha.slice(0, 7));
+          assert.include(otherHeadErr.message, "not the approved commit");
+          const openAfter = yield* queues.listNeedsYou({ status: "open" });
+          assert.isFalse(
+            openAfter.some((item) => item.id === mergeApprovalNeedsYouId(otherHeadId)),
+          );
+        }).pipe(Effect.provide(makeStack(forge)));
+      }),
+  );
+
+  it.effect("releases the daily cap slot when both forge.merge and the follow-up read fail", () =>
+    Effect.gen(function* () {
+      const forge = makeFakeForge();
+      return yield* Effect.gen(function* () {
+        const governance = yield* ThreadGovernanceService;
+        const gate = yield* MainMergeGateService;
+        yield* updateRole({
+          threadId: OWNER,
+          threadRole: "owner",
+          mainMergeGrant: { preset: "strict", allowedCheckAppIds: [CHECK_APP_ID] },
+        });
+        forge.onMerge = () =>
+          Effect.suspend(() => {
+            forge.fail = new Set(["readPullRequest"]);
+            return Effect.fail(
+              new GovernanceOperationError({ operation: "forge.merge", detail: "network down" }),
+            );
+          });
+        assert.isTrue(
+          Exit.isFailure(
+            yield* Effect.exit(
+              governance.executeMerge(agent(OWNER), {
+                threadId: OWNER,
+                prUrl: PR_URL,
+                headSha: HEAD_SHA,
+              }),
+            ),
+          ),
+        );
+        assert.strictEqual(yield* gate.mergesToday(OWNER), 0);
+      }).pipe(Effect.provide(makeStack(forge)));
+    }),
+  );
+
+  it.effect(
+    "post-merge decision persistence failure logs and still returns merged and continues later merges",
+    () =>
+      Effect.gen(function* () {
+        const forge = makeFakeForge();
+        return yield* Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          const queues = yield* CoordinatorQueueService.CoordinatorQueueService;
+          const firstId = yield* openMainApproval(PR_URL);
+          forge.pr = { ...forge.pr, prUrl: PR_URL_2, number: 8 };
+          const secondId = yield* openMainApproval(PR_URL_2);
+
+          // Force coordinator_decisions inserts to fail after the merge succeeds.
+          yield* sql`
+            CREATE TRIGGER fail_decision_insert
+            BEFORE INSERT ON coordinator_decisions
+            BEGIN
+              SELECT RAISE(ABORT, 'simulated decision write failure');
+            END
+          `;
+          const batch = yield* queues.answerNeedsYouBatch({
+            maker: USER,
+            threadId: OWNER,
+            items: [
+              {
+                id: mergeApprovalNeedsYouId(firstId),
+                answers: [
+                  {
+                    questionId: mergeApprovalNeedsYouId(firstId),
+                    optionIds: [MERGE_APPROVAL_APPROVE_OPTION_ID],
+                  },
+                ],
+              },
+              {
+                id: mergeApprovalNeedsYouId(secondId),
+                answers: [
+                  {
+                    questionId: mergeApprovalNeedsYouId(secondId),
+                    optionIds: [MERGE_APPROVAL_APPROVE_OPTION_ID],
+                  },
+                ],
+              },
+            ],
+          });
+          yield* sql`DROP TRIGGER fail_decision_insert`;
+          assert.strictEqual(forge.merges.length, 2);
+          assert.strictEqual(batch.items.length, 2);
+          assert.strictEqual(batch.items[0]?.status, "resolved");
+          assert.strictEqual(batch.items[1]?.status, "resolved");
         }).pipe(Effect.provide(makeStack(forge)));
       }),
   );
@@ -826,14 +1000,41 @@ describe("merge approval in Needs You", () => {
           const queues = yield* CoordinatorQueueService.CoordinatorQueueService;
           const governance = yield* ThreadGovernanceService;
 
-          // Capped Orch approval stays out of Needs You.
-          yield* openOrchApproval([{ ownerThreadId: OWNER_B, orchMergeMode: "report_to_owner" }]);
+          // Capped Orch approval stays out of Needs You and uses capping-Owner error text.
+          yield* updateRole({
+            threadId: ORCH,
+            threadRole: "orch",
+            stakeholders: [{ ownerThreadId: OWNER_B, orchMergeMode: "report_to_owner" }],
+          });
+          const cappedError = yield* Effect.flip(
+            governance.executeMerge(agent(ORCH), {
+              threadId: ORCH,
+              prUrl: PR_URL,
+              headSha: HEAD_SHA,
+            }),
+          );
+          assert.strictEqual(cappedError._tag, "GovernanceApprovalRequiredError");
+          assert.strictEqual(cappedError.inNeedsYou, false);
+          assert.include(cappedError.message, "capping-Owner approval request");
+          assert.notInclude(cappedError.message, "Needs You");
           assert.deepStrictEqual(yield* queues.listNeedsYou({ status: "open" }), []);
           assert.strictEqual((yield* queues.getSnapshot()).counts.openNeedsYou, 0);
 
-          // Unowned Orch approval shows in Needs You with details and without mainRequest.
+          // Unowned Orch approval shows in Needs You with details, Needs You text, and without mainRequest.
           forge.pr = { ...forge.pr, prUrl: PR_URL_2, number: 8 };
-          const unownedId = yield* openOrchApproval([]);
+          yield* updateRole({ threadId: ORCH, threadRole: "orch", stakeholders: [] });
+          const unownedError = yield* Effect.flip(
+            governance.executeMerge(agent(ORCH), {
+              threadId: ORCH,
+              prUrl: PR_URL_2,
+              headSha: HEAD_SHA,
+            }),
+          );
+          assert.strictEqual(unownedError._tag, "GovernanceApprovalRequiredError");
+          assert.strictEqual(unownedError.inNeedsYou, true);
+          assert.include(unownedError.message, "in Needs You");
+          assert.include(unownedError.message, "Do not add a deva_needs_you card");
+          const unownedId = unownedError.approvalId;
           const open = yield* queues.listNeedsYou({ status: "open" });
           assert.strictEqual(open.length, 1);
           assert.strictEqual(open[0]?.id, mergeApprovalNeedsYouId(unownedId));
@@ -873,7 +1074,10 @@ describe("merge approval in Needs You", () => {
         assert.strictEqual(snap.counts.openNeedsYou, 2);
         assert.deepStrictEqual(
           snap.needsYou.map((item) => item.id).toSorted(),
-          [mergeApprovalNeedsYouId("legacy-main"), mergeApprovalNeedsYouId("legacy-orch")].toSorted(),
+          [
+            mergeApprovalNeedsYouId("legacy-main"),
+            mergeApprovalNeedsYouId("legacy-orch"),
+          ].toSorted(),
         );
 
         // Pre-PR1 client schema without mergeApproval decodes the snapshot cleanly.
@@ -919,179 +1123,221 @@ describe("merge approval in Needs You", () => {
     }),
   );
 
-  it.effect("reconciles external PR close/merge/head move via PullRequestWatchReactor and ignores old reads", () =>
-    Effect.gen(function* () {
-      const forge = makeFakeForge();
-      let fpState: "open" | "closed" | "merged" = "open";
-      let fpHead = HEAD_SHA;
-      let detailCalls = 0;
+  it.effect(
+    "reconciles external PR close/merge/head move via PullRequestWatchReactor without expiring on cached old heads",
+    () =>
+      Effect.gen(function* () {
+        const forge = makeFakeForge();
+        let fpState: "open" | "closed" | "merged" = "open";
+        let fpHead = HEAD_SHA;
+        let detailCalls = 0;
 
-      const stack = makeStack(forge);
-      const makeReactorLayer = Layer.mergeAll(
-        PullRequestWatchStateStore.layer,
-        Layer.succeed(Orchestrator.OrchestratorV2, {
-          streamDomainEvents: Stream.empty,
-          dispatch: () => Effect.void,
-        } as unknown as Orchestrator.OrchestratorV2["Service"]),
-        Layer.succeed(ProjectionStore.ProjectionStoreV2, {
-          getThreadsWithPullRequests: () => Effect.succeed([]),
-          getThreadShell: (threadId: ThreadId) =>
-            Effect.succeed({ ...liveThreadShell(threadId), projectId: PROJECT_ID }),
-        } as unknown as ProjectionStore.ProjectionStoreV2["Service"]),
-      ).pipe(Layer.provideMerge(stack));
+        const stack = makeStack(forge);
+        const makeReactorLayer = Layer.mergeAll(
+          PullRequestWatchStateStore.layer,
+          Layer.succeed(Orchestrator.OrchestratorV2, {
+            streamDomainEvents: Stream.empty,
+            dispatch: () => Effect.void,
+          } as unknown as Orchestrator.OrchestratorV2["Service"]),
+          Layer.succeed(ProjectionStore.ProjectionStoreV2, {
+            getThreadsWithPullRequests: () => Effect.succeed([]),
+            getThreadShell: (threadId: ThreadId) =>
+              Effect.succeed({ ...liveThreadShell(threadId), projectId: PROJECT_ID }),
+          } as unknown as ProjectionStore.ProjectionStoreV2["Service"]),
+        ).pipe(Layer.provideMerge(stack));
 
-      const layerWatch = PullRequestWatchReactor.makeWithSource({
-        detail: () =>
-          Effect.sync(() => {
-            detailCalls += 1;
-            return { state: fpState, headSha: fpHead, baseBranch: "main" } as PullRequestDetail;
-          }),
-        activity: () => Effect.die("unused"),
-        threadComments: () => Effect.die("unused"),
-        checks: () => Effect.succeed(null),
-        pollsChecks: () => false,
-        watchFingerprint: () =>
-          Effect.succeed({
-            status: `${fpState} ${fpHead}`,
-            remarks: "0",
-            state: fpState,
-            headSha: fpHead,
-          }),
-        invalidate: () => Effect.void,
-        changes: () => Effect.succeed(Stream.empty),
-        withSharedProjectReads: (effect) => effect,
-      });
-
-      return yield* Effect.gen(function* () {
-        const queues = yield* CoordinatorQueueService.CoordinatorQueueService;
-        const governance = yield* ThreadGovernanceService;
-        const reactor = yield* layerWatch;
-
-        const approvalId = yield* openMainApproval();
-        const [approval] = yield* governance.listApprovals({ status: "pending" });
-        assert.strictEqual(approval?.id, approvalId);
-
-        // An older GitHub read before createdAt does not expire the newer approval.
-        const olderRead = DateTime.formatIso(
-          DateTime.subtract(DateTime.makeUnsafe(approval!.createdAt), { seconds: 10 }),
-        );
-        const expiredByOld = yield* governance.reconcilePullRequestState({
-          prUrl: PR_URL,
-          state: "closed",
-          headSha: "e".repeat(40),
-          baseRef: "other",
-          readAt: olderRead,
+        const layerWatch = PullRequestWatchReactor.makeWithSource({
+          detail: () =>
+            Effect.sync(() => {
+              detailCalls += 1;
+              return { state: fpState, headSha: fpHead, baseBranch: "main" } as PullRequestDetail;
+            }),
+          activity: () => Effect.die("unused"),
+          threadComments: () => Effect.die("unused"),
+          checks: () => Effect.succeed(null),
+          pollsChecks: () => false,
+          watchFingerprint: () =>
+            Effect.succeed({
+              status: `${fpState} ${fpHead}`,
+              remarks: "0",
+              state: fpState,
+              headSha: fpHead,
+            }),
+          invalidate: () => Effect.void,
+          changes: () => Effect.succeed(Stream.empty),
+          withSharedProjectReads: (effect) => effect,
         });
-        assert.strictEqual(expiredByOld, 0);
-        assert.strictEqual((yield* queues.listNeedsYou({ status: "open" })).length, 1);
 
-        // Unchanged fingerprint makes zero detail calls and keeps the approval open.
-        yield* reactor.sweep;
-        assert.strictEqual(detailCalls, 0);
-        assert.strictEqual((yield* queues.listNeedsYou({ status: "open" })).length, 1);
+        return yield* Effect.gen(function* () {
+          const queues = yield* CoordinatorQueueService.CoordinatorQueueService;
+          const governance = yield* ThreadGovernanceService;
+          const reactor = yield* layerWatch;
 
-        // External merge closes the item via sweep with zero detail calls.
-        fpState = "merged";
-        yield* reactor.sweep;
-        assert.strictEqual(detailCalls, 0);
-        assert.deepStrictEqual(yield* queues.listNeedsYou({ status: "open" }), []);
+          // Approval opened at newHead while cached fingerprint still reports the old HEAD_SHA.
+          const newHead = "d".repeat(40);
+          forge.pr = { ...forge.pr, headSha: newHead };
+          const approvalId = yield* openMainApproval(PR_URL, newHead);
+          const readsBeforeSweep = forge.prReads;
 
-        // Webhook hint starts a fresh read and expires on a new commit.
-        fpState = "open";
-        fpHead = HEAD_SHA;
-        yield* openMainApproval();
-        assert.strictEqual((yield* queues.listNeedsYou({ status: "open" })).length, 1);
-        fpHead = "f".repeat(40);
-        yield* reactor.ingestGitHubWebhook({
-          host: "github.com",
-          repository: "acme/widgets",
-          eventName: "pull_request",
-          deliveryKey: "delivery-sync-1",
-          payload: {
-            action: "synchronize",
-            repository: { full_name: "acme/widgets" },
-            pull_request: { number: 7, head: { sha: fpHead } },
-          },
-        });
-        yield* reactor.drain;
-        assert.deepStrictEqual(yield* queues.listNeedsYou({ status: "open" }), []);
-      }).pipe(Effect.provide(makeReactorLayer));
-    }),
+          // Cached old head in fingerprint triggers uncached forge confirm and keeps the new approval open.
+          fpState = "open";
+          fpHead = HEAD_SHA;
+          yield* reactor.sweep;
+          assert.strictEqual(detailCalls, 0);
+          assert.strictEqual(forge.prReads, readsBeforeSweep + 1);
+          const openAfterCachedHint = yield* queues.listNeedsYou({ status: "open" });
+          assert.strictEqual(openAfterCachedHint.length, 1);
+          assert.strictEqual(openAfterCachedHint[0]?.id, mergeApprovalNeedsYouId(approvalId));
+
+          // When fingerprint agrees with the open approval, zero forge reads happen.
+          fpHead = newHead;
+          yield* reactor.sweep;
+          assert.strictEqual(forge.prReads, readsBeforeSweep + 1);
+
+          // An older uncached forge read whose readAt predates a newer approval never expires the newer row.
+          const newerHead = "e".repeat(40);
+          forge.pr = { ...forge.pr, state: "closed", headSha: HEAD_SHA };
+          let insertedNewer = false;
+          const sql = yield* SqlClient.SqlClient;
+          forge.afterRead = Effect.gen(function* () {
+            if (insertedNewer) return;
+            insertedNewer = true;
+            const later = DateTime.formatIso(DateTime.add(yield* DateTime.now, { seconds: 10 }));
+            yield* sql`
+              INSERT INTO governance_merge_approvals (
+                id, thread_id, pr_url, head_sha, base_ref, capping_owner_thread_ids_json,
+                owner_decisions_json, status, created_at
+              ) VALUES (
+                'newer-after-read', ${OWNER}, ${PR_URL}, ${newerHead}, 'main', '[]', '{}', 'pending', ${later}
+              )
+            `;
+          });
+          yield* governance.reconcilePullRequestFromForge(PR_URL);
+          forge.afterRead = undefined;
+          const afterOldRead = yield* queues.listNeedsYou({ status: "open" });
+          assert.deepStrictEqual(
+            afterOldRead.map((item) => item.id),
+            [mergeApprovalNeedsYouId("newer-after-read")],
+          );
+
+          // External merge confirmed by uncached forge closes the item via sweep with zero detail calls.
+          yield* TestClock.adjust("20 seconds");
+          forge.pr = { ...forge.pr, state: "merged", headSha: newerHead };
+          fpState = "merged";
+          fpHead = newerHead;
+          yield* reactor.sweep;
+          assert.strictEqual(detailCalls, 0);
+          assert.deepStrictEqual(yield* queues.listNeedsYou({ status: "open" }), []);
+
+          // Webhook hint starts a fresh read and expires on a real new commit.
+          forge.pr = { ...forge.pr, state: "open", headSha: HEAD_SHA };
+          fpState = "open";
+          fpHead = HEAD_SHA;
+          yield* openMainApproval(PR_URL, HEAD_SHA);
+          assert.strictEqual((yield* queues.listNeedsYou({ status: "open" })).length, 1);
+          const syncHead = "f".repeat(40);
+          forge.pr = { ...forge.pr, state: "open", headSha: syncHead };
+          fpHead = syncHead;
+          yield* reactor.ingestGitHubWebhook({
+            host: "github.com",
+            repository: "acme/widgets",
+            eventName: "pull_request",
+            deliveryKey: "delivery-sync-1",
+            payload: {
+              action: "synchronize",
+              repository: { full_name: "acme/widgets" },
+              pull_request: { number: 7, head: { sha: syncHead } },
+            },
+          });
+          yield* reactor.drain;
+          assert.deepStrictEqual(yield* queues.listNeedsYou({ status: "open" }), []);
+        }).pipe(Effect.provide(makeReactorLayer));
+      }),
   );
 
-  it.effect("NeedsYouGateService does not ask for a second card when a merge approval opened or refreshed", () =>
-    Effect.gen(function* () {
-      const forge = makeFakeForge();
-      return yield* Effect.gen(function* () {
-        const queues = yield* CoordinatorQueueService.CoordinatorQueueService;
-        const constitutions = yield* ThreadConstitutionService;
-        const governance = yield* ThreadGovernanceService;
+  it.effect(
+    "NeedsYouGateService does not ask for a second card when a merge approval opened or refreshed",
+    () =>
+      Effect.gen(function* () {
+        const forge = makeFakeForge();
+        return yield* Effect.gen(function* () {
+          const queues = yield* CoordinatorQueueService.CoordinatorQueueService;
+          const constitutions = yield* ThreadConstitutionService;
+          const governance = yield* ThreadGovernanceService;
 
-        yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe("2026-12-24T10:00:05.000Z")));
-        yield* openMainApproval();
+          yield* TestClock.setTime(
+            DateTime.toEpochMillis(DateTime.makeUnsafe("2026-12-24T10:00:05.000Z")),
+          );
+          yield* openMainApproval();
 
-        const run1: NeedsYouGateService.CompletedRun = {
-          id: RunId.make("run-gate-1"),
-          ordinal: 1,
-          requestedAt: DateTime.makeUnsafe("2026-12-24T10:00:00.000Z"),
-          startedAt: DateTime.makeUnsafe("2026-12-24T10:00:01.000Z"),
-          completedAt: DateTime.makeUnsafe("2026-12-24T10:00:10.000Z"),
-        };
+          const run1: NeedsYouGateService.CompletedRun = {
+            id: RunId.make("run-gate-1"),
+            ordinal: 1,
+            requestedAt: DateTime.makeUnsafe("2026-12-24T10:00:00.000Z"),
+            startedAt: DateTime.makeUnsafe("2026-12-24T10:00:01.000Z"),
+            completedAt: DateTime.makeUnsafe("2026-12-24T10:00:10.000Z"),
+          };
 
-        const gate = yield* NeedsYouGateService.make.pipe(
-          Effect.provide(
-            Layer.mergeAll(
-              Layer.succeed(CoordinatorQueueService.CoordinatorQueueService, queues),
-              Layer.succeed(ThreadConstitutionService, constitutions),
-              Layer.succeed(Orchestrator.OrchestratorV2, {
-                streamDomainEvents: Stream.empty,
-              } as unknown as Orchestrator.OrchestratorV2["Service"]),
-              Layer.succeed(ProjectionStore.ProjectionStoreV2, {
-                getThreadShell: () =>
-                  Effect.succeed({ ...liveThreadShell(OWNER), projectId: PROJECT_ID }),
-                getThreadRecords: () =>
-                  Effect.succeed({
-                    runs: [],
-                    messages: [
-                      {
-                        id: MessageId.make("m1"),
-                        threadId: OWNER,
-                        runId: run1.id,
-                        nodeId: null,
-                        role: "assistant",
-                        text: "PR #7 is ready. Please approve the merge.",
-                        attachments: [],
-                        streaming: false,
-                        createdBy: "agent",
-                        creationSource: "provider",
-                        createdAt: DateTime.makeUnsafe("2026-12-24T10:00:09.000Z"),
-                        updatedAt: DateTime.makeUnsafe("2026-12-24T10:00:09.000Z"),
-                      },
-                    ],
-                    turnItems: [],
-                  }),
-              } as unknown as ProjectionStore.ProjectionStoreV2["Service"]),
+          const gate = yield* NeedsYouGateService.make.pipe(
+            Effect.provide(
+              Layer.mergeAll(
+                Layer.succeed(CoordinatorQueueService.CoordinatorQueueService, queues),
+                Layer.succeed(ThreadConstitutionService, constitutions),
+                Layer.succeed(Orchestrator.OrchestratorV2, {
+                  streamDomainEvents: Stream.empty,
+                } as unknown as Orchestrator.OrchestratorV2["Service"]),
+                Layer.succeed(ProjectionStore.ProjectionStoreV2, {
+                  getThreadShell: () =>
+                    Effect.succeed({ ...liveThreadShell(OWNER), projectId: PROJECT_ID }),
+                  getThreadRecords: () =>
+                    Effect.succeed({
+                      runs: [],
+                      messages: [
+                        {
+                          id: MessageId.make("m1"),
+                          threadId: OWNER,
+                          runId: run1.id,
+                          nodeId: null,
+                          role: "assistant",
+                          text: "PR #7 is ready. Please approve the merge.",
+                          attachments: [],
+                          streaming: false,
+                          createdBy: "agent",
+                          creationSource: "provider",
+                          createdAt: DateTime.makeUnsafe("2026-12-24T10:00:09.000Z"),
+                          updatedAt: DateTime.makeUnsafe("2026-12-24T10:00:09.000Z"),
+                        },
+                      ],
+                      turnItems: [],
+                    }),
+                } as unknown as ProjectionStore.ProjectionStoreV2["Service"]),
+              ),
             ),
-          ),
-        );
+          );
 
-        assert.strictEqual(yield* gate.review(OWNER, run1), "needs you called");
+          assert.strictEqual(yield* gate.review(OWNER, run1), "needs you called");
 
-        // Same head asked again in a later run refreshes updatedAt so gate still skips.
-        yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe("2026-12-24T10:05:05.000Z")));
-        yield* Effect.flip(
-          governance.executeMerge(agent(OWNER), { threadId: OWNER, prUrl: PR_URL, headSha: HEAD_SHA }),
-        );
-        const run2: NeedsYouGateService.CompletedRun = {
-          id: RunId.make("run-gate-2"),
-          ordinal: 2,
-          requestedAt: DateTime.makeUnsafe("2026-12-24T10:05:00.000Z"),
-          startedAt: DateTime.makeUnsafe("2026-12-24T10:05:01.000Z"),
-          completedAt: DateTime.makeUnsafe("2026-12-24T10:05:10.000Z"),
-        };
-        assert.strictEqual(yield* gate.review(OWNER, run2), "needs you called");
-      }).pipe(Effect.provide(makeStack(forge)));
-    }),
+          // Same head asked again in a later run refreshes updatedAt so gate still skips.
+          yield* TestClock.setTime(
+            DateTime.toEpochMillis(DateTime.makeUnsafe("2026-12-24T10:05:05.000Z")),
+          );
+          yield* Effect.flip(
+            governance.executeMerge(agent(OWNER), {
+              threadId: OWNER,
+              prUrl: PR_URL,
+              headSha: HEAD_SHA,
+            }),
+          );
+          const run2: NeedsYouGateService.CompletedRun = {
+            id: RunId.make("run-gate-2"),
+            ordinal: 2,
+            requestedAt: DateTime.makeUnsafe("2026-12-24T10:05:00.000Z"),
+            startedAt: DateTime.makeUnsafe("2026-12-24T10:05:01.000Z"),
+            completedAt: DateTime.makeUnsafe("2026-12-24T10:05:10.000Z"),
+          };
+          assert.strictEqual(yield* gate.review(OWNER, run2), "needs you called");
+        }).pipe(Effect.provide(makeStack(forge)));
+      }),
   );
 
   it.effect(
@@ -1129,8 +1375,47 @@ describe("merge approval in Needs You", () => {
           const governance = yield* ThreadGovernanceService;
           const queues = yield* CoordinatorQueueService.CoordinatorQueueService;
 
-          // Seed a pre-restart approval for an already-merged PR before AwayAlertService starts.
-          yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe("2026-12-24T12:00:00.000Z")));
+          // Seed two pre-restart approvals for already-merged PRs to test both startup orderings.
+          yield* TestClock.setTime(
+            DateTime.toEpochMillis(DateTime.makeUnsafe("2026-12-24T12:00:00.000Z")),
+          );
+          const pr3 = "https://github.com/acme/widgets/pull/9";
+          yield* sql`
+            INSERT INTO governance_merge_approvals (
+              id, thread_id, pr_url, head_sha, base_ref, capping_owner_thread_ids_json,
+              owner_decisions_json, status, created_at, decision_note
+            ) VALUES (
+              'old-merged-before-alerts', ${OWNER}, ${pr3}, ${HEAD_SHA}, 'main', '[]', '{}', 'pending',
+              '2026-12-20T00:00:00.000Z', NULL
+            )
+          `;
+          yield* presence.start();
+          yield* presence.setPresence({ mode: "away" });
+
+          const reactor = yield* PullRequestWatchReactor.makeWithSource({
+            detail: () => Effect.die("unused"),
+            activity: () => Effect.die("unused"),
+            threadComments: () => Effect.die("unused"),
+            checks: () => Effect.succeed(null),
+            pollsChecks: () => false,
+            watchFingerprint: () =>
+              Effect.succeed({
+                status: "MERGED",
+                remarks: "0",
+                state: "merged",
+                headSha: HEAD_SHA,
+              }),
+            invalidate: () => Effect.void,
+            changes: () => Effect.succeed(Stream.empty),
+            withSharedProjectReads: (effect) => effect,
+          });
+
+          // Ordering 1: startup sweep finishes before AwayAlertService builds.
+          forge.pr = { ...forge.pr, state: "merged", prUrl: pr3, number: 9 };
+          yield* reactor.sweep;
+          assert.deepStrictEqual(yield* queues.listNeedsYou({ status: "open" }), []);
+
+          // Ordering 2: AwayAlertService builds before startup sweep finishes.
           yield* sql`
             INSERT INTO governance_merge_approvals (
               id, thread_id, pr_url, head_sha, base_ref, capping_owner_thread_ids_json,
@@ -1140,9 +1425,6 @@ describe("merge approval in Needs You", () => {
               '2026-12-20T00:00:00.000Z', NULL
             )
           `;
-          yield* presence.start();
-          yield* presence.setPresence({ mode: "away" });
-
           const builtAlerts = yield* Layer.build(AwayAlertService.layer);
           const alerts = Context.get(builtAlerts, AwayAlertService.AwayAlertService);
           const batches: Array<AwayAlertBatch> = [];
@@ -1156,24 +1438,14 @@ describe("merge approval in Needs You", () => {
           );
 
           // Startup sweep expires the already-merged old row with zero phone alerts.
-          const reactor = yield* PullRequestWatchReactor.makeWithSource({
-            detail: () => Effect.die("unused"),
-            activity: () => Effect.die("unused"),
-            threadComments: () => Effect.die("unused"),
-            checks: () => Effect.succeed(null),
-            pollsChecks: () => false,
-            watchFingerprint: () =>
-              Effect.succeed({ status: "MERGED", remarks: "0", state: "merged", headSha: HEAD_SHA }),
-            invalidate: () => Effect.void,
-            changes: () => Effect.succeed(Stream.empty),
-            withSharedProjectReads: (effect) => effect,
-          });
+          forge.pr = { ...forge.pr, state: "merged", prUrl: PR_URL_2, number: 8 };
           yield* reactor.sweep;
           yield* TestClock.adjust("6 seconds");
           assert.strictEqual(batches.length, 0);
           assert.deepStrictEqual(yield* queues.listNeedsYou({ status: "open" }), []);
 
           // Opening a new approval emits one alert with deepLink.needsYouId and no action buttons.
+          forge.pr = { ...forge.pr, state: "open", prUrl: PR_URL, number: 7 };
           yield* TestClock.adjust("1 second");
           const firstId = yield* openMainApproval();
           yield* TestClock.adjust("6 seconds");
@@ -1182,13 +1454,20 @@ describe("merge approval in Needs You", () => {
           assert.strictEqual(batch1.items.length, 1);
           assert.strictEqual(batch1.items[0]?.kind, "needs-you");
           assert.strictEqual(batch1.items[0]?.title, "Merge #7 into main, widgets");
-          assert.strictEqual(batch1.items[0]?.deepLink.needsYouId, mergeApprovalNeedsYouId(firstId));
+          assert.strictEqual(
+            batch1.items[0]?.deepLink.needsYouId,
+            mergeApprovalNeedsYouId(firstId),
+          );
           assert.isFalse("actions" in batch1.items[0]!);
 
           // Asking the same head again gives no second item and no second alert.
           yield* TestClock.adjust("1 second");
           yield* Effect.flip(
-            governance.executeMerge(agent(OWNER), { threadId: OWNER, prUrl: PR_URL, headSha: HEAD_SHA }),
+            governance.executeMerge(agent(OWNER), {
+              threadId: OWNER,
+              prUrl: PR_URL,
+              headSha: HEAD_SHA,
+            }),
           );
           yield* TestClock.adjust("6 seconds");
           assert.strictEqual(batches.length, 1);
@@ -1203,7 +1482,10 @@ describe("merge approval in Needs You", () => {
           assert.strictEqual(batches.length, 2);
           const batch2 = batches[1]!;
           assert.strictEqual(batch2.items.length, 1);
-          assert.strictEqual(batch2.items[0]?.deepLink.needsYouId, mergeApprovalNeedsYouId(secondId));
+          assert.strictEqual(
+            batch2.items[0]?.deepLink.needsYouId,
+            mergeApprovalNeedsYouId(secondId),
+          );
           assert.strictEqual((yield* queues.listNeedsYou({ status: "open" })).length, 1);
 
           yield* Fiber.interrupt(subFiber);
