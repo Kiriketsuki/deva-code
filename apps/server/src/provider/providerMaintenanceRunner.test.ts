@@ -6,6 +6,8 @@ import {
   ProviderInstanceId,
   type ServerProvider,
   type ServerProviderUpdateState,
+  type ProviderInstanceEnvironmentVariable,
+  SecretProviderId,
 } from "@deva/contracts";
 import { ServerProviderUpdateError } from "@deva/contracts";
 import * as Cause from "effect/Cause";
@@ -305,6 +307,17 @@ function replaceServerEnv(values: Record<string, string | undefined>) {
   return previous;
 }
 
+const WITHHELD = "withheld-by-deva-code";
+const SECRET = { provider: SecretProviderId.make("vault"), reference: "op://a/b/c" };
+interface UpdateLoginRow {
+  readonly name: string;
+  readonly off?: boolean;
+  readonly own?: ProviderInstanceEnvironmentVariable["value"];
+  /** The environment that the capabilities built for the command. */
+  readonly built?: NodeJS.ProcessEnv;
+  readonly login: ReadonlyArray<string>;
+}
+
 describe("providerMaintenanceRunner", () => {
   it.effect("runs the allowlisted provider update command and records success", () => {
     const calls: Array<{ command: string; args: ReadonlyArray<string> }> = [];
@@ -514,53 +527,137 @@ describe("providerMaintenanceRunner", () => {
   );
 
   it.effect.each([
-    { name: "on", projectLogin: undefined, own: false, login: ["made-up-a", "made-up-b"] },
+    { name: "on", login: ["made-up-a", "made-up-b"] },
+    { name: "off", off: true, login: [WITHHELD, WITHHELD] },
+    // A native updater does not get the own token, so the server's must not stand in for it.
+    { name: "off beside an own token", off: true, own: "made-up-own", login: ["", ""] },
+    // A package manager gets the environment of the instance, which was built before the wait.
     {
-      name: "off",
-      projectLogin: "withheld" as const,
-      own: false,
-      login: ["withheld-by-deva-code", "withheld-by-deva-code"],
+      name: "off since the environment was built",
+      off: true,
+      built: { GH_TOKEN: "made-up-a", GITHUB_TOKEN: "made-up-b" },
+      login: [WITHHELD, WITHHELD],
     },
-    // The updater does not get the own token, so the server's must not stand in for it.
     {
-      name: "off beside an own token",
-      projectLogin: "withheld" as const,
-      own: true,
+      name: "off, with an own token in the environment",
+      off: true,
+      own: "made-up-own",
+      built: { GH_TOKEN: "made-up-own", GITHUB_TOKEN: "" },
+      login: ["made-up-own", ""],
+    },
+    {
+      name: "off since the environment was built, beside an own token",
+      off: true,
+      own: "made-up-own",
+      built: { GH_TOKEN: "made-up-a", GITHUB_TOKEN: "made-up-b" },
+      login: ["made-up-own", ""],
+    },
+    {
+      name: "off, with an own token from a secret provider",
+      off: true,
+      own: SECRET,
+      built: { GH_TOKEN: "made-up-secret", GITHUB_TOKEN: "" },
+      login: ["made-up-secret", ""],
+    },
+    {
+      name: "off since the environment was built, beside a secret that was not read",
+      off: true,
+      own: SECRET,
+      built: { GH_TOKEN: "made-up-a", GITHUB_TOKEN: "made-up-b" },
       login: ["", ""],
     },
-  ])("updates with the login of the server only with the switch $name", (row) => {
-    const logins: Array<ReadonlyArray<string | undefined>> = [];
+  ] as ReadonlyArray<UpdateLoginRow>)(
+    "updates with the login of the server only with the switch $name",
+    (row) => {
+      const logins: Array<ReadonlyArray<string | undefined>> = [];
+      return Effect.gen(function* () {
+        const { registry } = yield* makeRegistry(baseNativeCliProvider);
+        const capabilities = lifecycleFor(NATIVE_CLI_DRIVER);
+        const updater = yield* makeTestRunner(
+          {
+            ...registry,
+            getProviderMaintenanceCapabilitiesForInstance: () =>
+              Effect.succeed({
+                ...capabilities,
+                update:
+                  capabilities.update === null || row.built === undefined
+                    ? capabilities.update
+                    : { ...capabilities.update, env: row.built },
+              }),
+          },
+          undefined,
+          undefined,
+          {
+            providerInstances: {
+              [NATIVE_CLI_INSTANCE_ID]: {
+                driver: NATIVE_CLI_DRIVER,
+                ...(row.off === true ? { projectLogin: "withheld" as const } : {}),
+                environment:
+                  row.own === undefined
+                    ? []
+                    : [{ name: "GH_TOKEN", value: row.own, sensitive: true }],
+              },
+            },
+          },
+        );
+        yield* updater.updateProvider(NATIVE_CLI_DRIVER);
+        assert.deepStrictEqual(logins, [row.login]);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            layerNonWindowsPlatform,
+            layerLatestVersionHttpClient("1.0.0"),
+            layerMockSpawner((_command, _args, { env }) => {
+              logins.push([env?.GH_TOKEN, env?.GITHUB_TOKEN]);
+              return {};
+            }),
+          ),
+        ),
+        Effect.provideService(HostProcess.Environment, {
+          GH_TOKEN: "made-up-a",
+          GITHUB_TOKEN: "made-up-b",
+        }),
+      );
+    },
+  );
+
+  it.effect("looks up the version after the wait with the environment of that moment", () => {
+    const steps: Array<string> = [];
+    let built = 0;
     return Effect.gen(function* () {
       const { registry } = yield* makeRegistry(baseNativeCliProvider);
-      const updater = yield* makeTestRunner(registry, undefined, undefined, {
-        providerInstances: {
-          [NATIVE_CLI_INSTANCE_ID]: {
-            driver: NATIVE_CLI_DRIVER,
-            ...(row.projectLogin === undefined ? {} : { projectLogin: row.projectLogin }),
-            environment: row.own
-              ? [{ name: "GH_TOKEN", value: "made-up-own", sensitive: true }]
-              : [],
-          },
-        },
+      const updater = yield* makeTestRunner({
+        ...registry,
+        getProviderMaintenanceCapabilitiesForInstance: () =>
+          Effect.sync(() => {
+            const environment = ++built;
+            return {
+              ...lifecycleFor(NATIVE_CLI_DRIVER),
+              requireVerifiedLatestVersion: true,
+              latestVersion: null,
+              lookupLatestVersion: Effect.sync(() => {
+                steps.push(`lookup ${environment}`);
+                return "1.0.0";
+              }),
+            };
+          }),
       });
       yield* updater.updateProvider(NATIVE_CLI_DRIVER);
-      assert.deepStrictEqual(logins, [row.login]);
+      const update = steps.findIndex((step) => step.startsWith("update"));
+      assert.strictEqual(steps[update - 1], steps[update]?.replace("update", "lookup"));
     }).pipe(
       Effect.scoped,
       Effect.provide(
         Layer.mergeAll(
           layerNonWindowsPlatform,
           layerLatestVersionHttpClient("1.0.0"),
-          layerMockSpawner((_command, _args, { env }) => {
-            logins.push([env?.GH_TOKEN, env?.GITHUB_TOKEN]);
+          layerMockSpawner(() => {
+            steps.push(`update ${built}`);
             return {};
           }),
         ),
       ),
-      Effect.provideService(HostProcess.Environment, {
-        GH_TOKEN: "made-up-a",
-        GITHUB_TOKEN: "made-up-b",
-      }),
     );
   });
 

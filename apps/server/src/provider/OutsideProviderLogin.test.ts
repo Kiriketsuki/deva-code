@@ -45,6 +45,13 @@ const loginOf = (environment: NodeJS.ProcessEnv) =>
     Object.entries(environment).filter(([name]) => /^(?:GH|GITHUB)_TOKEN$/iu.test(name)),
   );
 
+// A version lookup and other tools extend `process.env`, so a missing name would bring it back.
+const expectNoServerLogin = (host: NodeJS.ProcessEnv) => {
+  const extended = { ...server, ...host };
+  expect([extended.GH_TOKEN, extended.GITHUB_TOKEN]).not.toContain(server.GH_TOKEN);
+  expect([extended.GH_TOKEN, extended.GITHUB_TOKEN]).not.toContain(server.GITHUB_TOKEN);
+};
+
 describe("the server environment of a provider instance", () => {
   it.effect.each([
     { name: "the server has both", server, environment: [], login: withheldBoth },
@@ -53,14 +60,14 @@ describe("the server environment of a provider instance", () => {
       name: "the instance has its own GH_TOKEN",
       server,
       environment: own("GH_TOKEN"),
-      login: { GH_TOKEN: "made-up-own" },
+      login: { GH_TOKEN: "made-up-own", GITHUB_TOKEN: "" },
     },
     {
       // `gh` reads GH_TOKEN first, so the fixed text there would hide this one.
       name: "the instance has its own GITHUB_TOKEN",
       server,
       environment: own("GITHUB_TOKEN"),
-      login: { GITHUB_TOKEN: "made-up-own" },
+      login: { GH_TOKEN: "", GITHUB_TOKEN: "made-up-own" },
     },
     {
       name: "Windows spells the names in lower case",
@@ -74,7 +81,7 @@ describe("the server environment of a provider instance", () => {
       platform: "win32" as const,
       server,
       environment: own("gh_token"),
-      login: { GH_TOKEN: "made-up-own" },
+      login: { GH_TOKEN: "made-up-own", GITHUB_TOKEN: "" },
     },
   ])("withholds the login from an outside provider when $name", (row) =>
     Effect.gen(function* () {
@@ -86,6 +93,7 @@ describe("the server environment of a provider instance", () => {
         );
         expect(loginOf(seen.process), driver).toEqual(row.login);
         expect(seen.process.PATH, driver).toBe(row.server.PATH);
+        expectNoServerLogin(seen.host);
       }
     }).pipe(Effect.scoped),
   );
@@ -115,6 +123,7 @@ describe("the server environment of a provider instance", () => {
         );
         expect(loginOf(seen.process), driver).toEqual(row.login);
         expect(loginOf(seen.bareProcess), driver).toEqual(row.login);
+        expectNoServerLogin(seen.host);
       }
     }).pipe(Effect.scoped),
   );

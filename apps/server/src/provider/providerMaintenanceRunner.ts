@@ -30,7 +30,7 @@ import * as ModelManifest from "./ModelManifest.ts";
 import * as ProviderInstallationGate from "./ProviderInstallationGate.ts";
 import * as ProviderRegistry from "./ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
-import { withheldLoginVariables } from "./withheldLogin.ts";
+import { updateEnvironmentForInstance } from "./withheldLogin.ts";
 import { makeProviderMaintenanceCommandCoordinator } from "./providerMaintenanceCommandCoordinator.ts";
 import {
   enrichProviderSnapshotWithVersionAdvisory,
@@ -405,8 +405,6 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
           projectLogin: "withheld" as const,
         })),
       );
-      // An updater gets none of the instance's own variables, so none of them counts here.
-      const withheld = withheldLoginVariables(entry, [], yield* HostProcess.Platform);
       return yield* runProviderMaintenanceCommandWithSpawner({
         spawner,
         fileSystem,
@@ -414,7 +412,12 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
         args: update.args,
         homebrew: update.lockKey === HOMEBREW_UPDATE_LOCK_KEY,
         onProgress,
-        env: { ...withheld, ...update.env },
+        env: updateEnvironmentForInstance(
+          entry,
+          update.env ?? {},
+          yield* HostProcess.Environment,
+          yield* HostProcess.Platform,
+        ),
       });
     },
   );
@@ -638,32 +641,34 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
               yield* setRunningMessage("Checking for the latest version");
             }
 
-            const resolveCandidate = Effect.gen(function* () {
-              // Check compatibility against what an unpinned command would install now.
-              const candidateVersion =
-                targetVersion ??
-                (yield* invalidateLatestProviderVersion(fresh).pipe(
-                  Effect.andThen(resolveLatestProviderVersion(fresh)),
-                  Effect.provideService(HttpClient.HttpClient, httpClient),
-                  Effect.provideService(
-                    ProviderLatestVersions.ProviderLatestVersions,
-                    latestVersions,
-                  ),
-                ));
-              const manifest = yield* manifestService.current;
-              const advisory = ModelManifest.providerCompatibility(
-                manifest,
-                provider,
-                candidateVersion,
-              );
-              const unverifiedLatest =
-                targetVersion === undefined &&
-                fresh.requireVerifiedLatestVersion === true &&
-                candidateVersion === null;
-              return { candidateVersion, advisory, unverifiedLatest };
-            });
+            const resolveCandidate = Effect.fn("ProviderMaintenanceRunner.resolveCandidate")(
+              function* (capabilities: ProviderMaintenanceCapabilities) {
+                // Check compatibility against what an unpinned command would install now.
+                const candidateVersion =
+                  targetVersion ??
+                  (yield* invalidateLatestProviderVersion(capabilities).pipe(
+                    Effect.andThen(resolveLatestProviderVersion(capabilities)),
+                    Effect.provideService(HttpClient.HttpClient, httpClient),
+                    Effect.provideService(
+                      ProviderLatestVersions.ProviderLatestVersions,
+                      latestVersions,
+                    ),
+                  ));
+                const manifest = yield* manifestService.current;
+                const advisory = ModelManifest.providerCompatibility(
+                  manifest,
+                  provider,
+                  candidateVersion,
+                );
+                const unverifiedLatest =
+                  targetVersion === undefined &&
+                  capabilities.requireVerifiedLatestVersion === true &&
+                  candidateVersion === null;
+                return { candidateVersion, advisory, unverifiedLatest };
+              },
+            );
 
-            const { candidateVersion, advisory, unverifiedLatest } = yield* resolveCandidate;
+            const { candidateVersion, advisory, unverifiedLatest } = yield* resolveCandidate(fresh);
             const command =
               targetVersion !== undefined
                 ? makeTargetedProviderUpdateAction(fresh, targetVersion)
@@ -767,7 +772,7 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
                           fresh.requireVerifiedLatestVersion === true
                         ) {
                           yield* setRunningMessage("Checking for the latest version");
-                          const rechecked = yield* resolveCandidate;
+                          const rechecked = yield* resolveCandidate(current);
                           if (rechecked.unverifiedLatest) {
                             postDrainFailure =
                               "Could not verify the latest provider version. Check the network connection and try again.";
@@ -785,15 +790,18 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
                         // The latest release can change while the drain runs.
                         if (
                           canStart &&
-                          !(yield* canStart((yield* resolveCandidate).candidateVersion))
+                          !(yield* canStart((yield* resolveCandidate(current)).candidateVersion))
                         ) {
                           drainedOut = true;
                           return MANAGED_UPDATE_SUCCEEDED;
                         }
                         yield* providerRegistry.prepareUpdate(sharingInstances);
                         yield* setRunningMessage(`Running ${describeCommand(command)}`);
+                        // The environment can hold a login that a person withheld during the wait.
+                        const { env: _builtBeforeWait, ...action } = command;
+                        const env = current.update?.env;
                         return yield* runMaintenanceCommand(
-                          command,
+                          env === undefined ? action : { ...action, env },
                           { instanceId, driver: provider },
                           setRunningMessage,
                         );

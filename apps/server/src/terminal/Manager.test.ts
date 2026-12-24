@@ -2361,7 +2361,7 @@ it.layer(
   it.effect.each([
     { driver: "acpRegistry", own: undefined, expected: ["withheld", "withheld"] },
     { driver: "deepseekHarness", own: undefined, expected: ["withheld", "withheld"] },
-    { driver: "acpRegistry", own: "GITHUB_TOKEN", expected: [undefined, "made-up-own"] },
+    { driver: "acpRegistry", own: "GITHUB_TOKEN", expected: ["", "made-up-own"] },
     { driver: "codex", own: undefined, expected: ["made-up-server", "made-up-server"] },
     { driver: "codex", projectLogin: "withheld", expected: ["withheld", "withheld"] },
     {
