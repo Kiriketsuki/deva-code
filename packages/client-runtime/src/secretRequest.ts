@@ -14,6 +14,7 @@ import {
   markdownLinkExclusionRanges,
   toComposerContextId,
 } from "@deva/shared/composerContextReferences";
+import { AWS_SECRET_KEY_VALUE, CREDENTIAL_FORMS, looksRandom } from "@deva/shared/credentials";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { mSource, msg, type Msg } from "gt-i18n";
@@ -354,67 +355,11 @@ export function secretRequestFailureMessage(failure: unknown, resolve: M = mSour
   return resolve(msg("Could not answer the request. Try again."));
 }
 
-interface PastedKeyShape {
-  readonly name: string;
-  /** Group 1 is the documented prefix; group 2, if any, is the random part. */
-  readonly pattern: RegExp;
-  /** Fixed formats give stronger evidence than variable-length tokens. */
-  readonly body: "fixed" | "strict" | null;
-}
-
-const PASTED_KEY_SHAPES: ReadonlyArray<PastedKeyShape> = [
-  { name: "OPENROUTER_API_KEY", pattern: /^(sk-or-v1-)[0-9a-f]{64}$/, body: null },
-  {
-    name: "ANTHROPIC_API_KEY",
-    pattern: /^(sk-ant-(?:api03|admin01)-)([A-Za-z0-9_-]{93})AA$/,
-    body: "fixed",
-  },
-  {
-    name: "CLAUDE_CODE_OAUTH_TOKEN",
-    pattern: /^(sk-ant-oat01-)[A-Za-z0-9_-]{80,120}$/,
-    body: "strict",
-  },
-  {
-    name: "OPENAI_API_KEY",
-    pattern:
-      /^(sk-(?:proj|svcacct|admin)-)(?:[A-Za-z0-9_-]{74}|[A-Za-z0-9_-]{58})T3BlbkFJ(?:[A-Za-z0-9_-]{74}|[A-Za-z0-9_-]{58})$/,
-    body: "fixed",
-  },
-  {
-    name: "OPENAI_API_KEY",
-    pattern: /^(sk-)[A-Za-z0-9]{20}T3BlbkFJ[A-Za-z0-9]{20}$/,
-    body: "fixed",
-  },
-  { name: "GITHUB_TOKEN", pattern: /^(gh[pousr]_)[A-Za-z0-9]{36}$/, body: "fixed" },
-  {
-    name: "GITHUB_TOKEN",
-    pattern: /^(github_pat_)[A-Za-z0-9]{22}_[A-Za-z0-9]{59}$/,
-    body: "fixed",
-  },
-  { name: "GOOGLE_API_KEY", pattern: /^(AIza)[0-9A-Za-z_-]{35}$/, body: "fixed" },
-  { name: "GROQ_API_KEY", pattern: /^(gsk_)[A-Za-z0-9]{52}$/, body: "fixed" },
-  { name: "XAI_API_KEY", pattern: /^(xai-)[A-Za-z0-9]{80}$/, body: "fixed" },
-  { name: "HF_TOKEN", pattern: /^(hf_)[A-Za-z]{34}$/, body: "fixed" },
-  { name: "PERPLEXITY_API_KEY", pattern: /^(pplx-)[A-Za-z0-9]{48}$/, body: "fixed" },
-  { name: "REPLICATE_API_TOKEN", pattern: /^(r8_)[A-Za-z0-9]{37}$/, body: "fixed" },
-  {
-    name: "STRIPE_SECRET_KEY",
-    pattern: /^((?:sk|rk)_(?:live|test)_)[A-Za-z0-9]{24,247}$/,
-    body: "strict",
-  },
-  { name: "NPM_TOKEN", pattern: /^(npm_)[A-Za-z0-9]{36}$/, body: "fixed" },
-  { name: "LINEAR_API_KEY", pattern: /^(lin_api_)[A-Za-z0-9]{40}$/, body: "fixed" },
-  {
-    name: "SENDGRID_API_KEY",
-    pattern: /^(SG\.)[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}$/,
-    body: "fixed",
-  },
-  {
-    name: "SLACK_TOKEN",
-    pattern: /^(xox[bp]-)\d{6,}-\d{6,}(?:-\d{6,})?-[A-Za-z0-9]{24,64}$/,
-    body: null,
-  },
-];
+const PASTED_KEY_SHAPES = CREDENTIAL_FORMS.map(({ name, prefix, rest, body }) => ({
+  name,
+  pattern: new RegExp(`^(${prefix})${rest}$`),
+  body,
+}));
 
 // Build tools ship variables with these prefixes to the browser, so a NAME=value line using one
 // holds a value its owner already publishes.
@@ -440,14 +385,6 @@ export interface PastedSecret {
   readonly name: string;
 }
 
-function looksRandom(body: string, format: "fixed" | "strict") {
-  if (format === "fixed" && body.length >= 30) {
-    if (/(?:[A-Z]?[a-z]{3,}-){3}/.test(body)) return false;
-    return [/[a-z]/, /[A-Z]/, /\d/].filter((pattern) => pattern.test(body)).length >= 2;
-  }
-  return /[a-z]/.test(body) && /[A-Z]{2}/.test(body) && /\d/.test(body);
-}
-
 function matchPastedKey(value: string) {
   for (const shape of PASTED_KEY_SHAPES) {
     const match = shape.pattern.exec(value);
@@ -457,8 +394,6 @@ function matchPastedKey(value: string) {
     if (shape.body !== null && !looksRandom(body, shape.body)) continue;
     return shape.name;
   }
-  if (/^AKIA[A-Z0-9]{16}$/.test(value)) return "AWS_ACCESS_KEY_ID";
-  if (/^eyJ[\w-]{5,}\.eyJ[\w-]{5,}\.[\w-]{16,}$/.test(value)) return "JWT";
   return null;
 }
 
@@ -569,6 +504,7 @@ function highEntropy(value: string) {
 
 const PRIVATE_KEY =
   /^-----BEGIN ((?:[A-Z0-9]+ )*PRIVATE KEY)-----\r?\n(?:(?:[\w-]+:[ \t]*[^\r\n]+\r?\n)+\r?\n)?(?:[A-Za-z0-9+/]+={0,2}\r?\n)+-----END \1-----$/;
+const AWS_SECRET_KEY = new RegExp(`^${AWS_SECRET_KEY_VALUE}$`);
 const SECRET_VARIABLE =
   /(?:^|_)(?:TOKEN|SECRET|KEY|PASSWORD|PASS|PASSWD|CREDENTIALS?|APIKEY)(?:_|$)/;
 const QUALIFIER =
@@ -595,7 +531,7 @@ function detectLine(text: string, allowFallback: boolean): PastedSecret | null {
   // AWS secret access keys use a 40-character alphabet that includes slashes.
   if (
     assigned === "AWS_SECRET_ACCESS_KEY" &&
-    /^[A-Za-z0-9/+]{40}$/.test(value) &&
+    AWS_SECRET_KEY.test(value) &&
     looksRandom(value, "strict") &&
     !/^[0-9a-f]+$/i.test(value)
   ) {

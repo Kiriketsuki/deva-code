@@ -61,7 +61,7 @@ A person can choose a GitHub login for a repository in Settings, Source control.
 - With the switch on, an own variable replaces only the same name of the server. The chosen login then stays out.
 - A change of the switch ends the running sessions of the instance.
 - The managed Codex and Antigravity runtimes serve several instances. A version check of such a runtime gets no token in any case.
-- An update through a package manager gets the variables of the instance, its own token included. The own updater of a tool gets none of them. With the switch off and an own token, both names hold no value there.
+- An update through a package manager gets the variables of the instance, its own token included. `agy update` gets them too. The own updater of each other tool gets no token of the instance. With the switch off and an own token, both names hold no value there.
 - An install of an ACP Registry package from Settings starts without both variables. An install at the start of a session gets the variables of the instance.
 - This stops an accident, such as an agent that prints its environment. It does not stop an intent. An agent runs as the OS user, so it can still ask `gh`, `git`, or the key store of the system for a login.
 - The rule covers the processes that Deva Code starts. A first-party agent that starts an outside tool in its own shell passes its own variables on, the token included.
@@ -69,11 +69,34 @@ A person can choose a GitHub login for a repository in Settings, Source control.
 - Only these two names are withheld. A provider inherits each other variable of the server, such as `GH_ENTERPRISE_TOKEN` or the token of another forge. Deva Code never adds one of those itself.
 - The pull request tools and the merge tools of the server use their own login, not the environment of the agent.
 
+## Live Credentials in Agent Tool Calls
+
+The server reads each text in a Deva Code tool call of an agent before the tool runs. If a text holds a live credential, the server refuses the call. The server then sends, stores and starts nothing. The error names the kind and the field, and never the value.
+
+| What                                                                                                                                                                  | Result                                                        |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
+| GitHub `ghp_`                                                                                                                                                         | Refused when the checksum fits                                |
+| GitHub `gho_`, `ghu_`, `ghs_`, `ghr_` and npm                                                                                                                         | Refused when the checksum fits, or when the text looks random |
+| GitHub `github_pat_`, long `ghr_` and installation tokens. Keys of Anthropic, OpenAI, OpenRouter, Groq, xAI, Hugging Face, Perplexity, Replicate, Linear and SendGrid | Refused when the exact form fits and the text looks random    |
+| Slack `xoxb-` and `xoxp-` tokens, live Stripe keys, AWS key ids, an AWS secret key next to its name                                                                   | The same                                                      |
+| Google keys, JSON Web Tokens, Stripe test keys                                                                                                                        | Passed. These forms are often public or expired               |
+| Samples, masked values and token patterns                                                                                                                             | Passed                                                        |
+
+- The check covers each Deva Code tool, each caller and each call to a linked machine. An outside MCP client gets the same result. The one exception is the field `value` of `request_secret`, which takes a secret on purpose.
+- A message that a person types stays allowed.
+- This stops an accident, not an intent. An agent that splits or encodes a value passes the check.
+- The check reads the parameters of a call only. The result of a tool can hold a credential, for example the text of another thread.
+- The check does not see a shell command. An agent can still put a token into the text of a `gh` command, for example for an issue or a comment.
+- The check does not see a private key block. It cannot yet tell a key from other text near a key header. Issue #394 holds this work.
+- The check does not see a tool of another MCP server, the output of a command, a file, or a password with no known form.
+- The provider of the calling agent already has the text, and the history of the calling thread keeps the refused call. Replace a credential that an agent put into a call.
+
 ## Where Enforcement Lives
 
 - Auth, pairing, token exchange, DPoP: [`apps/server/src/auth/http.ts`](apps/server/src/auth/http.ts), [`apps/server/src/auth/EnvironmentAuth.ts`](apps/server/src/auth/EnvironmentAuth.ts), [`apps/server/src/auth/dpop.ts`](apps/server/src/auth/dpop.ts)
 - RPC scopes & UI permission gating: [`apps/server/src/auth/RpcAuthorization.ts`](apps/server/src/auth/RpcAuthorization.ts), [`packages/contracts/src/clientRpcPermissions.ts`](packages/contracts/src/clientRpcPermissions.ts)
 - MCP auth and tool access: [`apps/server/src/auth/McpOAuth.ts`](apps/server/src/auth/McpOAuth.ts), [`apps/server/src/mcp/McpToolAccess.ts`](apps/server/src/mcp/McpToolAccess.ts), [`apps/server/src/mcp/threadAccess.ts`](apps/server/src/mcp/threadAccess.ts), [`apps/server/src/mcp/linkOrigin.ts`](apps/server/src/mcp/linkOrigin.ts)
+- Live credentials in agent tool calls: [`apps/server/src/mcp/credentialGate.ts`](apps/server/src/mcp/credentialGate.ts), with the forms in [`packages/shared/src/credentials.ts`](packages/shared/src/credentials.ts)
 - Workspace & asset access: [`apps/server/src/workspace/WorkspaceFileSystem.ts`](apps/server/src/workspace/WorkspaceFileSystem.ts), [`apps/server/src/assets/AssetAccess.ts`](apps/server/src/assets/AssetAccess.ts)
 - Managed policy: [`apps/server/src/policy`](apps/server/src/policy)
 - Remote links & relay connector: [`apps/server/src/cloud/CloudLink.ts`](apps/server/src/cloud/CloudLink.ts), [`infra/relay/src/environments/EnvironmentConnector.ts`](infra/relay/src/environments/EnvironmentConnector.ts)
