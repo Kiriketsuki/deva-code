@@ -12,6 +12,7 @@ import {
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
+  type ProviderProjectLogin,
   type ProviderSessionId,
   ThreadId,
   type ThreadToolOverrides,
@@ -1965,12 +1966,19 @@ it.effect(
 
 it.effect.each([
   { driver: "codex", own: undefined, expected: "made-up-server" },
+  { driver: "codex", projectLogin: "withheld", expected: "withheld-by-deva-code" },
   { driver: "acpRegistry", own: undefined, expected: "withheld-by-deva-code" },
+  { driver: "acpRegistry", projectLogin: "given", expected: "made-up-server" },
   { driver: "deepseekHarness", own: undefined, expected: "withheld-by-deva-code" },
   { driver: "acpRegistry", own: "made-up-own", expected: "made-up-own" },
-])(
+] as const satisfies ReadonlyArray<{
+  readonly driver: string;
+  readonly own?: string | undefined;
+  readonly projectLogin?: ProviderProjectLogin;
+  readonly expected: string;
+}>)(
   "ProviderSessionManagerV2 fills a login reference of an MCP server for $driver with $expected",
-  ({ driver, own, expected }) =>
+  ({ driver, own, projectLogin, expected }) =>
     Effect.gen(function* () {
       const state = yield* Ref.make(emptyState);
       const mcpConfigs = yield* Ref.make<
@@ -2016,6 +2024,7 @@ it.effect.each([
               providerInstances: {
                 [instanceId]: {
                   driver: ProviderDriverKind.make(driver),
+                  ...(projectLogin === undefined ? {} : { projectLogin }),
                   environment:
                     own === undefined ? [] : [{ name: "GH_TOKEN", value: own, sensitive: true }],
                 },

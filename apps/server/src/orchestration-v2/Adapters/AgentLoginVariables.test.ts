@@ -4,6 +4,7 @@ import {
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
+  type ProviderProjectLogin,
   ThreadId,
 } from "@deva/contracts";
 import { makeAcpRegistryAdapter } from "@deva/provider-acp-registry/server";
@@ -69,8 +70,8 @@ const PI_SETTINGS = Schema.decodeSync(PiSettings)({});
 type Variables = Readonly<Record<string, string | undefined>>;
 interface Start {
   readonly instanceId: ProviderInstanceId;
-  /** The server environment the registry gives this driver. */
-  readonly host: NodeJS.ProcessEnv;
+  /** What the registry gives this driver. */
+  readonly environment: Effect.Success<ReturnType<typeof instanceHostEnvironment>>;
   readonly policy: ProviderAdapter.ProviderAdapterRuntimePolicy;
 }
 
@@ -107,11 +108,11 @@ const startOutside = Effect.fn("AgentLoginVariables.startOutside")(function* (in
   const adapter = yield* makeAcpRegistryAdapter({
     instanceId: input.instanceId,
     settings: ACP_SETTINGS,
-    environment: input.host,
+    environment: input.environment.process,
     selfInvocation: yield* resolveSelfInvocation(),
     makeRuntime: (runtime) =>
       Effect.sync(() => {
-        started = { ...input.host, ...runtime.processEnvironment };
+        started = { ...input.environment.process, ...runtime.processEnvironment };
         return fake.attach(runtime);
       }),
   }).pipe(Effect.provide(emptyCatalog));
@@ -126,7 +127,7 @@ const starts = {
     const adapter = yield* ClaudeAdapter.makeClaudeAdapter({
       instanceId: input.instanceId,
       settings: CLAUDE_SETTINGS,
-      environment: input.host,
+      environment: input.environment.process,
       attachmentsDir: yield* fileSystem.makeTempDirectoryScoped({ prefix: "login-claude-" }),
       fileSystem,
       path: yield* Path.Path,
@@ -143,7 +144,7 @@ const starts = {
     const adapter = yield* CodexAdapter.createCodexAdapter({
       instanceId: input.instanceId,
       displayName: undefined,
-      environment: [],
+      environment: input.environment.variables,
       enabled: true,
       config: CODEX_SETTINGS,
     }).pipe(
@@ -155,7 +156,7 @@ const starts = {
           ServerConfig.layerTest(process.cwd(), { prefix: "login-codex-" }),
         ),
       ),
-      Effect.provideService(HostProcess.Environment, input.host),
+      Effect.provideService(HostProcess.Environment, input.environment.host),
     );
     yield* open(adapter, input);
     const start = fake.controller.requests().find(({ method }) => method === "thread/start");
@@ -163,7 +164,7 @@ const starts = {
       ?.config;
     // One app-server serves many threads, so the policy's variables go into the shell of a thread.
     return {
-      ...input.host,
+      ...input.environment.process,
       ...Object.fromEntries(
         NAMES.flatMap((name) => {
           const value = config?.[`shell_environment_policy.set.${name}`];
@@ -180,10 +181,10 @@ const starts = {
     const adapter = yield* makeAntigravityAdapter({
       instanceId: input.instanceId,
       selfInvocation: yield* resolveSelfInvocation(),
-      environment: input.host,
+      environment: input.environment.process,
       makeRuntime: (runtime) =>
         Effect.sync(() => {
-          started = { ...input.host, ...runtime.processEnvironment };
+          started = { ...input.environment.process, ...runtime.processEnvironment };
           return fake.attach(runtime);
         }),
       withProcess: (_stop, task) => task,
@@ -197,7 +198,7 @@ const starts = {
     const adapter = yield* OpenCodeAdapterDriver.create({
       instanceId: input.instanceId,
       displayName: undefined,
-      environment: [],
+      environment: input.environment.variables,
       enabled: true,
       config: OPENCODE_SETTINGS,
     }).pipe(
@@ -212,7 +213,7 @@ const starts = {
         ProviderEventLoggers.ProviderEventLoggers,
         ProviderEventLoggers.NoOpProviderEventLoggers,
       ),
-      Effect.provideService(HostProcess.Environment, input.host),
+      Effect.provideService(HostProcess.Environment, input.environment.host),
     );
     yield* open(adapter, input).pipe(Effect.exit);
     return started;
@@ -222,7 +223,7 @@ const starts = {
     const adapter = yield* PiAdapterDriver.create({
       instanceId: input.instanceId,
       displayName: undefined,
-      environment: [],
+      environment: input.environment.variables,
       enabled: true,
       config: PI_SETTINGS,
     }).pipe(
@@ -235,7 +236,7 @@ const starts = {
           return Effect.die("The test ends at the process start.");
         }),
       ),
-      Effect.provideService(HostProcess.Environment, input.host),
+      Effect.provideService(HostProcess.Environment, input.environment.host),
     );
     yield* open(adapter, input).pipe(Effect.exit);
     return started;
@@ -247,7 +248,11 @@ const starts = {
 const now = DateTime.makeUnsafe("2026-06-21T00:00:00.000Z");
 const threadId = ThreadId.make("thread:agent-login");
 
-const policyFor = (driver: string, instanceId: ProviderInstanceId) =>
+const policyFor = (
+  driver: string,
+  instanceId: ProviderInstanceId,
+  projectLogin?: ProviderProjectLogin,
+) =>
   Effect.gen(function* () {
     const policy = yield* RuntimePolicy.RuntimePolicyV2;
     return yield* policy.resolve({
@@ -279,7 +284,16 @@ const policyFor = (driver: string, instanceId: ProviderInstanceId) =>
   }).pipe(
     Effect.provide(
       RuntimePolicy.layerFromProjectStore.pipe(
-        Layer.provide(ServerSettings.layerTest()),
+        Layer.provide(
+          ServerSettings.layerTest({
+            providerInstances: {
+              [instanceId]: {
+                driver: ProviderDriverKind.make(driver),
+                ...(projectLogin === undefined ? {} : { projectLogin }),
+              },
+            },
+          }),
+        ),
         Layer.provide(
           Layer.succeed(AgentSourceControlEnvironment.AgentSourceControlEnvironment, {
             forCheckout: () => Effect.succeed({ GH_TOKEN: Redacted.make(CHOSEN) }),
@@ -314,20 +328,36 @@ const policyFor = (driver: string, instanceId: ProviderInstanceId) =>
 describe("the login variables of an agent session", () => {
   it.effect.each([
     // The project has a chosen login, and the server itself started with both variables.
-    { driver: "claudeAgent", GH_TOKEN: CHOSEN, GITHUB_TOKEN: SERVER },
-    { driver: "codex", GH_TOKEN: CHOSEN, GITHUB_TOKEN: SERVER },
-    { driver: "antigravity", GH_TOKEN: CHOSEN, GITHUB_TOKEN: SERVER },
-    { driver: "opencode", GH_TOKEN: CHOSEN, GITHUB_TOKEN: SERVER },
-    { driver: "pi", GH_TOKEN: CHOSEN, GITHUB_TOKEN: SERVER },
-    { driver: "acpRegistry", GH_TOKEN: WITHHELD, GITHUB_TOKEN: WITHHELD },
-    { driver: "deepseekHarness", GH_TOKEN: WITHHELD, GITHUB_TOKEN: WITHHELD },
+    { driver: "claudeAgent", projectLogin: undefined, GH_TOKEN: CHOSEN, GITHUB_TOKEN: SERVER },
+    { driver: "codex", projectLogin: undefined, GH_TOKEN: CHOSEN, GITHUB_TOKEN: SERVER },
+    { driver: "antigravity", projectLogin: undefined, GH_TOKEN: CHOSEN, GITHUB_TOKEN: SERVER },
+    { driver: "opencode", projectLogin: undefined, GH_TOKEN: CHOSEN, GITHUB_TOKEN: SERVER },
+    { driver: "pi", projectLogin: undefined, GH_TOKEN: CHOSEN, GITHUB_TOKEN: SERVER },
+    { driver: "acpRegistry", projectLogin: undefined, GH_TOKEN: WITHHELD, GITHUB_TOKEN: WITHHELD },
+    {
+      driver: "deepseekHarness",
+      projectLogin: undefined,
+      GH_TOKEN: WITHHELD,
+      GITHUB_TOKEN: WITHHELD,
+    },
+    // The switch of the instance turns each result around.
+    { driver: "claudeAgent", projectLogin: "withheld", GH_TOKEN: WITHHELD, GITHUB_TOKEN: WITHHELD },
+    { driver: "codex", projectLogin: "withheld", GH_TOKEN: WITHHELD, GITHUB_TOKEN: WITHHELD },
+    { driver: "antigravity", projectLogin: "withheld", GH_TOKEN: WITHHELD, GITHUB_TOKEN: WITHHELD },
+    { driver: "opencode", projectLogin: "withheld", GH_TOKEN: WITHHELD, GITHUB_TOKEN: WITHHELD },
+    { driver: "pi", projectLogin: "withheld", GH_TOKEN: WITHHELD, GITHUB_TOKEN: WITHHELD },
+    { driver: "acpRegistry", projectLogin: "given", GH_TOKEN: CHOSEN, GITHUB_TOKEN: SERVER },
+    { driver: "deepseekHarness", projectLogin: "given", GH_TOKEN: CHOSEN, GITHUB_TOKEN: SERVER },
   ] as const)(
-    "$driver gets GH_TOKEN=$GH_TOKEN and GITHUB_TOKEN=$GITHUB_TOKEN",
-    ({ driver, ...expected }) =>
+    "$driver with the switch $projectLogin gets GH_TOKEN=$GH_TOKEN and GITHUB_TOKEN=$GITHUB_TOKEN",
+    ({ driver, projectLogin, ...expected }) =>
       Effect.gen(function* () {
         const instanceId = ProviderInstanceId.make(driver);
-        const { host } = yield* instanceHostEnvironment(
-          { driver: ProviderDriverKind.make(driver) },
+        const environment = yield* instanceHostEnvironment(
+          {
+            driver: ProviderDriverKind.make(driver),
+            ...(projectLogin === undefined ? {} : { projectLogin }),
+          },
           { PATH: (yield* HostProcess.Environment).PATH, GH_TOKEN: SERVER, GITHUB_TOKEN: SERVER },
         );
         const start: (
@@ -336,8 +366,8 @@ describe("the login variables of an agent session", () => {
           starts[driver];
         const variables = yield* start({
           instanceId,
-          host,
-          policy: yield* policyFor(driver, instanceId),
+          environment,
+          policy: yield* policyFor(driver, instanceId, projectLogin),
         });
         assert.deepEqual(
           Object.fromEntries(NAMES.map((name) => [name, variables[name]])),
@@ -350,7 +380,7 @@ describe("the login variables of an agent session", () => {
     Effect.gen(function* () {
       const driver = "acpRegistry";
       const instanceId = ProviderInstanceId.make(driver);
-      const { host } = yield* instanceHostEnvironment(
+      const environment = yield* instanceHostEnvironment(
         { driver: ProviderDriverKind.make(driver) },
         { PATH: (yield* HostProcess.Environment).PATH, GH_TOKEN: SERVER, GITHUB_TOKEN: SERVER },
         yield* HostProcess.Platform,
@@ -359,11 +389,15 @@ describe("the login variables of an agent session", () => {
       const adapter = yield* makeAcpRegistryAdapter({
         instanceId,
         settings: DEVIN_SETTINGS,
-        environment: host,
+        environment: environment.process,
         selfInvocation: yield* resolveSelfInvocation(),
         makeRuntime: (runtime) => Effect.succeed(fake.attach(runtime)),
       }).pipe(Effect.provide(emptyCatalog));
-      yield* open(adapter, { instanceId, host, policy: yield* policyFor(driver, instanceId) });
+      yield* open(adapter, {
+        instanceId,
+        environment,
+        policy: yield* policyFor(driver, instanceId),
+      });
 
       const { sessionId } = fake.controller;
       const { terminalId } = yield* fake.controller.createTerminal({

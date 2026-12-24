@@ -17,6 +17,7 @@ import {
   type TerminalOpenInput,
   ProviderDriverKind,
   ProviderInstanceId,
+  type ProviderProjectLogin,
   retainedTerminalHistory,
   SecretProviderId,
   terminalSequenceEnd,
@@ -2362,9 +2363,20 @@ it.layer(
     { driver: "deepseekHarness", own: undefined, expected: ["withheld", "withheld"] },
     { driver: "acpRegistry", own: "GITHUB_TOKEN", expected: [undefined, "made-up-own"] },
     { driver: "codex", own: undefined, expected: ["made-up-server", "made-up-server"] },
-  ])(
-    "opens a $driver terminal with the login its agent gets ($own)",
-    ({ driver, own, expected }) => {
+    { driver: "codex", projectLogin: "withheld", expected: ["withheld", "withheld"] },
+    {
+      driver: "acpRegistry",
+      projectLogin: "given",
+      expected: ["made-up-server", "made-up-server"],
+    },
+  ] as const satisfies ReadonlyArray<{
+    readonly driver: string;
+    readonly own?: string | undefined;
+    readonly projectLogin?: ProviderProjectLogin;
+    readonly expected: ReadonlyArray<string | undefined>;
+  }>)(
+    "opens a $driver terminal with the login its agent gets (own $own, switch $projectLogin)",
+    ({ driver, own, projectLogin, expected }) => {
       const providerInstanceId = ProviderInstanceId.make("login_terminal");
       return Effect.gen(function* () {
         const path = yield* Path.Path;
@@ -2393,6 +2405,7 @@ it.layer(
             providerInstances: {
               [providerInstanceId]: {
                 driver: ProviderDriverKind.make(driver),
+                ...(projectLogin === undefined ? {} : { projectLogin }),
                 environment:
                   own === undefined ? [] : [{ name: own, value: "made-up-own", sensitive: true }],
               },

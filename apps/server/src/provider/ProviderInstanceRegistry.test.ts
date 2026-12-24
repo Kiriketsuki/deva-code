@@ -442,7 +442,10 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
-  it.effect("retires the adapter only when a runtime setting changes", () =>
+  it.effect.each([
+    { name: "a runtime setting", next: { config: makeCodexConfig({ customModels: ["next"] }) } },
+    { name: "the project login", next: { projectLogin: "withheld" as const } },
+  ])("retires the adapter only when a runtime setting changes: $name", ({ next }) =>
     Effect.gen(function* () {
       const instanceId = ProviderInstanceId.make("account-a");
       const entry = {
@@ -461,9 +464,7 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
       yield* mutator.reconcile({ [instanceId]: { ...entry, displayName: "Renamed" } });
       expect(retiredFiber.pollUnsafe()).toBeUndefined();
 
-      yield* mutator.reconcile({
-        [instanceId]: { ...entry, config: makeCodexConfig({ customModels: ["next"] }) },
-      });
+      yield* mutator.reconcile({ [instanceId]: { ...entry, ...next } });
       yield* Fiber.join(retiredFiber);
     }).pipe(Effect.provide(layerTest)),
   );

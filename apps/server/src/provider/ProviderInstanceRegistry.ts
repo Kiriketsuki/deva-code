@@ -31,7 +31,7 @@ import * as SecretResolver from "@deva/secret-provider-core/server/SecretResolve
 import * as HostProcess from "@deva/shared/HostProcess";
 
 import { buildUnavailableProviderSnapshot } from "./unavailableProviderSnapshot.ts";
-import { hostEnvironmentForInstance } from "./withheldLogin.ts";
+import { hostEnvironmentForInstance, launchVariablesForInstance } from "./withheldLogin.ts";
 import * as ProviderInstanceRegistryMutator from "./ProviderInstanceRegistryMutator.ts";
 import type { AnyProviderDriver, ProviderInstance } from "@deva/provider-core/server/driver";
 import { ProviderAdapterOpenSessionError } from "@deva/provider-core/server/ProviderAdapter";
@@ -404,10 +404,11 @@ const buildEntry = Effect.fn("ProviderInstanceRegistry.buildEntry")(function* <R
   const childScope = yield* Scope.fork(parentScope);
   let usageAccess = entry.usageAccess === "allowed";
   // Every process of an instance starts from this environment: sessions, titles, probes, sign-in.
+  const platform = yield* HostProcess.Platform;
   const hostEnvironment = hostEnvironmentForInstance(
     entry,
     yield* HostProcess.Environment,
-    yield* HostProcess.Platform,
+    platform,
   );
 
   const createResult = yield* driver
@@ -415,7 +416,7 @@ const buildEntry = Effect.fn("ProviderInstanceRegistry.buildEntry")(function* <R
       instanceId,
       displayName: entry.displayName,
       accentColor: entry.accentColor,
-      environment: secrets.environment,
+      environment: launchVariablesForInstance(entry, secrets.environment, platform),
       enabled,
       usageAccess: Effect.sync(() => usageAccess),
       config:

@@ -1,4 +1,8 @@
-import { ProviderInstanceId, type ProviderInstanceConfig } from "@deva/contracts";
+import {
+  ProviderInstanceId,
+  type ProviderInstanceConfig,
+  type ResolvedProviderInstanceEnvironment,
+} from "@deva/contracts";
 import type { AnyProviderDriver, ProviderInstance } from "@deva/provider-core/server/driver";
 import { mergeProviderInstanceEnvironment } from "@deva/provider-core/server/instanceEnvironment";
 import * as SecretResolver from "@deva/secret-provider-core/server/SecretResolver";
@@ -8,14 +12,25 @@ import * as Schema from "effect/Schema";
 
 import { makeProviderInstanceRegistry } from "../src/provider/ProviderInstanceRegistry.ts";
 
-/** The server environment, and the merged process environment, a driver of `entry` starts with. */
+interface InstanceEnvironment {
+  /** `HostProcess.Environment` inside the driver. */
+  readonly host: NodeJS.ProcessEnv;
+  /** The variables the driver gets for the instance. */
+  readonly variables: ResolvedProviderInstanceEnvironment;
+  /** What a process gets from a driver that merges the two. */
+  readonly process: NodeJS.ProcessEnv;
+  /** What a process gets from a driver that starts from `process.env` instead. */
+  readonly bareProcess: NodeJS.ProcessEnv;
+}
+
+/** The environments that the registry gives a driver of `entry`. */
 export const instanceHostEnvironment = Effect.fn("InstanceHostEnvironment.read")(function* (
   entry: ProviderInstanceConfig,
   server: NodeJS.ProcessEnv,
   platform: NodeJS.Platform = "linux",
 ) {
   const instanceId = ProviderInstanceId.make("login_probe");
-  const seen: Array<{ readonly host: NodeJS.ProcessEnv; readonly process: NodeJS.ProcessEnv }> = [];
+  const seen: Array<InstanceEnvironment> = [];
   const driver: AnyProviderDriver = {
     driverKind: entry.driver,
     metadata: { displayName: "Login probe" },
@@ -26,7 +41,9 @@ export const instanceHostEnvironment = Effect.fn("InstanceHostEnvironment.read")
         const host = yield* HostProcess.Environment;
         seen.push({
           host,
+          variables: input.environment,
           process: yield* mergeProviderInstanceEnvironment(input.environment, host),
+          bareProcess: yield* mergeProviderInstanceEnvironment(input.environment, server),
         });
         return { instanceId: input.instanceId, enabled: input.enabled } as ProviderInstance;
       }),

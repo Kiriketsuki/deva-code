@@ -1,17 +1,19 @@
-import type { ProviderInstanceEnvironment } from "@deva/contracts";
+import {
+  givesProjectLogin,
+  isOutsideProviderDriver,
+  type ProviderInstanceEnvironment,
+  type ProviderProjectLogin,
+  type ResolvedProviderInstanceEnvironment,
+} from "@deva/contracts";
 
-/** What an outside provider gets in place of a GitHub token. A change restarts live agents. */
+/** What an agent gets in place of a withheld GitHub token. A change restarts live agents. */
 const WITHHELD_LOGIN = "withheld-by-deva-code";
 
 const LOGIN_VARIABLES = ["GH_TOKEN", "GITHUB_TOKEN"] as const;
 
-/** Drivers whose model runs at a company the user did not sign in to through a first-party tool. */
-const OUTSIDE_DRIVERS: ReadonlySet<string> = new Set(["acpRegistry", "deepseekHarness"]);
-
-export const withholdsLogin = (driver: string): boolean => OUTSIDE_DRIVERS.has(driver);
-
 interface LoginInstance {
   readonly driver: string;
+  readonly projectLogin?: ProviderProjectLogin | undefined;
   readonly environment?: ProviderInstanceEnvironment | undefined;
 }
 
@@ -28,7 +30,7 @@ const isLoginVariable = (name: string, platform: NodeJS.Platform): boolean =>
   LOGIN_VARIABLES.some((variable) => variable === canonicalName(name, platform));
 
 /**
- * The login variables of an outside provider, or undefined for a provider that keeps the server's.
+ * The login variables of an instance without the project login, or undefined for one that has it.
  * With an own token on the instance the other name stays unset, because `gh` reads `GH_TOKEN` first
  * and the fixed text would then hide an own `GITHUB_TOKEN`.
  */
@@ -36,7 +38,7 @@ export function withheldLogin(
   instance: LoginInstance,
   platform: NodeJS.Platform,
 ): WithheldLogin | undefined {
-  if (!withholdsLogin(instance.driver)) return undefined;
+  if (givesProjectLogin(instance)) return undefined;
   const own = new Set(
     (instance.environment ?? [])
       .map((variable) => canonicalName(variable.name, platform))
@@ -61,6 +63,26 @@ export function hostEnvironmentForInstance(
     ),
     ...login.set,
   };
+}
+
+/**
+ * The variables a driver starts an instance with. A first-party driver can start from `process.env`
+ * instead of the environment above, so its own variables carry the withheld login.
+ */
+export function launchVariablesForInstance(
+  instance: LoginInstance,
+  variables: ResolvedProviderInstanceEnvironment,
+  platform: NodeJS.Platform,
+): ResolvedProviderInstanceEnvironment {
+  const login = withheldLogin(instance, platform);
+  // An outside provider keeps its list as it is, because the key of a saved sign-in holds it.
+  if (login === undefined || isOutsideProviderDriver(instance.driver)) return variables;
+  // `gh` ignores an empty variable, and an unset one would let the server's value through.
+  const withheld = { ...login.set, ...Object.fromEntries(login.unset.map((name) => [name, ""])) };
+  return [
+    ...Object.entries(withheld).map(([name, value]) => ({ name, value, sensitive: false })),
+    ...variables,
+  ];
 }
 
 /**

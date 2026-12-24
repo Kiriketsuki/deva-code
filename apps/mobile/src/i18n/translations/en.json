@@ -4652,6 +4652,9 @@
   "c3ebf54d06929c29": [["label"], " Off"],
   "b1b6544a2908aef6": "Issues",
   "883cb1fd1467ce6f": "Usage",
+  "e2b48e22bc8e6d07": "GitHub login of the project",
+  "09d0c1b8a1ca3f53": "Gives the agent the GitHub token of the login that you chose for the repository. The token leaves this machine if the agent prints it. A change ends the running sessions of this provider.",
+  "403195852f08f3a2": "Gives the agent the GitHub token of the login that you chose for the repository. A change ends the running sessions of this provider.",
   "a4656c0da1840e7b": [
     "Using ",
     ["names"],
@@ -12365,6 +12368,9 @@
       }
     ]
   ],
+  "5e15311698739405": ["GitHub login of the project for ", ["provider"]],
+  "b834efe03f381ecf": "On",
+  "f6cbef350f7d7fe5": "Off",
   "c71e388450e89863": "Configured from a secret provider",
   "46e44796de4aeb96": "Sensitive value saved",
   "218c9acaf5b76fe4": "No value",

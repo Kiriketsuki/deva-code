@@ -24,6 +24,7 @@ import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Stream from "effect/Stream";
 import * as HttpClient from "effect/http/HttpClient";
@@ -37,6 +38,7 @@ const server = { PATH: "/bin", GH_TOKEN: "made-up-server-a", GITHUB_TOKEN: "made
 const own = (name: string, value = "made-up-own"): ProviderInstanceEnvironment => [
   { name, value, sensitive: true },
 ];
+const FIRST_PARTY = ["claudeAgent", "codex", "antigravity", "opencode", "pi"] as const;
 const loginOf = (environment: NodeJS.ProcessEnv) =>
   Object.fromEntries(
     Object.entries(environment).filter(([name]) => /^(?:GH|GITHUB)_TOKEN$/iu.test(name)),
@@ -87,16 +89,56 @@ describe("the server environment of a provider instance", () => {
     }).pipe(Effect.scoped),
   );
 
-  it.effect.each(["claudeAgent", "codex", "antigravity", "opencode", "pi"])(
-    "leaves the server environment of %s untouched",
-    (driver) =>
-      Effect.gen(function* () {
+  it.effect.each([
+    { name: "alone", environment: [], login: withheldBoth },
+    {
+      name: "beside an own GITHUB_TOKEN",
+      environment: own("GITHUB_TOKEN"),
+      login: { GH_TOKEN: "", GITHUB_TOKEN: "made-up-own" },
+    },
+    {
+      name: "beside an own GH_TOKEN",
+      environment: own("GH_TOKEN"),
+      login: { GH_TOKEN: "made-up-own", GITHUB_TOKEN: "" },
+    },
+  ])("withholds the login from a first-party provider with the switch off, $name", (row) =>
+    Effect.gen(function* () {
+      for (const driver of FIRST_PARTY) {
         const seen = yield* instanceHostEnvironment(
-          { driver: ProviderDriverKind.make(driver) },
+          {
+            driver: ProviderDriverKind.make(driver),
+            environment: row.environment,
+            projectLogin: "withheld",
+          },
           server,
         );
-        expect(seen.host).toBe(server);
-      }).pipe(Effect.scoped),
+        expect(loginOf(seen.process), driver).toEqual(row.login);
+        expect(loginOf(seen.bareProcess), driver).toEqual(row.login);
+      }
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("gives an outside provider the server environment with the switch on", () =>
+    Effect.gen(function* () {
+      for (const driver of ["acpRegistry", "deepseekHarness"]) {
+        const seen = yield* instanceHostEnvironment(
+          { driver: ProviderDriverKind.make(driver), projectLogin: "given" },
+          server,
+        );
+        expect(seen.host, driver).toBe(server);
+      }
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect.each(FIRST_PARTY)("leaves the server environment of %s untouched", (driver) =>
+    Effect.gen(function* () {
+      const seen = yield* instanceHostEnvironment(
+        { driver: ProviderDriverKind.make(driver) },
+        server,
+      );
+      expect(seen.host).toBe(server);
+      expect(seen.variables).toEqual([]);
+    }).pipe(Effect.scoped),
   );
 });
 
@@ -243,16 +285,21 @@ const startPaths: ReadonlyArray<{
   },
   {
     path: "a sign-in",
+    // The discovery of the methods starts a process first, so the flow must also succeed.
     start: (instance) =>
-      untilStarted(
-        instance.auth!.start("owner", Effect.void, "login").pipe(
-          Effect.andThen(
-            instance.auth!.subscribe("owner").pipe(
-              Stream.filter(({ phase }) => phase === "succeeded" || phase === "failed"),
-              Stream.runHead,
-            ),
+      instance.auth!.start("owner", Effect.void, "login").pipe(
+        Effect.andThen(
+          instance.auth!.subscribe("owner").pipe(
+            Stream.filter(({ phase }) => phase === "succeeded" || phase === "failed"),
+            Stream.runHead,
           ),
         ),
+        Effect.flatMap((end) =>
+          Option.getOrUndefined(end)?.phase === "succeeded"
+            ? Effect.void
+            : Effect.die("The sign-in did not succeed."),
+        ),
+        Effect.orDie,
       ),
   },
   {

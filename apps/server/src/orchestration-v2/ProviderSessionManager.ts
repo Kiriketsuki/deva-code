@@ -533,7 +533,7 @@ export const layerWithOptions = (
         "ProviderSessionManagerV2.withEnvironmentReferences",
       )(function* (
         threadId: ThreadId,
-        instance: Pick<ProviderInstanceConfig, "driver" | "environment">,
+        instance: Pick<ProviderInstanceConfig, "driver" | "environment" | "projectLogin">,
         tools: McpProviderSessionTools,
       ) {
         const names = environmentReferenceNames(tools.servers);
