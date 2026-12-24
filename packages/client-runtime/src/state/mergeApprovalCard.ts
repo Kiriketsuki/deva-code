@@ -14,6 +14,8 @@ import {
   type MergeBlockCauseCode,
   type ThreadId,
 } from "@deva/contracts";
+import * as Clock from "effect/Clock";
+import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { Atom, type AtomRegistry } from "effect/reactivity";
 
@@ -40,7 +42,8 @@ const MAX_RECORDED_OUTCOMES = 200;
 const MAX_OBSERVED_SNAPSHOTS_PER_ENV = 32;
 export const MERGE_ACTION_SETTLE_MS = 500;
 
-let mergeGuardClock: () => number = () => Date.now();
+const defaultMergeGuardClock = (): number => Effect.runSync(Clock.currentTimeMillis);
+let mergeGuardClock: () => number = defaultMergeGuardClock;
 
 export function nowForMergeGuard(): number {
   return mergeGuardClock();
@@ -49,7 +52,7 @@ export function nowForMergeGuard(): number {
 /** Overrides the clock used by the merge tap guard in tests. Returns a restore callback. */
 export function setMergeGuardClockForTesting(clock: (() => number) | null): () => void {
   const previous = mergeGuardClock;
-  mergeGuardClock = clock ?? (() => Date.now());
+  mergeGuardClock = clock ?? defaultMergeGuardClock;
   return () => {
     mergeGuardClock = previous;
   };
@@ -57,6 +60,7 @@ export function setMergeGuardClockForTesting(clock: (() => number) | null): () =
 
 export interface MergeActionTapGuard {
   readonly bump: (now?: number) => void;
+  readonly syncKeys: (signature: string, now?: number) => void;
   readonly isBlocked: (now?: number) => boolean;
   readonly beginPress: (now?: number, externalBlocked?: boolean) => boolean;
   readonly allowPressAction: (now?: number, externalBlocked?: boolean) => boolean;
@@ -72,9 +76,17 @@ export function createMergeActionTapGuard(
 ): MergeActionTapGuard {
   let blockedUntil = initialNow + windowMs;
   let startedBlocked: boolean | null = null;
+  let lastKeys: string | null = null;
+  const bump = (now = nowForMergeGuard()) => {
+    blockedUntil = Math.max(blockedUntil, now + windowMs);
+  };
   return {
-    bump(now = nowForMergeGuard()) {
-      blockedUntil = Math.max(blockedUntil, now + windowMs);
+    bump,
+    syncKeys(signature, now = nowForMergeGuard()) {
+      if (lastKeys !== null && lastKeys !== signature) {
+        bump(now);
+      }
+      lastKeys = signature;
     },
     isBlocked(now = nowForMergeGuard()) {
       return now < blockedUntil;

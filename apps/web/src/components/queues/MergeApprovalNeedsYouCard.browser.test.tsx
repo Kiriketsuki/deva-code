@@ -8,6 +8,7 @@ import {
   CoordinatorNeedsYouId,
   CoordinatorQueueConflictError,
   EnvironmentId,
+  GovernanceMergeDeniedError,
   IsoDateTime,
   NonNegativeInt,
   PositiveInt,
@@ -22,7 +23,7 @@ import {
 import { RegistryContext } from "@effect/atom-react";
 import * as Effect from "effect/Effect";
 import { AsyncResult, Atom } from "effect/reactivity";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
@@ -115,25 +116,29 @@ function makeSnapshot(
   };
 }
 
-describe("MergeApprovalNeedsYouCard (web)", () => {
+function useAutoGuardClock() {
   let guardNow = 10_000;
-  let autoAdvanceGuard = true;
-  let restoreGuardClock: (() => void) | null = null;
+  const restore = setMergeGuardClockForTesting(() => (guardNow += 1_000));
+  return { [Symbol.dispose]: restore };
+}
 
-  beforeEach(() => {
-    guardNow = 10_000;
-    autoAdvanceGuard = true;
-    restoreGuardClock = setMergeGuardClockForTesting(() =>
-      autoAdvanceGuard ? (guardNow += 1_000) : guardNow,
-    );
-  });
+function useManualGuardClock(initialNow = 1_000) {
+  let guardNow = initialNow;
+  const restore = setMergeGuardClockForTesting(() => guardNow);
+  return {
+    set(next: number) {
+      guardNow = next;
+    },
+    advance(ms: number) {
+      guardNow += ms;
+    },
+    [Symbol.dispose]: restore,
+  };
+}
 
-  afterEach(() => {
-    restoreGuardClock?.();
-    restoreGuardClock = null;
-  });
-
+describe("MergeApprovalNeedsYouCard (web)", () => {
   it("groups merges in createdAt order above questions, keeps closed cards in place, and sends only normal questions on Send answers", async () => {
+    using _clock = useAutoGuardClock();
     const envId = EnvironmentId.make("env-web-list");
     const threadId = ThreadId.make("thread-web-list");
     const threadRef: ScopedThreadRef = { environmentId: envId, threadId };
@@ -226,6 +231,7 @@ describe("MergeApprovalNeedsYouCard (web)", () => {
   });
 
   it("handles double tap, decline wording, failure with Open Merge rules, and connection loss recovery", async () => {
+    using _clock = useAutoGuardClock();
     const envId = EnvironmentId.make("env-web-states");
     const threadId = ThreadId.make("thread-web-states");
     const threadRef: ScopedThreadRef = { environmentId: envId, threadId };
@@ -339,6 +345,7 @@ describe("MergeApprovalNeedsYouCard (web)", () => {
   });
 
   it("disables both the list card and chat card when one is tapped, and shows toast + refused notice in chat", async () => {
+    using _clock = useAutoGuardClock();
     const envId = EnvironmentId.make("env-web-shared");
     const threadId = ThreadId.make("thread-web-shared");
     const threadRef: ScopedThreadRef = { environmentId: envId, threadId };
@@ -492,6 +499,7 @@ describe("MergeApprovalNeedsYouCard (web)", () => {
   });
 
   it("keeps the refusal cause when error arrives before the closing snapshot, in both list and chat", async () => {
+    using _clock = useAutoGuardClock();
     const envId = EnvironmentId.make("env-web-error-first");
     const threadId = ThreadId.make("thread-web-error-first");
     const threadRef: ScopedThreadRef = { environmentId: envId, threadId };
@@ -568,6 +576,7 @@ describe("MergeApprovalNeedsYouCard (web)", () => {
   });
 
   it("reads the resolved note after a lost connection when the server finished the merge", async () => {
+    using _clock = useAutoGuardClock();
     const envId = EnvironmentId.make("env-web-lost-merged");
     const threadId = ThreadId.make("thread-web-lost-merged");
     const threadRef: ScopedThreadRef = { environmentId: envId, threadId };
@@ -614,6 +623,7 @@ describe("MergeApprovalNeedsYouCard (web)", () => {
   });
 
   it("keeps the second card top position fixed before, during, and after merge so a late click at the same screen point sends nothing", async () => {
+    using _clock = useAutoGuardClock();
     const envId = EnvironmentId.make("env-web-height-floor");
     const threadId = ThreadId.make("thread-web-height-floor");
     const threadRef: ScopedThreadRef = { environmentId: envId, threadId };
@@ -758,6 +768,7 @@ describe("MergeApprovalNeedsYouCard (web)", () => {
   });
 
   it("preserves refusals and connection-lost locks when Show resolved is on, and re-measures closed height when width grows", async () => {
+    using _clock = useAutoGuardClock();
     const envId = EnvironmentId.make("env-web-resolved-and-width");
     const threadId = ThreadId.make("thread-web-resolved-and-width");
     const threadRef: ScopedThreadRef = { environmentId: envId, threadId };
@@ -931,8 +942,7 @@ describe("MergeApprovalNeedsYouCard (web)", () => {
   });
 
   it("blocks taps for 500 ms when a new merge arrives above a question or a card grows, and allows a tap after 500 ms (F2)", async () => {
-    autoAdvanceGuard = false;
-    guardNow = 1_000;
+    using clock = useManualGuardClock(1_000);
     const envId = EnvironmentId.make("env-web-guard");
     const threadId = ThreadId.make("thread-web-guard");
     const threadRef: ScopedThreadRef = { environmentId: envId, threadId };
@@ -985,8 +995,8 @@ describe("MergeApprovalNeedsYouCard (web)", () => {
         </CoordinatorQueuesRuntimeContext>
       </RegistryContext>,
     );
-    await expect.element(screen.getByText("Choose deployment target")).toBeVisible();
-    guardNow = 2_000;
+    await expect.element(screen.getByText("Choose deployment topology")).toBeVisible();
+    clock.set(2_000);
 
     // A new merge arrives above the question: button looks enabled, but presses inside 500 ms do nothing.
     seq += 1;
@@ -997,10 +1007,10 @@ describe("MergeApprovalNeedsYouCard (web)", () => {
     await expect.element(approveBtn).toBeEnabled();
 
     // Press starts at 200 ms and ends at 700 ms -> ignored.
-    guardNow = 2_200;
+    clock.set(2_200);
     const approveEl = approveBtn.element() as HTMLButtonElement;
     approveEl.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
-    guardNow = 2_700;
+    clock.set(2_700);
     approveEl.click();
     expect(harness.resolveCalls).toHaveLength(0);
 
@@ -1014,11 +1024,11 @@ describe("MergeApprovalNeedsYouCard (web)", () => {
       name: "Try again to merge #431 into main, shop-app",
     });
     await expect.element(tryAgainBtn).toBeEnabled();
-    guardNow += 200;
+    clock.advance(200);
     await userEvent.click(tryAgainBtn);
     expect(harness.resolveCalls).toHaveLength(1);
 
-    guardNow += 400;
+    clock.advance(400);
     await userEvent.click(tryAgainBtn);
     await vi.waitFor(() => {
       expect(harness.resolveCalls).toHaveLength(2);
@@ -1029,6 +1039,7 @@ describe("MergeApprovalNeedsYouCard (web)", () => {
   });
 
   it("handles push before reply followed by merge on another device with Show resolved on (F1)", async () => {
+    using _clock = useAutoGuardClock();
     const envId = EnvironmentId.make("env-web-f1");
     const threadId = ThreadId.make("thread-web-f1");
     const threadRef: ScopedThreadRef = { environmentId: envId, threadId };
@@ -1053,6 +1064,7 @@ describe("MergeApprovalNeedsYouCard (web)", () => {
       updatedAt: IsoDateTime.make("2026-12-24T08:02:00.000Z"),
     };
     let seq = 10;
+    const started = Promise.withResolvers<void>();
     const gate = Promise.withResolvers<void>();
     using harness = createPanelTestHarness({
       environmentId: envId,
@@ -1060,7 +1072,8 @@ describe("MergeApprovalNeedsYouCard (web)", () => {
       snapshot: makeSnapshot(threadId, seq, [openItem]),
       resolvedSnapshot: makeSnapshot(threadId, seq, [openItem]),
       onResolveNeedsYou: () =>
-        Effect.promise(() => gate.promise).pipe(
+        Effect.sync(() => started.resolve()).pipe(
+          Effect.flatMap(() => Effect.promise(() => gate.promise)),
           Effect.flatMap(() =>
             Effect.fail(
               new CoordinatorQueueConflictError({
@@ -1087,6 +1100,7 @@ describe("MergeApprovalNeedsYouCard (web)", () => {
     const clickPromise = userEvent.click(
       screen.getByRole("button", { name: "Approve and merge #432 into main, shop-app" }),
     );
+    await started.promise;
     seq += 1;
     harness.publish(makeSnapshot(threadId, seq, [pausedItem]));
     harness.publishResolved(makeSnapshot(threadId, seq, [pausedItem]));
@@ -1103,6 +1117,7 @@ describe("MergeApprovalNeedsYouCard (web)", () => {
   });
 
   it("waits for the first queue snapshot before showing legacy cards, hides chat card on fast reply, and retries only executeMerge on older servers (F3, F4, F5)", async () => {
+    using _clock = useAutoGuardClock();
     const envId = EnvironmentId.make("env-web-legacy");
     const threadId = ThreadId.make("thread-web-legacy");
     const legacyApproval: GovernanceMergeApproval = {
@@ -1174,20 +1189,26 @@ describe("MergeApprovalNeedsYouCard (web)", () => {
           mergeCalls.push(input);
           if (failFirstMerge) {
             failFirstMerge = false;
-            return Effect.fail(new Error("GitHub timeout."));
+            return Effect.fail(
+              new GovernanceMergeDeniedError({
+                threadId,
+                prUrl: legacyApproval.prUrl,
+                reasons: ["GitHub timeout."],
+              }),
+            );
           }
           serverApproval = { ...serverApproval, status: "expired" };
           return Effect.succeed({ merged: true, mergeCommitSha: "9999999" });
         },
       },
       approvalEvents: () => Atom.make(AsyncResult.initial()),
-    } as unknown as Parameters<typeof GovernancePendingMergeCard>[0]["governance"];
+    } as unknown as NonNullable<Parameters<typeof GovernancePendingMergeCard>[0]["governance"]>;
 
     const fakeConstitution = {
       get: { run: () => Effect.succeed({ constitution: null }) },
       update: { permissionAtom: () => Atom.make(true), run: () => Effect.void },
       cachedAtom: () => Atom.make(null),
-    } as unknown as Parameters<typeof GovernancePendingMergeCard>[0]["constitution"];
+    } as unknown as NonNullable<Parameters<typeof GovernancePendingMergeCard>[0]["constitution"]>;
 
     using harness = createPanelTestHarness({ environmentId: envId, threadId });
     const runtimeWithFakeQueues = {
@@ -1221,7 +1242,7 @@ describe("MergeApprovalNeedsYouCard (web)", () => {
     await userEvent.click(
       screen.getByRole("button", { name: "Approve and merge #88 into main, shop-app" }),
     );
-    await expect.element(screen.getByText("Not merged: GitHub timeout.")).toBeVisible();
+    await expect.element(screen.getByText(/GitHub timeout\./)).toBeVisible();
     expect(decideCalls).toHaveLength(1);
     expect(mergeCalls).toHaveLength(1);
 

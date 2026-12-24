@@ -439,8 +439,12 @@ export function mainMergeRequestsAtom(
   governance: ReturnType<typeof createThreadGovernanceEnvironmentAtoms>,
   constitution: ReturnType<typeof createThreadConstitutionEnvironmentAtoms>,
 ) {
+  let latest: ReadonlyArray<GovernanceMergeApproval> = [];
   return Atom.make<ReadonlyArray<GovernanceMergeApproval>>((get) => {
-    if (!get(governance.listApprovals.permissionAtom(environmentId))) return [];
+    if (!get(governance.listApprovals.permissionAtom(environmentId))) {
+      latest = [];
+      return [];
+    }
     const registry = get.registry;
 
     let active = true;
@@ -457,6 +461,7 @@ export function mainMergeRequestsAtom(
             item.mainRequest !== undefined &&
             (item.status === "pending" || item.status === "approved"),
         );
+        latest = activeRequests;
         get.setSelf(activeRequests);
         if (activeRequests.length)
           void runAtomCommand(
@@ -480,6 +485,6 @@ export function mainMergeRequestsAtom(
       active = false;
       unsubscribe();
     });
-    return [];
+    return latest;
   }).pipe(Atom.setIdleTTL(0));
 }

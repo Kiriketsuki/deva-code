@@ -19,15 +19,17 @@ import { runAtomCommand } from "@deva/client-runtime/state/runtime";
 import {
   actOnMainMerge,
   mainMergeRequestsAtom,
+  type MainMergeAction,
 } from "@deva/client-runtime/state/thread-governance";
 import {
   IsoDateTime,
+  type EnvironmentId,
   type GovernanceMergeApproval,
   type GovernanceRoleId,
   type ScopedThreadRef,
 } from "@deva/contracts";
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
-import { AsyncResult, Atom } from "effect/reactivity";
+import { AsyncResult, Atom, type AtomRegistry } from "effect/reactivity";
 import { useGT } from "gt-react";
 import { use, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 
@@ -43,6 +45,22 @@ import { threadConstitutionEnvironment } from "~/state/threadConstitution";
 import { threadGovernanceEnvironment } from "~/state/threadGovernance";
 
 const EMPTY_APPROVALS_ATOM = Atom.make<ReadonlyArray<GovernanceMergeApproval>>([]);
+
+async function runLegacyMergeAction(
+  registry: AtomRegistry.AtomRegistry,
+  environmentId: EnvironmentId,
+  approval: GovernanceMergeApproval,
+  action: MainMergeAction,
+  governance: typeof threadGovernanceEnvironment,
+  constitution: typeof threadConstitutionEnvironment,
+  legacyAtom: Atom.Atom<ReadonlyArray<GovernanceMergeApproval>>,
+): Promise<void> {
+  try {
+    await actOnMainMerge(registry, environmentId, approval, action, governance, constitution);
+  } finally {
+    registry.refresh(legacyAtom);
+  }
+}
 
 function toAutonomousApproval(item: MergeApprovalNeedsYouItem): GovernanceMergeApproval {
   const details = item.mergeApproval;
@@ -96,7 +114,6 @@ export function GovernancePendingMergeCard({
   const [listGuard] = useState(() =>
     createMergeActionTapGuard(nowForMergeGuard() - MERGE_ACTION_SETTLE_MS),
   );
-  const prevCardKeysRef = useRef<string | null>(null);
 
   const [legacyAtom] = useState(() =>
     mayBeOwner
@@ -242,11 +259,9 @@ export function GovernancePendingMergeCard({
     ...threadNotices.map((entry) => `n:${entry.key}`),
   ].join("\n");
 
+  // oxlint-disable-next-line deva/no-unreasoned-state-sync -- Updates the imperative tap-guard timer when the rendered merge card list changes.
   useLayoutEffect(() => {
-    if (prevCardKeysRef.current !== null && prevCardKeysRef.current !== cardKeysSignature) {
-      listGuard.bump();
-    }
-    prevCardKeysRef.current = cardKeysSignature;
+    listGuard.syncKeys(cardKeysSignature);
   }, [listGuard, cardKeysSignature]);
 
   const showAutonomous =
@@ -295,53 +310,41 @@ export function GovernancePendingMergeCard({
           legacyActions={{
             canApprove: (approval.status === "approved" || canDecide) && canMerge,
             canDecline: canDecide && approval.status === "pending",
-            approve: async () => {
-              try {
-                await actOnMainMerge(
-                  registry,
-                  environmentId,
-                  approval,
-                  "approve",
-                  governance,
-                  constitution,
-                );
-              } finally {
-                registry.refresh(legacyAtom);
-              }
-            },
-            decline: async () => {
-              try {
-                await actOnMainMerge(
-                  registry,
-                  environmentId,
-                  approval,
-                  "decline",
-                  governance,
-                  constitution,
-                );
-              } finally {
-                registry.refresh(legacyAtom);
-              }
-            },
+            approve: () =>
+              runLegacyMergeAction(
+                registry,
+                environmentId,
+                approval,
+                "approve",
+                governance,
+                constitution,
+                legacyAtom,
+              ),
+            decline: () =>
+              runLegacyMergeAction(
+                registry,
+                environmentId,
+                approval,
+                "decline",
+                governance,
+                constitution,
+                legacyAtom,
+              ),
           }}
           {...(showAutonomous
             ? {
                 switchAutonomous: {
                   enabled: canEdit && canMerge,
-                  onPress: async () => {
-                    try {
-                      await actOnMainMerge(
-                        registry,
-                        environmentId,
-                        approval,
-                        "autonomous",
-                        governance,
-                        constitution,
-                      );
-                    } finally {
-                      registry.refresh(legacyAtom);
-                    }
-                  },
+                  onPress: () =>
+                    runLegacyMergeAction(
+                      registry,
+                      environmentId,
+                      approval,
+                      "autonomous",
+                      governance,
+                      constitution,
+                      legacyAtom,
+                    ),
                 },
               }
             : {})}

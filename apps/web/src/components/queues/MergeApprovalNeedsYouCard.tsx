@@ -236,14 +236,7 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
     };
     measure();
     return observeResize(node, measure);
-  }, [
-    lockHeight,
-    cardGuard,
-    layoutGuard,
-    model?.state,
-    model?.errorText,
-    model?.showOpenMergeRules,
-  ]);
+  }, [lockHeight, cardGuard, layoutGuard]);
 
   if (model === null || !hasCompleteMergeApproval(effectiveItem)) return null;
 

@@ -2,6 +2,7 @@ import {
   CoordinatorNeedsYouId,
   CoordinatorQueueConflictError,
   EnvironmentId,
+  GovernanceMergeDeniedError,
   IsoDateTime,
   NonNegativeInt,
   PositiveInt,
@@ -865,7 +866,13 @@ describe("MergeApprovalNeedsYouCard (mobile)", () => {
     mocks.executeMerge.mockImplementation(() => {
       if (failFirstMerge) {
         failFirstMerge = false;
-        return Effect.fail(new Error("GitHub timeout."));
+        return Effect.fail(
+          new GovernanceMergeDeniedError({
+            threadId: THREAD,
+            prUrl: legacyApproval.prUrl,
+            reasons: ["GitHub timeout."],
+          }),
+        );
       }
       serverApproval = { ...serverApproval, status: "expired" };
       return Effect.succeed({ merged: true, mergeCommitSha: "9999999" });
@@ -909,7 +916,7 @@ describe("MergeApprovalNeedsYouCard (mobile)", () => {
     });
     expect(mocks.decideApproval).toHaveBeenCalledTimes(1);
     expect(mocks.executeMerge).toHaveBeenCalledTimes(1);
-    expect(h.container.textContent).toContain("Not merged: GitHub timeout.");
+    expect(h.container.textContent).toContain("GitHub timeout.");
     expect(h.buttonByText("Try again")).toBeDefined();
 
     // Retry tap sends ONLY executeMerge, never decideApproval again.

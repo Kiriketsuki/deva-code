@@ -14,7 +14,7 @@ import type { ScopedThreadRef, ThreadId } from "@deva/contracts";
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { T, useGT } from "gt-react";
 import { CheckCircle2Icon } from "lucide-react";
-import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useContext, useEffect, useLayoutEffect, useState } from "react";
 
 import {
   Empty,
@@ -71,7 +71,6 @@ export function NeedsYouTab(props: {
   const [listGuard] = useState(() =>
     createMergeActionTapGuard(nowForMergeGuard() - MERGE_ACTION_SETTLE_MS),
   );
-  const prevMergeKeysRef = useRef<string | null>(null);
   const unfiltered = props.unfilteredSnapshots ?? props.snapshots ?? [];
 
   // oxlint-disable-next-line deva/no-unreasoned-state-sync -- Syncs fresh server snapshots into the registry lock and outcome stores.
@@ -104,12 +103,9 @@ export function NeedsYouTab(props: {
   );
   const mergeKeysSignature = merges.map((entry) => entry.key).join("\n");
 
-  // Bump the shared settle window whenever a merge card appears or leaves the list.
+  // oxlint-disable-next-line deva/no-unreasoned-state-sync -- Updates the imperative tap-guard timer when the rendered merge card list changes.
   useLayoutEffect(() => {
-    if (prevMergeKeysRef.current !== null && prevMergeKeysRef.current !== mergeKeysSignature) {
-      listGuard.bump();
-    }
-    prevMergeKeysRef.current = mergeKeysSignature;
+    listGuard.syncKeys(mergeKeysSignature);
   }, [listGuard, mergeKeysSignature]);
 
   if (merges.length === 0 && others.length === 0) {

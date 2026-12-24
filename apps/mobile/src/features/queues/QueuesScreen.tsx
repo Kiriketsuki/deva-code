@@ -30,7 +30,6 @@ import {
   useContext,
   useEffect,
   useLayoutEffect,
-  useRef,
   useState,
   type ComponentProps,
   type ReactNode,
@@ -334,7 +333,6 @@ function Queues(props: {
   const [listGuard] = useState(() =>
     createMergeActionTapGuard(nowForMergeGuard() - MERGE_ACTION_SETTLE_MS),
   );
-  const prevMergeKeysRef = useRef<string | null>(null);
   const [onScreenAtom] = useState<RowKeysAtom>(() => Atom.make<ReadonlyArray<string>>([]));
   const setOnScreen = useAtomSet(onScreenAtom);
   const outcomes = useAtomValue(mergeApprovalOutcomesAtom);
@@ -373,11 +371,9 @@ function Queues(props: {
   }
   const splitNeedsYou = splitNeedsYouListItems(needsYou, nextMergeEntries, showResolved);
   const mergeKeysSignature = splitNeedsYou.merges.map((entry) => entry.key).join("\n");
+  // oxlint-disable-next-line deva/no-unreasoned-state-sync -- Updates the imperative tap-guard timer when the rendered merge card list changes.
   useLayoutEffect(() => {
-    if (prevMergeKeysRef.current !== null && prevMergeKeysRef.current !== mergeKeysSignature) {
-      listGuard.bump();
-    }
-    prevMergeKeysRef.current = mergeKeysSignature;
+    listGuard.syncKeys(mergeKeysSignature);
   }, [listGuard, mergeKeysSignature]);
   // A decision that only left the group is still active, so drafts read the unfiltered items.
   const knownDecisions = unfilteredSnapshots.flatMap(({ environmentId, snapshot }) =>
