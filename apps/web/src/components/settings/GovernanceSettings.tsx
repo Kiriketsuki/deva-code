@@ -334,10 +334,10 @@ function OwnerMergeRuleRow(props: {
         m,
       )}
       onClick={props.onOpen}
-      className="flex w-full cursor-pointer items-start justify-between gap-3 px-3 py-2.5 text-left transition-colors hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+      className="flex w-full cursor-pointer flex-col gap-1 px-3 py-2.5 text-left transition-colors hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
     >
-      <div className="min-w-0 flex-1 space-y-0.5">
-        <div className="flex flex-wrap items-center gap-1.5">
+      <div className="flex w-full flex-wrap items-center justify-between gap-x-3 gap-y-1">
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
           <span className="min-w-0 break-words text-sm font-medium text-foreground">
             {props.thread.title}
           </span>
@@ -347,19 +347,19 @@ function OwnerMergeRuleRow(props: {
             </Badge>
           ) : null}
         </div>
-        <p className="text-xs text-muted-foreground">{rule.summary}</p>
-        {rule.source.length > 0 ? (
-          <p className="text-2xs text-muted-foreground">{rule.source}</p>
-        ) : null}
+        <div className="ml-auto flex shrink-0 items-center gap-1.5">
+          {rule.effectiveLabel.length > 0 ? (
+            <Badge size="sm" variant={ruleBadgeVariant(rule.tone)}>
+              {rule.effectiveLabel}
+            </Badge>
+          ) : null}
+          <ChevronRightIcon aria-hidden className="size-3.5 text-muted-foreground" />
+        </div>
       </div>
-      <div className="flex shrink-0 items-center gap-1.5 pt-0.5">
-        {rule.effectiveLabel.length > 0 ? (
-          <Badge size="sm" variant={ruleBadgeVariant(rule.tone)}>
-            {rule.effectiveLabel}
-          </Badge>
-        ) : null}
-        <ChevronRightIcon aria-hidden className="size-3.5 text-muted-foreground" />
-      </div>
+      <p className="text-xs text-muted-foreground">{rule.summary}</p>
+      {rule.source.length > 0 ? (
+        <p className="text-2xs text-muted-foreground">{rule.source}</p>
+      ) : null}
     </button>
   );
 }

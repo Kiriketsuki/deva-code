@@ -122,15 +122,15 @@ function OwnerMergeRuleRow(props: {
           : "min-h-12 gap-1 px-4 py-3 active:opacity-70"
       }
     >
-      <View className="flex-row flex-wrap items-center justify-between gap-2">
+      <View className="flex-row flex-wrap items-center justify-between gap-x-2 gap-y-1">
         <Text
           numberOfLines={2}
           ellipsizeMode="tail"
-          className="min-w-0 flex-1 font-t3-medium text-base text-foreground"
+          className="min-w-40 flex-1 font-t3-medium text-base text-foreground"
         >
           {props.thread.title}
         </Text>
-        <View className="shrink-0 flex-row items-center gap-1.5">
+        <View className="ml-auto shrink-0 flex-row items-center gap-1.5">
           {rule.effectiveLabel.length > 0 ? (
             <Text className={`font-t3-medium text-sm ${ruleToneClassName(rule.tone)}`}>
               {rule.effectiveLabel}
