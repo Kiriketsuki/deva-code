@@ -129,7 +129,10 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
   const lockKey = mergeApprovalLockKey(environmentId, approvalId);
   const inFlight = useAtomValue(mergeApprovalInFlightAtom(lockKey));
   const cardRef = useRef<HTMLElement | null>(null);
-  const [minHeight, setMinHeight] = useState(0);
+  const [sizeFloor, setSizeFloor] = useState<{
+    readonly width: number;
+    readonly minHeight: number;
+  }>({ width: 0, minHeight: 0 });
   const [localErrorState, setLocalErrorState] = useState<{
     readonly text: string;
     readonly prefixNotMerged: boolean;
@@ -156,15 +159,23 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
       : null;
   const effectiveItem = resolvedItem ?? item;
 
-  // oxlint-disable-next-line deva/no-unreasoned-state-sync -- Latches rendered height via observeResize so closing never shifts later cards up.
+  // oxlint-disable-next-line deva/no-unreasoned-state-sync -- Latches rendered height per width via observeResize so closing never shifts later cards up, while width changes re-measure.
   useLayoutEffect(() => {
     const node = cardRef.current;
     if (!node) return;
     const measure = () => {
-      const height = Math.ceil(node.getBoundingClientRect().height);
-      if (height > 0) {
-        setMinHeight((current) => (height > current ? height : current));
-      }
+      const rect = node.getBoundingClientRect();
+      const width = Math.round(rect.width);
+      const height = Math.ceil(rect.height);
+      if (width <= 0 || height <= 0) return;
+      setSizeFloor((current) => {
+        if (current.width > 0 && Math.abs(current.width - width) > 1) {
+          return { width, minHeight: 0 };
+        }
+        return height > current.minHeight || current.width !== width
+          ? { width, minHeight: Math.max(current.minHeight, height) }
+          : current;
+      });
     };
     measure();
     return observeResize(node, measure);
@@ -353,7 +364,7 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
   return (
     <article
       ref={cardRef}
-      style={minHeight > 0 ? { minHeight } : undefined}
+      style={sizeFloor.minHeight > 0 ? { minHeight: sizeFloor.minHeight } : undefined}
       data-slot="merge-approval-card"
       data-approval-id={model.approvalId}
       data-merge-state={model.state}

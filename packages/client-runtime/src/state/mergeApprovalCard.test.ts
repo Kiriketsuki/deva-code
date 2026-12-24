@@ -584,7 +584,7 @@ describe("stable merge card list ordering and in-place closure", () => {
           threadId: THREAD_1,
           outcome: "merged" as const,
           cause: null,
-          seenSnapshots: new Set<CoordinatorQueueSnapshot>(),
+          recordedAtSequence: -1,
         },
       ],
     ]);
@@ -1026,7 +1026,7 @@ describe("shared in-flight lock, connection loss, and notices", () => {
       threadId: THREAD_1,
       outcome: "declined",
       cause: null,
-      seenSnapshots: new Set(),
+      recordedAtSequence: -1,
     });
     clearMergeApprovalOutcome(registry, key);
     expect(registry.get(mergeApprovalOutcomesAtom).has(key)).toBe(false);
@@ -1037,5 +1037,68 @@ describe("shared in-flight lock, connection loss, and notices", () => {
       cause: "Closed.",
     });
     dismissMergeApprovalClosedNotice(registry, key);
+  });
+
+  it("handles Show resolved snapshots for both refusals (by sequence) and connection loss (by observed snapshot object)", async () => {
+    const registry = AtomRegistry.make();
+    using _dispose = { [Symbol.dispose]: () => registry.dispose() };
+    const item = makeMergeItem() as MergeApprovalNeedsYouItem;
+    const key = mergeApprovalLockKey(ENV_A, "appr-1");
+
+    // Two distinct snapshot objects at sequence 5: one open query, one includeResolved query.
+    const openSnap5 = makeSnapshot(5, [item]);
+    const resolvedSnap5 = makeSnapshot(5, [item]);
+    syncMergeApprovalsWithSnapshot(registry, ENV_A, resolvedSnap5);
+
+    // 1. Refusal recorded while Show resolved was synced (getCurrentSnapshots only returns openSnap5).
+    await executeMergeApprovalDecision({
+      registry,
+      environmentId: ENV_A,
+      item,
+      action: "approve",
+      resolveNeedsYou: async () =>
+        AsyncResult.failure(
+          Cause.fail(
+            new CoordinatorQueueConflictError({
+              entity: "needs_you",
+              id: item.id,
+              reason: "Head moved.",
+            }),
+          ),
+        ),
+      getCurrentSnapshots: () => [openSnap5],
+      formatError: () => "fallback",
+    });
+    expect(registry.get(mergeApprovalOutcomesAtom).get(key)?.recordedAtSequence).toBe(5);
+
+    // Re-syncing the OTHER object at sequence 5 (resolvedSnap5) must NOT clear the refusal.
+    syncMergeApprovalsWithSnapshot(registry, ENV_A, resolvedSnap5);
+    expect(registry.get(mergeApprovalOutcomesAtom).get(key)?.outcome).toBe("not_merged");
+
+    // A newer snapshot at sequence 6 with the item still open DOES clear the refusal.
+    const resolvedSnap6Open = makeSnapshot(6, [item]);
+    syncMergeApprovalsWithSnapshot(registry, ENV_A, resolvedSnap6Open);
+    expect(registry.get(mergeApprovalOutcomesAtom).has(key)).toBe(false);
+
+    // 2. Connection loss while Show resolved holds resolvedSnap6Open (not returned by getCurrentSnapshots).
+    await executeMergeApprovalDecision({
+      registry,
+      environmentId: ENV_A,
+      item,
+      action: "approve",
+      resolveNeedsYou: async () => AsyncResult.failure(Cause.interrupt()),
+      getCurrentSnapshots: () => [openSnap5],
+      formatError: () => "fallback",
+    });
+    expect(registry.get(mergeApprovalInFlightAtom(key))?.kind).toBe("connection_lost");
+
+    // Re-running sync with the already-observed resolvedSnap6Open must NOT release the lock.
+    syncMergeApprovalsWithSnapshot(registry, ENV_A, resolvedSnap6Open);
+    expect(registry.get(mergeApprovalInFlightAtom(key))?.kind).toBe("connection_lost");
+
+    // After reconnect, a brand-new snapshot object even with the SAME sequence 6 releases the lock.
+    const reconnectSnap6 = makeSnapshot(6, [item]);
+    syncMergeApprovalsWithSnapshot(registry, ENV_A, reconnectSnap6);
+    expect(registry.get(mergeApprovalInFlightAtom(key))).toBeNull();
   });
 });

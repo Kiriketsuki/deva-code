@@ -737,4 +737,100 @@ describe("MergeApprovalNeedsYouCard (web)", () => {
       await page.viewport(1280, 720);
     }
   });
+
+  it("preserves refusals and connection-lost locks when Show resolved is on, and re-measures closed height when width grows", async () => {
+    const envId = EnvironmentId.make("env-web-resolved-and-width");
+    const threadId = ThreadId.make("thread-web-resolved-and-width");
+    const threadRef: ScopedThreadRef = { environmentId: envId, threadId };
+    const item = makeMergeItem(threadId, {
+      mergeApproval: { approvalId: "appr-res-width", prNumber: NonNegativeInt.make(425) },
+    });
+    let mode: "disconnect" | "conflict" = "disconnect";
+    let seq = 1;
+    using harness = createPanelTestHarness({
+      environmentId: envId,
+      threadId,
+      snapshot: makeSnapshot(threadId, seq, [item]),
+      resolvedSnapshot: makeSnapshot(threadId, seq, [item]),
+      onResolveNeedsYou: () =>
+        mode === "disconnect"
+          ? Effect.interrupt
+          : Effect.fail(
+              new CoordinatorQueueConflictError({
+                entity: "needs_you",
+                id: item.id,
+                reason: "Pull request was closed before merge.",
+              }),
+            ),
+    });
+
+    await page.viewport(390, 844);
+    try {
+      await using screen = await render(
+        <RegistryContext value={harness.registry}>
+          <CoordinatorQueuesRuntimeContext value={harness.runtimeValue}>
+            <CoordinatorQueuesPanel threadRef={threadRef} />
+          </CoordinatorQueuesRuntimeContext>
+        </RegistryContext>,
+      );
+
+      // Turn on Show resolved so the list holds an includeResolved snapshot object.
+      await userEvent.click(screen.getByRole("button", { name: "Show resolved" }));
+      await expect.element(screen.getByRole("button", { name: "Hide resolved" })).toBeVisible();
+
+      const card = screen.container.querySelector(
+        '[data-slot="merge-approval-card"][data-approval-id="appr-res-width"]',
+      ) as HTMLElement;
+      const narrowOpenHeight = Math.round(card.getBoundingClientRect().height);
+
+      // A1 part 1: connection loss with Show resolved on must stay locked until a new snapshot arrives.
+      await userEvent.click(
+        screen.getByRole("button", { name: "Approve and merge #425 into main, shop-app" }),
+      );
+      await expect
+        .element(screen.getByText("Connection lost. Deva Code checks the result."))
+        .toBeVisible();
+      await expect
+        .element(screen.getByRole("button", { name: "Approve and merge #425 into main, shop-app" }))
+        .toBeDisabled();
+
+      // Reconnect delivers a new snapshot object at the same sequence -> releases lock.
+      harness.publishResolved(makeSnapshot(threadId, seq, [item]));
+      await expect
+        .element(screen.getByRole("button", { name: "Approve and merge #425 into main, shop-app" }))
+        .toBeEnabled();
+
+      // A1 part 2: refusal error before closing snapshot with Show resolved on keeps the cause.
+      mode = "conflict";
+      await userEvent.click(
+        screen.getByRole("button", { name: "Approve and merge #425 into main, shop-app" }),
+      );
+      await expect
+        .element(screen.getByText("Not merged: Pull request was closed before merge."))
+        .toBeVisible();
+
+      seq += 1;
+      const dismissed: CoordinatorNeedsYouItem = { ...item, status: "dismissed" };
+      harness.publishResolved(makeSnapshot(threadId, seq, [dismissed]));
+      await expect
+        .element(screen.getByText("Not merged: Pull request was closed before merge."))
+        .toBeVisible();
+      await expect
+        .element(screen.getByRole("button", { name: "Approve and merge #425 into main, shop-app" }))
+        .not.toBeInTheDocument();
+
+      // Closed card keeps at least narrowOpenHeight while width stays 390px.
+      const narrowClosedHeight = Math.round(card.getBoundingClientRect().height);
+      expect(narrowClosedHeight).toBeGreaterThanOrEqual(narrowOpenHeight);
+
+      // A2: widening the viewport drops the old narrow height floor so the closed card takes its natural height.
+      await page.viewport(1000, 844);
+      await vi.waitFor(() => {
+        const wideClosedHeight = Math.round(card.getBoundingClientRect().height);
+        expect(wideClosedHeight).toBeLessThan(narrowClosedHeight - 40);
+      });
+    } finally {
+      await page.viewport(1280, 720);
+    }
+  });
 });

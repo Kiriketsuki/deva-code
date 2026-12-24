@@ -34,6 +34,8 @@ const mocks = vi.hoisted(() => ({
   executeMerge: vi.fn(),
   constitutionGet: vi.fn(),
   constitutionUpdate: vi.fn(),
+  layoutWidth: 360,
+  layoutHeight: 224,
   fontScale: 1,
 }));
 
@@ -55,12 +57,19 @@ vi.mock("react-native", () => ({
   }: Children & {
     className?: string;
     style?: { readonly minHeight?: number };
-    onLayout?: (event: { nativeEvent: { layout: { height: number } } }) => void;
+    onLayout?: (event: { nativeEvent: { layout: { width: number; height: number } } }) => void;
   }) => (
     <div
       className={className}
       data-min-height={style?.minHeight}
-      onClick={onLayout ? () => onLayout({ nativeEvent: { layout: { height: 224 } } }) : undefined}
+      onClick={
+        onLayout
+          ? () =>
+              onLayout({
+                nativeEvent: { layout: { width: mocks.layoutWidth, height: mocks.layoutHeight } },
+              })
+          : undefined
+      }
     >
       {children}
     </div>
@@ -209,6 +218,8 @@ function createHarness(initialItems: ReadonlyArray<CoordinatorNeedsYouItem>) {
   for (const fn of Object.values(mocks)) {
     if (typeof fn === "function") fn.mockReset();
   }
+  mocks.layoutWidth = 360;
+  mocks.layoutHeight = 224;
   mocks.fontScale = 1;
   const registry = AtomRegistry.make();
   const permission = Atom.make(true);
@@ -696,5 +707,13 @@ describe("MergeApprovalNeedsYouCard (mobile)", () => {
     );
     expect(h.container.textContent).toContain("Merged at abc1234.");
     expect(cardRoot.getAttribute("data-min-height")).toBe("224");
+
+    // Rotating the phone changes the width: drops the old minHeight so the closed card takes its natural height.
+    mocks.layoutWidth = 740;
+    mocks.layoutHeight = 116;
+    await act(async () => {
+      cardRoot.click();
+    });
+    expect(cardRoot.getAttribute("data-min-height")).toBeNull();
   });
 });

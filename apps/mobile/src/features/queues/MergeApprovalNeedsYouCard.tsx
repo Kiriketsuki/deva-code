@@ -105,7 +105,10 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
   const approvalId = hasCompleteMergeApproval(item) ? item.mergeApproval.approvalId : "";
   const lockKey = mergeApprovalLockKey(environmentId, approvalId);
   const inFlight = useAtomValue(mergeApprovalInFlightAtom(lockKey));
-  const [minHeight, setMinHeight] = useState(0);
+  const [sizeFloor, setSizeFloor] = useState<{
+    readonly width: number;
+    readonly minHeight: number;
+  }>({ width: 0, minHeight: 0 });
   const [localErrorState, setLocalErrorState] = useState<{
     readonly text: string;
     readonly prefixNotMerged: boolean;
@@ -341,10 +344,25 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
   return (
     <View
       onLayout={(event) => {
+        const rawWidth = event.nativeEvent.layout.width;
+        const width =
+          typeof rawWidth === "number" && Number.isFinite(rawWidth) ? Math.round(rawWidth) : 0;
         const height = Math.ceil(event.nativeEvent.layout.height);
-        if (height > minHeight) setMinHeight(height);
+        if (height <= 0) return;
+        setSizeFloor((current) => {
+          if (width > 0 && current.width > 0 && Math.abs(current.width - width) > 1) {
+            return { width, minHeight: 0 };
+          }
+          if (height > current.minHeight || (width > 0 && current.width !== width)) {
+            return {
+              width: width > 0 ? width : current.width,
+              minHeight: Math.max(current.minHeight, height),
+            };
+          }
+          return current;
+        });
       }}
-      style={minHeight > 0 ? { minHeight } : undefined}
+      style={sizeFloor.minHeight > 0 ? { minHeight: sizeFloor.minHeight } : undefined}
       className="mb-3 gap-2 rounded-[20px] border border-border bg-card px-3 py-3"
     >
       {threadHeader ?? null}

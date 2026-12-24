@@ -37,6 +37,7 @@ const GITHUB_PR_URL_PATTERN =
   /^https?:\/\/github\.com\/([^/\s]+\/[^/\s]+)\/pull\/(\d+)(?:[/?#].*)?$/i;
 
 const MAX_RECORDED_OUTCOMES = 200;
+const MAX_OBSERVED_SNAPSHOTS_PER_ENV = 32;
 
 export const MERGE_RULES_BLOCK_CAUSE_CODES: ReadonlySet<MergeBlockCauseCode> = new Set([
   "main_merges_paused",
@@ -76,7 +77,7 @@ export interface MergeApprovalRecordedOutcome {
   readonly threadId: ThreadId;
   readonly outcome: MergeApprovalClosedOutcome;
   readonly cause: string | null;
-  readonly seenSnapshots: ReadonlySet<CoordinatorQueueSnapshot>;
+  readonly recordedAtSequence: number;
 }
 
 export interface MergeApprovalClosedNotice {
@@ -727,6 +728,51 @@ export const mergeApprovalOutcomesAtom = Atom.make<
   ReadonlyMap<string, MergeApprovalRecordedOutcome>
 >(new Map()).pipe(Atom.keepAlive, Atom.withLabel("merge-approval-outcomes"));
 
+interface MergeSnapshotWatermark {
+  readonly snapshots: ReadonlyArray<CoordinatorQueueSnapshot>;
+  readonly maxSequence: number;
+}
+
+const mergeObservedSnapshotsAtom = Atom.make<ReadonlyMap<EnvironmentId, MergeSnapshotWatermark>>(
+  new Map(),
+).pipe(Atom.keepAlive, Atom.withLabel("merge-observed-snapshots"));
+
+function observeMergeSnapshot(
+  registry: AtomRegistry.AtomRegistry,
+  environmentId: EnvironmentId,
+  snapshot: CoordinatorQueueSnapshot,
+): void {
+  const current = registry.get(mergeObservedSnapshotsAtom);
+  const existing = current.get(environmentId);
+  const alreadyHas = existing !== undefined && existing.snapshots.includes(snapshot);
+  const nextMax = Math.max(existing?.maxSequence ?? -1, snapshot.sequence);
+  if (alreadyHas && existing.maxSequence === nextMax) return;
+  const snapshots = alreadyHas
+    ? existing.snapshots
+    : [...(existing?.snapshots ?? []), snapshot].slice(-MAX_OBSERVED_SNAPSHOTS_PER_ENV);
+  const next = new Map(current);
+  next.set(environmentId, { snapshots, maxSequence: nextMax });
+  registry.set(mergeObservedSnapshotsAtom, next);
+}
+
+function collectKnownSnapshots(
+  registry: AtomRegistry.AtomRegistry,
+  environmentId: EnvironmentId,
+  directSnapshots: ReadonlyArray<CoordinatorQueueSnapshot>,
+): {
+  readonly snapshots: ReadonlySet<CoordinatorQueueSnapshot>;
+  readonly maxSequence: number;
+} {
+  const watermark = registry.get(mergeObservedSnapshotsAtom).get(environmentId);
+  const snapshots = new Set<CoordinatorQueueSnapshot>(watermark?.snapshots ?? []);
+  let maxSequence = watermark?.maxSequence ?? -1;
+  for (const snapshot of directSnapshots) {
+    snapshots.add(snapshot);
+    if (snapshot.sequence > maxSequence) maxSequence = snapshot.sequence;
+  }
+  return { snapshots, maxSequence };
+}
+
 export function recordMergeApprovalOutcome(
   registry: AtomRegistry.AtomRegistry,
   key: string,
@@ -779,6 +825,7 @@ export function releaseMergeApprovalsOnSnapshot(
   snapshot: CoordinatorQueueSnapshot | null,
 ): void {
   if (snapshot === null) return;
+  observeMergeSnapshot(registry, environmentId, snapshot);
   const current = registry.get(mergeApprovalsInFlightAtom);
   let changed = false;
   const next = new Map(current);
@@ -797,7 +844,7 @@ export function releaseMergeApprovalsOnSnapshot(
 
 /**
  * Syncs a fresh server snapshot against connection-lost locks and pending refusal outcomes.
- * Only clears a recorded refusal when a snapshot newer than the refusal still lists the item open.
+ * Only clears a recorded refusal when a snapshot with a higher sequence still lists the item open.
  */
 export function syncMergeApprovalsWithSnapshot(
   registry: AtomRegistry.AtomRegistry,
@@ -822,7 +869,7 @@ export function syncMergeApprovalsWithSnapshot(
   for (const [key, recorded] of current) {
     if (recorded.environmentId !== environmentId || recorded.outcome !== "not_merged") continue;
     if (options?.threadId !== undefined && recorded.threadId !== options.threadId) continue;
-    if (recorded.seenSnapshots.has(snapshot)) continue;
+    if (snapshot.sequence <= recorded.recordedAtSequence) continue;
     if (openKeys.has(key)) {
       next.delete(key);
       changed = true;
@@ -920,7 +967,7 @@ export async function executeMergeApprovalDecision(input: {
           threadId: item.threadId,
           outcome,
           cause: null,
-          seenSnapshots: new Set(),
+          recordedAtSequence: -1,
         });
         dismissMergeApprovalClosedNotice(registry, lockKey);
         return {
@@ -936,14 +983,16 @@ export async function executeMergeApprovalDecision(input: {
         };
       }
       if (isAtomCommandOutcomeUnknown(result) || isAtomCommandInterrupted(result)) {
+        const known = collectKnownSnapshots(registry, environmentId, input.getCurrentSnapshots());
         return {
           result: { kind: "connection_lost" as const },
-          connectionLost: { seenSnapshots: input.getCurrentSnapshots() },
+          connectionLost: { seenSnapshots: [...known.snapshots] },
         };
       }
       const error = squashAtomCommandFailure(result);
       const cause = extractConflictReason(error) ?? input.formatError(error);
       const snapshotsNow = input.getCurrentSnapshots();
+      const known = collectKnownSnapshots(registry, environmentId, snapshotsNow);
       const alreadyGone =
         isCoordinatorQueueNotFoundError(error) ||
         (snapshotsNow.length > 0 &&
@@ -952,13 +1001,13 @@ export async function executeMergeApprovalDecision(input: {
               (candidate) => candidate.id === item.id && candidate.status === "open",
             ),
           ));
-      // Always record the refusal with present snapshots so error-before-snapshot keeps the cause.
+      // Always record the refusal with the highest known sequence so old open/resolved snapshots never clear it.
       recordMergeApprovalOutcome(registry, lockKey, {
         environmentId,
         threadId: item.threadId,
         outcome: "not_merged",
         cause,
-        seenSnapshots: new Set(snapshotsNow),
+        recordedAtSequence: known.maxSequence,
       });
       if (alreadyGone) {
         if (input.trackClosedNotice) {
@@ -1010,7 +1059,7 @@ export async function executeMergeApprovalCustomAction(input: {
         threadId: item.threadId,
         outcome,
         cause: null,
-        seenSnapshots: new Set(),
+        recordedAtSequence: -1,
       });
       dismissMergeApprovalClosedNotice(registry, lockKey);
       return {
