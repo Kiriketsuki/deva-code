@@ -125,8 +125,8 @@ type MeteredTurn = Charge & { driver: string; metered: boolean };
 
 /**
  * A longer gap loads all turns again. No index helps the event range, and each row holds a large
- * payload. In #384 the range cost about 50 us for each event and the full load 919 ms, so both
- * ways cost the same near 20,000 events.
+ * payload. On a busy server the range cost about 50 us for each event and the full load 919 ms, so
+ * both ways cost the same near 20,000 events.
  */
 export const MAX_EVENT_GAP = 20_000;
 
