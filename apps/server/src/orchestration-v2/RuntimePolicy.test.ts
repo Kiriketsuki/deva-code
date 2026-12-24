@@ -2,6 +2,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
+  DEFAULT_SERVER_SETTINGS,
   EventId,
   type ManagedPolicySummary,
   type ModelSelection,
@@ -15,8 +16,17 @@ import {
   ThreadId,
 } from "@deva/contracts";
 import type { ProviderInstance } from "@deva/provider-core/server/driver";
+import * as FeatureFlags from "@deva/shared/FeatureFlags";
+import * as HostProcess from "@deva/shared/HostProcess";
+import { applyServerSettingsPatch } from "@deva/shared/serverSettings";
+import * as SourceControlHost from "@deva/source-control-core/server/SourceControlHost";
+import * as SourceControlRateLimit from "@deva/source-control-core/server/SourceControlRateLimit";
+import * as GitHubDriver from "@deva/source-control-github/server/driver";
+import * as TestSourceControlHost from "@deva/source-control-testing/TestSourceControlHost";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as HttpClient from "effect/http/HttpClient";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Redacted from "effect/Redacted";
 import * as ProviderAdapter from "@deva/provider-core/server/ProviderAdapter";
 import * as Layer from "effect/Layer";
@@ -24,8 +34,10 @@ import * as Stream from "effect/Stream";
 
 import * as ServerConfig from "../config.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as BuiltInDrivers from "../sourceControl/builtInDrivers.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as TaskFolderStore from "../workspace/TaskFolderStore.ts";
@@ -369,31 +381,192 @@ it.effect("leaves a provider instance's own GitHub token in charge of its agents
 );
 
 it.effect.each([
-  { login: "a chosen login", variables: { GH_TOKEN: Redacted.make("work-token") }, given: 2 },
-  { login: "no chosen login", variables: {}, given: 0 },
-])("hands out no real token while the settings are unreadable: $login", ({ variables, given }) =>
-  Effect.gen(function* () {
-    const policy = yield* RuntimePolicy.RuntimePolicyV2;
-    const thread = makeThread({ now: yield* DateTime.now, worktreePath: null });
-    const turn = yield* policy.resolve({ thread, modelSelection });
-    const values = Object.values(ProviderAdapter.runtimePolicyEnvironment(turn));
-    assert.deepEqual(
-      values,
-      Array.from({ length: given }, () => "withheld-by-deva-code"),
+  {
+    instanceId: "codex",
+    login: "a chosen login",
+    variables: { GH_TOKEN: Redacted.make("work-token") },
+    given: 2,
+  },
+  { instanceId: "codex", login: "no chosen login", variables: {}, given: 0 },
+  {
+    instanceId: "acpRegistry",
+    login: "a chosen login",
+    variables: AgentSourceControlEnvironment.UNREADABLE_LOGIN,
+    given: 2,
+  },
+  { instanceId: "acpRegistry", login: "no chosen login", variables: {}, given: 0 },
+])(
+  "hands out no real token while the settings are unreadable ($instanceId, $login)",
+  ({ instanceId, variables, given }) =>
+    Effect.gen(function* () {
+      const policy = yield* RuntimePolicy.RuntimePolicyV2;
+      const thread = makeThread({ now: yield* DateTime.now, worktreePath: null });
+      const turn = yield* policy.resolve({
+        thread,
+        modelSelection: {
+          instanceId: ProviderInstanceId.make(instanceId),
+          model: "test-model",
+        },
+      });
+      const values = Object.values(ProviderAdapter.runtimePolicyEnvironment(turn));
+      assert.deepEqual(
+        values,
+        Array.from({ length: given }, () => "withheld-by-deva-code"),
+      );
+    }).pipe(
+      Effect.provide(
+        layerWithPolicy(undefined, {
+          settingsUnreadable: true,
+          agentEnvironment: Layer.succeed(
+            AgentSourceControlEnvironment.AgentSourceControlEnvironment,
+            AgentSourceControlEnvironment.AgentSourceControlEnvironment.of({
+              forCheckout: () => Effect.succeed(variables),
+            }),
+          ),
+        }),
+      ),
+    ),
+);
+
+it.effect(
+  "hands out the fixed text when a choice changes and the driver's settings read fails",
+  () => {
+    const state = {
+      owners: { acme: "work" } as Record<string, string>,
+      failRead: null as number | null,
+      reads: 0,
+    };
+    const readSettings = Effect.gen(function* () {
+      state.reads++;
+      if (state.failRead === state.reads) {
+        return yield* new ServerSettingsError({
+          settingsPath: "/test/settings.json",
+          operation: "read-file",
+          cause: "made-up failure",
+        });
+      }
+      return applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
+        sourceControlHosts: {
+          github: { hosts: { "github.com": { enabled: true, owners: state.owners } } },
+        },
+      });
+    });
+    const layerSettings = Layer.effect(
+      ServerSettings.ServerSettingsService,
+      Effect.map(ServerSettings.ServerSettingsService, (service) =>
+        ServerSettings.ServerSettingsService.of({
+          ...service,
+          getSettings: readSettings,
+        }),
+      ),
+    ).pipe(Layer.provide(ServerSettings.layerTest({})));
+    const layerHost = Layer.effect(
+      SourceControlHost.SourceControlHost,
+      Effect.map(SourceControlHost.SourceControlHost, (host) =>
+        SourceControlHost.SourceControlHost.of({
+          ...host,
+          settings: {
+            ...host.settings,
+            get: readSettings,
+            getWithSecrets: () => readSettings,
+          },
+        }),
+      ),
+    ).pipe(
+      Layer.provide(
+        TestSourceControlHost.layer({
+          process: {
+            run: (run) => {
+              if (run.command === "git") {
+                return Effect.succeed(
+                  TestSourceControlHost.processOutput(
+                    run.args[0] === "remote"
+                      ? "origin\thttps://github.com/acme/web.git (fetch)\n"
+                      : "",
+                    { exitCode: ChildProcessSpawner.ExitCode(run.args[0] === "config" ? 1 : 0) },
+                  ),
+                );
+              }
+              const userIndex = run.args.indexOf("--user");
+              const user = userIndex >= 0 ? run.args[userIndex + 1] : undefined;
+              return Effect.succeed(
+                TestSourceControlHost.processOutput(
+                  user === "work" ? "work-token\n" : user === "other" ? "other-token\n" : "",
+                ),
+              );
+            },
+          },
+        }),
+      ),
     );
-  }).pipe(
-    Effect.provide(
-      layerWithPolicy(undefined, {
-        settingsUnreadable: true,
-        agentEnvironment: Layer.succeed(
-          AgentSourceControlEnvironment.AgentSourceControlEnvironment,
-          AgentSourceControlEnvironment.AgentSourceControlEnvironment.of({
-            forCheckout: () => Effect.succeed(variables),
+    const layerDrivers = Layer.effect(
+      BuiltInDrivers.SourceControlDrivers,
+      GitHubDriver.driver.make.pipe(Effect.map((driver) => BuiltInDrivers.fromInstances([driver]))),
+    ).pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          layerHost,
+          SourceControlRateLimit.layer,
+          FeatureFlags.layerTest(),
+          NodeServices.layer,
+          NodeCrypto.layer,
+          Layer.succeed(HostProcess.Environment, {}),
+          Layer.succeed(
+            HttpClient.HttpClient,
+            HttpClient.make(() => Effect.die("unexpected http")),
+          ),
+        ),
+      ),
+    );
+    const layerAgentEnvironment = AgentSourceControlEnvironment.layer.pipe(
+      Layer.provide(layerDrivers),
+      Layer.provide(
+        Layer.succeed(
+          RepositoryIdentityResolver.RepositoryIdentityResolver,
+          RepositoryIdentityResolver.RepositoryIdentityResolver.of({
+            resolve: () => Effect.succeed(null),
           }),
         ),
-      }),
-    ),
-  ),
+      ),
+    );
+    const layer = RuntimePolicy.layerFromProjectStore.pipe(
+      Layer.provide(layerSettings),
+      Layer.provide(layerAgentEnvironment),
+      Layer.provide(layerWorkspaceFoldersTest()),
+      Layer.provide(
+        Layer.succeed(ProviderInstanceRegistry.ProviderInstanceRegistry, {
+          getInstance: (instanceId) => Effect.succeed(providerInstanceFor(instanceId)),
+          listInstances: Effect.succeed([]),
+          listUnavailable: Effect.succeed([]),
+          streamChanges: Stream.empty,
+          subscribeChanges: Effect.never,
+        }),
+      ),
+      Layer.provide(seededProjectStoreLayer()),
+    );
+    return Effect.gen(function* () {
+      const policy = yield* RuntimePolicy.RuntimePolicyV2;
+      const thread = makeThread({ now: yield* DateTime.now, worktreePath: null });
+      const first = yield* policy.resolve({ thread, modelSelection });
+      assert.deepEqual(ProviderAdapter.runtimePolicyEnvironment(first), { GH_TOKEN: "work-token" });
+
+      // First settings read passes in RuntimePolicy and the second fails in the GitHub driver.
+      state.owners = { acme: "other" };
+      state.reads = 0;
+      state.failRead = 2;
+      const second = yield* policy.resolve({ thread, modelSelection });
+      assert.deepEqual(ProviderAdapter.runtimePolicyEnvironment(second), {
+        GH_TOKEN: "withheld-by-deva-code",
+        GITHUB_TOKEN: "withheld-by-deva-code",
+      });
+
+      state.failRead = null;
+      const third = yield* policy.resolve({ thread, modelSelection });
+      assert.deepEqual(ProviderAdapter.runtimePolicyEnvironment(third), {
+        GH_TOKEN: "other-token",
+      });
+    }).pipe(Effect.provide(layer));
+  },
 );
 
 it.layer(layerTest)("RuntimePolicyV2", (it) => {

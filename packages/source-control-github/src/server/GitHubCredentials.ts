@@ -148,11 +148,13 @@ export class GitHubCredentials extends Context.Service<
   {
     /**
      * The token for a repository on `host`, given as `owner/name` or just its owner. Without one,
-     * or for one Settings have no rule for, it is the host's account.
+     * or for one Settings have no rule for, it is the host's account. When `accounts` is given,
+     * the caller already read Settings and fixes the login list instead of reading again.
      */
     readonly get: (
       host: string,
       repository?: string | null,
+      accounts?: ReadonlyArray<string>,
     ) => Effect.Effect<GitHubCredential, GitHubCredentialUnavailableError>;
     /** The token saved in Settings for `host`, which outranks every other source. */
     readonly saved: (
@@ -294,10 +296,32 @@ export const make = Effect.gen(function* () {
       ),
     );
 
+  const decodeGitHubSettings = Schema.decodeUnknownOption(GitHubClient.settings);
+
   const readSettings = (settings: ServerSettings) =>
     readSourceControlHostSettings(
       GitHubClient.settings,
       settings.sourceControlHosts[GitHubClient.definition.kind],
+    );
+
+  const readStrictHostChoice = (host: string) =>
+    sourceControlHost.settings.get.pipe(
+      Effect.mapError((cause) => new GitHubCliFailedError({ host, cause })),
+      Effect.flatMap((settings) =>
+        Option.match(
+          decodeGitHubSettings(settings.sourceControlHosts[GitHubClient.definition.kind] ?? {}),
+          {
+            onNone: () =>
+              Effect.fail(
+                new GitHubCliFailedError({
+                  host,
+                  cause: "Invalid GitHub source control settings.",
+                }),
+              ),
+            onSome: (decoded) => Effect.succeed(decoded.hosts[host]),
+          },
+        ),
+      ),
     );
 
   const hostChoice = (host: string) =>
@@ -375,14 +399,14 @@ export const make = Effect.gen(function* () {
   });
 
   return GitHubCredentials.of({
-    get: Effect.fn("GitHubCredentials.get")(function* (rawHost, repository) {
+    get: Effect.fn("GitHubCredentials.get")(function* (rawHost, repository, chosenAccounts) {
       const host = normalizeHost(rawHost);
       const fromSettings = yield* saved(host);
       if (Option.isSome(fromSettings)) return fromSettings.value;
-      const choice = yield* hostChoice(host);
+      const choice = chosenAccounts === undefined ? yield* readStrictHostChoice(host) : undefined;
       const credential = yield* Cache.get(
         cache,
-        cacheKey(host, hostAccountsFor(choice, repository)),
+        cacheKey(host, chosenAccounts ?? hostAccountsFor(choice, repository)),
       );
       const { account: _hostAccount, ...rules } = choice ?? {};
       return credential.source === "gh" &&
