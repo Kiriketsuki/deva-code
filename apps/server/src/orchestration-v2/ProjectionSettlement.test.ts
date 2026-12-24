@@ -754,3 +754,31 @@ it.effect("sql: candidates carry the role and settle policy the service checks",
     assert.strictEqual(byId.get(override)?.settlePolicy, "auto");
   }).pipe(Effect.provide(layerSql)),
 );
+
+it.effect("sql: an open user-decidable merge approval holds a thread out of settlement", () =>
+  Effect.gen(function* () {
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const sql = yield* SqlClient.SqlClient;
+    const userApproval = yield* createThread("merge-user-approval");
+    const cappedApproval = yield* createThread("merge-capped-approval");
+    const ids = () =>
+      store.getSettlementCandidates().pipe(Effect.map((rows) => new Set(rows.map((row) => row.id))));
+
+    yield* sql`
+      INSERT INTO governance_merge_approvals (
+        id, thread_id, pr_url, head_sha, base_ref, capping_owner_thread_ids_json,
+        owner_decisions_json, status, created_at
+      ) VALUES
+        ('approval-user', ${userApproval}, 'https://github.com/acme/app/pull/1', 'a', 'main', '[]', '{}', 'pending', '2026-12-24T00:00:00.000Z'),
+        ('approval-capped', ${cappedApproval}, 'https://github.com/acme/app/pull/2', 'b', 'integration', '["owner-1"]', '{}', 'pending', '2026-12-24T00:00:00.000Z')
+    `;
+
+    const held = yield* ids();
+    assert.isFalse(held.has(userApproval));
+    assert.isTrue(held.has(cappedApproval));
+
+    yield* sql`UPDATE governance_merge_approvals SET status = 'rejected' WHERE id = 'approval-user'`;
+    const released = yield* ids();
+    assert.isTrue(released.has(userApproval));
+  }).pipe(Effect.provide(layerSql)),
+);
