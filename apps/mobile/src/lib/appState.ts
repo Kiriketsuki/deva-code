@@ -24,10 +24,16 @@ export function useAppActive(): boolean {
   return useSyncExternalStore(subscribeAppState, isAppActive);
 }
 
-// The Android background alert service keeps JS timers active even when a screen is hidden.
+/**
+ * The Android background alert service keeps JS timers active even when a screen is hidden.
+ * Android reports "background" on each activity pause, so a permission dialog also stops polls.
+ */
+export function isScreenPollingEnabled(): boolean {
+  return Platform.OS !== "android" || isAppActive();
+}
+
 export function useScreenPollingEnabled(): boolean {
-  const active = useAppActive();
-  return Platform.OS !== "android" || active;
+  return useSyncExternalStore(subscribeAppState, isScreenPollingEnabled);
 }
 
 function isAppForeground(): boolean {

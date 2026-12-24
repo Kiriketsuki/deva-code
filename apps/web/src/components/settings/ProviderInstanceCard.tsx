@@ -1,5 +1,6 @@
 import { thrownErrorMessage } from "@deva/client-runtime/errors";
 import { managedInstanceLocks } from "@deva/client-runtime/managed-instance-locks";
+import { projectLoginSwitch, withProjectLogin } from "@deva/client-runtime/project-login-switch";
 import {
   type EnvironmentDraftRow,
   environmentRowBlocksPublish,
@@ -888,6 +889,8 @@ export function ProviderInstanceCard({
   const updateUsageAccess = (allowed: boolean) =>
     onUpdate({ ...instance, usageAccess: allowed ? "allowed" : "denied" });
 
+  const projectLogin = projectLoginSwitch(instance, instance.driver, m);
+
   const updateAccentColor = (value: string) => {
     const normalized = normalizeProviderAccentColor(value);
     const { accentColor: _omit, ...rest } = instance;
@@ -1357,6 +1360,20 @@ export function ProviderInstanceCard({
             }
           />
         ) : null}
+        <SettingsRow
+          title={projectLogin.title}
+          description={projectLogin.description}
+          control={
+            <Switch
+              checked={projectLogin.given}
+              disabled={readOnly}
+              onCheckedChange={(checked) =>
+                onUpdate(withProjectLogin(instance, instance.driver, Boolean(checked)))
+              }
+              aria-label={gt`GitHub login of the project for ${{ provider: displayName }}`}
+            />
+          }
+        />
       </SettingsSection>
 
       {setup || environmentFields.length > 0 ? (

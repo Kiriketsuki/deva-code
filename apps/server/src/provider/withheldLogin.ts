@@ -1,51 +1,63 @@
-import type { ProviderInstanceEnvironment } from "@deva/contracts";
+import {
+  givesProjectLogin,
+  isOutsideProviderDriver,
+  type ProviderInstanceEnvironment,
+  type ProviderProjectLogin,
+  type ResolvedProviderInstanceEnvironment,
+} from "@deva/contracts";
 
-/** What an outside provider gets in place of a GitHub token. A change restarts live agents. */
+/** What an agent gets in place of a withheld GitHub token. A change restarts live agents. */
 const WITHHELD_LOGIN = "withheld-by-deva-code";
 
 const LOGIN_VARIABLES = ["GH_TOKEN", "GITHUB_TOKEN"] as const;
-
-/** Drivers whose model runs at a company the user did not sign in to through a first-party tool. */
-const OUTSIDE_DRIVERS: ReadonlySet<string> = new Set(["acpRegistry", "deepseekHarness"]);
-
-export const withholdsLogin = (driver: string): boolean => OUTSIDE_DRIVERS.has(driver);
+type LoginVariable = (typeof LOGIN_VARIABLES)[number];
+type LoginVariables = Readonly<Record<LoginVariable, string>>;
 
 interface LoginInstance {
   readonly driver: string;
+  readonly projectLogin?: ProviderProjectLogin | undefined;
   readonly environment?: ProviderInstanceEnvironment | undefined;
 }
 
-interface WithheldLogin {
-  readonly set: Readonly<Record<string, string>>;
-  readonly unset: ReadonlyArray<string>;
-}
+const everyLoginVariable = (value: string): LoginVariables => ({
+  GH_TOKEN: value,
+  GITHUB_TOKEN: value,
+});
 
-// Windows reads variable names without regard to case.
-const canonicalName = (name: string, platform: NodeJS.Platform): string =>
-  platform === "win32" ? name.toUpperCase() : name;
+/** The login variable that `name` spells. Windows reads names without regard to case. */
+const loginVariable = (name: string, platform: NodeJS.Platform): LoginVariable | undefined => {
+  const canonical = platform === "win32" ? name.toUpperCase() : name;
+  return LOGIN_VARIABLES.find((variable) => variable === canonical);
+};
 
-const isLoginVariable = (name: string, platform: NodeJS.Platform): boolean =>
-  LOGIN_VARIABLES.some((variable) => variable === canonicalName(name, platform));
+const ownValue = (instance: LoginInstance, name: LoginVariable, platform: NodeJS.Platform) =>
+  instance.environment?.findLast((variable) => loginVariable(variable.name, platform) === name)
+    ?.value;
 
-/**
- * The login variables of an outside provider, or undefined for a provider that keeps the server's.
- * With an own token on the instance the other name stays unset, because `gh` reads `GH_TOKEN` first
- * and the fixed text would then hide an own `GITHUB_TOKEN`.
- */
+/** For a tool that several instances share. No single switch decides there, and it needs no login. */
+export const NO_LOGIN_VARIABLES = everyLoginVariable("");
+
+// Both names always get a value, because a process that extends `process.env` would fill a missing
+// one from the server. Beside an own token it is empty: `gh` reads `GH_TOKEN` first and ignores an
+// empty one, while the fixed text would hide an own `GITHUB_TOKEN`.
+/** What replaces the server's login for an instance, or undefined when it has the project login. */
 export function withheldLogin(
   instance: LoginInstance,
   platform: NodeJS.Platform,
-): WithheldLogin | undefined {
-  if (!withholdsLogin(instance.driver)) return undefined;
-  const own = new Set(
-    (instance.environment ?? [])
-      .map((variable) => canonicalName(variable.name, platform))
-      .filter((name) => isLoginVariable(name, platform)),
-  );
-  return own.size === 0
-    ? { set: Object.fromEntries(LOGIN_VARIABLES.map((name) => [name, WITHHELD_LOGIN])), unset: [] }
-    : { set: {}, unset: LOGIN_VARIABLES.filter((name) => !own.has(name)) };
+): LoginVariables | undefined {
+  if (givesProjectLogin(instance)) return undefined;
+  const hasOwn = LOGIN_VARIABLES.some((name) => ownValue(instance, name, platform) !== undefined);
+  return hasOwn ? NO_LOGIN_VARIABLES : everyLoginVariable(WITHHELD_LOGIN);
 }
+
+/** Whether the variables of a runtime policy hold a login. */
+export const holdsLogin = (variables: Readonly<Record<string, unknown>> | undefined): boolean =>
+  LOGIN_VARIABLES.some((name) => variables !== undefined && Object.hasOwn(variables, name));
+
+const withoutLogin = (environment: NodeJS.ProcessEnv, platform: NodeJS.Platform) =>
+  Object.fromEntries(
+    Object.entries(environment).filter(([name]) => loginVariable(name, platform) === undefined),
+  );
 
 /** The server environment that the processes of an instance start from. */
 export function hostEnvironmentForInstance(
@@ -54,12 +66,57 @@ export function hostEnvironmentForInstance(
   platform: NodeJS.Platform,
 ): NodeJS.ProcessEnv {
   const login = withheldLogin(instance, platform);
-  if (login === undefined) return hostEnvironment;
+  return login === undefined
+    ? hostEnvironment
+    : { ...withoutLogin(hostEnvironment, platform), ...login };
+}
+
+/**
+ * The variables a driver starts an instance with. A first-party driver can start from `process.env`
+ * instead of the environment above, so its own variables carry the withheld login.
+ */
+export function launchVariablesForInstance(
+  instance: LoginInstance,
+  variables: ResolvedProviderInstanceEnvironment,
+  platform: NodeJS.Platform,
+): ResolvedProviderInstanceEnvironment {
+  const login = withheldLogin(instance, platform);
+  // An outside provider keeps its list as it is, because the key of a saved sign-in holds it.
+  if (login === undefined || isOutsideProviderDriver(instance.driver)) return variables;
+  return [
+    // The own variables come later, so an own token replaces the empty value.
+    ...LOGIN_VARIABLES.map((name) => ({ name, value: login[name], sensitive: false })),
+    ...variables,
+  ];
+}
+
+/**
+ * The environment of an update command. The command can wait for minutes after its environment was
+ * built, so the settings of the start decide, and a login of the server in it never stays.
+ */
+export function updateEnvironmentForInstance(
+  instance: LoginInstance,
+  environment: NodeJS.ProcessEnv,
+  hostEnvironment: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform,
+): NodeJS.ProcessEnv {
+  const login = withheldLogin(instance, platform);
+  if (login === undefined) return environment;
+  const settled = (name: LoginVariable) => {
+    const own = ownValue(instance, name, platform);
+    const built = Object.entries(environment).find(
+      ([key]) => loginVariable(key, platform) === name,
+    )?.[1];
+    // A native updater gets none of the instance's variables, the own token included.
+    if (own === undefined || built === undefined) return login[name];
+    if (typeof own === "string") return own;
+    // Only the built environment holds the value of a secret reference.
+    return built === hostEnvironment[name] ? login[name] : built;
+  };
   return {
-    ...Object.fromEntries(
-      Object.entries(hostEnvironment).filter(([name]) => !isLoginVariable(name, platform)),
-    ),
-    ...login.set,
+    ...withoutLogin(environment, platform),
+    GH_TOKEN: settled("GH_TOKEN"),
+    GITHUB_TOKEN: settled("GITHUB_TOKEN"),
   };
 }
 
@@ -75,11 +132,10 @@ export function environmentLookupForInstance(
   const login = withheldLogin(instance, platform);
   if (login === undefined) return lookup;
   return (name) => {
-    if (!isLoginVariable(name, platform)) return lookup(name);
-    const canonical = canonicalName(name, platform);
-    const own = instance.environment?.findLast(
-      (variable) => canonicalName(variable.name, platform) === canonical,
-    )?.value;
-    return typeof own === "string" ? own : login.set[canonical];
+    const variable = loginVariable(name, platform);
+    if (variable === undefined) return lookup(name);
+    const own = ownValue(instance, variable, platform);
+    // An empty value reads as unset, so the server is left out instead of started without a login.
+    return typeof own === "string" ? own : login[variable] || undefined;
   };
 }

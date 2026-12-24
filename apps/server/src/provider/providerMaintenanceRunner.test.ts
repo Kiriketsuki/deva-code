@@ -6,6 +6,8 @@ import {
   ProviderInstanceId,
   type ServerProvider,
   type ServerProviderUpdateState,
+  type ProviderInstanceEnvironmentVariable,
+  SecretProviderId,
 } from "@deva/contracts";
 import { ServerProviderUpdateError } from "@deva/contracts";
 import * as Cause from "effect/Cause";
@@ -269,6 +271,7 @@ const makeTestRunner = (
     })),
   },
   latestVersions: Layer.Layer<ProviderLatestVersions.ProviderLatestVersions> = ProviderLatestVersions.layer,
+  settings: Parameters<typeof Settings.ServerSettingsService.layerTest>[0] = {},
 ) => {
   const readManifest = Effect.sync(() => (typeof manifest === "function" ? manifest() : manifest));
   return Layer.build(
@@ -284,6 +287,7 @@ const makeTestRunner = (
             refreshInBackground: Effect.void,
           }),
           latestVersions,
+          Settings.ServerSettingsService.layerTest(settings),
           NodeFileSystem.layer,
           // Layers memoize by reference, so a test that provides the gate shares it.
           ProviderInstallationGate.layer,
@@ -301,6 +305,17 @@ function replaceServerEnv(values: Record<string, string | undefined>) {
     else process.env[key] = value;
   }
   return previous;
+}
+
+const WITHHELD = "withheld-by-deva-code";
+const SECRET = { provider: SecretProviderId.make("vault"), reference: "op://a/b/c" };
+interface UpdateLoginRow {
+  readonly name: string;
+  readonly off?: boolean;
+  readonly own?: ProviderInstanceEnvironmentVariable["value"];
+  /** The environment that the capabilities built for the command. */
+  readonly built?: NodeJS.ProcessEnv;
+  readonly login: ReadonlyArray<string>;
 }
 
 describe("providerMaintenanceRunner", () => {
@@ -510,6 +525,141 @@ describe("providerMaintenanceRunner", () => {
       assert.isTrue(yield* machineHasWork(`${directory}/file`));
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
+
+  it.effect.each([
+    { name: "on", login: ["made-up-a", "made-up-b"] },
+    { name: "off", off: true, login: [WITHHELD, WITHHELD] },
+    // A native updater does not get the own token, so the server's must not stand in for it.
+    { name: "off beside an own token", off: true, own: "made-up-own", login: ["", ""] },
+    // A package manager gets the environment of the instance, which was built before the wait.
+    {
+      name: "off since the environment was built",
+      off: true,
+      built: { GH_TOKEN: "made-up-a", GITHUB_TOKEN: "made-up-b" },
+      login: [WITHHELD, WITHHELD],
+    },
+    {
+      name: "off, with an own token in the environment",
+      off: true,
+      own: "made-up-own",
+      built: { GH_TOKEN: "made-up-own", GITHUB_TOKEN: "" },
+      login: ["made-up-own", ""],
+    },
+    {
+      name: "off since the environment was built, beside an own token",
+      off: true,
+      own: "made-up-own",
+      built: { GH_TOKEN: "made-up-a", GITHUB_TOKEN: "made-up-b" },
+      login: ["made-up-own", ""],
+    },
+    {
+      name: "off, with an own token from a secret provider",
+      off: true,
+      own: SECRET,
+      built: { GH_TOKEN: "made-up-secret", GITHUB_TOKEN: "" },
+      login: ["made-up-secret", ""],
+    },
+    {
+      name: "off since the environment was built, beside a secret that was not read",
+      off: true,
+      own: SECRET,
+      built: { GH_TOKEN: "made-up-a", GITHUB_TOKEN: "made-up-b" },
+      login: ["", ""],
+    },
+  ] as ReadonlyArray<UpdateLoginRow>)(
+    "updates with the login of the server only with the switch $name",
+    (row) => {
+      const logins: Array<ReadonlyArray<string | undefined>> = [];
+      return Effect.gen(function* () {
+        const { registry } = yield* makeRegistry(baseNativeCliProvider);
+        const capabilities = lifecycleFor(NATIVE_CLI_DRIVER);
+        const updater = yield* makeTestRunner(
+          {
+            ...registry,
+            getProviderMaintenanceCapabilitiesForInstance: () =>
+              Effect.succeed({
+                ...capabilities,
+                update:
+                  capabilities.update === null || row.built === undefined
+                    ? capabilities.update
+                    : { ...capabilities.update, env: row.built },
+              }),
+          },
+          undefined,
+          undefined,
+          {
+            providerInstances: {
+              [NATIVE_CLI_INSTANCE_ID]: {
+                driver: NATIVE_CLI_DRIVER,
+                ...(row.off === true ? { projectLogin: "withheld" as const } : {}),
+                environment:
+                  row.own === undefined
+                    ? []
+                    : [{ name: "GH_TOKEN", value: row.own, sensitive: true }],
+              },
+            },
+          },
+        );
+        yield* updater.updateProvider(NATIVE_CLI_DRIVER);
+        assert.deepStrictEqual(logins, [row.login]);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            layerNonWindowsPlatform,
+            layerLatestVersionHttpClient("1.0.0"),
+            layerMockSpawner((_command, _args, { env }) => {
+              logins.push([env?.GH_TOKEN, env?.GITHUB_TOKEN]);
+              return {};
+            }),
+          ),
+        ),
+        Effect.provideService(HostProcess.Environment, {
+          GH_TOKEN: "made-up-a",
+          GITHUB_TOKEN: "made-up-b",
+        }),
+      );
+    },
+  );
+
+  it.effect("looks up the version after the wait with the environment of that moment", () => {
+    const steps: Array<string> = [];
+    let built = 0;
+    return Effect.gen(function* () {
+      const { registry } = yield* makeRegistry(baseNativeCliProvider);
+      const updater = yield* makeTestRunner({
+        ...registry,
+        getProviderMaintenanceCapabilitiesForInstance: () =>
+          Effect.sync(() => {
+            const environment = ++built;
+            return {
+              ...lifecycleFor(NATIVE_CLI_DRIVER),
+              requireVerifiedLatestVersion: true,
+              latestVersion: null,
+              lookupLatestVersion: Effect.sync(() => {
+                steps.push(`lookup ${environment}`);
+                return "1.0.0";
+              }),
+            };
+          }),
+      });
+      yield* updater.updateProvider(NATIVE_CLI_DRIVER);
+      const update = steps.findIndex((step) => step.startsWith("update"));
+      assert.strictEqual(steps[update - 1], steps[update]?.replace("update", "lookup"));
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(
+          layerNonWindowsPlatform,
+          layerLatestVersionHttpClient("1.0.0"),
+          layerMockSpawner(() => {
+            steps.push(`update ${built}`);
+            return {};
+          }),
+        ),
+      ),
+    );
+  });
 
   it.live("runs the update command without the server's AppImage runtime", () =>
     Effect.gen(function* () {

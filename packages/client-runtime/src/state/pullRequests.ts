@@ -55,6 +55,7 @@ import {
   createEnvironmentRpcCommand,
   createEnvironmentRpcQueryAtomFamily,
   createEnvironmentQueryAtomFamily,
+  makeScreenPoll,
   queryPersistenceKey,
   type QueryAnswerHandler,
 } from "./runtime.ts";
@@ -1544,17 +1545,14 @@ export function createPullRequestEnvironmentAtoms<R, E>(
   const linkedThreadsRefreshes = Atom.family((key: string) => {
     const [environmentId, input] = JSON.parse(key) as [EnvironmentId, PullRequestRef];
     const refRefresh = refRefreshTrigger({ environmentId, input });
-    let legacyPollTick = 0;
+    const legacyPoll = makeScreenPoll(10_000);
     return Atom.make((get): unknown => {
       const signal = get(refRefresh);
       const config = get(sessions.initialConfigValueAtom(environmentId));
       if (config?.environment.capabilities.linkedThreadRefreshes === true) {
         return [signal, get(linkedThreadSignals(environmentId))];
       }
-      // oxlint-disable-next-line effecttsgo/global-timers -- Mirrors `Atom.withRefresh`, outside an Effect runtime.
-      const handle = setTimeout(() => get.refreshSelf(), 10_000);
-      get.addFinalizer(() => clearTimeout(handle));
-      return (legacyPollTick += 1);
+      return [signal, legacyPoll(get)];
     }).pipe(Atom.withEquality(sameData));
   });
   const commandScheduler = createAtomCommandScheduler();

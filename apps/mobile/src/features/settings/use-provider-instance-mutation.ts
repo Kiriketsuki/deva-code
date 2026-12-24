@@ -4,7 +4,10 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@deva/client-runtime/state/runtime";
-import { maskEnvironmentSecrets } from "@deva/client-runtime/provider-environment";
+import {
+  maskEnvironmentSecrets,
+  providerInstanceFieldsDropped,
+} from "@deva/client-runtime/provider-environment";
 import {
   EnvironmentAuthorizationError,
   type ProviderInstanceMutation,
@@ -41,7 +44,18 @@ export function useProviderInstanceMutation(environment: SettingsTarget, provide
     });
     pendingRef.current = false;
     setPending(false);
-    if (result._tag === "Success") return true;
+    if (result._tag === "Success") {
+      if (
+        providerInstanceMutation.operation === "remove" ||
+        !providerInstanceFieldsDropped(
+          providerInstanceMutation.instance,
+          result.value.providerInstances?.[providerInstanceMutation.instanceId],
+        )
+      )
+        return true;
+      setError(gt`This environment does not support this setting. Update Deva Code on it.`);
+      return false;
+    }
     if (!isAtomCommandInterrupted(result)) {
       const failure = squashAtomCommandFailure(result);
       // Any other error, such as a failed decode, can quote the request and its secrets.

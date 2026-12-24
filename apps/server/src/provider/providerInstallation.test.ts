@@ -234,6 +234,33 @@ const installed = (operationId: string, phase: ProviderInstallState["phase"]) =>
 
 describe("provider installation routing", () => {
   it.effect.each([
+    { projectLogin: "given", login: "made-up-server" },
+    { projectLogin: "withheld", login: "withheld-by-deva-code" },
+  ] as const)(
+    "installs a vendor CLI with $login when the login is $projectLogin",
+    ({ projectLogin, login }) =>
+      Effect.gen(function* () {
+        const claude = ProviderDriverKind.make("claudeAgent");
+        const id = ProviderInstanceId.make("claudeAgent");
+        const harness = yield* makeHarness({
+          instance: instance(claude, id),
+          settings: { providerInstances: { [id]: { driver: claude, projectLogin } } },
+        });
+        yield* harness.router.start({ instanceId: id });
+        const env = harness.vendorStarts[0]?.env;
+        assert.deepEqual([env?.GH_TOKEN, env?.GITHUB_TOKEN], [login, login]);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(NodeServices.layer),
+        Effect.provideService(HostProcess.Environment, {
+          PATH: "/usr/bin",
+          GH_TOKEN: "made-up-server",
+          GITHUB_TOKEN: "made-up-server",
+        }),
+      ),
+  );
+
+  it.effect.each([
     { phase: "succeeded", checkFails: false, expectedChecks: 1 },
     { phase: "succeeded", checkFails: true, expectedChecks: 1 },
     { phase: "cancelled", checkFails: false, expectedChecks: 0 },

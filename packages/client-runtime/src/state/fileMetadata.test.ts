@@ -15,13 +15,16 @@ import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import * as Schema from "effect/Schema";
 import * as SubscriptionRef from "effect/SubscriptionRef";
+import * as TestClock from "effect/testing/TestClock";
 import { Atom, AtomRegistry } from "effect/reactivity";
+import { vi } from "vite-plus/test";
 
 import { AVAILABLE_CONNECTION_STATE, BearerConnectionTarget } from "../connection/model.ts";
 import * as EnvironmentRegistry from "../connection/registry.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import type { RpcSession } from "../rpc/session.ts";
 import { createFileMetadataAtoms } from "./fileMetadata.ts";
+import { screenPollingPausedAtom } from "./runtime.ts";
 
 const ENVIRONMENT_ID = EnvironmentId.make("metadata-environment");
 const OTHER_ENVIRONMENT_ID = EnvironmentId.make("metadata-other-environment");
@@ -187,6 +190,34 @@ describe("file metadata", () => {
       const count = h.batches.length;
       yield* h.read("/workspace/0");
       expect(h.batches).toHaveLength(count);
+    }),
+  );
+
+  it.effect("stops reading a missing file while polling is paused, then shows it on return", () =>
+    Effect.gen(function* () {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"], now: 1_000_000 });
+      yield* Effect.addFinalizer(() => Effect.sync(() => vi.useRealTimers()));
+      const h = yield* makeHarness();
+      const wait = (ms: number) =>
+        TestClock.adjust(ms).pipe(
+          Effect.andThen(Effect.promise(() => vi.advanceTimersByTimeAsync(ms))),
+        );
+      const missing = h.atom("/workspace/later");
+      h.registry.mount(missing);
+      yield* wait(0);
+      expect(h.batches).toHaveLength(1);
+      yield* wait(60_000);
+      expect(h.batches).toHaveLength(2);
+
+      h.registry.set(screenPollingPausedAtom, true);
+      h.values.set("/workspace/later", { kind: "directory" });
+      yield* wait(300_000);
+      expect(h.batches).toHaveLength(2);
+
+      h.registry.set(screenPollingPausedAtom, false);
+      yield* wait(2_000);
+      expect(yield* h.read("/workspace/later")).toEqual({ kind: "directory" });
+      expect(h.batches).toHaveLength(3);
     }),
   );
 });

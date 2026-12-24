@@ -2,6 +2,7 @@
 import { collectUint8StreamText } from "@deva/provider-core/server/collectStreamText";
 import { expandHomePath } from "@deva/provider-core/server/pathExpansion";
 import * as ModelManifest from "./ModelManifest.ts";
+import { NO_LOGIN_VARIABLES } from "./withheldLogin.ts";
 import { cliArchiveTarCommand } from "@deva/shared/cliRelease";
 import { compareSemverVersions } from "@deva/shared/semver";
 import {
@@ -1067,6 +1068,7 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
     Effect.fn("AntigravityInstallation.validate")(
       function* (executable: AntigravityExecutable, expectedVersion: string) {
         const validationScope = yield* Effect.scope;
+        const validationEnvironment = { ...environment, ...NO_LOGIN_VARIABLES };
         const profileDirectory = yield* Effect.acquireRelease(
           fs.makeTempDirectory({ prefix: "t3-antigravity-validate-" }),
           (directory) =>
@@ -1077,7 +1079,7 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
         const profile = yield* prepareAntigravityProfile({
           profileDirectory,
           platform,
-          baseEnv: environment,
+          baseEnv: validationEnvironment,
         });
         const { makeAntigravityAcpRuntime } = yield* Effect.tryPromise({
           try: () => import("./acp/AntigravityAcpSupport.ts"),
@@ -1093,7 +1095,7 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
             installation: executable,
             profile,
             cwd: profileDirectory,
-            baseEnv: environment,
+            baseEnv: validationEnvironment,
           }),
           cwd: profileDirectory,
           childProcessSpawner:
