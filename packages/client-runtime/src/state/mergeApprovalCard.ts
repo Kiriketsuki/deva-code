@@ -54,7 +54,12 @@ export type MergeApprovalInFlightEntry =
       readonly seenSnapshots: ReadonlySet<CoordinatorQueueSnapshot>;
     };
 
-export type MergeApprovalClosedOutcome = "merged" | "declined" | "not_merged" | "closed";
+export type MergeApprovalClosedOutcome =
+  | "merged"
+  | "approved"
+  | "declined"
+  | "not_merged"
+  | "closed";
 
 export interface MergeApprovalRecordedOutcome {
   readonly outcome: MergeApprovalClosedOutcome;
@@ -220,18 +225,20 @@ export function buildMergeApprovalCardModel(
   const isClosed = hasExplicitClosed || item.status !== "open";
 
   if (isClosed) {
+    const note = item.humanNote?.trim() || null;
+    // Only a confirmed success from this app may report "merged". Server "resolved" also covers "approved".
     const closedOutcome: MergeApprovalClosedOutcome =
       input.closedOutcome ??
-      (item.status === "resolved" || item.chosenOptionId === MERGE_APPROVAL_APPROVE_OPTION_ID
-        ? "merged"
-        : item.chosenOptionId === MERGE_APPROVAL_DECLINE_OPTION_ID
-          ? "declined"
-          : "closed");
+      (note !== null
+        ? "closed"
+        : item.chosenOptionId === MERGE_APPROVAL_APPROVE_OPTION_ID
+          ? "approved"
+          : item.chosenOptionId === MERGE_APPROVAL_DECLINE_OPTION_ID
+            ? "declined"
+            : "closed");
     const closedErrorText =
       input.closedCause?.trim() ||
-      (closedOutcome === "closed" || closedOutcome === "not_merged"
-        ? item.humanNote?.trim() || null
-        : null);
+      (closedOutcome === "closed" || closedOutcome === "not_merged" ? note : null);
     return {
       ...baseFacts,
       state: "closed",
@@ -462,17 +469,17 @@ export function reconcileMergeCardList(
       );
       continue;
     }
+    const resolvedNote = resolvedItem?.humanNote?.trim() || null;
     const closedOutcome: MergeApprovalClosedOutcome =
       recorded?.outcome ??
-      (resolvedItem?.status === "resolved" ||
-      resolvedItem?.chosenOptionId === MERGE_APPROVAL_APPROVE_OPTION_ID
-        ? "merged"
-        : resolvedItem?.chosenOptionId === MERGE_APPROVAL_DECLINE_OPTION_ID
-          ? "declined"
-          : "closed");
-    const closedCause =
-      recorded?.cause ??
-      (closedOutcome === "closed" ? (resolvedItem?.humanNote?.trim() ?? null) : null);
+      (resolvedNote !== null
+        ? "closed"
+        : resolvedItem?.chosenOptionId === MERGE_APPROVAL_APPROVE_OPTION_ID
+          ? "approved"
+          : resolvedItem?.chosenOptionId === MERGE_APPROVAL_DECLINE_OPTION_ID
+            ? "declined"
+            : "closed");
+    const closedCause = recorded?.cause ?? (closedOutcome === "closed" ? resolvedNote : null);
     next.push({
       key: prior.key,
       environmentId: prior.environmentId,
@@ -577,6 +584,35 @@ export function recordMergeApprovalOutcome(
   registry.set(mergeApprovalOutcomesAtom, next);
 }
 
+export function clearMergeApprovalOutcome(registry: AtomRegistry.AtomRegistry, key: string): void {
+  const current = registry.get(mergeApprovalOutcomesAtom);
+  if (!current.has(key)) return;
+  const next = new Map(current);
+  next.delete(key);
+  registry.set(mergeApprovalOutcomesAtom, next);
+}
+
+/** Clears stale recorded outcomes when those approvals appear open again in a snapshot. */
+export function clearOutcomesForOpenMergeItems(
+  registry: AtomRegistry.AtomRegistry,
+  environmentId: EnvironmentId,
+  items: ReadonlyArray<CoordinatorNeedsYouItem>,
+): void {
+  const current = registry.get(mergeApprovalOutcomesAtom);
+  if (current.size === 0) return;
+  let changed = false;
+  const next = new Map(current);
+  for (const item of items) {
+    if (item.status !== "open" || !hasCompleteMergeApproval(item)) continue;
+    const key = mergeApprovalLockKey(environmentId, item.mergeApproval.approvalId);
+    if (next.get(key)?.outcome === "not_merged") {
+      next.delete(key);
+      changed = true;
+    }
+  }
+  if (changed) registry.set(mergeApprovalOutcomesAtom, next);
+}
+
 export function setMergeApprovalClosedNotice(
   registry: AtomRegistry.AtomRegistry,
   notice: MergeApprovalClosedNotice,
@@ -641,6 +677,7 @@ export async function runMergeApprovalExclusive<A>(
   const running = new Map(current);
   running.set(key, { kind: "running", environmentId, action });
   registry.set(mergeApprovalsInFlightAtom, running);
+  clearMergeApprovalOutcome(registry, key);
 
   let keepConnectionLost: ReadonlyArray<CoordinatorQueueSnapshot> | undefined;
   try {

@@ -18,6 +18,8 @@ import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
   buildMergeApprovalCardModel,
+  clearMergeApprovalOutcome,
+  clearOutcomesForOpenMergeItems,
   compareMergeApprovalOrder,
   dismissMergeApprovalClosedNotice,
   extractConflictReason,
@@ -387,19 +389,57 @@ describe("buildMergeApprovalCardModel states and rule codes", () => {
     });
   });
 
-  it("renders closed outcomes without merge or decline buttons and respects dismissible", () => {
-    const mergedInList = buildMergeApprovalCardModel({
+  it("renders closed outcomes without claiming merged from server resolved status alone", () => {
+    const confirmedMerged = buildMergeApprovalCardModel({
       item: makeMergeItem({ status: "resolved", chosenOptionId: MERGE_APPROVAL_APPROVE_OPTION_ID }),
       canDecide: true,
+      closedOutcome: "merged",
       dismissible: false,
     });
-    expect(mergedInList).toMatchObject({
+    expect(confirmedMerged).toMatchObject({
       state: "closed",
       closedOutcome: "merged",
       primaryAction: null,
       showDecline: false,
       showOpenMergeRules: false,
       showDismissNotice: false,
+    });
+
+    const serverResolvedWithNote = buildMergeApprovalCardModel({
+      item: makeMergeItem({
+        status: "resolved",
+        chosenOptionId: MERGE_APPROVAL_APPROVE_OPTION_ID,
+        humanNote: "Merged at abc1234.",
+      }),
+      canDecide: true,
+    });
+    expect(serverResolvedWithNote).toMatchObject({
+      state: "closed",
+      closedOutcome: "closed",
+      errorText: "Merged at abc1234.",
+    });
+
+    const serverApprovedWithoutNote = buildMergeApprovalCardModel({
+      item: makeMergeItem({ status: "resolved", chosenOptionId: MERGE_APPROVAL_APPROVE_OPTION_ID }),
+      canDecide: true,
+    });
+    expect(serverApprovedWithoutNote).toMatchObject({
+      state: "closed",
+      closedOutcome: "approved",
+      errorText: null,
+    });
+
+    const serverDeclinedWithoutNote = buildMergeApprovalCardModel({
+      item: makeMergeItem({
+        status: "dismissed",
+        chosenOptionId: MERGE_APPROVAL_DECLINE_OPTION_ID,
+      }),
+      canDecide: true,
+    });
+    expect(serverDeclinedWithoutNote).toMatchObject({
+      state: "closed",
+      closedOutcome: "declined",
+      errorText: null,
     });
 
     const refusedInChat = buildMergeApprovalCardModel({
@@ -640,10 +680,62 @@ describe("shared in-flight lock, connection loss, and notices", () => {
     dismissMergeApprovalClosedNotice(registry, key);
     expect(registry.get(mergeApprovalClosedNoticesAtom).has(key)).toBe(false);
 
-    recordMergeApprovalOutcome(registry, key, { outcome: "declined", cause: null });
+    recordMergeApprovalOutcome(registry, key, { outcome: "not_merged", cause: "Paused." });
     expect(registry.get(mergeApprovalOutcomesAtom).get(key)).toEqual({
-      outcome: "declined",
-      cause: null,
+      outcome: "not_merged",
+      cause: "Paused.",
     });
+
+    // Seeing an open item clears any stale not_merged outcome so a later GitHub merge never revives it.
+    clearOutcomesForOpenMergeItems(registry, ENV_A, [item]);
+    expect(registry.get(mergeApprovalOutcomesAtom).has(key)).toBe(false);
+
+    // Starting a new try also clears any earlier recorded outcome.
+    recordMergeApprovalOutcome(registry, key, { outcome: "declined", cause: null });
+    clearMergeApprovalOutcome(registry, key);
+    expect(registry.get(mergeApprovalOutcomesAtom).has(key)).toBe(false);
+  });
+
+  it("does not revive a paused failure after the pull request later merges on GitHub", async () => {
+    const registry = AtomRegistry.make();
+    using _dispose = { [Symbol.dispose]: () => registry.dispose() };
+    const key = mergeApprovalLockKey(ENV_A, "appr-1");
+    const openItem = makeMergeItem() as MergeApprovalNeedsYouItem;
+    const pausedItem = makeMergeItem({
+      mergeApproval: {
+        lastError: "Pause main merges is on.",
+        lastErrorCode: "main_merges_paused",
+      },
+    }) as MergeApprovalNeedsYouItem;
+
+    // Step 1: list shows open card.
+    const list1 = reconcileMergeCardList(
+      [],
+      [{ environmentId: ENV_A, item: openItem }],
+      registry.get(mergeApprovalOutcomesAtom),
+    );
+    // Step 2: user taps and gets paused failure, card stays open, stale outcome is cleared when open.
+    recordMergeApprovalOutcome(registry, key, {
+      outcome: "not_merged",
+      cause: "Pause main merges is on.",
+    });
+    clearOutcomesForOpenMergeItems(registry, ENV_A, [pausedItem]);
+    const list2 = reconcileMergeCardList(
+      list1,
+      [{ environmentId: ENV_A, item: pausedItem }],
+      registry.get(mergeApprovalOutcomesAtom),
+    );
+    expect(list2[0]).toMatchObject({ live: true, closedOutcome: null });
+
+    // Step 3: somebody merges the PR on GitHub, item leaves the open list.
+    const list3 = reconcileMergeCardList(list2, [], registry.get(mergeApprovalOutcomesAtom));
+    expect(list3[0]).toMatchObject({ live: false, closedOutcome: "closed", closedCause: null });
+
+    // Starting a new try on another item also clears any prior outcome.
+    recordMergeApprovalOutcome(registry, key, { outcome: "not_merged", cause: "Old cause." });
+    await runMergeApprovalExclusive(registry, ENV_A, "appr-1", "approve", async () => ({
+      result: "ok",
+    }));
+    expect(registry.get(mergeApprovalOutcomesAtom).has(key)).toBe(false);
   });
 });
