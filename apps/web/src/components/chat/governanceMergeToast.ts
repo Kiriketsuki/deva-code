@@ -67,8 +67,8 @@ export function showGovernanceRevertResultToast(input: {
     title: input.m(msg("Merge reverted")),
     description: input.m(
       input.revertPrUrl === null
-        ? msg("The Owner's main merge grant is back to human only.")
-        : msg`Revert PR: ${{ url: input.revertPrUrl }}. The Owner's main merge grant is back to human only.`,
+        ? msg("This Owner's merge rule is back to Human only.")
+        : msg`Revert PR: ${{ url: input.revertPrUrl }}. This Owner's merge rule is back to Human only.`,
     ),
   });
 }

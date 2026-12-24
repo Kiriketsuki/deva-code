@@ -36,7 +36,7 @@ import {
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { useGT, useMessages } from "gt-react-native";
-import { use, useEffect, useRef, useState } from "react";
+import { use, useEffect, useRef, useState, type ComponentRef } from "react";
 import { Platform, ScrollView, View, Switch } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -80,7 +80,7 @@ function ConstitutionEditor({
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
   const registry = use(RegistryContext);
-  const scrollViewRef = useRef<ScrollView>(null);
+  const scrollViewRef = useRef<ComponentRef<typeof ScrollView>>(null);
   const scrolledToFocusRef = useRef(false);
   const ref = scopeThreadRef(environmentId, threadId);
   const cached = useAtomValue(threadConstitutionEnvironment.cachedAtom(ref));

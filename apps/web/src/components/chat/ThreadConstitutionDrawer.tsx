@@ -11,6 +11,7 @@ import {
   type ThreadConstitutionRevisionConflictError,
   type ThreadId,
 } from "@deva/contracts";
+import { resolveOwnerCustomRoleMergeStatus } from "@deva/client-runtime/state/merge-rules";
 import { scopedThreadKey, scopeThreadRef } from "@deva/client-runtime/environment";
 import {
   isAtomCommandInterrupted,
@@ -51,7 +52,10 @@ import { useStableCallback } from "~/hooks/useStableCallback";
 import { OwnerWindowContext } from "~/lib/ownerWindow";
 import { useNativeTitlebarHeight } from "~/lib/windowControlsOverlay";
 import { serverEnvironment } from "~/state/server";
-import { threadConstitutionEnvironment } from "~/state/threadConstitution";
+import {
+  threadConstitutionEnvironment,
+  type ThreadConstitutionFocusSection,
+} from "~/state/threadConstitution";
 import { threadGovernanceEnvironment } from "~/state/threadGovernance";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { buildThreadRouteParams } from "~/threadRoutes";
@@ -127,6 +131,10 @@ export interface ThreadConstitutionDrawerProps {
   readonly governanceEnvironment?: typeof threadGovernanceEnvironment | undefined;
   /** Optional settings override for isolated tests; defaults to the environment's settings. */
   readonly roleSettings?: ThreadRoleSettings | undefined;
+  /** Optional machine pause override for isolated tests. */
+  readonly machinePaused?: boolean | undefined;
+  /** Optional section to scroll into view when opened from Merge rules. */
+  readonly focusSection?: ThreadConstitutionFocusSection | undefined;
 }
 
 /** The user waits for this read after a lost reply, so a dead connection must not hold it. */
@@ -158,6 +166,8 @@ export function ThreadConstitutionDrawer({
   constitutionEnvironment = threadConstitutionEnvironment,
   governanceEnvironment = threadGovernanceEnvironment,
   roleSettings,
+  machinePaused,
+  focusSection,
 }: ThreadConstitutionDrawerProps) {
   const gt = useGT();
   const narrow = useMediaQuery("max-sm");
@@ -174,6 +184,14 @@ export function ThreadConstitutionDrawer({
   const cachedConstitution = useAtomValue(constitutionEnvironment.cachedAtom(threadRef));
   const environmentSettings = useAtomValue(serverEnvironment.settingsValueAtom(environmentId));
   const settings: ThreadRoleSettings | null = roleSettings ?? environmentSettings;
+  const mergeSettingsLoading =
+    roleSettings === undefined && environmentSettings === null && machinePaused === undefined;
+  const effectiveMachinePaused =
+    machinePaused ?? environmentSettings?.governanceMainAutoMergePaused ?? false;
+  const savedCustomRoleStatus = resolveOwnerCustomRoleMergeStatus(
+    cachedConstitution?.customRoleId,
+    settings?.threadCustomRoles,
+  );
   const canEdit = useAtomValue(constitutionEnvironment.update.permissionAtom(environmentId));
   const canSync = useAtomValue(constitutionEnvironment.syncDefault.permissionAtom(environmentId));
 
@@ -878,7 +896,7 @@ export function ThreadConstitutionDrawer({
                       ) : (
                         <T>
                           Make decisions within the assigned scope and permissions. This never
-                          grants permission to merge.
+                          allows merges.
                         </T>
                       )}
                     </p>
@@ -909,6 +927,16 @@ export function ThreadConstitutionDrawer({
                       environmentId={environmentId}
                       ownerThreadId={threadId}
                       grant={mainMergeGrant}
+                      savedGrant={cachedConstitution.mainMergeGrant}
+                      machinePaused={effectiveMachinePaused}
+                      settingsLoading={mergeSettingsLoading}
+                      customRoleDeniedMerge={savedCustomRoleStatus.customRoleDeniedMerge}
+                      customRoleMissing={savedCustomRoleStatus.customRoleMissing}
+                      focusOnMount={focusSection === "main-merges"}
+                      onOpenMergeRules={() => {
+                        handleOpenChange(false);
+                        void navigate({ to: "/settings/threads", hash: "governance" });
+                      }}
                       canEditGrant={canWrite}
                       busy={saving}
                       governanceEnvironment={governanceEnvironment}

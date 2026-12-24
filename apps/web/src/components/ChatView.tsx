@@ -193,7 +193,7 @@ import { projectScriptCwd, resolveProjectScripts } from "@deva/shared/projectScr
 import { resolveProjectSettings } from "@deva/shared/projectSettings";
 import { orchestrationV2WorktreePending } from "@deva/shared/orchestrationV2ThreadError";
 import { resolveTerminalSessionLabel } from "@deva/shared/terminalLabelsCopy";
-import { useAtomValue } from "@effect/atom-react";
+import { useAtomSet, useAtomValue } from "@effect/atom-react";
 import {
   type CSSProperties,
   type MouseEvent as ReactMouseEvent,
@@ -398,7 +398,11 @@ import {
 } from "./chat/composerPromptHistory";
 import { resolveThreadConstitutionSummary } from "@deva/client-runtime/state/thread-constitution";
 import type { ThreadConstitution } from "@deva/contracts";
-import { threadConstitutionEnvironment } from "../state/threadConstitution";
+import {
+  pendingThreadConstitutionOpenAtom,
+  threadConstitutionEnvironment,
+  type ThreadConstitutionFocusSection,
+} from "../state/threadConstitution";
 import { DraftHeroHeadline } from "./chat/DraftHeroHeadline";
 import { ThreadConstitutionDrawer } from "./chat/ThreadConstitutionDrawer";
 import { ExpandedImageDialogHost, openExpandedImagePreview } from "./chat/ExpandedImageDialog";
@@ -1371,11 +1375,46 @@ export default function ChatView(props: ChatViewProps) {
       ? threadConstitutionEnvironment.cachedAtom(activeThreadRef)
       : EMPTY_CACHED_CONSTITUTION_ATOM,
   );
+  const pendingConstitutionOpen = useAtomValue(pendingThreadConstitutionOpenAtom);
+  const setPendingConstitutionOpen = useAtomSet(pendingThreadConstitutionOpenAtom);
   const [constitutionDrawerOpen, setConstitutionDrawerOpen] = useState(false);
+  const [constitutionFocusSection, setConstitutionFocusSection] = useState<
+    ThreadConstitutionFocusSection | undefined
+  >(undefined);
+  const matchedPendingConstitutionOpen =
+    isServerThread &&
+    activeThreadRef !== null &&
+    pendingConstitutionOpen !== null &&
+    pendingConstitutionOpen.ref.environmentId === activeThreadRef.environmentId &&
+    pendingConstitutionOpen.ref.threadId === activeThreadRef.threadId
+      ? pendingConstitutionOpen
+      : null;
+  const effectiveConstitutionOpen =
+    constitutionDrawerOpen || matchedPendingConstitutionOpen !== null;
+  const effectiveConstitutionFocusSection =
+    matchedPendingConstitutionOpen?.focusSection ?? constitutionFocusSection;
+  // oxlint-disable-next-line deva/no-unreasoned-state-sync -- consumes a one-shot cross-route open request from Merge rules
+  useEffect(() => {
+    if (matchedPendingConstitutionOpen === null) return;
+    if (activeThreadRef) {
+      useRightPanelStore.getState().setThreadPanelOpen(activeThreadRef, "popover", false);
+    }
+    setConstitutionDrawerOpen(true);
+    setConstitutionFocusSection(matchedPendingConstitutionOpen.focusSection);
+    setPendingConstitutionOpen(null);
+  }, [activeThreadRef, matchedPendingConstitutionOpen, setPendingConstitutionOpen]);
+  const handleConstitutionDrawerOpenChange = useStableCallback((nextOpen: boolean) => {
+    setConstitutionDrawerOpen(nextOpen);
+    if (!nextOpen) {
+      setConstitutionFocusSection(undefined);
+      if (matchedPendingConstitutionOpen !== null) setPendingConstitutionOpen(null);
+    }
+  });
   const openConstitutionDrawerStable = useStableCallback(() => {
     if (activeThreadRef) {
       useRightPanelStore.getState().setThreadPanelOpen(activeThreadRef, "popover", false);
     }
+    setConstitutionFocusSection(undefined);
     setConstitutionDrawerOpen(true);
   });
   const browserAvailable = isPreviewSupportedInRuntime();
@@ -5289,12 +5328,13 @@ export default function ChatView(props: ChatViewProps) {
       />
       {isServerThread ? (
         <ThreadConstitutionDrawer
-          open={constitutionDrawerOpen}
-          onOpenChange={setConstitutionDrawerOpen}
+          open={effectiveConstitutionOpen}
+          onOpenChange={handleConstitutionDrawerOpenChange}
           environmentId={activeThread.environmentId}
           threadId={activeThread.id}
           workspaceCwd={activeWorkspaceRoot ?? undefined}
           shellRevision={activeThreadShell?.constitutionSummary?.revision}
+          focusSection={effectiveConstitutionFocusSection}
         />
       ) : null}
       {embedded ? null : <GovernanceMainMergeToasts environmentId={environmentId} />}

@@ -2791,4 +2791,118 @@ describe("Thread constitution UI", () => {
       .poll(() => calls)
       .toEqual(["revert:thread-owner:https://github.com/acme/web/pull/42", "get:thread-owner"]);
   });
+
+  it("keeps Applies now on the saved rule during unsaved edits, shows Paused and loading states, and links to Merge rules", async () => {
+    const owner = makeConstitution({ threadRole: "owner" });
+    let releaseSave!: () => void;
+    const pendingSave = new Promise<void>((resolve) => {
+      releaseSave = resolve;
+    });
+    const onOpenChange = vi.fn<(open: boolean) => void>();
+
+    using env = await createConstitutionHarness({
+      onGet: () => Effect.succeed({ constitution: owner }),
+      onUpdate: (input) =>
+        Effect.promise(async () => {
+          await pendingSave;
+          return {
+            constitution: {
+              ...owner,
+              mainMergeGrant: buildMainMergeGrant(input.mainMergeGrant?.preset ?? "human_only", {
+                updatedAt: "2026-12-19T00:30:00.000Z",
+                updatedBy: "user",
+              }),
+              revision: NonNegativeInt.make(owner.revision + 1),
+            },
+          };
+        }),
+    });
+
+    await using screen = await render(
+      <RegistryContext.Provider value={env.registry}>
+        <ToastProvider timeout={0}>
+          <ThreadConstitutionDrawer
+            open
+            onOpenChange={onOpenChange}
+            environmentId={ENVIRONMENT_ID}
+            threadId={THREAD_ID}
+            constitutionEnvironment={env.constitutionEnvironment}
+            governanceEnvironment={env.governanceEnvironment}
+            roleSettings={{}}
+          />
+        </ToastProvider>
+      </RegistryContext.Provider>,
+    );
+
+    const panel = page.getByRole("region", { name: "Main merges" });
+    const appliesNow = () => panel.getByRole("group", { name: /^Applies now\./ });
+    await expect
+      .element(appliesNow())
+      .toHaveAttribute(
+        "aria-label",
+        "Applies now. Human only. You approve each merge into main. Default.",
+      );
+
+    await panel.getByRole("button", { name: "Standard" }).click();
+    // While the preset save is still unsaved, Applies now stays on the saved rule.
+    await expect.element(panel.getByText(/At most 400 changed lines and 3/)).toBeVisible();
+    await expect
+      .element(appliesNow())
+      .toHaveAttribute(
+        "aria-label",
+        "Applies now. Human only. You approve each merge into main. Default.",
+      );
+
+    releaseSave();
+    await expect
+      .element(appliesNow())
+      .toHaveAttribute(
+        "aria-label",
+        "Applies now. Standard. At most 400 changed lines and 3 automatic merges a day. CI, coverage, and independent review must pass. Set in: this thread.",
+      );
+
+    await screen.rerender(
+      <RegistryContext.Provider value={env.registry}>
+        <ToastProvider timeout={0}>
+          <ThreadConstitutionDrawer
+            open
+            onOpenChange={onOpenChange}
+            environmentId={ENVIRONMENT_ID}
+            threadId={THREAD_ID}
+            constitutionEnvironment={env.constitutionEnvironment}
+            governanceEnvironment={env.governanceEnvironment}
+            roleSettings={{}}
+            machinePaused
+          />
+        </ToastProvider>
+      </RegistryContext.Provider>,
+    );
+    await expect
+      .element(appliesNow())
+      .toHaveAttribute(
+        "aria-label",
+        "Applies now. Paused. Main merges are paused on this machine. Saved rule: Standard. Paused on this machine.",
+      );
+
+    await screen.rerender(
+      <RegistryContext.Provider value={env.registry}>
+        <ToastProvider timeout={0}>
+          <ThreadConstitutionDrawer
+            open
+            onOpenChange={onOpenChange}
+            environmentId={ENVIRONMENT_ID}
+            threadId={THREAD_ID}
+            constitutionEnvironment={env.constitutionEnvironment}
+            governanceEnvironment={env.governanceEnvironment}
+          />
+        </ToastProvider>
+      </RegistryContext.Provider>,
+    );
+    await expect.element(panel.getByText("Loading merge rule…")).toBeVisible();
+
+    const navigateSpy = vi.spyOn(screen.router!, "navigate");
+    await panel.getByRole("button", { name: "Merge rules", exact: true }).click();
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+    expect(navigateSpy).toHaveBeenCalledWith({ to: "/settings/threads", hash: "governance" });
+  });
 });

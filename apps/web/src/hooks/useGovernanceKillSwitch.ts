@@ -11,8 +11,8 @@ import { threadGovernanceEnvironment } from "../state/threadGovernance";
 import { useAtomCommand } from "../state/use-atom-command";
 
 /**
- * Pause automatic main merges. It pauses every automatic main merge on one environment and leaves
- * each Owner's saved Main merges preset as it is, so Resume restores the same preset.
+ * Pause main merges. It pauses every merge of Deva Code into the default branch or a protected
+ * branch on one environment and leaves each Owner's saved rule as it is.
  */
 export function useGovernanceKillSwitch(
   environmentId: EnvironmentId | null,
@@ -31,21 +31,15 @@ export function useGovernanceKillSwitch(
     if (result._tag === "Success") {
       toastManager.add({
         type: "success",
-        title: m(
-          paused ? msg("Automatic main merges paused") : msg("Automatic main merges resumed"),
-        ),
-        description: m(msg("Each Owner keeps their saved preset.")),
+        title: m(paused ? msg("Main merges paused") : msg("Main merges resumed")),
+        description: m(msg("Each Owner keeps its saved rule.")),
       });
       return true;
     }
     const error = squashAtomCommandFailure(result);
     toastManager.add({
       type: "error",
-      title: m(
-        paused
-          ? msg("Could not pause automatic main merges")
-          : msg("Could not resume automatic main merges"),
-      ),
+      title: m(paused ? msg("Could not pause main merges") : msg("Could not resume main merges")),
       description: error instanceof Error ? error.message : m(msg("Try again.")),
     });
     return false;
