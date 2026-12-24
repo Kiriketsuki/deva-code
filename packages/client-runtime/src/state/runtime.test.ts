@@ -46,9 +46,11 @@ import {
   atomCommandFailureMessage,
   createAtomCommandScheduler,
   createEnvironmentQueryAtomFamily,
+  screenPollingPausedAtom,
   selectEnvironmentQueryData,
   createEnvironmentSubscriptionAtomFamily,
   createRuntimeCommand,
+  makeScreenPoll,
   squashAtomCommandFailure,
   type QueryAnswerHandler,
 } from "./runtime.ts";
@@ -2311,6 +2313,279 @@ describe("environment query lifecycle", () => {
       expect(yield* remount).toBe("after edit");
       expect(yield* readEnvironmentQuery(registry, sidebar)).toBe("after edit");
       expect(fetches).toBe(2);
+    }),
+  );
+});
+
+describe("paused screen polling", () => {
+  const INTERVAL_MS = 60_000;
+  const RESUME_DELAY_MS = 2_000;
+
+  const makePollHarness = Effect.fn("TestPausedPolling.make")(function* (
+    options: {
+      readonly execute?: (count: number) => Effect.Effect<number, TestQueryError>;
+      readonly isFinal?: (value: number) => boolean;
+    } = {},
+  ) {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"], now: 1_000_000 });
+    yield* Effect.addFinalizer(() => Effect.sync(() => vi.useRealTimers()));
+    let executions = 0;
+    const execute = options.execute ?? Effect.succeed;
+    const harness = yield* makeEnvironmentQueryHarness(
+      Effect.suspend(() => execute((executions += 1))),
+      {
+        refreshIntervalMs: INTERVAL_MS,
+        ...(options.isFinal === undefined ? {} : { isFinal: options.isFinal }),
+      },
+    );
+    const registry = AtomRegistry.make({
+      scheduleTask: (task) => {
+        let cancelled = false;
+        queueMicrotask(() => {
+          if (!cancelled) task();
+        });
+        return () => {
+          cancelled = true;
+        };
+      },
+    });
+    yield* Effect.addFinalizer(() => Effect.sync(() => registry.dispose()));
+    return {
+      registry,
+      supervisorState: harness.supervisorState,
+      atom: harness.atom,
+      executions: () => executions,
+      setPaused: (paused: boolean) => registry.set(screenPollingPausedAtom, paused),
+      advance: (ms: number) =>
+        Effect.promise(async () => {
+          await vi.advanceTimersByTimeAsync(ms);
+        }),
+    };
+  });
+
+  it.effect("keeps no timer while paused", () =>
+    Effect.gen(function* () {
+      const poll = yield* makePollHarness();
+      poll.registry.mount(poll.atom);
+      yield* poll.advance(0);
+      expect(vi.getTimerCount()).toBe(1);
+
+      poll.setPaused(true);
+      expect(vi.getTimerCount()).toBe(0);
+      yield* poll.advance(10 * INTERVAL_MS);
+      expect(poll.executions()).toBe(1);
+    }),
+  );
+
+  it.effect("refreshes old data one time when the pause ends, then keeps its interval", () =>
+    Effect.gen(function* () {
+      const poll = yield* makePollHarness();
+      poll.registry.mount(poll.atom);
+      yield* poll.advance(0);
+      poll.setPaused(true);
+      yield* poll.advance(INTERVAL_MS + 30_000);
+
+      poll.setPaused(false);
+      yield* poll.advance(RESUME_DELAY_MS);
+      expect(poll.executions()).toBe(2);
+      yield* poll.advance(INTERVAL_MS - 1);
+      expect(poll.executions()).toBe(2);
+      yield* poll.advance(1);
+      expect(poll.executions()).toBe(3);
+    }),
+  );
+
+  it.effect("reads old data one time when the connection also confirms the return", () =>
+    Effect.gen(function* () {
+      const poll = yield* makePollHarness();
+      poll.registry.mount(poll.atom);
+      yield* poll.advance(0);
+      poll.setPaused(true);
+      yield* poll.advance(2 * INTERVAL_MS);
+
+      poll.setPaused(false);
+      yield* poll.advance(1_500);
+      expect(poll.executions()).toBe(1);
+      yield* SubscriptionRef.set(
+        poll.supervisorState,
+        queryConnectionState({ confirmedResumes: 1 }),
+      );
+      yield* poll.advance(0);
+      expect(poll.executions()).toBe(2);
+      yield* poll.advance(INTERVAL_MS - 1);
+      expect(poll.executions()).toBe(2);
+      yield* poll.advance(1);
+      expect(poll.executions()).toBe(3);
+    }),
+  );
+
+  it.effect("starts no request when the app leaves again before the refresh", () =>
+    Effect.gen(function* () {
+      const poll = yield* makePollHarness();
+      poll.registry.mount(poll.atom);
+      yield* poll.advance(0);
+      poll.setPaused(true);
+      yield* poll.advance(2 * INTERVAL_MS);
+
+      poll.setPaused(false);
+      yield* poll.advance(RESUME_DELAY_MS - 1);
+      poll.setPaused(true);
+      yield* poll.advance(2 * INTERVAL_MS);
+      expect(poll.executions()).toBe(1);
+
+      poll.setPaused(false);
+      yield* poll.advance(RESUME_DELAY_MS);
+      expect(poll.executions()).toBe(2);
+    }),
+  );
+
+  it.effect("waits for the rest of the interval when the data is fresh", () =>
+    Effect.gen(function* () {
+      const poll = yield* makePollHarness();
+      poll.registry.mount(poll.atom);
+      yield* poll.advance(20_000);
+      poll.setPaused(true);
+      yield* poll.advance(10_000);
+
+      poll.setPaused(false);
+      yield* poll.advance(29_999);
+      expect(poll.executions()).toBe(1);
+      yield* poll.advance(1);
+      expect(poll.executions()).toBe(2);
+    }),
+  );
+
+  it.effect("never refreshes a final value", () =>
+    Effect.gen(function* () {
+      const poll = yield* makePollHarness({ isFinal: () => true });
+      poll.registry.mount(poll.atom);
+      yield* poll.advance(0);
+      poll.setPaused(true);
+      yield* poll.advance(2 * INTERVAL_MS);
+      poll.setPaused(false);
+      yield* poll.advance(2 * INTERVAL_MS);
+      expect(poll.executions()).toBe(1);
+    }),
+  );
+
+  it.effect("does not refresh a query that no screen reads", () =>
+    Effect.gen(function* () {
+      const poll = yield* makePollHarness();
+      const unmount = poll.registry.mount(poll.atom);
+      // Holds the query without a listener, as an idle collection of asset URLs does.
+      const idleReader = Atom.make((get) => get(poll.atom)).pipe(Atom.keepAlive);
+      poll.registry.get(idleReader);
+      yield* poll.advance(0);
+      unmount();
+      poll.setPaused(true);
+      yield* poll.advance(2 * INTERVAL_MS);
+      poll.setPaused(false);
+      yield* poll.advance(2 * INTERVAL_MS);
+      expect(poll.executions()).toBe(1);
+    }),
+  );
+
+  it.effect("keeps one timer through quick turns", () =>
+    Effect.gen(function* () {
+      const poll = yield* makePollHarness();
+      poll.registry.mount(poll.atom);
+      yield* poll.advance(10_000);
+      for (let turn = 0; turn < 5; turn += 1) {
+        poll.setPaused(true);
+        poll.setPaused(false);
+      }
+      expect(vi.getTimerCount()).toBe(1);
+      yield* poll.advance(INTERVAL_MS - 10_000);
+      expect(poll.executions()).toBe(2);
+    }),
+  );
+
+  it.effect("loads one time when it mounts while paused, then stays quiet", () =>
+    Effect.gen(function* () {
+      const poll = yield* makePollHarness();
+      poll.setPaused(true);
+      poll.registry.mount(poll.atom);
+      yield* poll.advance(5 * INTERVAL_MS);
+      expect(poll.executions()).toBe(1);
+      expect(vi.getTimerCount()).toBe(0);
+
+      poll.setPaused(false);
+      yield* poll.advance(RESUME_DELAY_MS);
+      expect(poll.executions()).toBe(2);
+    }),
+  );
+
+  it.effect("lets a running request end, and does not start a second one on return", () =>
+    Effect.gen(function* () {
+      const finish = Latch.makeUnsafe();
+      const poll = yield* makePollHarness({
+        execute: (count) => (count === 2 ? finish.await.pipe(Effect.as(2)) : Effect.succeed(count)),
+      });
+      poll.registry.mount(poll.atom);
+      yield* poll.advance(INTERVAL_MS);
+      expect(poll.executions()).toBe(2);
+
+      poll.setPaused(true);
+      yield* poll.advance(INTERVAL_MS / 2);
+      poll.setPaused(false);
+      yield* poll.advance(RESUME_DELAY_MS);
+      expect(poll.executions()).toBe(2);
+
+      finish.openUnsafe();
+      yield* poll.advance(0);
+      expect(poll.registry.get(poll.atom)).toMatchObject({ value: 2, waiting: false });
+      yield* poll.advance(INTERVAL_MS - 1);
+      expect(poll.executions()).toBe(2);
+    }),
+  );
+
+  it.effect("tries a failed query again when the pause ends", () =>
+    Effect.gen(function* () {
+      const poll = yield* makePollHarness({
+        execute: (count) =>
+          count === 1 ? Effect.fail(new TestQueryError({ message: "no" })) : Effect.succeed(count),
+      });
+      poll.registry.mount(poll.atom);
+      yield* poll.advance(0);
+      poll.setPaused(true);
+      yield* poll.advance(5_000);
+      poll.setPaused(false);
+      yield* poll.advance(RESUME_DELAY_MS);
+      expect(poll.executions()).toBe(2);
+    }),
+  );
+
+  it.effect("pauses a poll that builds its own signal, and still shows another change", () =>
+    Effect.gen(function* () {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"], now: 1_000_000 });
+      yield* Effect.addFinalizer(() => Effect.sync(() => vi.useRealTimers()));
+      const registry = AtomRegistry.make();
+      yield* Effect.addFinalizer(() => Effect.sync(() => registry.dispose()));
+      const change = Atom.make(0).pipe(Atom.keepAlive);
+      const poll = makeScreenPoll(10_000);
+      const signal = Atom.make((get) => `${get(change)}:${poll(get)}`);
+      const seen: string[] = [];
+      registry.subscribe(signal, (value) => seen.push(value), { immediate: true });
+      vi.advanceTimersByTime(10_000);
+      expect(seen).toEqual(["0:1", "0:2"]);
+
+      vi.advanceTimersByTime(4_000);
+      registry.set(screenPollingPausedAtom, true);
+      expect(vi.getTimerCount()).toBe(0);
+      registry.set(screenPollingPausedAtom, false);
+      expect(seen).toHaveLength(2);
+      vi.advanceTimersByTime(10_000);
+      expect(seen).toEqual(["0:1", "0:2", "0:3"]);
+
+      registry.set(screenPollingPausedAtom, true);
+      vi.advanceTimersByTime(60_000);
+      registry.set(change, 1);
+      expect(seen.slice(3)).toEqual(["1:4"]);
+      vi.advanceTimersByTime(60_000);
+      registry.set(screenPollingPausedAtom, false);
+      vi.advanceTimersByTime(10_000);
+      expect(seen.slice(4)).toEqual(["1:5"]);
+      expect(vi.getTimerCount()).toBe(1);
     }),
   );
 });

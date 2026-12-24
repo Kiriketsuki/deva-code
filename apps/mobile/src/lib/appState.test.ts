@@ -2,11 +2,14 @@ import { describe, expect, it, vi } from "vite-plus/test";
 
 const native = vi.hoisted(() => ({
   enabled: false,
+  Platform: { OS: "android" },
+  AppState: { currentState: "active", addEventListener: vi.fn() },
   listeners: new Set<(enabled: boolean) => void>(),
 }));
 
 vi.mock("react-native", () => ({
-  AppState: { currentState: "active", addEventListener: vi.fn() },
+  AppState: native.AppState,
+  Platform: native.Platform,
   AccessibilityInfo: {
     addEventListener: (_event: string, listener: (enabled: boolean) => void) => {
       native.listeners.add(listener);
@@ -16,7 +19,7 @@ vi.mock("react-native", () => ({
   },
 }));
 
-import { readReduceMotionEnabled, subscribeReduceMotion } from "./appState";
+import { isScreenPollingEnabled, readReduceMotionEnabled, subscribeReduceMotion } from "./appState";
 
 describe("reduce motion store", () => {
   it("reads as reduced until the native seed lands", async () => {
@@ -41,5 +44,18 @@ describe("reduce motion store", () => {
     await Promise.resolve();
     expect(onChange).not.toHaveBeenCalled();
     unsubscribe();
+  });
+});
+
+describe("screen polling", () => {
+  it.each([
+    { OS: "android", state: "active", enabled: true },
+    { OS: "android", state: "background", enabled: false },
+    { OS: "ios", state: "inactive", enabled: true },
+    { OS: "ios", state: "background", enabled: true },
+  ])("on $OS while $state: $enabled", ({ OS, state, enabled }) => {
+    native.Platform.OS = OS;
+    native.AppState.currentState = state;
+    expect(isScreenPollingEnabled()).toBe(enabled);
   });
 });
