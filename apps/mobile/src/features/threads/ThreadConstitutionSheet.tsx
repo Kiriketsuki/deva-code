@@ -65,7 +65,8 @@ const MAIN_MERGES_SCROLL_TOP_PADDING = 16;
 
 /** Places the Main merges header under the sheet bar with the scroll view's top padding. */
 export function computeMainMergesScrollY(layoutY: number, barOverlap: number): number {
-  return Math.max(-barOverlap, layoutY - barOverlap - MAIN_MERGES_SCROLL_TOP_PADDING);
+  const minY = barOverlap > 0 ? -barOverlap : 0;
+  return Math.max(minY, layoutY - barOverlap - MAIN_MERGES_SCROLL_TOP_PADDING);
 }
 
 export function ThreadConstitutionSheet({
