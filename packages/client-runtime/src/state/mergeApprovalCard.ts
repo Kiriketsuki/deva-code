@@ -350,20 +350,16 @@ export function mergeApprovalFromLegacy(
   const prNumber = details.prNumber > 0 ? details.prNumber : Number(match?.[2] ?? 0);
   if (repository.length === 0 || !Number.isInteger(prNumber) || prNumber <= 0) return null;
 
-  const shortRepo = shortRepositoryName(repository);
   const needsYouId = CoordinatorNeedsYouId.make(`${MERGE_APPROVAL_NEEDS_YOU_PREFIX}${approval.id}`);
   const item: MergeApprovalNeedsYouItem = {
     id: needsYouId,
     threadId: approval.threadId,
     projectId: null,
-    title: `Merge #${prNumber} into ${approval.baseRef}, ${shortRepo}`,
+    title: approval.id,
     summary: "",
     category: "risk",
     priority: "high",
-    options: [
-      { id: MERGE_APPROVAL_APPROVE_OPTION_ID, label: "Approve once", tone: "primary" },
-      { id: MERGE_APPROVAL_DECLINE_OPTION_ID, label: "Decline", tone: "danger" },
-    ],
+    options: [],
     dedupeKey: `${MERGE_APPROVAL_NEEDS_YOU_PREFIX}${approval.id}`,
     revision: PositiveInt.make(1),
     allowCustomAnswer: false,
