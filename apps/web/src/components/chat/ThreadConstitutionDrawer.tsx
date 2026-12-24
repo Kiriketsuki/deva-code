@@ -8,16 +8,16 @@ import {
   THREAD_CONSTITUTION_SOFT_WARN_BYTES,
   type EnvironmentId,
   type MainMergeGrantInput,
-  type ThreadConstitution,
-  type ThreadConstitutionInput,
   type ThreadConstitutionRevisionConflictError,
   type ThreadId,
 } from "@deva/contracts";
-import { scopeThreadRef } from "@deva/client-runtime/environment";
+import { scopedThreadKey, scopeThreadRef } from "@deva/client-runtime/environment";
 import {
   isAtomCommandInterrupted,
+  isAtomCommandOutcomeUnknown,
   runAtomCommand,
   squashAtomCommandFailure,
+  type AtomCommandResult,
 } from "@deva/client-runtime/state/runtime";
 import {
   findCustomRoleDefinition,
@@ -26,6 +26,7 @@ import {
   type ThreadRoleSettings,
 } from "@deva/client-runtime/state/thread-governance";
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
+import { useNavigate } from "@tanstack/react-router";
 import { T, useGT, useMessages, Var } from "gt-react";
 import {
   AlertTriangleIcon,
@@ -39,6 +40,7 @@ import {
 import {
   useContext,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -52,6 +54,7 @@ import { serverEnvironment } from "~/state/server";
 import { threadConstitutionEnvironment } from "~/state/threadConstitution";
 import { threadGovernanceEnvironment } from "~/state/threadGovernance";
 import { useAtomCommand } from "~/state/use-atom-command";
+import { buildThreadRouteParams } from "~/threadRoutes";
 import ChatMarkdown from "../ChatMarkdown";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "../ui/alert";
 import { Badge } from "../ui/badge";
@@ -62,6 +65,37 @@ import { Separator } from "../ui/separator";
 import { Sheet, SheetDescription, SheetPopup, SheetTitle } from "../ui/sheet";
 import { Spinner } from "../ui/spinner";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
+import {
+  isConstitutionDrawerOpen,
+  showConstitutionWriteNotice,
+  trackConstitutionDrawer,
+  trackOpenConstitutionDrawer,
+  updateKeptConstitution,
+  type ConstitutionWrite,
+} from "./constitutionWriteNotice";
+import { KeptValueAlerts, SaveUnconfirmedAlert } from "./KeptConstitutionAlerts";
+import {
+  beginConstitutionSave,
+  dismissDroppedPrompt,
+  dismissKeptValue,
+  draftOf,
+  editConstitutionDraft,
+  holdsConstitutionEdit,
+  isEditKept,
+  keepRefusedEdit,
+  keptConstitutionAtom,
+  listKeptValues,
+  newestFailure,
+  nextSentEditId,
+  reconcileConstitution,
+  revertConstitutionDraft,
+  setRefusedFailure,
+  settleSavedEdit,
+  takeWaitingEdits,
+  type KeptConstitution,
+  type SaveFailure,
+  type SentConstitutionEdit,
+} from "./keptConstitutionEdits";
 import { OwnerMainMergePanel } from "./OwnerMainMergePanel";
 import { ThreadConstitutionAuthoritySection } from "./ThreadConstitutionAuthoritySection";
 import {
@@ -72,12 +106,6 @@ import {
   isRoleSelectionChanged,
   type ConstitutionDraft,
 } from "@deva/client-runtime/state/thread-constitution";
-import {
-  addDroppedPromptEdit,
-  droppedPromptEdit,
-  rebaseConstitutionDraft,
-  type DroppedPromptEdit,
-} from "./rebaseConstitutionDraft";
 import {
   ConstitutionConflictAlert,
   DroppedPromptEditAlerts,
@@ -101,13 +129,23 @@ export interface ThreadConstitutionDrawerProps {
   readonly roleSettings?: ThreadRoleSettings | undefined;
 }
 
-function constitutionSeedKey(constitution: ThreadConstitution | null): string | null {
-  if (constitution === null) return null;
-  return `${constitution.threadId}:${constitution.revision}:${constitution.updatedAt}`;
-}
+/** The user waits for this read after a lost reply, so a dead connection must not hold it. */
+const SAVE_CHECK_TIMEOUT_MS = 5_000;
 
 function errorMessage(error: unknown, fallback: string): string {
   return error instanceof Error ? error.message : fallback;
+}
+
+function saveFailure(
+  result: AtomCommandResult<unknown, unknown>,
+  fallback: string,
+): SaveFailure | null {
+  if (result._tag === "Success") return null;
+  if (isAtomCommandOutcomeUnknown(result)) return { kind: "pending" };
+  const error = squashAtomCommandFailure(result);
+  return isThreadConstitutionRevisionConflictError(error)
+    ? { kind: "conflict", error }
+    : { kind: "error", message: errorMessage(error, fallback) };
 }
 
 export function ThreadConstitutionDrawer({
@@ -131,7 +169,8 @@ export function ThreadConstitutionDrawer({
   const m = useMessages();
   const registry = useContext(RegistryContext);
   const threadRef = scopeThreadRef(environmentId, threadId);
-  const threadKey = `${environmentId}:${threadId}`;
+  const threadKey = scopedThreadKey(threadRef);
+  const navigate = useNavigate();
   const cachedConstitution = useAtomValue(constitutionEnvironment.cachedAtom(threadRef));
   const environmentSettings = useAtomValue(serverEnvironment.settingsValueAtom(environmentId));
   const settings: ThreadRoleSettings | null = roleSettings ?? environmentSettings;
@@ -150,12 +189,10 @@ export function ThreadConstitutionDrawer({
   // changes this state only while the visit that sent the request is still open.
   const [visit, setVisit] = useState({ threadKey });
   const openVisit = useStableCallback(() => visit);
-  const [syncedConstitution, setSyncedConstitution] = useState<ThreadConstitution | null>(
-    cachedConstitution,
-  );
-  const [draft, setDraft] = useState<ConstitutionDraft>(() =>
-    constitutionDraftFrom(cachedConstitution),
-  );
+  // The visit while its drawer is open and in the page. A closing sheet still runs the handlers of
+  // its last open render, so each handler that edits or writes checks this first.
+  const shownVisitRef = useRef<typeof visit | null>(null);
+  const stored = useAtomValue(keptConstitutionAtom(threadKey));
   const [editorMode, setEditorMode] = useState<"write" | "preview">("write");
   const [loadedRequestKey, setLoadedRequestKey] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -164,23 +201,35 @@ export function ThreadConstitutionDrawer({
   const [saveError, setSaveError] = useState<string | null>(null);
   const [conflict, setConflict] = useState<ThreadConstitutionRevisionConflictError | null>(null);
   const [grantPreview, setGrantPreview] = useState<MainMergeGrantInput | null>(null);
-  const [droppedPromptEdits, setDroppedPromptEdits] = useState<ReadonlyArray<DroppedPromptEdit>>(
-    [],
-  );
+  // A close or a reload can end the alert of a failure while its edit stays in the draft.
+  const [hiddenFailureId, setHiddenFailureId] = useState<number | null>(null);
   // The scope and Stakeholder inputs keep their own text. This counter remounts them when
   // something other than typing replaces the draft value.
   const [governanceFieldsEpoch, setGovernanceFieldsEpoch] = useState(0);
 
   const fetchCounterRef = useRef(0);
 
-  const syncedBase = constitutionDraftFrom(syncedConstitution);
+  const serverBase = constitutionDraftFrom(cachedConstitution);
+  // Until a load succeeds there is no revision to write against, so every field stays off.
+  const canWrite = canEdit && cachedConstitution !== null;
 
-  const currentSeedKey = constitutionSeedKey(cachedConstitution);
-  const syncedSeedKey = constitutionSeedKey(syncedConstitution);
+  // An open drawer takes the refused edits that wait into the draft. Both steps give the same
+  // result for each drawer of the thread, so two drawers never write against each other.
+  const followServer = (state: KeptConstitution) => {
+    if (cachedConstitution === null) return state;
+    const current = reconcileConstitution(state, serverBase);
+    return open && canWrite ? takeWaitingEdits(current, serverBase) : current;
+  };
+  const kept = followServer(stored);
+  const draft = cachedConstitution === null ? serverBase : draftOf(kept, serverBase);
+
+  const [shownScope, setShownScope] = useState({
+    ownerScope: draft.ownerScope,
+    stakeholders: draft.stakeholders,
+  });
+  const { ownerScope, stakeholders } = draft;
   if (visit.threadKey !== threadKey) {
     setVisit({ threadKey });
-    setSyncedConstitution(cachedConstitution);
-    setDraft(constitutionDraftFrom(cachedConstitution));
     setEditorMode("write");
     setLoadError(null);
     setSaving(false);
@@ -188,32 +237,23 @@ export function ThreadConstitutionDrawer({
     setGrantPreview(null);
     setSaveError(null);
     setConflict(null);
-    setDroppedPromptEdits([]);
+    setHiddenFailureId(null);
     setLoadedRequestKey(null);
-  } else if (cachedConstitution !== null && currentSeedKey !== syncedSeedKey) {
-    // A newer revision arrived from a sync, a grant change or a refresh. A field the user edited
-    // keeps its draft value. Every other field takes the new revision.
-    const nextBase = constitutionDraftFrom(cachedConstitution);
-    const nextDraft =
-      syncedConstitution === null ? nextBase : rebaseConstitutionDraft(syncedBase, nextBase, draft);
-    const replaced = buildConstitutionPatch(draft, nextDraft);
-    const dropped =
-      syncedConstitution === null ? null : droppedPromptEdit(syncedBase, nextBase, draft);
-    setSyncedConstitution(cachedConstitution);
-    setDraft(nextDraft);
-    setDroppedPromptEdits((edits) => addDroppedPromptEdit(edits, dropped));
-    if ("ownerScope" in replaced || "stakeholders" in replaced) {
-      setGovernanceFieldsEpoch((epoch) => epoch + 1);
-    }
+  }
+  if (
+    JSON.stringify([shownScope.ownerScope, shownScope.stakeholders]) !==
+    JSON.stringify([ownerScope, stakeholders])
+  ) {
+    setShownScope({ ownerScope, stakeholders });
+    setGovernanceFieldsEpoch((epoch) => epoch + 1);
   }
 
-  const serverBase = constitutionDraftFrom(cachedConstitution);
   const serverRevision = cachedConstitution?.revision ?? shellRevision ?? 0;
-  const isDirty = syncedConstitution !== null && isConstitutionDraftDirty(serverBase, draft);
+  const isDirty = isConstitutionDraftDirty(serverBase, draft);
   const promptDirty = draft.promptSnapshot !== serverBase.promptSnapshot;
   const roleChanging = isRoleSelectionChanged(serverBase, draft);
-  // Until a load succeeds there is no revision to write against, so every field stays off.
-  const canWrite = canEdit && cachedConstitution !== null;
+  const refused = newestFailure(kept);
+  const failure = refused !== null && refused.id !== hiddenFailureId ? refused.failure : null;
 
   const fetchTargetKey = `${threadKey}:${shellRevision ?? "none"}`;
   const loadFallbackError = gt`Could not load the Constitution.`;
@@ -262,6 +302,47 @@ export function ThreadConstitutionDrawer({
     openVisit,
   ]);
 
+  // oxlint-disable-next-line deva/no-unreasoned-state-sync -- tells code outside React which visit has an open drawer
+  useLayoutEffect(() => {
+    if (!open) return;
+    shownVisitRef.current = visit;
+    const stopTracking = trackOpenConstitutionDrawer(registry, threadKey);
+    return () => {
+      shownVisitRef.current = null;
+      stopTracking();
+    };
+  }, [open, registry, shownVisitRef, threadKey, visit]);
+
+  // oxlint-disable-next-line deva/no-unreasoned-state-sync -- counts the drawers of the thread, because the page store holds the draft until the last one is gone
+  useLayoutEffect(() => trackConstitutionDrawer(registry, threadKey), [registry, threadKey]);
+
+  const updateKept = (change: (state: KeptConstitution) => KeptConstitution) =>
+    updateKeptConstitution(registry, threadKey, change);
+
+  // oxlint-disable-next-line deva/no-unreasoned-state-sync -- moves the page store of the draft onto the latest revision
+  useLayoutEffect(() => {
+    if (kept !== stored) updateKept(followServer);
+  });
+
+  const readCached = () => registry.get(constitutionEnvironment.cachedAtom(threadRef));
+
+  /** For code outside a render. The page can forget the revision while no drawer is open. */
+  const reconcileLatest = (state: KeptConstitution) => {
+    const latest = readCached();
+    return latest === null ? state : reconcileConstitution(state, constitutionDraftFrom(latest));
+  };
+
+  /** A Save on its way shows no alert yet. Its refusal keeps the id, so that id stays visible. */
+  const hideFailure = () => {
+    if (refused !== null && refused.failure.kind !== "pending") setHiddenFailureId(refused.id);
+  };
+
+  const clearWriteAlerts = () => {
+    setSaveError(null);
+    setConflict(null);
+    hideFailure();
+  };
+
   const customRole = findCustomRoleDefinition(settings, draft.customRoleId) ?? null;
   const currentDefault = resolveCurrentDefaultPrompt(draft, settings);
   const renderedPrompt = roleChanging ? currentDefault : draft.promptSnapshot;
@@ -294,19 +375,6 @@ export function ThreadConstitutionDrawer({
       ? resolveThreadRoleDescription(draft.threadRole, m)
       : gt`Custom role ${{ name: customRole.name }}.`;
 
-  const applySavedConstitution = (saved: ThreadConstitution) => {
-    const savedDraft = constitutionDraftFrom(saved);
-    // The seed check may not have run on this revision yet, so this path reports the edit too.
-    const dropped = droppedPromptEdit(serverBase, savedDraft, draft);
-    setDroppedPromptEdits((edits) => addDroppedPromptEdit(edits, dropped));
-    setSyncedConstitution(saved);
-    setDraft(savedDraft);
-    setConflict(null);
-    setSaveError(null);
-    setLoadError(null);
-    setGovernanceFieldsEpoch((epoch) => epoch + 1);
-  };
-
   const handleReloadLatest = async () => {
     if (reloading) return;
     setReloading(true);
@@ -317,9 +385,10 @@ export function ThreadConstitutionDrawer({
     if (fetchCounterRef.current !== requestId) return;
     setLoadedRequestKey(fetchTargetKey);
     if (result._tag === "Success") {
-      // The cache already holds the new revision. The seed check above rebases the draft onto it.
+      // The cache already holds the new revision, and the draft follows it.
       setLoadError(null);
       setSaveError(null);
+      if (failure !== null && failure.kind !== "conflict") hideFailure();
       return;
     }
     if (!isAtomCommandInterrupted(result)) {
@@ -328,73 +397,161 @@ export function ThreadConstitutionDrawer({
   };
 
   const handleRevert = () => {
-    if (!canWrite || saving) return;
-    setDraft(serverBase);
-    setConflict(null);
-    setSaveError(null);
+    if (!canWrite || saving || shownVisitRef.current !== visit) return;
+    updateKept(revertConstitutionDraft);
+    clearWriteAlerts();
     setGovernanceFieldsEpoch((epoch) => epoch + 1);
   };
 
-  /** Returns the saved constitution, or null when the write failed or its visit is over. */
-  const sendUpdate = async (patch: ThreadConstitutionInput) => {
-    if (cachedConstitution === null) return null;
+  const editDraft = (change: Partial<ConstitutionDraft>) => {
+    if (shownVisitRef.current !== visit) return;
+    if (change.ownerScope !== undefined || change.stakeholders !== undefined) {
+      setShownScope({ ownerScope, stakeholders, ...change });
+    }
+    // The cache can hold a newer revision than this render.
+    const base = constitutionDraftFrom(readCached() ?? cachedConstitution);
+    updateKept((state) => editConstitutionDraft(state, base, change));
+  };
+
+  /** Reports a write whose visit no longer has an open drawer. */
+  const notifyFailedWrite = (write: ConstitutionWrite, unknown: boolean) =>
+    showConstitutionWriteNotice({
+      write,
+      unknown,
+      threadRef,
+      registry,
+      m,
+      openThread: () =>
+        void navigate({
+          to: "/$environmentId/$threadId",
+          params: buildThreadRouteParams(threadRef),
+        }),
+      // Another reader can bring a revision that holds the edit. No open drawer follows it here.
+      watch: () =>
+        registry.subscribe(constitutionEnvironment.cachedAtom(threadRef), () =>
+          updateKept(reconcileLatest),
+        ),
+    });
+
+  const readLatest = () =>
+    getConstitution(
+      { environmentId, input: { threadId } },
+      { signal: AbortSignal.timeout(SAVE_CHECK_TIMEOUT_MS) },
+    );
+
+  /** Reads the latest revision after a lost reply. Null when it does not hold the edit. */
+  const readSavedEdit = async (edit: SentConstitutionEdit) => {
+    await readLatest();
+    const latest = readCached();
+    return latest !== null && holdsConstitutionEdit(constitutionDraftFrom(latest), edit)
+      ? latest
+      : null;
+  };
+
+  const handleSave = async () => {
+    if (cachedConstitution === null || !canWrite || !isDirty || saving) return;
+    if (shownVisitRef.current !== visit) return;
+    const edit = { id: nextSentEditId(), base: serverBase, draft };
+    updateKept((state) => beginConstitutionSave(state, edit));
     setSaving(true);
-    setSaveError(null);
-    setConflict(null);
+    clearWriteAlerts();
     const result = await updateConstitution({
       environmentId,
       input: {
         threadId,
-        ...patch,
+        ...buildConstitutionPatch(edit.base, edit.draft),
         expectedRevision: cachedConstitution.revision,
       },
     });
-    if (openVisit() !== visit) return null;
-    setSaving(false);
-    setGrantPreview(null);
-    if (result._tag === "Success") return result.value.constitution;
-    if (isAtomCommandInterrupted(result)) return null;
-    const error = squashAtomCommandFailure(result);
-    if (isThreadConstitutionRevisionConflictError(error)) setConflict(error);
-    else setSaveError(errorMessage(error, gt`Could not save the Constitution.`));
-    return null;
-  };
-
-  const handleSave = async () => {
-    if (!canWrite || !isDirty || saving) return;
-    const saved = await sendUpdate(buildConstitutionPatch(serverBase, draft));
-    if (saved !== null) applySavedConstitution(saved);
+    const failure = saveFailure(result, gt`Could not save the Constitution.`);
+    // The user can come back and save again during the read below, so the edit is kept before it.
+    if (failure !== null) {
+      updateKept((state) => reconcileLatest(keepRefusedEdit(state, { ...edit, failure })));
+    }
+    const saved =
+      result._tag === "Success"
+        ? result.value.constitution
+        : failure?.kind === "pending"
+          ? await readSavedEdit(edit)
+          : null;
+    if (openVisit() === visit) {
+      setSaving(false);
+      setGrantPreview(null);
+      if (saved !== null) {
+        setLoadError(null);
+        setGovernanceFieldsEpoch((epoch) => epoch + 1);
+      }
+    }
+    if (saved !== null) {
+      updateKept((state) => settleSavedEdit(state, edit, constitutionDraftFrom(saved)));
+      return;
+    }
+    if (failure === null) return;
+    if (failure.kind === "pending") {
+      updateKept((state) => setRefusedFailure(state, edit.id, { kind: "unknown" }));
+    }
+    if (failure.kind === "conflict" && !isConstitutionDrawerOpen(registry, threadKey)) {
+      // The revision that won can hold the edit. The next visit also starts from it.
+      await readLatest();
+      updateKept(reconcileLatest);
+    }
+    if (isConstitutionDrawerOpen(registry, threadKey)) return;
+    if (isEditKept(registry.get(keptConstitutionAtom(threadKey)), edit.id)) {
+      notifyFailedWrite("save", failure.kind === "pending");
+    }
   };
 
   const handleGrantChange = async (mainMergeGrant: MainMergeGrantInput) => {
-    if (!canWrite || saving) return;
+    if (cachedConstitution === null || !canWrite || saving) return;
+    if (shownVisitRef.current !== visit) return;
     setGrantPreview(mainMergeGrant);
-    await sendUpdate({ mainMergeGrant });
+    setSaving(true);
+    clearWriteAlerts();
+    const result = await updateConstitution({
+      environmentId,
+      input: { threadId, mainMergeGrant, expectedRevision: cachedConstitution.revision },
+    });
+    if (openVisit() === visit) {
+      setSaving(false);
+      setGrantPreview(null);
+    }
+    showWriteResult("merge-setting", result, gt`Could not save the Constitution.`);
   };
 
   const handleSyncDefault = async () => {
-    if (cachedConstitution === null) return;
-    setSaveError(null);
-    setConflict(null);
+    if (cachedConstitution === null || shownVisitRef.current !== visit) return;
+    clearWriteAlerts();
     const result = await syncDefault({
       environmentId,
       input: { threadId, expectedRevision: cachedConstitution.revision },
     });
-    if (openVisit() !== visit) return;
-    if (result._tag === "Success") {
-      // The cache already holds the new revision. The seed check above rebases the draft onto it.
-      setLoadError(null);
-      return;
+    // The cache already holds the new revision, and the draft follows it.
+    if (result._tag === "Success" && openVisit() === visit) setLoadError(null);
+    showWriteResult("role-prompt-sync", result, gt`Could not sync the role prompt.`);
+  };
+
+  /** Reports a failed write that has no text to keep. A closed drawer also shows it when it opens. */
+  const showWriteResult = (
+    write: ConstitutionWrite,
+    result: AtomCommandResult<unknown, unknown>,
+    fallback: string,
+  ) => {
+    if (result._tag === "Success") return;
+    if (shownVisitRef.current !== visit) {
+      notifyFailedWrite(write, isAtomCommandOutcomeUnknown(result));
     }
-    if (isAtomCommandInterrupted(result)) return;
+    if (openVisit() !== visit || isAtomCommandInterrupted(result)) return;
     const error = squashAtomCommandFailure(result);
     if (isThreadConstitutionRevisionConflictError(error)) setConflict(error);
-    else setSaveError(errorMessage(error, gt`Could not sync the role prompt.`));
+    else setSaveError(errorMessage(error, fallback));
   };
 
   // The drawer stays mounted after a close, so the banner would outlive the visit.
   const handleOpenChange = (nextOpen: boolean) => {
-    if (!nextOpen) setConflict(null);
+    if (!nextOpen) {
+      setConflict(null);
+      if (failure?.kind === "conflict") setHiddenFailureId(refused?.id ?? null);
+    }
     onOpenChange(nextOpen);
   };
 
@@ -414,6 +571,12 @@ export function ThreadConstitutionDrawer({
     }
   };
 
+  const shownConflict = conflict ?? (failure?.kind === "conflict" ? failure.error : null);
+  const shownSaveError = saveError ?? (failure?.kind === "error" ? failure.message : null);
+  const fieldsOff = !canWrite && !loading;
+  const keptValues = fieldsOff
+    ? listKeptValues(kept, cachedConstitution === null ? null : serverBase)
+    : kept.values;
   const budgetVariant = rendered.truncated
     ? ("error" as const)
     : rendered.overSoftLimit
@@ -444,6 +607,7 @@ export function ThreadConstitutionDrawer({
       <SheetPopup
         side="right"
         size="lg"
+        inert={!open}
         onKeyDown={handleKeyDown}
         className="[@media(max-width:22rem)]:w-full"
         style={nativeTitlebarHeight > 0 ? { marginTop: nativeTitlebarHeight } : undefined}
@@ -509,9 +673,9 @@ export function ThreadConstitutionDrawer({
                 </Alert>
               ) : null}
 
-              {conflict ? (
+              {shownConflict ? (
                 <ConstitutionConflictAlert
-                  behind={(cachedConstitution?.revision ?? -1) < conflict.actualRevision}
+                  behind={(cachedConstitution?.revision ?? -1) < shownConflict.actualRevision}
                   dirty={isDirty}
                   reloading={reloading}
                   onReload={() => void handleReloadLatest()}
@@ -519,20 +683,27 @@ export function ThreadConstitutionDrawer({
               ) : null}
 
               <DroppedPromptEditAlerts
-                edits={droppedPromptEdits}
+                edits={kept.droppedPrompts}
                 settings={settings}
-                onDismiss={(edit) =>
-                  setDroppedPromptEdits((edits) => edits.filter((entry) => entry !== edit))
-                }
+                onDismiss={(edit) => updateKept((state) => dismissDroppedPrompt(state, edit))}
               />
 
-              {saveError ? (
+              <KeptValueAlerts
+                values={keptValues}
+                fieldsOff={fieldsOff}
+                settings={settings}
+                onDismiss={(value) => updateKept((state) => dismissKeptValue(state, value))}
+              />
+
+              {failure?.kind === "unknown" && isDirty ? <SaveUnconfirmedAlert /> : null}
+
+              {shownSaveError ? (
                 <Alert variant="error" size="compact">
                   <ShieldAlertIcon aria-hidden />
                   <AlertTitle>
                     <T>Failed to save Constitution</T>
                   </AlertTitle>
-                  <AlertDescription>{saveError}</AlertDescription>
+                  <AlertDescription>{shownSaveError}</AlertDescription>
                 </Alert>
               ) : null}
 
@@ -584,8 +755,7 @@ export function ThreadConstitutionDrawer({
                       customRoleId={draft.customRoleId}
                       customRoles={settings?.threadCustomRoles}
                       onChange={(selection) =>
-                        setDraft({
-                          ...draft,
+                        editDraft({
                           threadRole: selection.threadRole,
                           customRoleId: selection.customRoleId,
                         })
@@ -638,7 +808,7 @@ export function ThreadConstitutionDrawer({
                         disabled={!canWrite || saving}
                         placeholder={gt`Write Markdown instructions, constraints, or conventions for this thread…`}
                         className="min-h-56 w-full resize-y [@media(max-height:30rem)]:h-40 [@media(max-height:30rem)]:min-h-32 rounded-lg border border-input bg-background px-3 py-2 font-mono text-sm leading-relaxed text-foreground outline-none placeholder:text-placeholder focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-64 dark:bg-input/32"
-                        onChange={(event) => setDraft({ ...draft, threadDoc: event.target.value })}
+                        onChange={(event) => editDraft({ threadDoc: event.target.value })}
                       />
                     ) : (
                       <div
@@ -686,7 +856,7 @@ export function ThreadConstitutionDrawer({
                             value === "act-and-log" ||
                             value === "autonomous"
                           )
-                            setDraft({ ...draft, standingAuthority: value });
+                            editDraft({ standingAuthority: value });
                         }}
                       >
                         <Toggle value="ask-first">
@@ -729,8 +899,8 @@ export function ThreadConstitutionDrawer({
                     ownerScope={draft.ownerScope}
                     stakeholders={draft.stakeholders}
                     disabled={!canWrite || saving}
-                    onOwnerScopeChange={(ownerScope) => setDraft({ ...draft, ownerScope })}
-                    onStakeholdersChange={(stakeholders) => setDraft({ ...draft, stakeholders })}
+                    onOwnerScopeChange={(ownerScope) => editDraft({ ownerScope })}
+                    onStakeholdersChange={(stakeholders) => editDraft({ stakeholders })}
                   />
 
                   {cachedConstitution !== null && cachedConstitution.threadRole === "owner" ? (
@@ -751,7 +921,7 @@ export function ThreadConstitutionDrawer({
                   <ThreadConstitutionPromptSection
                     key={`role-prompt:${threadKey}`}
                     value={draft.promptSnapshot}
-                    onChange={(promptSnapshot) => setDraft({ ...draft, promptSnapshot })}
+                    onChange={(promptSnapshot) => editDraft({ promptSnapshot })}
                     promptRevision={cachedConstitution?.promptRevision ?? 0}
                     pendingRolePrompt={roleChanging ? currentDefault : null}
                     currentDefault={currentDefault}

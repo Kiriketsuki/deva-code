@@ -18,6 +18,7 @@ import {
   TurnItemId,
   type GovernanceRoleId,
 } from "@deva/contracts";
+import { githubTokenChecksum } from "@deva/shared/credentials";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -369,6 +370,10 @@ const probeServer = () =>
     Layer.provideMerge(makeSeededThreadsLayer()),
   );
 
+/** Made up here, checksum included, so that no complete token stands in this file. */
+const madeUpBody = "Zq7mK2xW9bN4vR1tY6cP8dF3gH5jLs";
+const madeUpToken = `ghp_${madeUpBody}${githubTokenChecksum(madeUpBody)}`;
+
 const decodeOutcome = Schema.decodeUnknownEffect(
   Schema.fromJsonString(
     Schema.Union([Schema.Struct({ ran: Schema.String }), Schema.Struct({ code: Schema.String })]),
@@ -480,6 +485,9 @@ it.layer(probeServer())("local tool access", (it) => {
       "runtime_mode_escalation_denied",
     ],
     ["writes_threads", supervised, { threadId: "thread:missing" }, "ran"],
+    // A live credential stops every caller, also an outside client, which has no thread role.
+    ["writes_threads", supervised, { threadId: madeUpToken }, "invalid_request"],
+    ["writes_threads", fullAccessClient, { threadId: madeUpToken }, "invalid_request"],
 
     ["starts_threads", supervised, {}, "approval-required/default"],
     [
@@ -815,6 +823,25 @@ it.layer(makeGovernedLinkedServer(forwardedCalls))("H1 governed linked tool acce
         threadId: supervisedThreadId,
       });
       expect(outcome).toBe("queue");
+    }),
+  );
+
+  it.effect.each([
+    ["an Owner", owner],
+    ["an outside client", fullAccessClient],
+  ] as const)("refuses a live credential from %s before it forwards", ([, scope]) =>
+    Effect.gen(function* () {
+      forwardedCalls.length = 0;
+      const outcome = yield* call("deva_project_delete", scope, {
+        environmentId: box,
+        threadId: madeUpToken,
+      });
+      expect(outcome).toBe("invalid_request");
+      const byEnvironment = yield* call("deva_project_delete", scope, {
+        environmentId: madeUpToken,
+      });
+      expect(byEnvironment).toBe("invalid_request");
+      expect(forwardedCalls).toEqual([]);
     }),
   );
 
