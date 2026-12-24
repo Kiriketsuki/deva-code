@@ -38,6 +38,10 @@ import {
 
 /** Projection metadata rows: events at or below the pruned-through sequence may be gone. */
 export const EVENT_LOG_PRUNED_THROUGH = "event-log-pruned-through";
+/**
+ * Each maintenance pass adds a mark named `event-log-prune-mark:<time>`. An older version keeps one
+ * mark under this exact name and ignores the others.
+ */
 export const EVENT_LOG_PRUNE_MARK = "event-log-prune-mark";
 
 export type UnsequencedProjectEvent = ApplicationProjectEvent extends infer Event
