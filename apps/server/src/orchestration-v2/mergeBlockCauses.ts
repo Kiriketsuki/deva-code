@@ -760,10 +760,7 @@ export function fitMergeErrorForCard(text: string): string {
   const nextStep = cleaned.slice(splitAt).trim();
   const budget = MAX_MERGE_FAILURE_CAUSE_CHARS - nextStep.length - 1;
   if (budget <= 4) return nextStep;
-  const trimmed = message
-    .slice(0, budget - 3)
-    .trimEnd()
-    .replace(/[.,:;\s]+$/, "");
+  const trimmed = message.slice(0, budget - 3).trimEnd().replace(/[.,:;\s]+$/, "");
   return `${trimmed}... ${nextStep}`;
 }
 
