@@ -94,7 +94,7 @@ export function McpSignInAction({
             </InlineButton>
           ) : canDismiss && dismissedServers !== undefined && !dismissedServers.includes(server) ? (
             <InlineButton
-              aria-label={gt`Don't ask to sign in to ${{ server }} again`}
+              aria-label={gt`Don't ask again for ${{ server }}`}
               onClick={(event) => {
                 event.stopPropagation();
                 void updateSettings({
