@@ -38,6 +38,7 @@ import { GovernancePendingMergeCard } from "../chat/GovernancePendingMergeCard";
 import { ToastProvider } from "../ui/toast";
 import { AwayDigestDialog, AwayNotificationsHost } from "./AwayNotificationsHost";
 import { CoordinatorQueuesPanel } from "./CoordinatorQueuesPanel";
+import { MergeApprovalNeedsYouCard } from "./MergeApprovalNeedsYouCard";
 import { QuestionForm } from "./QuestionForm";
 
 function makeMergeItem(
@@ -314,7 +315,11 @@ describe("MergeApprovalNeedsYouCard (web)", () => {
     const rulesBtn = screen.getByRole("button", { name: "Open Merge rules" });
     await expect.element(rulesBtn).toBeVisible();
     await userEvent.click(rulesBtn);
-    expect(navigateSpy).toHaveBeenCalledWith({ to: "/settings/threads", hash: "governance" });
+    expect(navigateSpy).toHaveBeenCalledWith({
+      to: "/settings/threads",
+      hash: "governance",
+      search: { machine: envId },
+    });
 
     // Connection lost holds both buttons off until a fresh snapshot arrives.
     mode = "disconnect";
@@ -1397,5 +1402,42 @@ describe("MergeApprovalNeedsYouCard (web)", () => {
     await expect
       .element(screen.getByText("Merge #455 into main, shop-app"))
       .not.toBeInTheDocument();
+  });
+
+  it("opens Merge rules with search.machine for the card's machine when two machines are rendered", async () => {
+    using _clock = useAutoGuardClock();
+    const envA = EnvironmentId.make("env-web-rules-a");
+    const envB = EnvironmentId.make("env-web-rules-b");
+    const threadA = ThreadId.make("thread-web-rules-a");
+    const threadB = ThreadId.make("thread-web-rules-b");
+    const itemA = makeMergeItem(threadA, {
+      mergeApproval: { approvalId: "appr-rules-a", prNumber: NonNegativeInt.make(471) },
+    });
+    const itemB = makeMergeItem(threadB, {
+      mergeApproval: {
+        approvalId: "appr-rules-b",
+        prNumber: NonNegativeInt.make(472),
+        lastError: "Pause main merges is on.",
+        lastErrorCode: "main_merges_paused",
+      },
+    });
+    using harness = createPanelTestHarness({ environmentId: envA, threadId: threadA });
+
+    await using screen = await render(
+      <RegistryContext value={harness.registry}>
+        <CoordinatorQueuesRuntimeContext value={harness.runtimeValue}>
+          <MergeApprovalNeedsYouCard environmentId={envA} item={itemA} />
+          <MergeApprovalNeedsYouCard environmentId={envB} item={itemB} />
+        </CoordinatorQueuesRuntimeContext>
+      </RegistryContext>,
+    );
+    using navigateSpy = vi.spyOn(screen.router!, "navigate").mockResolvedValue(undefined as never);
+
+    await userEvent.click(screen.getByRole("button", { name: "Open Merge rules" }));
+    expect(navigateSpy).toHaveBeenCalledExactlyOnceWith({
+      to: "/settings/threads",
+      hash: "governance",
+      search: { machine: envB },
+    });
   });
 });

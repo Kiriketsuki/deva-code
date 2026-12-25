@@ -468,7 +468,8 @@ function Queues(props: {
         : { environmentId: String(entry.environmentId), projectId: String(projectId) },
     );
   };
-  const openMergeRules = () => navigation.navigate("SettingsGovernance");
+  const openMergeRules = (environmentId: EnvironmentId) =>
+    navigation.navigate("SettingsGovernance", { environmentId });
   const rows: QueueRow[] =
     section === "needs-you"
       ? [
@@ -618,7 +619,7 @@ function Queues(props: {
                     ) : null
                   }
                   onOpenPullRequest={(url) => openMergePullRequest(row.entry, url)}
-                  onOpenMergeRules={openMergeRules}
+                  onOpenMergeRules={() => openMergeRules(row.entry.environmentId)}
                   onResult={(feedback) => {
                     if (feedback.steerStatus === "failed") {
                       notify(formatMergeApprovalFeedback(gt, feedback));
@@ -647,7 +648,7 @@ function Queues(props: {
                           },
                     );
                   }}
-                  onOpenMergeRules={openMergeRules}
+                  onOpenMergeRules={() => openMergeRules(row.entry.environmentId)}
                   onUndelivered={onUndelivered}
                 />
               ) : row.kind === "waiting-for" ? (

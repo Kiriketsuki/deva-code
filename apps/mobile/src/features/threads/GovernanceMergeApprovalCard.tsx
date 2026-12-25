@@ -348,7 +348,7 @@ export function GovernanceMergeApprovalCard({
       onOpenMergeRules();
       return;
     }
-    navigation.navigate("SettingsGovernance");
+    navigation.navigate("SettingsGovernance", { environmentId });
   };
   const showResult = (feedback: MergeApprovalActionFeedback) => {
     setNotice(formatMergeApprovalFeedback(gt, feedback));
