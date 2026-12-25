@@ -3,6 +3,7 @@ import {
   compareMergeApprovalOrder,
   createMergeActionTapGuard,
   dismissMergeApprovalClosedNotice,
+  extractMergeApprovalErrorCause,
   hasCompleteMergeApproval,
   isLegacyApprovalClosedError,
   legacyApprovedUnmergedAtom,
@@ -77,7 +78,7 @@ async function runLegacyMergeAction(
     if (isLegacyApprovalClosedError(error)) {
       clearLegacyApprovedUnmerged(registry, key);
     } else if ((action === "approve" || action === "autonomous") && approvedInSession !== null) {
-      const cause = error instanceof Error && error.message.trim() ? error.message.trim() : null;
+      const cause = extractMergeApprovalErrorCause(error);
       recordLegacyApprovedUnmerged(registry, environmentId, approvedInSession, cause);
     }
     throw error;

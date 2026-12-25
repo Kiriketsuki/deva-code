@@ -76,7 +76,7 @@ function StandingAuthoritySheet({
     [
       "autonomous",
       gt`Decide within limits`,
-      gt`Make decisions within the assigned scope and permissions. This never grants permission to merge.`,
+      gt`Make decisions within the assigned scope and permissions. This never allows merges.`,
     ],
   ] as const;
   const done = async () => {

@@ -399,6 +399,7 @@ import {
 import { resolveThreadConstitutionSummary } from "@deva/client-runtime/state/thread-constitution";
 import type { ThreadConstitution } from "@deva/contracts";
 import { threadConstitutionEnvironment } from "../state/threadConstitution";
+import { usePendingThreadConstitutionOpen } from "./chat/usePendingThreadConstitutionOpen";
 import { DraftHeroHeadline } from "./chat/DraftHeroHeadline";
 import { ThreadConstitutionDrawer } from "./chat/ThreadConstitutionDrawer";
 import { ExpandedImageDialogHost, openExpandedImagePreview } from "./chat/ExpandedImageDialog";
@@ -1371,12 +1372,24 @@ export default function ChatView(props: ChatViewProps) {
       ? threadConstitutionEnvironment.cachedAtom(activeThreadRef)
       : EMPTY_CACHED_CONSTITUTION_ATOM,
   );
-  const [constitutionDrawerOpen, setConstitutionDrawerOpen] = useState(false);
-  const openConstitutionDrawerStable = useStableCallback(() => {
+  const closeRightPanelPopoverForConstitution = useStableCallback(() => {
     if (activeThreadRef) {
       useRightPanelStore.getState().setThreadPanelOpen(activeThreadRef, "popover", false);
     }
-    setConstitutionDrawerOpen(true);
+  });
+  const {
+    open: constitutionDrawerOpen,
+    focusSection: constitutionFocusSection,
+    setDrawerOpen: handleConstitutionDrawerOpenChange,
+    openManually: openConstitutionDrawerManually,
+  } = usePendingThreadConstitutionOpen(
+    activeThreadRef,
+    isServerThread,
+    closeRightPanelPopoverForConstitution,
+  );
+  const openConstitutionDrawerStable = useStableCallback(() => {
+    closeRightPanelPopoverForConstitution();
+    openConstitutionDrawerManually();
   });
   const browserAvailable = isPreviewSupportedInRuntime();
   const activeThreadShell = serverThread;
@@ -5290,11 +5303,12 @@ export default function ChatView(props: ChatViewProps) {
       {isServerThread ? (
         <ThreadConstitutionDrawer
           open={constitutionDrawerOpen}
-          onOpenChange={setConstitutionDrawerOpen}
+          onOpenChange={handleConstitutionDrawerOpenChange}
           environmentId={activeThread.environmentId}
           threadId={activeThread.id}
           workspaceCwd={activeWorkspaceRoot ?? undefined}
           shellRevision={activeThreadShell?.constitutionSummary?.revision}
+          focusSection={constitutionFocusSection}
         />
       ) : null}
       {embedded ? null : <GovernanceMainMergeToasts environmentId={environmentId} />}

@@ -3,7 +3,9 @@ import {
   CoordinatorQueueConflictError,
   CoordinatorQueueNotFoundError,
   EnvironmentId,
+  GovernanceApprovalRequiredError,
   GovernanceMergeDeniedError,
+  GovernanceMergeNotReadyError,
   IsoDateTime,
   NonNegativeInt,
   PositiveInt,
@@ -1396,5 +1398,178 @@ describe("shared in-flight lock, connection loss, and notices", () => {
     const keyB = mergeApprovalLockKey(ENV_A, "appr-r2-b");
     expect(registry.get(mergeApprovalClosedNoticesAtom).has(keyB)).toBe(false);
     expect(registry.get(mergeApprovalOutcomesAtom).get(keyB)?.pendingSnapshots).not.toBeNull();
+  });
+
+  it("keeps connection_lost lock on another thread snapshot and releases on same-thread or whole-computer snapshot", async () => {
+    const registry = AtomRegistry.make();
+    using _dispose = { [Symbol.dispose]: () => registry.dispose() };
+    const threadA = ThreadId.make("thread-conn-a");
+    const threadB = ThreadId.make("thread-conn-b");
+    const itemA1 = makeMergeItem({
+      id: "merge-approval:appr-conn-a1",
+      threadId: threadA,
+      mergeApproval: { approvalId: "appr-conn-a1" },
+    }) as MergeApprovalNeedsYouItem;
+    const itemA2 = makeMergeItem({
+      id: "merge-approval:appr-conn-a2",
+      threadId: threadA,
+      mergeApproval: { approvalId: "appr-conn-a2" },
+    }) as MergeApprovalNeedsYouItem;
+    const snapAInitial = makeSnapshot(1, [itemA1]);
+    const snapBOld = makeSnapshot(1, []);
+    const snapBNew = makeSnapshot(2, []);
+    const snapANew = makeSnapshot(3, [itemA1]);
+    const snapGlobalInitial = makeSnapshot(4, [itemA2]);
+    const snapGlobalNew = makeSnapshot(5, []);
+
+    // Pre-disconnect snapshot of thread B already exists in cache.
+    syncMergeApprovalsWithSnapshot(registry, ENV_A, snapBOld, { threadId: threadB });
+    syncMergeApprovalsWithSnapshot(registry, ENV_A, snapAInitial, { threadId: threadA });
+
+    const lost1 = await executeMergeApprovalDecision({
+      registry,
+      environmentId: ENV_A,
+      item: itemA1,
+      action: "approve",
+      resolveNeedsYou: async () => AsyncResult.failure(Cause.interrupt(0)),
+      getCurrentSnapshots: () => [snapAInitial],
+      formatError: () => "fallback",
+    });
+    expect(lost1).toEqual({ kind: "connection_lost" });
+    const keyA1 = mergeApprovalLockKey(ENV_A, "appr-conn-a1");
+    expect(registry.get(mergeApprovalInFlightAtom(keyA1))).toMatchObject({
+      kind: "connection_lost",
+      environmentId: ENV_A,
+      threadId: threadA,
+    });
+
+    // Old and new snapshots of thread B, and the pre-disconnect snapshot of thread A, all keep the lock.
+    syncMergeApprovalsWithSnapshot(registry, ENV_A, snapBOld, { threadId: threadB });
+    syncMergeApprovalsWithSnapshot(registry, ENV_A, snapBNew, { threadId: threadB });
+    syncMergeApprovalsWithSnapshot(registry, ENV_A, snapAInitial, { threadId: threadA });
+    expect(registry.get(mergeApprovalInFlightAtom(keyA1))?.kind).toBe("connection_lost");
+
+    // A fresh snapshot of thread A releases the lock.
+    syncMergeApprovalsWithSnapshot(registry, ENV_A, snapANew, { threadId: threadA });
+    expect(registry.get(mergeApprovalInFlightAtom(keyA1))).toBeNull();
+
+    // Second case: a fresh whole-computer snapshot (no threadId) also releases a thread A lock.
+    syncMergeApprovalsWithSnapshot(registry, ENV_A, snapGlobalInitial);
+    const lost2 = await executeMergeApprovalDecision({
+      registry,
+      environmentId: ENV_A,
+      item: itemA2,
+      action: "approve",
+      resolveNeedsYou: async () => AsyncResult.failure(Cause.interrupt(0)),
+      getCurrentSnapshots: () => [snapGlobalInitial],
+      formatError: () => "fallback",
+    });
+    expect(lost2).toEqual({ kind: "connection_lost" });
+    const keyA2 = mergeApprovalLockKey(ENV_A, "appr-conn-a2");
+
+    // Pre-disconnect global snapshot and thread B snapshots keep the lock; fresh global snapshot releases it.
+    syncMergeApprovalsWithSnapshot(registry, ENV_A, snapGlobalInitial);
+    syncMergeApprovalsWithSnapshot(registry, ENV_A, snapBNew, { threadId: threadB });
+    expect(registry.get(mergeApprovalInFlightAtom(keyA2))?.kind).toBe("connection_lost");
+    syncMergeApprovalsWithSnapshot(registry, ENV_A, snapGlobalNew);
+    expect(registry.get(mergeApprovalInFlightAtom(keyA2))).toBeNull();
+  });
+
+  it("extracts reasons without repeating Not merged or PR URL for legacy governance errors", async () => {
+    const registry = AtomRegistry.make();
+    using _dispose = { [Symbol.dispose]: () => registry.dispose() };
+    const openItem = makeMergeItem() as MergeApprovalNeedsYouItem;
+    const prUrl = "https://github.com/acme/shop-app/pull/88";
+
+    const denied = await executeMergeApprovalCustomAction({
+      registry,
+      environmentId: ENV_A,
+      item: openItem,
+      action: "approve",
+      execute: async () => {
+        throw new GovernanceMergeDeniedError({
+          threadId: THREAD_1,
+          prUrl,
+          reasons: ["Pause main merges is on.", "Resume under Merge rules."],
+        });
+      },
+      fallbackError: "Fallback.",
+    });
+    expect(denied).toEqual({
+      kind: "failed",
+      cause: "Pause main merges is on. Resume under Merge rules.",
+    });
+    if (denied.kind === "failed") {
+      expect(denied.cause).not.toContain("Not merged");
+      expect(denied.cause).not.toContain(prUrl);
+    }
+
+    const deniedEmpty = await executeMergeApprovalCustomAction({
+      registry,
+      environmentId: ENV_A,
+      item: openItem,
+      action: "approve",
+      execute: async () => {
+        throw new GovernanceMergeDeniedError({
+          threadId: THREAD_1,
+          prUrl,
+          reasons: [],
+        });
+      },
+      fallbackError: "Fallback.",
+    });
+    expect(deniedEmpty).toEqual({ kind: "failed", cause: "Fallback." });
+
+    const approvalRequired = await executeMergeApprovalCustomAction({
+      registry,
+      environmentId: ENV_A,
+      item: openItem,
+      action: "autonomous",
+      execute: async () => {
+        throw new GovernanceApprovalRequiredError({
+          threadId: THREAD_1,
+          prUrl,
+          approvalId: "appr-9",
+          reasons: ["Human only rule requires approval."],
+        });
+      },
+      fallbackError: "Fallback.",
+    });
+    expect(approvalRequired).toEqual({
+      kind: "failed",
+      cause: "Human only rule requires approval.",
+    });
+
+    const approvalRequiredNoReasons = await executeMergeApprovalCustomAction({
+      registry,
+      environmentId: ENV_A,
+      item: openItem,
+      action: "autonomous",
+      execute: async () => {
+        throw new GovernanceApprovalRequiredError({
+          threadId: THREAD_1,
+          prUrl,
+          approvalId: "appr-10",
+        });
+      },
+      fallbackError: "Fallback.",
+    });
+    expect(approvalRequiredNoReasons).toEqual({ kind: "failed", cause: "Fallback." });
+
+    const notReady = await executeMergeApprovalCustomAction({
+      registry,
+      environmentId: ENV_A,
+      item: openItem,
+      action: "approve",
+      execute: async () => {
+        throw new GovernanceMergeNotReadyError({
+          threadId: THREAD_1,
+          prUrl,
+          reasons: ["Checks are still running."],
+        });
+      },
+      fallbackError: "Fallback.",
+    });
+    expect(notReady).toEqual({ kind: "failed", cause: "Checks are still running." });
   });
 });

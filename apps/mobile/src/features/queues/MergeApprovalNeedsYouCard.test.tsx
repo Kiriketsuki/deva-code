@@ -1151,4 +1151,69 @@ describe("MergeApprovalNeedsYouCard (mobile)", () => {
     expect(warningBox?.className).toContain("border-warning-border");
     expect(warningBox?.className).not.toContain("bg-warning/15");
   });
+
+  it("navigates GovernanceMergeApprovalCard to Merge rules with the card's machine among two machines", async () => {
+    const envB = EnvironmentId.make("env-2");
+    const itemA = makeMergeItem({
+      mergeApproval: { approvalId: "appr-env-a", prNumber: NonNegativeInt.make(461) },
+    });
+    const itemB = makeMergeItem({
+      mergeApproval: {
+        approvalId: "appr-env-b",
+        prNumber: NonNegativeInt.make(462),
+        lastError: "Pause main merges is on.",
+        lastErrorCode: "main_merges_paused",
+      },
+    });
+    using h = createHarness([itemA]);
+    const snapA = Atom.make<AsyncResult.AsyncResult<CoordinatorQueueSnapshot, Error>>(
+      AsyncResult.success(makeSnapshot(1, [itemA])),
+    ).pipe(Atom.keepAlive);
+    const snapB = Atom.make<AsyncResult.AsyncResult<CoordinatorQueueSnapshot, Error>>(
+      AsyncResult.success(makeSnapshot(1, [itemB])),
+    ).pipe(Atom.keepAlive);
+    const queuesByEnv = {
+      ...h.queues!,
+      threadSnapshotAtom: (env: EnvironmentId) => (env === envB ? snapB : snapA),
+    } as unknown as typeof h.queues;
+    const governance = {
+      listApprovals: { run: mocks.listApprovals, permissionAtom: () => Atom.make(false) },
+      decideApproval: { run: mocks.decideApproval, permissionAtom: () => Atom.make(true) },
+      executeMerge: { run: mocks.executeMerge, permissionAtom: () => Atom.make(true) },
+      approvalEvents: () => Atom.make(AsyncResult.initial()),
+    } as unknown as Parameters<typeof GovernanceMergeApprovalCard>[0]["governance"];
+    const constitution = {
+      get: { run: mocks.constitutionGet },
+      update: { run: mocks.constitutionUpdate, permissionAtom: () => Atom.make(true) },
+      cachedAtom: () => Atom.make(null),
+    } as unknown as Parameters<typeof GovernanceMergeApprovalCard>[0]["constitution"];
+
+    await h.render(
+      <>
+        <GovernanceMergeApprovalCard
+          environmentId={ENV}
+          threadId={THREAD}
+          threadRole="orch"
+          queues={queuesByEnv}
+          governance={governance}
+          constitution={constitution}
+        />
+        <GovernanceMergeApprovalCard
+          environmentId={envB}
+          threadId={THREAD}
+          threadRole="orch"
+          queues={queuesByEnv}
+          governance={governance}
+          constitution={constitution}
+        />
+      </>,
+    );
+
+    await act(async () => {
+      h.buttonByText("Open Merge rules")!.click();
+    });
+    expect(mocks.navigate).toHaveBeenCalledExactlyOnceWith("SettingsGovernance", {
+      environmentId: envB,
+    });
+  });
 });

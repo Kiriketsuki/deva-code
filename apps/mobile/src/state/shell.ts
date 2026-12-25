@@ -19,6 +19,17 @@ export const environmentShell = createEnvironmentShellAtoms(connectionAtomRuntim
 export const environmentSnapshotAtom = createEnvironmentSnapshotAtom(environmentShell.stateAtom);
 
 const EMPTY_ENVIRONMENT_SHELL_STATE_ATOM = Atom.make<EnvironmentShellState>(EMPTY_SHELL_STATE);
+const NO_SHELL_SNAPSHOT_ATOM = Atom.make(false).pipe(
+  Atom.withLabel("mobile-environment-shell-has-snapshot:none"),
+);
+
+export function useEnvironmentShellHasSnapshot(environmentId: EnvironmentId | null): boolean {
+  return useAtomValue(
+    environmentId === null
+      ? NO_SHELL_SNAPSHOT_ATOM
+      : environmentShell.hasSnapshotAtom(environmentId),
+  );
+}
 
 const shellStatus = (state: EnvironmentShellState) => state.status;
 const shellHasError = (state: EnvironmentShellState) => Option.isSome(state.error);

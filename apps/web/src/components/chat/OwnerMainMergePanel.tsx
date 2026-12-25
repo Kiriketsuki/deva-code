@@ -1,13 +1,21 @@
 import {
-  buildMainMergeGrant,
   type EnvironmentId,
   type GovernanceBranchProtectionCheckResult,
   type GovernanceMergeApproval,
   type MainMergeGrant,
   type MainMergeGrantInput,
-  type MainMergeGrantPreset,
   type ThreadId,
 } from "@deva/contracts";
+import {
+  describeAutonomousRequirements,
+  describeMainMergePreset,
+  formatOwnerMergeRuleAccessibilityLabel,
+  mainMergePresetLabel,
+  MERGE_RULES_COPY,
+  MERGE_RULES_PRESETS,
+  resolveOwnerMergeRule,
+  type ServerPresetSupport,
+} from "@deva/client-runtime/state/merge-rules";
 import {
   isAtomCommandInterrupted,
   isAtomCommandOutcomeUnknown,
@@ -20,7 +28,7 @@ import {
 } from "@deva/client-runtime/state/merge-approval-card";
 import { approvalsForOwner } from "@deva/client-runtime/state/thread-governance";
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
-import { msg, T, useGT, useMessages, Var, type Msg } from "gt-react";
+import { T, useGT, useMessages, Var } from "gt-react";
 import {
   CheckIcon,
   InfoIcon,
@@ -29,7 +37,7 @@ import {
   ShieldCheckIcon,
   XIcon,
 } from "lucide-react";
-import { useContext, useEffect, useId, useState } from "react";
+import { useContext, useEffect, useId, useRef, useState } from "react";
 
 import { PullRequestGlyph } from "../pullRequest/pullRequestIcons";
 
@@ -49,34 +57,19 @@ import { showGovernanceMergedToast } from "./governanceMergeToast";
 import { pullRequestNumberFromUrl } from "./pullRequestUrlNumber";
 import { ConstitutionDisclosureTrigger } from "./ThreadConstitutionAuthoritySection";
 
-const PRESETS: ReadonlyArray<MainMergeGrantPreset> = [
-  "human_only",
-  "standard",
-  "strict",
-  "autonomous",
-];
-
-const PRESET_LABELS: Readonly<Record<MainMergeGrantPreset, string | Msg>> = {
-  human_only: msg({ context: "main merge preset" })`Human only`,
-  standard: msg({ context: "main merge preset" })`Standard`,
-  autonomous: msg({ context: "main merge preset" })`Autonomous`,
-  strict: msg({ context: "main merge preset" })`Strict`,
-};
-
-const PRESET_LIMIT_STAMP = { updatedAt: "1970-01-01T00:00:00.000Z", updatedBy: "preview" };
-
-function presetSummary(preset: MainMergeGrantPreset, m: ReturnType<typeof useMessages>): string {
-  if (preset === "human_only") return m(msg("Only a human merges into the default branch."));
-  if (preset === "autonomous")
-    return m(msg("The Owner can merge without asking you when the selected requirements pass."));
-  const limits = buildMainMergeGrant(preset, PRESET_LIMIT_STAMP);
-  return limits.requireTestsForNonDoc
-    ? m(
-        msg`At most ${{ lines: String(limits.maxChangedLines) }} changed lines and ${{ merges: String(limits.maxAutoMergesPerDay) }} automatic merges a day. Code changes must include tests. CI, coverage and independent review must pass.`,
-      )
-    : m(
-        msg`At most ${{ lines: String(limits.maxChangedLines) }} changed lines and ${{ merges: String(limits.maxAutoMergesPerDay) }} automatic merges a day. CI, coverage and independent review must pass.`,
-      );
+function ruleBadgeVariant(
+  tone: "default" | "warning" | "info" | "muted",
+): "outline" | "warning" | "info" | "secondary" {
+  switch (tone) {
+    case "warning":
+      return "warning";
+    case "info":
+      return "info";
+    case "muted":
+      return "secondary";
+    case "default":
+      return "outline";
+  }
 }
 
 function errorText(result: Parameters<typeof squashAtomCommandFailure>[0], fallback: string) {
@@ -111,6 +104,18 @@ export interface OwnerMainMergePanelProps {
   readonly environmentId: EnvironmentId;
   readonly ownerThreadId: ThreadId;
   readonly grant: MainMergeGrant | null;
+  /** Saved merge rule from the server. Never pass unsaved preview edits here. */
+  readonly savedGrant?: MainMergeGrant | null | undefined;
+  /** Newer shell summary preset when cached constitution is stale. */
+  readonly savedPreset?: string | null | undefined;
+  /** Whether the server reports `mainMergePreset` in thread summaries. */
+  readonly serverPresetSupport?: ServerPresetSupport | undefined;
+  readonly machinePaused?: boolean | undefined;
+  readonly settingsLoading?: boolean | undefined;
+  readonly customRoleDeniedMerge?: boolean | undefined;
+  readonly customRoleMissing?: boolean | undefined;
+  readonly focusOnMount?: boolean | undefined;
+  readonly onOpenMergeRules?: (() => void) | undefined;
   readonly canEditGrant: boolean;
   readonly busy: boolean;
   readonly onGrantChange: (grant: MainMergeGrantInput) => void;
@@ -122,6 +127,15 @@ export function OwnerMainMergePanel({
   environmentId,
   ownerThreadId,
   grant,
+  savedGrant,
+  savedPreset,
+  serverPresetSupport,
+  machinePaused = false,
+  settingsLoading = false,
+  customRoleDeniedMerge = false,
+  customRoleMissing = false,
+  focusOnMount = false,
+  onOpenMergeRules,
   canEditGrant,
   busy,
   onGrantChange,
@@ -132,8 +146,31 @@ export function OwnerMainMergePanel({
   const m = useMessages();
   const narrow = useMediaQuery("max-sm");
   const registry = useContext(RegistryContext);
+  const sectionRef = useRef<HTMLElement>(null);
   const preset = grant?.preset ?? "human_only";
   const requestIdPrefix = useId();
+  const effectiveRule = resolveOwnerMergeRule(
+    {
+      ...(savedPreset !== undefined
+        ? { preset: savedPreset, serverPresetSupport }
+        : { savedGrant: savedGrant === undefined ? grant : savedGrant }),
+      loading: settingsLoading,
+      machinePaused,
+      customRoleDeniedMerge,
+      customRoleMissing,
+    },
+    m,
+  );
+  const selectedSummary =
+    grant?.preset === "autonomous"
+      ? describeAutonomousRequirements(grant, m)
+      : describeMainMergePreset(preset, m);
+
+  // oxlint-disable-next-line deva/no-unreasoned-state-sync -- scrolls the DOM section into view when opened from Merge rules
+  useEffect(() => {
+    if (!focusOnMount) return;
+    sectionRef.current?.scrollIntoView({ block: "start" });
+  }, [focusOnMount]);
 
   const canCheck = useAtomValue(
     governanceEnvironment.checkBranchProtection.permissionAtom(environmentId),
@@ -319,16 +356,51 @@ export function OwnerMainMergePanel({
 
   return (
     <section
+      ref={sectionRef}
       className="flex flex-col gap-3 rounded-lg border border-border/70 p-3"
       aria-label={gt`Main merges`}
       data-owner-main-merge-panel
     >
-      <div className="flex items-center gap-1.5 font-medium text-sm text-foreground">
+      <div className="flex flex-wrap items-center gap-1.5 font-medium text-sm text-foreground">
         <PullRequestGlyph.merged aria-hidden className="size-3.5 text-muted-foreground" />
         <T>Main merges</T>
-        <Badge size="sm" variant="outline" className="ml-auto">
+        <Badge size="sm" variant="outline">
           {baseRef}
         </Badge>
+        {onOpenMergeRules ? (
+          <div className="ml-auto">
+            <Button size="xs" variant="ghost-muted" onClick={onOpenMergeRules}>
+              {m(MERGE_RULES_COPY.mergeRulesTitle)}
+            </Button>
+          </div>
+        ) : null}
+      </div>
+
+      <div
+        role="group"
+        aria-label={formatOwnerMergeRuleAccessibilityLabel(
+          { threadTitle: gt`Applies now`, rule: effectiveRule },
+          m,
+        )}
+        data-applies-now
+        className="flex flex-col gap-1 rounded-md border border-border/70 bg-muted/20 px-2.5 py-2"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-xs font-medium text-muted-foreground">
+            <T>Applies now</T>
+          </span>
+          {effectiveRule.effectiveLabel.length > 0 ? (
+            <Badge size="sm" variant={ruleBadgeVariant(effectiveRule.tone)}>
+              {effectiveRule.effectiveLabel}
+            </Badge>
+          ) : null}
+        </div>
+        {effectiveRule.summary !== selectedSummary ? (
+          <p className="text-xs text-muted-foreground">{effectiveRule.summary}</p>
+        ) : null}
+        {effectiveRule.source.length > 0 ? (
+          <p className="text-2xs text-muted-foreground">{effectiveRule.source}</p>
+        ) : null}
       </div>
 
       <div className="flex flex-col gap-1.5">
@@ -353,14 +425,14 @@ export function OwnerMainMergePanel({
             }
           }}
         >
-          {PRESETS.map((option) => (
+          {MERGE_RULES_PRESETS.map((option) => (
             <Toggle key={option} value={option}>
-              {m(PRESET_LABELS[option])}
+              {mainMergePresetLabel(option, m)}
             </Toggle>
           ))}
         </ToggleGroup>
         <p className="text-xs text-muted-foreground" data-preset-summary>
-          {presetSummary(preset, m)}
+          {selectedSummary}
         </p>
       </div>
 

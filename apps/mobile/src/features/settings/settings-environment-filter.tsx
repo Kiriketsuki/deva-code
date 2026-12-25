@@ -88,7 +88,7 @@ const SettingsEnvironmentSelectionContext = createContext<SettingsEnvironmentSel
  * Holds the Settings scope selection across Settings pages, which are separate root routes.
  * It stays mounted for the whole app, so it keeps only the selection; the environment and
  * project data is derived in the hook, by the Settings pages that are mounted. The selection
- * resets when Settings closes.
+ * resets while `open` is false.
  */
 export function SettingsEnvironmentFilterProvider(props: {
   readonly open: boolean;
@@ -163,6 +163,7 @@ export function useSettingsEnvironmentFilter() {
       selectProject,
       getSelectedProjectKey,
       selectAll: () => setSelectedIds(null),
+      selectEnvironment: (environmentId: EnvironmentId) => setSelectedIds(new Set([environmentId])),
       toggleEnvironment: (environmentId: EnvironmentId) =>
         setSelectedIds((current) =>
           toggleSettingsEnvironment(current, availableTargets, environmentId, environments),
@@ -181,4 +182,12 @@ export function useSettingsEnvironmentFilter() {
       getSelectedProjectKey,
     ],
   );
+}
+
+/** Returns a selector for pinning the Settings machine filter, or null outside the provider. */
+export function useSelectSettingsEnvironment(): ((environmentId: EnvironmentId) => void) | null {
+  const selection = useContext(SettingsEnvironmentSelectionContext);
+  if (selection === null) return null;
+  const { setSelectedIds } = selection;
+  return (environmentId: EnvironmentId) => setSelectedIds(new Set([environmentId]));
 }

@@ -1,6 +1,8 @@
 import {
   CoordinatorNeedsYouId,
   CoordinatorNeedsYouItem,
+  GOVERNANCE_ROLE_IDS,
+  GOVERNANCE_ROLE_PRESETS,
   GovernanceApprovalRequiredError,
   GovernanceEvent,
   GovernanceMergeApproval,
@@ -11,15 +13,20 @@ import {
   IsoDateTime,
   MERGE_BLOCK_CAUSE_CODES,
   MERGE_BLOCK_CAUSE_KINDS,
+  MERGE_RULE_UI_NAMES,
   NonNegativeInt,
   PositiveInt,
   ProviderInstanceId,
   ThreadConstitutionEscalationForbiddenError,
+  buildMainMergeGrant,
   evaluateLocalShellMergeGuard,
+  renderEffectiveAuthorityHeader,
   resolveMainMergeGrant,
   type MainMergeGrantInput,
+  type MainMergeGrantPreset,
   type MergeBlockCauseCode,
 } from "@deva/contracts";
+import { resolveT3McpToolDefinition } from "@deva/shared/t3McpToolPresentation";
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -27,6 +34,7 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import { governanceFailure } from "../mcp/toolkits/thread/handlers.ts";
+import { ThreadToolkit } from "../mcp/toolkits/thread/tools.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as TextGenerators from "../textGeneration/TextGenerators.ts";
 import { layerTextGenerators } from "./GateReviewRunner.ts";
@@ -43,6 +51,8 @@ import {
   type FakeForge,
 } from "./governance.testkit.ts";
 import * as MainMergeGateService from "./MainMergeGateService.ts";
+import { assertConstitutionChangeAllowed } from "./ThreadGovernanceEscalationGuard.ts";
+import { defaultConstitution } from "./threadConstitutionRecord.ts";
 import {
   MAX_MERGE_FAILURE_CAUSE_CHARS,
   MERGE_BLOCK_CAUSE_CATALOG,
@@ -894,8 +904,7 @@ describe("real blocked merge paths and verdict parity with 05ee999e175", () => {
       expectedMerges: 0,
       expectedApprovals: 0,
       expectedCode: "main_merges_paused",
-      mustMatch:
-        /Pause main merges is on.*Turn off Pause main merges under Merge rules in Settings/,
+      mustMatch: /Pause main merges is on.*Resume main merges under Merge rules in Settings/,
     },
     {
       name: "Human only opens approval",
@@ -1334,5 +1343,101 @@ describe("real blocked merge paths and verdict parity with 05ee999e175", () => {
         }
       });
     },
+  );
+});
+
+describe("merge rules copy alignment", () => {
+  it("keeps every UI name in mergeBlockCauses identical to MERGE_RULE_UI_NAMES", () => {
+    const paused = renderMergeBlockCause("main_merges_paused");
+    assert.include(paused.message, MERGE_RULE_UI_NAMES.pauseMainMerges);
+    assert.include(paused.nextStep, MERGE_RULE_UI_NAMES.resumeMainMerges);
+    assert.include(paused.nextStep, MERGE_RULE_UI_NAMES.mergeRules);
+    assert.include(paused.nextStep, MERGE_RULE_UI_NAMES.settings);
+
+    const localGuard = renderMergeBlockCause("local_merge_guard_blocked");
+    assert.include(localGuard.message, MERGE_RULE_UI_NAMES.localMergeGuard);
+    assert.include(localGuard.message, MERGE_RULE_UI_NAMES.mergeRules);
+
+    const humanOnly = renderMergeBlockCause("human_only_rule");
+    assert.include(humanOnly.message, MERGE_RULE_UI_NAMES.presets.human_only);
+
+    for (const preset of Object.keys(MERGE_RULE_UI_NAMES.presets) as Array<MainMergeGrantPreset>) {
+      const planLimit = renderMergeBlockCause("github_plan_limit", { preset });
+      assert.include(planLimit.message, MERGE_RULE_UI_NAMES.presets[preset]);
+    }
+  });
+
+  it.effect("keeps agent and server merge texts free of retired merge words", () =>
+    Effect.gen(function* () {
+      const stamp = { updatedAt: "2026-12-24T00:00:00.000Z", updatedBy: "user" };
+      const texts: Array<string> = [
+        GOVERNANCE_ROLE_PRESETS.none.description,
+        ThreadToolkit.tools.deva_thread_constitution_update.description ?? "",
+        ThreadToolkit.tools.deva_governance_merge_authorize.description ?? "",
+        ThreadToolkit.tools.deva_governance_merge_execute.description ?? "",
+      ];
+
+      for (const toolName of ["deva_governance_merge_authorize", "deva_governance_merge_execute"]) {
+        const def = resolveT3McpToolDefinition(toolName);
+        assert.isNotNull(def);
+        if (def !== null) {
+          texts.push(def.displayName, ...def.labels);
+        }
+      }
+
+      for (const role of GOVERNANCE_ROLE_IDS) {
+        for (const standing of ["ask-first", "act-and-log", "autonomous"] as const) {
+          texts.push(
+            renderEffectiveAuthorityHeader({
+              threadRole: role,
+              standingAuthority: standing,
+              stakeholders: [],
+              mainMergeGrant: null,
+              promptSnapshot: "",
+              threadDoc: "",
+            }),
+          );
+        }
+      }
+
+      for (const preset of ["human_only", "standard", "strict", "autonomous"] as const) {
+        const header = renderEffectiveAuthorityHeader({
+          threadRole: "owner",
+          standingAuthority: "autonomous",
+          stakeholders: [],
+          mainMergeGrant: buildMainMergeGrant(preset, stamp),
+          promptSnapshot: "",
+          threadDoc: "",
+        });
+        // Strip literal protected filename globs (such as `**/governance*`) so prose is checked.
+        texts.push(
+          header.replace(
+            /Protected paths: [^\n]+?\. Trusted CI apps:/,
+            "Protected paths: <globs>. Trusted CI apps:",
+          ),
+        );
+      }
+
+      const base = { ...defaultConstitution(OWNER), threadRole: "owner" as const };
+      const widened = { ...base, mainMergeGrant: buildMainMergeGrant("standard", stamp) };
+      const escalationErr = yield* Effect.flip(
+        assertConstitutionChangeAllowed(agent(OWNER), base, widened, {}),
+      );
+      texts.push(escalationErr.message);
+
+      const forge = makeFakeForge();
+      const killSwitchErr = yield* runStack(
+        forge,
+        Effect.gen(function* () {
+          const governance = yield* ThreadGovernanceService;
+          return yield* Effect.flip(governance.setKillSwitch(agent(OWNER), { paused: true }));
+        }),
+      );
+      texts.push(killSwitchErr.message);
+
+      for (const text of texts) {
+        assert.notMatch(text, FORBIDDEN_WORDS, `Retired word found in: ${text}`);
+      }
+    }),
   );
 });

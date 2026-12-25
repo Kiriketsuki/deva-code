@@ -19,15 +19,27 @@ export function SelectionRow(props: {
   readonly isFirst?: boolean;
   readonly isLast?: boolean;
   readonly subtitle?: string;
+  /** Lets longer descriptions wrap instead of truncating to one or two lines. */
+  readonly multilineSubtitle?: boolean;
+  /** Keeps the selected checkmark clear when disabled and includes `disabled` in accessibilityState. */
+  readonly keepCheckmarkClearWhenDisabled?: boolean;
   readonly title: string;
 }) {
   const role = props.role ?? "radio";
+  const keepClear = Boolean(props.keepCheckmarkClearWhenDisabled);
+  const dimContentOnly = Boolean(props.disabled && keepClear);
+  const accessibilityState =
+    keepClear && props.disabled
+      ? { checked: props.selected, disabled: true }
+      : { checked: props.selected };
   const row =
     Platform.OS === "android" ? (
       <NavigationRow
         className="bg-grouped-card"
         title={props.title}
         subtitle={props.subtitle}
+        subtitleNumberOfLines={props.multilineSubtitle ? null : 2}
+        keepTrailingClearWhenDisabled={keepClear}
         leading={
           props.icon ? (
             <SymbolView name={props.icon} size={24} tintColorClassName="accent-icon-muted" />
@@ -41,7 +53,7 @@ export function SelectionRow(props: {
           ) : null
         }
         accessibilityRole={role}
-        accessibilityState={{ checked: props.selected }}
+        accessibilityState={accessibilityState}
         disabled={props.disabled}
         onPress={props.onPress}
       />
@@ -49,31 +61,49 @@ export function SelectionRow(props: {
       <Pressable
         accessibilityLabel={[props.title, props.subtitle].filter(Boolean).join(", ")}
         accessibilityRole={role}
-        accessibilityState={{ checked: props.selected }}
+        accessibilityState={accessibilityState}
         className={cn(
           "min-h-14 flex-row items-center gap-3 bg-grouped-card px-4 py-3 active:bg-subtle",
           !props.isLast && "border-b border-border-subtle",
         )}
         disabled={props.disabled}
         onPress={props.onPress}
-        style={{ opacity: props.disabled ? 0.45 : 1 }}
+        style={keepClear ? undefined : { opacity: props.disabled ? 0.45 : 1 }}
       >
         {props.icon ? (
-          <SymbolView
-            name={props.icon}
-            size={17}
-            tintColorClassName="accent-icon-muted"
-            type="monochrome"
-          />
-        ) : (
-          (props.leading ?? null)
-        )}
-        <View className="min-w-0 flex-1 gap-0.5">
+          dimContentOnly ? (
+            <View className="opacity-45">
+              <SymbolView
+                name={props.icon}
+                size={17}
+                tintColorClassName="accent-icon-muted"
+                type="monochrome"
+              />
+            </View>
+          ) : (
+            <SymbolView
+              name={props.icon}
+              size={17}
+              tintColorClassName="accent-icon-muted"
+              type="monochrome"
+            />
+          )
+        ) : props.leading ? (
+          dimContentOnly ? (
+            <View className="opacity-45">{props.leading}</View>
+          ) : (
+            props.leading
+          )
+        ) : null}
+        <View className={cn("min-w-0 flex-1 gap-0.5", dimContentOnly && "opacity-45")}>
           <Text className="text-base font-t3-medium text-foreground" numberOfLines={1}>
             {props.title}
           </Text>
           {props.subtitle ? (
-            <Text className="text-xs text-foreground-muted" numberOfLines={1}>
+            <Text
+              className="text-xs text-foreground-muted"
+              numberOfLines={props.multilineSubtitle ? undefined : 1}
+            >
               {props.subtitle}
             </Text>
           ) : null}

@@ -1,9 +1,19 @@
 import {
+  buildMainMergeGrant,
   DEFAULT_SERVER_SETTINGS,
+  EnvironmentId,
+  IsoDateTime,
+  NonNegativeInt,
   ProjectId,
   ProviderInstanceId,
+  resolveMainMergeGrant,
+  ThreadId,
+  TrimmedNonEmptyString,
+  type ManagedPolicySummary,
   type ServerSettingsPatch,
+  type ThreadConstitution,
 } from "@deva/contracts";
+import type { OwnerMergeRuleThreadCandidate } from "@deva/client-runtime/state/merge-rules";
 import { AsyncResult } from "effect/reactivity";
 import type { ReactNode } from "react";
 import { act } from "react";
@@ -21,6 +31,17 @@ const { Children, mocks } = vi.hoisted(() => {
     navigate: vi.fn(),
     alert: vi.fn(),
     targets: [] as ReturnType<typeof environment>[],
+    allEnvironments: [] as Array<{
+      readonly environmentId: string;
+      readonly label: string;
+      readonly connection: { readonly phase: string };
+      readonly serverConfig: unknown;
+    }>,
+    selectedIds: null as ReadonlySet<string> | null,
+    selectEnvironment: vi.fn<(environmentId: string) => void>(),
+    shellHasSnapshot: true,
+    threadShells: [] as Array<OwnerMergeRuleThreadCandidate>,
+    cachedConstitutions: new Map<string, ThreadConstitution>(),
     readOnly: new Set<string>(),
     projectSelected: false,
     canSetKillSwitch: true,
@@ -32,6 +53,9 @@ const { Children, mocks } = vi.hoisted(() => {
         return permissionAtom;
       },
     },
+    cachedAtom: (ref: { readonly environmentId: string; readonly threadId: string }) => ({
+      cachedThreadKey: `${ref.environmentId}:${ref.threadId}`,
+    }),
   };
   return { Children: ({ children }: { children?: ReactNode }) => children, mocks };
 });
@@ -56,8 +80,15 @@ vi.mock("react-native", () => ({
   ),
 }));
 vi.mock("@effect/atom-react", () => ({
-  useAtomValue: (atom: unknown) =>
-    atom === mocks.permissionAtom ? mocks.canSetKillSwitch : AsyncResult.success({}),
+  useAtomValue: (atom: unknown) => {
+    if (atom === mocks.permissionAtom) return mocks.canSetKillSwitch;
+    if (typeof atom === "object" && atom !== null && "cachedThreadKey" in atom) {
+      return (
+        mocks.cachedConstitutions.get((atom as { cachedThreadKey: string }).cachedThreadKey) ?? null
+      );
+    }
+    return AsyncResult.success({});
+  },
   useAtomSet: () => () => {},
 }));
 vi.mock("../../state/preferences", () => ({
@@ -84,11 +115,24 @@ vi.mock("../../state/session", () => ({
 vi.mock("../../state/server", () => ({
   serverEnvironment: { updateSettings: {}, setHumanPresence: mocks.presenceCommand },
 }));
+vi.mock("../../state/shell", () => ({
+  useEnvironmentShellHasSnapshot: () => mocks.shellHasSnapshot,
+}));
 vi.mock("../../state/threadGovernance", () => ({
   threadGovernanceEnvironment: { setKillSwitch: mocks.killSwitchCommand },
 }));
+vi.mock("../../state/threadConstitution", () => ({
+  threadConstitutionEnvironment: { cachedAtom: mocks.cachedAtom },
+}));
+vi.mock("../../state/entities", () => ({
+  useThreadShells: () => mocks.threadShells,
+}));
 vi.mock("../../state/workspace", () => ({ useWorkspaceEnvironments: () => [] }));
-vi.mock("../../state/environments", () => ({ useEnvironments: () => ({ environments: [] }) }));
+vi.mock("../../state/environments", () => ({
+  useEnvironments: () => ({
+    environments: mocks.allEnvironments.length > 0 ? mocks.allEnvironments : mocks.targets,
+  }),
+}));
 vi.mock("../../state/use-atom-command", () => ({
   useAtomCommand: (command: unknown) =>
     command === mocks.killSwitchCommand
@@ -280,6 +324,8 @@ vi.mock("./components/BranchNamingSettings", () => ({
 vi.mock("./settings-environment-filter", () => ({
   useSettingsEnvironmentFilter: () => ({
     selectedTargets: mocks.targets,
+    selectedIds: mocks.selectedIds,
+    selectEnvironment: mocks.selectEnvironment,
     projectGroups: [
       {
         key: "project",
@@ -303,7 +349,14 @@ import {
 } from "./SettingsServerControlsRouteScreen";
 import { filterSettingsSections } from "./settings-search";
 
-function environment(environmentId: string, label: string) {
+function environment(
+  environmentId: string,
+  label: string,
+  options?: {
+    readonly databaseMigration?: number | undefined;
+    readonly managedPolicy?: ManagedPolicySummary | undefined;
+  },
+) {
   return {
     environmentId,
     label,
@@ -314,7 +367,10 @@ function environment(environmentId: string, label: string) {
         defaultAutoPull: false,
         sidebarAutoSettleOnMerge: false,
       },
+      ...(options?.managedPolicy === undefined ? {} : { managedPolicy: options.managedPolicy }),
       environment: {
+        databaseMigration:
+          options !== undefined && "databaseMigration" in options ? options.databaseMigration : 175,
         capabilities: { projectSettingsOverrides: true, threadAutoSettlement: true },
       },
     },
@@ -338,6 +394,12 @@ beforeEach(() => {
   container = document.createElement("div");
   root = createRoot(container);
   mocks.targets = [environment("local", "Local")];
+  mocks.allEnvironments = [];
+  mocks.selectedIds = null;
+  mocks.selectEnvironment.mockReset();
+  mocks.shellHasSnapshot = true;
+  mocks.threadShells = [];
+  mocks.cachedConstitutions.clear();
   mocks.projectSelected = false;
   mocks.readOnly = new Set();
   mocks.canSetKillSwitch = true;
@@ -541,7 +603,7 @@ describe("SettingsServerControlsRouteScreen", () => {
       mocks.targets[0]!.serverConfig.settings.threadCustomRoles = [
         { id: "release-orch", name: "Release Orch", baseRole: "worker", deny: [], prompt: "" },
       ];
-      act(() => root.render(<SettingsGovernanceRouteScreen />));
+      act(() => root.render(<SettingsGovernanceRouteScreen route={{ params: undefined }} />));
 
       expect(
         container.querySelector("[data-screen-title]")?.getAttribute("data-screen-title"),
@@ -549,15 +611,17 @@ describe("SettingsServerControlsRouteScreen", () => {
       expect(container.textContent).toContain("Changes here apply to Local only.");
       expect(sectionTitles()).toEqual([
         "Merge rules",
+        "Owners",
         "Role defaults",
         "Release Orch, Base role: Worker",
         "New custom role",
       ]);
       const mergeRules = section("Merge rules")!;
       expect(mergeRules.dataset.footer).toBe(
-        "Pausing stops automatic merges into the default branch on Local. Each Owner keeps their saved preset.",
+        "While paused, Deva Code on Local merges nothing into the default branch or a protected branch. This includes merges that you approve. Merges on GitHub still work. Each Owner keeps its saved rule.",
       );
       expect(mergeRules.textContent).toContain("Active on Local");
+      expect(section("Owners")!.textContent).toContain("No Owner threads on this machine.");
       expect(section("Role defaults")!.dataset.footer).toBe(
         "Role prompts give new threads their starting instructions. Each thread keeps its copy until you sync it from the default.",
       );
@@ -566,14 +630,348 @@ describe("SettingsServerControlsRouteScreen", () => {
       expect(container.querySelector('input[aria-label="Custom role name"]')).not.toBeNull();
     });
 
-    it("pauses and resumes automatic main merges on the selected machine", async () => {
+    it("lists active then settled Owner rows for the selected machine and opens their Constitution", () => {
       mocks.targets = [environment("local", "Local"), environment("remote", "Remote")];
-      act(() => root.render(<SettingsGovernanceRouteScreen />));
+      mocks.threadShells = [
+        {
+          id: ThreadId.make("owner-settled"),
+          environmentId: EnvironmentId.make("local"),
+          title: "Owner: Billing",
+          archivedAt: null,
+          settledOverride: "settled",
+          settledAt: "2026-12-23T00:00:00.000Z",
+          constitutionSummary: {
+            threadRole: "owner",
+            revision: 1,
+            promptRevision: 1,
+            hasThreadDoc: false,
+            mainMergePreset: "autonomous",
+          },
+        },
+        {
+          id: ThreadId.make("owner-shop"),
+          environmentId: EnvironmentId.make("local"),
+          title: "Owner: Shop",
+          archivedAt: null,
+          settledOverride: null,
+          settledAt: null,
+          constitutionSummary: {
+            threadRole: "owner",
+            revision: 1,
+            promptRevision: 1,
+            hasThreadDoc: false,
+            mainMergePreset: "standard",
+          },
+        },
+        {
+          id: ThreadId.make("owner-default"),
+          environmentId: EnvironmentId.make("local"),
+          title: "Owner: Docs",
+          archivedAt: null,
+          settledOverride: null,
+          settledAt: null,
+          constitutionSummary: {
+            threadRole: "owner",
+            revision: 1,
+            promptRevision: 1,
+            hasThreadDoc: false,
+          },
+        },
+        {
+          id: ThreadId.make("owner-archived"),
+          environmentId: EnvironmentId.make("local"),
+          title: "Owner: Archived",
+          archivedAt: "2026-12-20T00:00:00.000Z",
+          settledOverride: null,
+          settledAt: null,
+          constitutionSummary: {
+            threadRole: "owner",
+            revision: 1,
+            promptRevision: 1,
+            hasThreadDoc: false,
+          },
+        },
+        {
+          id: ThreadId.make("owner-remote"),
+          environmentId: EnvironmentId.make("remote"),
+          title: "Owner: Remote Only",
+          archivedAt: null,
+          settledOverride: null,
+          settledAt: null,
+          constitutionSummary: {
+            threadRole: "owner",
+            revision: 1,
+            promptRevision: 1,
+            hasThreadDoc: false,
+            mainMergePreset: "strict",
+          },
+        },
+      ];
+
+      act(() => root.render(<SettingsGovernanceRouteScreen route={{ params: undefined }} />));
+      const owners = section("Owners")!;
+      const rows = [...owners.querySelectorAll<HTMLButtonElement>("button")];
+      expect(rows.map((row) => row.getAttribute("aria-label"))).toEqual([
+        "Owner: Docs. Human only. You approve each merge into main. Default.",
+        "Owner: Shop. Standard. At most 400 changed lines and 3 automatic merges a day. CI, coverage, and independent review must pass. Set in: this thread.",
+        "Owner: Billing. Settled. Autonomous. Merges into main without asking you, when its saved requirements pass. Set in: this thread.",
+      ]);
+      expect(owners.textContent).not.toContain("Owner: Archived");
+      expect(owners.textContent).not.toContain("Owner: Remote Only");
+
+      act(() => rows[1]!.click());
+      expect(mocks.navigate).toHaveBeenCalledExactlyOnceWith("ThreadConstitution", {
+        environmentId: "local",
+        threadId: "owner-shop",
+        focusSection: "main-merges",
+      });
+    });
+
+    it("ignores a stale cached constitution when the summary has a higher revision and uses a newer cache", () => {
+      const stamp = { updatedAt: "2026-12-24T00:00:00.000Z", updatedBy: "user" };
+      mocks.threadShells = [
+        {
+          id: ThreadId.make("owner-stale-cache"),
+          environmentId: EnvironmentId.make("local"),
+          title: "Owner: Stale Cache",
+          archivedAt: null,
+          settledOverride: null,
+          settledAt: null,
+          constitutionSummary: {
+            threadRole: "owner",
+            revision: NonNegativeInt.make(3),
+            promptRevision: NonNegativeInt.make(1),
+            hasThreadDoc: false,
+            mainMergePreset: "standard",
+          },
+        },
+        {
+          id: ThreadId.make("owner-fresh-cache"),
+          environmentId: EnvironmentId.make("local"),
+          title: "Owner: Fresh Cache",
+          archivedAt: null,
+          settledOverride: null,
+          settledAt: null,
+          constitutionSummary: {
+            threadRole: "owner",
+            revision: NonNegativeInt.make(2),
+            promptRevision: NonNegativeInt.make(1),
+            hasThreadDoc: false,
+            mainMergePreset: "standard",
+          },
+        },
+      ];
+      mocks.cachedConstitutions.set("local:owner-stale-cache", {
+        threadId: ThreadId.make("owner-stale-cache"),
+        threadRole: "owner",
+        stakeholders: [],
+        mainMergeGrant: buildMainMergeGrant("human_only", stamp),
+        promptSnapshot: "",
+        promptRevision: NonNegativeInt.make(1),
+        promptSourceHash: "",
+        threadDoc: "",
+        revision: NonNegativeInt.make(1),
+        updatedAt: IsoDateTime.make(stamp.updatedAt),
+      });
+      mocks.cachedConstitutions.set("local:owner-fresh-cache", {
+        threadId: ThreadId.make("owner-fresh-cache"),
+        threadRole: "owner",
+        stakeholders: [],
+        mainMergeGrant: resolveMainMergeGrant(
+          { preset: "autonomous", requireChecksPassing: false },
+          stamp,
+        ),
+        promptSnapshot: "",
+        promptRevision: NonNegativeInt.make(1),
+        promptSourceHash: "",
+        threadDoc: "",
+        revision: NonNegativeInt.make(3),
+        updatedAt: IsoDateTime.make(stamp.updatedAt),
+      });
+
+      act(() => root.render(<SettingsGovernanceRouteScreen route={{ params: undefined }} />));
+      const owners = section("Owners")!;
+      const rows = [...owners.querySelectorAll<HTMLButtonElement>("button")];
+      expect(rows.map((row) => row.getAttribute("aria-label"))).toEqual([
+        "Owner: Fresh Cache. Autonomous (custom). Merges into main without asking you, with custom requirements: CI checks off. Set in: this thread.",
+        "Owner: Stale Cache. Standard. At most 400 changed lines and 3 automatic merges a day. CI, coverage, and independent review must pass. Set in: this thread.",
+      ]);
+    });
+
+    it("shows Loading Owners while the thread snapshot has not arrived yet", () => {
+      mocks.shellHasSnapshot = false;
+      mocks.threadShells = [];
+      act(() => root.render(<SettingsGovernanceRouteScreen route={{ params: undefined }} />));
+      const owners = section("Owners")!;
+      expect(owners.textContent).toContain("Loading Owners…");
+      expect(owners.textContent).not.toContain("No Owner threads on this machine.");
+    });
+
+    it("selects the thread's machine when opened with a route environmentId among two machines", () => {
+      mocks.targets = [environment("local", "Local"), environment("remote", "Remote")];
+      mocks.threadShells = [
+        {
+          id: ThreadId.make("owner-local"),
+          environmentId: EnvironmentId.make("local"),
+          title: "Owner: Local Only",
+          archivedAt: null,
+          settledOverride: null,
+          settledAt: null,
+          constitutionSummary: {
+            threadRole: "owner",
+            revision: 1,
+            promptRevision: 1,
+            hasThreadDoc: false,
+            mainMergePreset: "standard",
+          },
+        },
+        {
+          id: ThreadId.make("owner-remote"),
+          environmentId: EnvironmentId.make("remote"),
+          title: "Owner: Remote Only",
+          archivedAt: null,
+          settledOverride: null,
+          settledAt: null,
+          constitutionSummary: {
+            threadRole: "owner",
+            revision: 1,
+            promptRevision: 1,
+            hasThreadDoc: false,
+            mainMergePreset: "strict",
+          },
+        },
+      ];
+      act(() =>
+        root.render(
+          <SettingsGovernanceRouteScreen
+            route={{ params: { environmentId: EnvironmentId.make("remote") } }}
+          />,
+        ),
+      );
+      expect(mocks.selectEnvironment).toHaveBeenCalledExactlyOnceWith("remote");
+      expect(section("Merge rules")!.textContent).toContain("Active on Remote");
+      expect(section("Owners")!.textContent).toContain("Owner: Remote Only");
+      expect(section("Owners")!.textContent).not.toContain("Owner: Local Only");
+    });
+
+    it("shows Paused on every Owner row while main merges are paused and keeps Settled visible", () => {
+      mocks.targets[0]!.serverConfig.settings.governanceMainAutoMergePaused = true;
+      mocks.threadShells = [
+        {
+          id: ThreadId.make("owner-shop"),
+          environmentId: EnvironmentId.make("local"),
+          title: "Owner: Shop",
+          archivedAt: null,
+          settledOverride: null,
+          settledAt: null,
+          constitutionSummary: {
+            threadRole: "owner",
+            revision: 1,
+            promptRevision: 1,
+            hasThreadDoc: false,
+            mainMergePreset: "standard",
+          },
+        },
+        {
+          id: ThreadId.make("owner-billing"),
+          environmentId: EnvironmentId.make("local"),
+          title: "Owner: Billing",
+          archivedAt: null,
+          settledOverride: "settled",
+          settledAt: "2026-12-23T00:00:00.000Z",
+          constitutionSummary: {
+            threadRole: "owner",
+            revision: 1,
+            promptRevision: 1,
+            hasThreadDoc: false,
+            mainMergePreset: "strict",
+          },
+        },
+      ];
+      act(() => root.render(<SettingsGovernanceRouteScreen route={{ params: undefined }} />));
+      const owners = section("Owners")!;
+      const rows = [...owners.querySelectorAll<HTMLButtonElement>("button")];
+      expect(rows).toHaveLength(2);
+      expect(rows[0]!.textContent).toContain("Paused");
+      expect(rows[0]!.textContent).toContain(
+        "Main merges are paused on this machine. Saved rule: Standard.",
+      );
+      expect(rows[0]!.textContent).not.toContain("Settled");
+      expect(rows[1]!.textContent).toContain(
+        "Main merges are paused on this machine. Saved rule: Strict.",
+      );
+      expect(rows[1]!.textContent).toContain("Settled");
+      expect(rows[1]!.getAttribute("aria-label")).toBe(
+        "Owner: Billing. Settled. Paused. Main merges are paused on this machine. Saved rule: Strict.",
+      );
+      expect(owners.textContent).not.toContain("Paused on this machine");
+    });
+
+    it("shows an explicit offline message when the selected machine is disconnected", () => {
+      mocks.targets = [];
+      mocks.allEnvironments = [
+        {
+          environmentId: "work-mini",
+          label: "Work Mini",
+          connection: { phase: "disconnected" },
+          serverConfig: null,
+        },
+      ];
+      mocks.selectedIds = new Set(["work-mini"]);
+      act(() => root.render(<SettingsGovernanceRouteScreen route={{ params: undefined }} />));
+      expect(container.textContent).toContain(
+        "Work Mini is offline. Reconnect to view or change Merge rules.",
+      );
+    });
+
+    it("shows Rule not reported instead of Human only on an older server", () => {
+      mocks.targets = [environment("old", "Old Server", { databaseMigration: undefined })];
+      mocks.threadShells = [
+        {
+          id: ThreadId.make("owner-old"),
+          environmentId: EnvironmentId.make("old"),
+          title: "Owner: Legacy",
+          archivedAt: null,
+          settledOverride: null,
+          settledAt: null,
+          constitutionSummary: {
+            threadRole: "owner",
+            revision: 1,
+            promptRevision: 0,
+            hasThreadDoc: false,
+          },
+        },
+      ];
+      act(() => root.render(<SettingsGovernanceRouteScreen route={{ params: undefined }} />));
+      const owners = section("Owners")!;
+      expect(owners.textContent).toContain("Rule not reported");
+      expect(owners.textContent).toContain("Older server");
+      expect(owners.textContent).not.toContain("Human only");
+    });
+
+    it("locks machine merge controls when managed policy locks them", () => {
+      mocks.targets = [
+        environment("local", "Local", {
+          managedPolicy: {
+            organization: TrimmedNonEmptyString.make("Acme"),
+            lockedSettings: ["governanceMainAutoMergePaused", "governanceLocalShellGuardEnabled"],
+          },
+        }),
+      ];
+      act(() => root.render(<SettingsGovernanceRouteScreen route={{ params: undefined }} />));
+      expect(control('button[aria-label="Pause main merges on Local"]').disabled).toBe(true);
+      expect(switchLabelled("Local merge guard").disabled).toBe(true);
+      expect(section("Merge rules")!.dataset.footer).toContain("Managed by Acme.");
+    });
+
+    it("pauses and resumes main merges on the selected machine", async () => {
+      mocks.targets = [environment("local", "Local"), environment("remote", "Remote")];
+      act(() => root.render(<SettingsGovernanceRouteScreen route={{ params: undefined }} />));
       expect(mocks.permissionChecks).toContain("local");
       expect(mocks.permissionChecks).not.toContain("remote");
 
-      const pause = control('button[aria-label="Pause automatic main merges on Local"]');
-      expect(pause.textContent).toBe("Pause automatic main merges");
+      const pause = control('button[aria-label="Pause main merges on Local"]');
+      expect(pause.textContent).toBe("Pause main merges");
       expect(pause.dataset.fullWidth).toBe("true");
       await act(async () => pause.click());
       expect(mocks.setKillSwitch).toHaveBeenCalledExactlyOnceWith({
@@ -582,8 +980,8 @@ describe("SettingsServerControlsRouteScreen", () => {
       });
       expect(container.textContent).toContain("Paused on Local");
 
-      const resume = control('button[aria-label="Resume automatic main merges on Local"]');
-      expect(resume.textContent).toBe("Resume automatic main merges");
+      const resume = control('button[aria-label="Resume main merges on Local"]');
+      expect(resume.textContent).toBe("Resume main merges");
       await act(async () => resume.click());
       expect(mocks.setKillSwitch).toHaveBeenCalledTimes(2);
       expect(mocks.setKillSwitch).toHaveBeenLastCalledWith({
@@ -594,13 +992,71 @@ describe("SettingsServerControlsRouteScreen", () => {
       expect(mocks.updateSettings).not.toHaveBeenCalled();
     });
 
+    it("scopes pending pause state to the paused machine when switching to another machine", async () => {
+      const local = environment("local", "Local");
+      const remote = environment("remote", "Remote");
+      mocks.targets = [local];
+      mocks.selectedIds = new Set(["local"]);
+      mocks.threadShells = [
+        {
+          id: ThreadId.make("owner-local"),
+          environmentId: EnvironmentId.make("local"),
+          title: "Owner: Local",
+          archivedAt: null,
+          settledOverride: null,
+          settledAt: null,
+          constitutionSummary: {
+            threadRole: "owner",
+            revision: 1,
+            promptRevision: 1,
+            hasThreadDoc: false,
+            mainMergePreset: "standard",
+          },
+        },
+        {
+          id: ThreadId.make("owner-remote"),
+          environmentId: EnvironmentId.make("remote"),
+          title: "Owner: Remote",
+          archivedAt: null,
+          settledOverride: null,
+          settledAt: null,
+          constitutionSummary: {
+            threadRole: "owner",
+            revision: 1,
+            promptRevision: 1,
+            hasThreadDoc: false,
+            mainMergePreset: "strict",
+          },
+        },
+      ];
+
+      act(() => root.render(<SettingsGovernanceRouteScreen route={{ params: undefined }} />));
+      await act(async () => control('button[aria-label="Pause main merges on Local"]').click());
+      expect(container.textContent).toContain("Paused on Local");
+      expect(section("Owners")!.textContent).toContain("Paused");
+
+      mocks.targets = [remote];
+      mocks.selectedIds = new Set(["remote"]);
+      act(() => root.render(<SettingsGovernanceRouteScreen route={{ params: undefined }} />));
+      expect(container.textContent).toContain("Active on Remote");
+      expect(control('button[aria-label="Pause main merges on Remote"]').textContent).toBe(
+        "Pause main merges",
+      );
+      expect(section("Owners")!.textContent).toContain("Owner: Remote");
+      expect(section("Owners")!.textContent).toContain("Strict");
+      expect(section("Owners")!.textContent).not.toContain("Paused");
+
+      mocks.targets = [local];
+      mocks.selectedIds = new Set(["local"]);
+      act(() => root.render(<SettingsGovernanceRouteScreen route={{ params: undefined }} />));
+      expect(container.textContent).toContain("Paused on Local");
+    });
+
     it("shows a saved pause and resumes it", async () => {
       mocks.targets[0]!.serverConfig.settings.governanceMainAutoMergePaused = true;
-      act(() => root.render(<SettingsGovernanceRouteScreen />));
+      act(() => root.render(<SettingsGovernanceRouteScreen route={{ params: undefined }} />));
       expect(container.textContent).toContain("Paused on Local");
-      await act(async () =>
-        control('button[aria-label="Resume automatic main merges on Local"]').click(),
-      );
+      await act(async () => control('button[aria-label="Resume main merges on Local"]').click());
       expect(mocks.setKillSwitch).toHaveBeenCalledExactlyOnceWith({
         environmentId: "local",
         input: { paused: false },
@@ -609,24 +1065,22 @@ describe("SettingsServerControlsRouteScreen", () => {
 
     it("keeps the pause control off without permission", async () => {
       mocks.canSetKillSwitch = false;
-      act(() => root.render(<SettingsGovernanceRouteScreen />));
-      const pause = control('button[aria-label="Pause automatic main merges on Local"]');
+      act(() => root.render(<SettingsGovernanceRouteScreen route={{ params: undefined }} />));
+      const pause = control('button[aria-label="Pause main merges on Local"]');
       expect(pause.disabled).toBe(true);
       await act(async () => pause.click());
       expect(mocks.setKillSwitch).not.toHaveBeenCalled();
     });
 
     it.each([
-      { saved: false, title: "Could not pause automatic main merges" },
-      { saved: true, title: "Could not resume automatic main merges" },
+      { saved: false, title: "Could not pause main merges" },
+      { saved: true, title: "Could not resume main merges" },
     ])("reports $title", async ({ saved, title }) => {
       mocks.targets[0]!.serverConfig.settings.governanceMainAutoMergePaused = saved;
       mocks.setKillSwitch.mockResolvedValueOnce(AsyncResult.fail(new Error("Server refused")));
-      act(() => root.render(<SettingsGovernanceRouteScreen />));
+      act(() => root.render(<SettingsGovernanceRouteScreen route={{ params: undefined }} />));
       const verb = saved ? "Resume" : "Pause";
-      await act(async () =>
-        control(`button[aria-label="${verb} automatic main merges on Local"]`).click(),
-      );
+      await act(async () => control(`button[aria-label="${verb} main merges on Local"]`).click());
       expect(mocks.alert).toHaveBeenCalledExactlyOnceWith(title, "Server refused");
       expect(mocks.setKillSwitch).toHaveBeenCalledExactlyOnceWith({
         environmentId: "local",
@@ -636,7 +1090,7 @@ describe("SettingsServerControlsRouteScreen", () => {
 
     it("labels the Local merge guard and keeps its setting", async () => {
       mocks.targets[0]!.serverConfig.settings.governanceLocalShellGuardEnabled = false;
-      act(() => root.render(<SettingsGovernanceRouteScreen />));
+      act(() => root.render(<SettingsGovernanceRouteScreen route={{ params: undefined }} />));
       const guard = switchLabelled("Local merge guard");
       expect(guard.dataset.subtitle).toBe(
         "Blocks raw gh pr merge commands in Claude shell tools, so merges go through the Deva Code Merge rules. Other providers do not run this check.",
@@ -652,7 +1106,7 @@ describe("SettingsServerControlsRouteScreen", () => {
     });
 
     it("names the Base role choices and saves the chosen role", async () => {
-      act(() => root.render(<SettingsGovernanceRouteScreen />));
+      act(() => root.render(<SettingsGovernanceRouteScreen route={{ params: undefined }} />));
       expect(
         [...container.querySelectorAll('[role="radio"]')].map((radio) =>
           radio.getAttribute("aria-label"),
@@ -742,6 +1196,8 @@ describe("SettingsServerControlsRouteScreen", () => {
       "Role defaults",
       "Base role",
       "Local merge guard",
+      "Pause main merges",
+      "Resume main merges",
       "Pause automatic main merges",
       "Resume automatic main merges",
       "Settlement",
@@ -750,6 +1206,9 @@ describe("SettingsServerControlsRouteScreen", () => {
       "Days of inactivity before settlement",
       // Words and full phrases that found these fields under their old names.
       "governance",
+      "policy",
+      "merge policy",
+      "grant",
       "Roles & governance",
       "kill switch",
       "Global kill switch",

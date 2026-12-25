@@ -1,18 +1,21 @@
 import {
+  buildMainMergeGrant,
   BUILTIN_ENVIRONMENT_TEMPLATES,
+  DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
   IsoDateTime,
   NonNegativeInt,
   summarizeThreadConstitution,
   ThreadConstitutionRevisionConflictError,
   ThreadId,
+  type ServerSettings,
   type ThreadConstitution,
   type ThreadConstitutionSummary,
 } from "@deva/contracts";
 import { RegistryContext } from "@effect/atom-react";
 import * as Effect from "effect/Effect";
 import { Atom, AtomRegistry } from "effect/reactivity";
-import { act, type ReactNode } from "react";
+import { act, useImperativeHandle, type ReactNode, type Ref } from "react";
 import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vite-plus/test";
 
@@ -20,22 +23,42 @@ const commands = vi.hoisted(() => ({
   get: vi.fn(),
   update: vi.fn(),
   navigate: vi.fn(),
+  selectEnvironment: vi.fn(),
   shell: vi.fn(),
+  scrollTo: vi.fn(),
+  barOverlap: 0,
+  onLayout: null as ((event: { nativeEvent: { layout: { y: number } } }) => void) | null,
 }));
 
 type ButtonProps = {
   children?: ReactNode;
   label?: string;
   accessibilityLabel?: string;
+  accessibilityRole?: string;
+  accessibilityState?: { readonly checked?: boolean; readonly disabled?: boolean };
+  className?: string;
   disabled?: boolean;
   onPress: () => void;
 };
 // The real Button names itself with accessibilityLabel and falls back to its label.
-function Button({ children, label, accessibilityLabel, disabled, onPress }: ButtonProps) {
+function Button({
+  children,
+  label,
+  accessibilityLabel,
+  accessibilityRole,
+  accessibilityState,
+  className,
+  disabled,
+  onPress,
+}: ButtonProps) {
   return (
     <button
       type="button"
+      role={accessibilityRole}
       aria-label={accessibilityLabel ?? label}
+      aria-checked={accessibilityState?.checked}
+      aria-disabled={accessibilityState?.disabled ?? (disabled ? true : undefined)}
+      className={className}
       disabled={disabled}
       onClick={() => onPress()}
     >
@@ -47,8 +70,36 @@ function Button({ children, label, accessibilityLabel, disabled, onPress }: Butt
 /* oxlint-disable deva/no-mock-soup-in-tests -- jsdom cannot load native views, navigation or the device connection. Keep the real registry and command runner. */
 vi.mock("react-native", () => ({
   Platform: { OS: "ios" },
-  View: ({ children }: { children: ReactNode }) => <div>{children}</div>,
-  ScrollView: ({ children }: { children: ReactNode }) => <div>{children}</div>,
+  View: ({
+    children,
+    accessibilityLabel,
+    accessibilityRole,
+    className,
+    onLayout,
+  }: {
+    children?: ReactNode;
+    accessibilityLabel?: string;
+    accessibilityRole?: string;
+    className?: string;
+    onLayout?: (event: { nativeEvent: { layout: { y: number } } }) => void;
+  }) => {
+    if (onLayout) commands.onLayout = onLayout;
+    return (
+      <div role={accessibilityRole} aria-label={accessibilityLabel} className={className}>
+        {children}
+      </div>
+    );
+  },
+  ScrollView: ({
+    children,
+    ref,
+  }: {
+    children?: ReactNode;
+    ref?: Ref<{ scrollTo: (options: { y: number; animated?: boolean }) => void }>;
+  }) => {
+    useImperativeHandle(ref, () => ({ scrollTo: commands.scrollTo }));
+    return <div>{children}</div>;
+  },
   Pressable: Button,
   Switch: ({ accessibilityLabel }: { accessibilityLabel: string }) => (
     <span>{accessibilityLabel}</span>
@@ -59,9 +110,13 @@ vi.mock("@react-navigation/native", () => ({
 }));
 vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ bottom: 0 }) }));
 vi.mock("../../components/ui/AppBar", () => ({ AppBar: () => null }));
+vi.mock("../../components/ui/NavigationRow", () => ({ NavigationRow: () => null }));
 vi.mock("../../components/ui/ScreenContent", () => ({ ScreenContent: "div" }));
 vi.mock("../../components/ui/SheetHeader", () => ({ SheetHeader: () => null }));
-vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
+vi.mock("../../components/ui/useBarInset", () => ({ useBarOverlap: () => commands.barOverlap }));
+vi.mock("../../components/ui/AppSymbol", () => ({
+  SymbolView: ({ name }: { name: string }) => <span data-symbol={name} />,
+}));
 vi.mock("../../components/ui/Button", () => ({ Button }));
 vi.mock("../../components/ui/Menu", () => ({
   Menu: ({
@@ -94,7 +149,12 @@ vi.mock("../../components/ui/AppText", () => ({
   ),
 }));
 vi.mock("../../state/entities", () => ({ useQuietThreadShell: commands.shell }));
-vi.mock("../../state/server", () => ({ serverEnvironment: { settingsValueAtom: () => settings } }));
+vi.mock("../../state/server", () => ({
+  serverEnvironment: {
+    settingsValueAtom: () => settings,
+    configValueAtom: () => serverConfigAtom,
+  },
+}));
 vi.mock("../../state/threadConstitution", () => ({
   threadConstitutionEnvironment: {
     cachedAtom: () => cached,
@@ -102,12 +162,18 @@ vi.mock("../../state/threadConstitution", () => ({
     update: { run: commands.update, permissionAtom: () => permission },
   },
 }));
+vi.mock("../settings/settings-environment-filter", () => ({
+  useSelectSettingsEnvironment: () => commands.selectEnvironment,
+}));
 /* oxlint-enable deva/no-mock-soup-in-tests */
 
-import { ThreadConstitutionSheet } from "./ThreadConstitutionSheet";
+import { computeMainMergesScrollY, ThreadConstitutionSheet } from "./ThreadConstitutionSheet";
 import { ThreadPersistentPromptCard } from "./ThreadPersistentPromptCard";
 
-const settings = Atom.make(null);
+const settings = Atom.make<ServerSettings | null>(null);
+const serverConfigAtom = Atom.make<{
+  readonly environment: { readonly databaseMigration?: number | null };
+} | null>(null);
 const cached = Atom.make<ThreadConstitution | null>(null);
 const permission = Atom.make(true);
 const params = { environmentId: EnvironmentId.make("env"), threadId: ThreadId.make("thread") };
@@ -125,9 +191,18 @@ const original: ThreadConstitution = {
 };
 const latest = { ...original, threadDoc: "New instructions.", revision: NonNegativeInt.make(2) };
 
-function setup(initial: ThreadConstitution | null, canEdit = true) {
+function setup(
+  initial: ThreadConstitution | null,
+  canEdit = true,
+  initialSettings: ServerSettings | null = DEFAULT_SERVER_SETTINGS,
+  initialServerConfig: {
+    readonly environment: { readonly databaseMigration?: number | null };
+  } | null = { environment: { databaseMigration: 175 } },
+) {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const registry = AtomRegistry.make();
+  registry.set(settings, initialSettings);
+  registry.set(serverConfigAtom, initialServerConfig);
   registry.set(cached, initial);
   registry.set(permission, canEdit);
   const respond = (constitution: ThreadConstitution) =>
@@ -138,7 +213,11 @@ function setup(initial: ThreadConstitution | null, canEdit = true) {
   commands.get.mockReset().mockReturnValue(respond(initial ?? original));
   commands.update.mockReset().mockReturnValue(respond(latest));
   commands.navigate.mockReset();
+  commands.selectEnvironment.mockReset();
   commands.shell.mockReset();
+  commands.scrollTo.mockReset();
+  commands.barOverlap = 0;
+  commands.onLayout = null;
   const container = document.createElement("div");
   const root = createRoot(container);
   const render = (element: ReactNode) =>
@@ -164,7 +243,8 @@ function setup(initial: ThreadConstitution | null, canEdit = true) {
           template={BUILTIN_ENVIRONMENT_TEMPLATES.default}
         />,
       ),
-    sheet: () => render(<ThreadConstitutionSheet route={{ params }} />),
+    sheet: (focusSection?: "main-merges") =>
+      render(<ThreadConstitutionSheet route={{ params: { ...params, focusSection } }} />),
     press: (label: string) => act(async () => button(label)!.click()),
     edit: (text: string) =>
       act(() => {
@@ -274,19 +354,277 @@ describe("ThreadConstitutionSheet", () => {
     expect(commands.update).not.toHaveBeenCalled();
   });
 
-  it("previews the Owner policy and saves Autonomous", async () => {
+  it("uses SelectionRows for Main merges presets, updates Effective permissions heading on draft, and links to Merge rules", async () => {
     using screen = setup({ ...original, threadRole: "owner" });
     await screen.sheet();
     expect(screen.container.textContent).toContain("Main merges");
     expect(screen.container.textContent).toContain("Main merges preset");
     expect(screen.container.textContent).toContain("Effective permissions");
-    await screen.press("Autonomous");
+    expect(screen.container.textContent).not.toContain("Effective permissions after you save");
+    const appliesNowLabel = "Applies now. Human only. You approve each merge into main. Default.";
+    expect(screen.named(appliesNowLabel)).toBeDefined();
+
+    const radios = () => [
+      ...screen.container.querySelectorAll<HTMLButtonElement>('[role="radio"]'),
+    ];
+    expect(radios()).toHaveLength(4);
+    const radioByTitle = (title: string) =>
+      radios().find((row) => row.getAttribute("aria-label")?.startsWith(`${title}, `));
+
+    const humanRow = radioByTitle("Human only")!;
+    expect(humanRow.getAttribute("aria-checked")).toBe("true");
+    expect(humanRow.disabled).toBe(false);
+    expect(humanRow.className).toContain("min-h-14");
+    expect(humanRow.querySelector('[data-symbol="checkmark"]')).not.toBeNull();
+    expect(radioByTitle("Standard")?.getAttribute("aria-checked")).toBe("false");
+    expect(radioByTitle("Standard")?.querySelector('[data-symbol="checkmark"]')).toBeNull();
+
+    // Tapping the already-chosen row must not mark the draft dirty.
+    await act(async () => {
+      humanRow.click();
+    });
+    expect(screen.button("Save")?.disabled).toBe(true);
+    expect(screen.container.textContent).not.toContain("Effective permissions after you save");
+
+    const autonomousRow = radioByTitle("Autonomous")!;
+    expect(autonomousRow.textContent).toContain(
+      "Merges into main without asking you, when its saved requirements pass.",
+    );
+    await act(async () => {
+      autonomousRow.click();
+    });
+    expect(radioByTitle("Autonomous")?.getAttribute("aria-checked")).toBe("true");
+    expect(radioByTitle("Autonomous")?.querySelector('[data-symbol="checkmark"]')).not.toBeNull();
+    expect(radioByTitle("Human only")?.getAttribute("aria-checked")).toBe("false");
+    expect(radioByTitle("Autonomous")?.textContent).toContain(
+      "Merges into main without asking you, when CI checks pass and the PR is clean.",
+    );
+    expect(screen.container.textContent).toContain(
+      "Each merge targets the exact commit and appears in the audit log.",
+    );
     expect(screen.container.textContent).toContain("CI checks passing");
     expect(screen.container.textContent).toContain("Daily merge limit: Unlimited");
+    expect(screen.container.textContent).toContain("Effective permissions after you save");
+    // Unsaved draft edits must not change the Applies now row.
+    expect(screen.named(appliesNowLabel)).toBeDefined();
+
+    // Changing Autonomous limits updates the chosen Autonomous row subtitle live.
+    const lineLimitInput = screen.named("Line limit") as HTMLTextAreaElement;
+    act(() => {
+      lineLimitInput.value = "250";
+      lineLimitInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(radioByTitle("Autonomous")?.textContent).toContain("at most 250 lines");
+
+    await screen.press("Merge rules");
+    expect(commands.selectEnvironment).toHaveBeenCalledWith(params.environmentId);
+    expect(commands.navigate).toHaveBeenCalledWith("SettingsGovernance", {
+      environmentId: params.environmentId,
+    });
+
+    await screen.press("Revert");
+    expect(screen.container.textContent).toContain("Effective permissions");
+    expect(screen.container.textContent).not.toContain("Effective permissions after you save");
+
+    await act(async () => {
+      radioByTitle("Autonomous")!.click();
+    });
     await screen.press("Save");
     expect(commands.update.mock.calls[0]?.[1].input.mainMergeGrant).toEqual({
       preset: "autonomous",
     });
+  });
+
+  it("disables preset SelectionRows when read-only while keeping the selected checkmark clear", async () => {
+    const standardOwner: ThreadConstitution = {
+      ...original,
+      threadRole: "owner",
+      mainMergeGrant: buildMainMergeGrant("standard", {
+        updatedAt: "2026-12-19T00:00:00.000Z",
+        updatedBy: "user",
+      }),
+    };
+    using screen = setup(standardOwner, false);
+    await screen.sheet();
+    const radios = [...screen.container.querySelectorAll<HTMLButtonElement>('[role="radio"]')];
+    expect(radios).toHaveLength(4);
+    for (const row of radios) {
+      expect(row.disabled).toBe(true);
+      expect(row.getAttribute("aria-disabled")).toBe("true");
+    }
+    const standardRow = radios.find((row) =>
+      row.getAttribute("aria-label")?.startsWith("Standard, "),
+    )!;
+    expect(standardRow.getAttribute("aria-checked")).toBe("true");
+    const checkmark = standardRow.querySelector('[data-symbol="checkmark"]');
+    expect(checkmark).not.toBeNull();
+    // Only the text wrapper carries opacity-45; the checkmark itself stays at full contrast.
+    expect(standardRow.className).not.toContain("opacity-45");
+    expect(checkmark?.closest(".opacity-45")).toBeNull();
+  });
+
+  it("ignores a stale cached constitution in Applies now when the shell summary has a higher revision", async () => {
+    const staleCached: ThreadConstitution = {
+      ...original,
+      threadRole: "owner",
+      mainMergeGrant: null,
+      revision: NonNegativeInt.make(1),
+    };
+    using screen = setup(staleCached);
+    // Keep the refetch pending so the editor still holds the stale cache.
+    commands.get.mockReturnValue(Effect.never);
+    commands.shell.mockReturnValue({
+      constitutionSummary: {
+        threadRole: "owner",
+        revision: NonNegativeInt.make(2),
+        promptRevision: NonNegativeInt.make(1),
+        hasThreadDoc: false,
+        mainMergePreset: "standard",
+      },
+    });
+    await screen.sheet();
+    expect(
+      screen.named(
+        "Applies now. Standard. At most 400 changed lines and 3 automatic merges a day. CI, coverage, and independent review must pass. Set in: this thread.",
+      ),
+    ).toBeDefined();
+    expect(
+      screen.named("Applies now. Human only. You approve each merge into main. Default."),
+    ).toBeUndefined();
+  });
+
+  it("shows Rule not reported instead of Human only when cache is stale on an older server", async () => {
+    const staleCached: ThreadConstitution = {
+      ...original,
+      threadRole: "owner",
+      mainMergeGrant: null,
+      revision: NonNegativeInt.make(1),
+    };
+    using screen = setup(staleCached, true, DEFAULT_SERVER_SETTINGS, { environment: {} });
+    commands.get.mockReturnValue(Effect.never);
+    commands.shell.mockReturnValue({
+      constitutionSummary: {
+        threadRole: "owner",
+        revision: NonNegativeInt.make(2),
+        promptRevision: NonNegativeInt.make(1),
+        hasThreadDoc: false,
+      },
+    });
+    await screen.sheet();
+    expect(
+      screen.named(
+        "Applies now. Rule not reported. This server does not report the merge rule here. Open this thread to check it. Older server.",
+      ),
+    ).toBeDefined();
+    expect(
+      screen.named("Applies now. Human only. You approve each merge into main. Default."),
+    ).toBeUndefined();
+  });
+
+  it("holds Applies now in loading when cache is stale and server config is not loaded yet", async () => {
+    const staleCached: ThreadConstitution = {
+      ...original,
+      threadRole: "owner",
+      mainMergeGrant: null,
+      revision: NonNegativeInt.make(1),
+    };
+    using screen = setup(staleCached, true, DEFAULT_SERVER_SETTINGS, null);
+    commands.get.mockReturnValue(Effect.never);
+    commands.shell.mockReturnValue({
+      constitutionSummary: {
+        threadRole: "owner",
+        revision: NonNegativeInt.make(2),
+        promptRevision: NonNegativeInt.make(1),
+        hasThreadDoc: false,
+      },
+    });
+    await screen.sheet();
+    expect(screen.container.textContent).toContain("Loading merge rule…");
+    expect(
+      screen.named("Applies now. Human only. You approve each merge into main. Default."),
+    ).toBeUndefined();
+  });
+
+  it("holds the Applies now row in loading state until server settings arrive", async () => {
+    using screen = setup({ ...original, threadRole: "owner" }, true, null);
+    await screen.sheet();
+    expect(screen.container.textContent).toContain("Loading merge rule…");
+    expect(
+      screen.named("Applies now. Human only. You approve each merge into main. Default."),
+    ).toBeUndefined();
+  });
+
+  it("shows Paused in Applies now when main merges are paused on the machine", async () => {
+    using screen = setup({ ...original, threadRole: "owner" }, true, {
+      ...DEFAULT_SERVER_SETTINGS,
+      governanceMainAutoMergePaused: true,
+    });
+    await screen.sheet();
+    expect(
+      screen.named(
+        "Applies now. Paused. Main merges are paused on this machine. Saved rule: Human only.",
+      ),
+    ).toBeDefined();
+    expect(screen.container.textContent).not.toContain("Paused on this machine");
+  });
+
+  it("computes Main merges scroll offset with top padding and bar overlap", () => {
+    expect(computeMainMergesScrollY(109, 0)).toBe(93);
+    expect(computeMainMergesScrollY(10, 0)).toBe(0);
+    expect(computeMainMergesScrollY(109, 56)).toBe(37);
+    expect(computeMainMergesScrollY(40, 56)).toBe(-32);
+    expect(computeMainMergesScrollY(10, 56)).toBe(-56);
+  });
+
+  it("waits for initial load before scrolling to Main merges and accounts for bar overlap", async () => {
+    const ownerDoc: ThreadConstitution = { ...original, threadRole: "owner" };
+    {
+      using screen = setup(ownerDoc);
+      let resolveGet: (value: { readonly constitution: ThreadConstitution }) => void = () => {};
+      commands.get.mockReturnValue(
+        Effect.promise(
+          () =>
+            new Promise<{ readonly constitution: ThreadConstitution }>((resolve) => {
+              resolveGet = resolve;
+            }),
+        ),
+      );
+
+      await screen.sheet("main-merges");
+      expect(screen.container.textContent).toContain("Loading…");
+      expect(commands.onLayout).not.toBeNull();
+      // While Loading… sits above Main merges, layout.y is inflated and must not lock the scroll.
+      act(() => {
+        commands.onLayout?.({ nativeEvent: { layout: { y: 140 } } });
+      });
+      expect(commands.scrollTo).not.toHaveBeenCalled();
+
+      await act(async () => {
+        resolveGet({ constitution: ownerDoc });
+        await Promise.resolve();
+      });
+      expect(screen.container.textContent).not.toContain("Loading…");
+      act(() => {
+        commands.onLayout?.({ nativeEvent: { layout: { y: 109 } } });
+      });
+      expect(commands.scrollTo).toHaveBeenCalledExactlyOnceWith({ y: 93, animated: true });
+      // Subsequent layout passes must not yank the user's scroll position.
+      act(() => {
+        commands.onLayout?.({ nativeEvent: { layout: { y: 109 } } });
+      });
+      expect(commands.scrollTo).toHaveBeenCalledTimes(1);
+    }
+
+    // On iOS, a translucent sheet header overlaps the top of the scroll view.
+    {
+      using iosScreen = setup(ownerDoc);
+      commands.barOverlap = 56;
+      await iosScreen.sheet("main-merges");
+      act(() => {
+        commands.onLayout?.({ nativeEvent: { layout: { y: 109 } } });
+      });
+      expect(commands.scrollTo).toHaveBeenCalledExactlyOnceWith({ y: 37, animated: true });
+    }
   });
   it("names the editor, its document field and the separate Role prompt", async () => {
     using screen = setup({ ...original, promptSnapshot: "Review every change." });

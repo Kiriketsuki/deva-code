@@ -588,6 +588,10 @@
       "types": "./src/state/threadGovernance.ts",
       "default": "./src/state/threadGovernance.ts"
     },
+    "./state/merge-rules": {
+      "types": "./src/state/mergeRules.ts",
+      "default": "./src/state/mergeRules.ts"
+    },
     "./state/thread-repositories": {
       "types": "./src/state/threadRepositories.ts",
       "default": "./src/state/threadRepositories.ts"

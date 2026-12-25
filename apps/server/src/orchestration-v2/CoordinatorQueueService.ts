@@ -1328,7 +1328,7 @@ const make = Effect.gen(function* () {
     "CoordinatorQueueService.addNeedsYou",
   )(function* (input) {
     if (input.id !== undefined && parseMergeApprovalNeedsYouId(input.id) !== null) {
-      return yield* invalid("id", "Merge approval ids are reserved for the governance gate.");
+      return yield* invalid("id", "Merge approval ids are reserved for Merge rules.");
     }
     const title = input.title.trim();
     if (title.length === 0) {
@@ -1631,7 +1631,7 @@ const make = Effect.gen(function* () {
         return yield* new CoordinatorQueueConflictError({
           entity: "needs_you",
           id: mergeEntries[0]!.input.id,
-          reason: "Governance service is unavailable.",
+          reason: "Merge rules service is unavailable.",
         });
       }
       const seenMergeIds = new Set<string>();
@@ -1986,7 +1986,7 @@ const make = Effect.gen(function* () {
         return yield* new CoordinatorQueueConflictError({
           entity: "needs_you",
           id: input.id,
-          reason: "Governance service is unavailable.",
+          reason: "Merge rules service is unavailable.",
         });
       }
       const [existingItem] = yield* readMergeApprovalNeedsYouRows({ approvalId });

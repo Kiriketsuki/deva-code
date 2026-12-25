@@ -11,6 +11,11 @@ import {
   type ThreadConstitutionRevisionConflictError,
   type ThreadId,
 } from "@deva/contracts";
+import {
+  resolveOwnerCustomRoleMergeStatus,
+  resolveServerPresetSupport,
+  selectFreshCachedConstitution,
+} from "@deva/client-runtime/state/merge-rules";
 import { scopedThreadKey, scopeThreadRef } from "@deva/client-runtime/environment";
 import {
   isAtomCommandInterrupted,
@@ -50,8 +55,12 @@ import { useMediaQuery } from "~/hooks/useMediaQuery";
 import { useStableCallback } from "~/hooks/useStableCallback";
 import { OwnerWindowContext } from "~/lib/ownerWindow";
 import { useNativeTitlebarHeight } from "~/lib/windowControlsOverlay";
-import { serverEnvironment } from "~/state/server";
-import { threadConstitutionEnvironment } from "~/state/threadConstitution";
+import { useQuietThreadShell } from "~/state/entities";
+import { serverEnvironment as defaultServerEnvironment } from "~/state/server";
+import {
+  threadConstitutionEnvironment,
+  type ThreadConstitutionFocusSection,
+} from "~/state/threadConstitution";
 import { threadGovernanceEnvironment } from "~/state/threadGovernance";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { buildThreadRouteParams } from "~/threadRoutes";
@@ -125,8 +134,15 @@ export interface ThreadConstitutionDrawerProps {
   /** Optional runtime override for isolated tests; defaults to the app singleton. */
   readonly constitutionEnvironment?: typeof threadConstitutionEnvironment | undefined;
   readonly governanceEnvironment?: typeof threadGovernanceEnvironment | undefined;
+  readonly serverEnvironment?:
+    | Pick<typeof defaultServerEnvironment, "settingsValueAtom" | "configValueAtom">
+    | undefined;
   /** Optional settings override for isolated tests; defaults to the environment's settings. */
   readonly roleSettings?: ThreadRoleSettings | undefined;
+  /** Optional machine pause override for isolated tests. */
+  readonly machinePaused?: boolean | undefined;
+  /** Optional section to scroll into view when opened from Merge rules. */
+  readonly focusSection?: ThreadConstitutionFocusSection | undefined;
 }
 
 /** The user waits for this read after a lost reply, so a dead connection must not hold it. */
@@ -157,7 +173,10 @@ export function ThreadConstitutionDrawer({
   shellRevision,
   constitutionEnvironment = threadConstitutionEnvironment,
   governanceEnvironment = threadGovernanceEnvironment,
+  serverEnvironment = defaultServerEnvironment,
   roleSettings,
+  machinePaused,
+  focusSection,
 }: ThreadConstitutionDrawerProps) {
   const gt = useGT();
   const narrow = useMediaQuery("max-sm");
@@ -172,8 +191,29 @@ export function ThreadConstitutionDrawer({
   const threadKey = scopedThreadKey(threadRef);
   const navigate = useNavigate();
   const cachedConstitution = useAtomValue(constitutionEnvironment.cachedAtom(threadRef));
+  const shellSummary = useQuietThreadShell(threadRef)?.constitutionSummary;
+  const effectiveSummary =
+    shellSummary ?? (shellRevision !== undefined ? { revision: shellRevision } : undefined);
+  const freshSavedConstitution = selectFreshCachedConstitution(
+    cachedConstitution,
+    effectiveSummary,
+  );
+  const staleWithoutSummary =
+    cachedConstitution !== null && freshSavedConstitution === null && shellSummary === undefined;
   const environmentSettings = useAtomValue(serverEnvironment.settingsValueAtom(environmentId));
+  const environmentConfig = useAtomValue(serverEnvironment.configValueAtom(environmentId));
   const settings: ThreadRoleSettings | null = roleSettings ?? environmentSettings;
+  const mergeSettingsLoading =
+    staleWithoutSummary ||
+    (roleSettings === undefined && environmentSettings === null && machinePaused === undefined);
+  const effectiveMachinePaused =
+    machinePaused ?? environmentSettings?.governanceMainAutoMergePaused ?? false;
+  const savedCustomRoleStatus = resolveOwnerCustomRoleMergeStatus(
+    freshSavedConstitution !== null
+      ? freshSavedConstitution.customRoleId
+      : shellSummary?.customRoleId,
+    settings?.threadCustomRoles,
+  );
   const canEdit = useAtomValue(constitutionEnvironment.update.permissionAtom(environmentId));
   const canSync = useAtomValue(constitutionEnvironment.syncDefault.permissionAtom(environmentId));
 
@@ -878,7 +918,7 @@ export function ThreadConstitutionDrawer({
                       ) : (
                         <T>
                           Make decisions within the assigned scope and permissions. This never
-                          grants permission to merge.
+                          allows merges.
                         </T>
                       )}
                     </p>
@@ -909,6 +949,29 @@ export function ThreadConstitutionDrawer({
                       environmentId={environmentId}
                       ownerThreadId={threadId}
                       grant={mainMergeGrant}
+                      {...(freshSavedConstitution !== null
+                        ? { savedGrant: freshSavedConstitution.mainMergeGrant }
+                        : shellSummary !== undefined
+                          ? {
+                              savedPreset: shellSummary.mainMergePreset ?? null,
+                              serverPresetSupport: resolveServerPresetSupport(
+                                environmentConfig?.environment,
+                              ),
+                            }
+                          : { savedGrant: null })}
+                      machinePaused={effectiveMachinePaused}
+                      settingsLoading={mergeSettingsLoading}
+                      customRoleDeniedMerge={savedCustomRoleStatus.customRoleDeniedMerge}
+                      customRoleMissing={savedCustomRoleStatus.customRoleMissing}
+                      focusOnMount={focusSection === "main-merges"}
+                      onOpenMergeRules={() => {
+                        handleOpenChange(false);
+                        void navigate({
+                          to: "/settings/threads",
+                          hash: "governance",
+                          search: { machine: environmentId },
+                        });
+                      }}
                       canEditGrant={canWrite}
                       busy={saving}
                       governanceEnvironment={governanceEnvironment}

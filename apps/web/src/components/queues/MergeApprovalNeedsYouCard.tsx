@@ -349,7 +349,11 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
   };
 
   const openMergeRules = () => {
-    void router.navigate({ to: "/settings/threads", hash: "governance" });
+    void router.navigate({
+      to: "/settings/threads",
+      hash: "governance",
+      search: { machine: environmentId },
+    });
     onNavigateAway?.();
   };
 

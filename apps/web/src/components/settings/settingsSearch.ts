@@ -1095,11 +1095,15 @@ const SETTINGS_SEARCH_ITEMS = [
   },
   {
     id: "governance-kill-switch",
-    title: msg("Pause automatic main merges"),
+    title: msg("Pause main merges"),
     to: "/settings/threads",
     scope: "environment-defaults",
     searchTerms: [
-      msg("kill switch governance merge gate default branch owner grant resume"),
+      msg(
+        "kill switch governance policy merge policy merge gate default branch owner grant resume",
+      ),
+      msg("Resume main merges"),
+      msg("Pause automatic main merges"),
       msg("Resume automatic main merges"),
       msg("Pause all main auto-merges"),
       msg("Resume main auto-merges"),
@@ -1113,7 +1117,7 @@ const SETTINGS_SEARCH_ITEMS = [
     to: "/settings/threads",
     scope: "environment-defaults",
     searchTerms: [
-      msg("gh pr merge shell guard Claude merge gate governance"),
+      msg("gh pr merge shell guard Claude merge gate governance policy merge policy grant"),
       msg("Guard local merges"),
       msg("rules merge rules Roles & governance"),
     ],

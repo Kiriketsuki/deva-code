@@ -1657,7 +1657,7 @@ const make = Effect.gen(function* () {
   const setKillSwitch: Service["setKillSwitch"] = Effect.fn(
     "ThreadGovernanceService.setKillSwitch",
   )(function* (actor, input) {
-    yield* userOnly(actor, actor.threadId ?? ThreadId.make("unknown"), "set the kill switch");
+    yield* userOnly(actor, actor.threadId ?? ThreadId.make("unknown"), "change Pause main merges");
     yield* settings
       .updateSettings({ governanceMainAutoMergePaused: input.paused })
       .pipe(Effect.mapError(opError("governance.setKillSwitch")));

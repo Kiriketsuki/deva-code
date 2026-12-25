@@ -38,6 +38,20 @@ export function settingsOpenIn(workspaceRoutes: readonly { readonly name: string
 }
 
 /**
+ * Keeps the Settings machine filter active while Settings is open, or while a standalone
+ * Merge rules route (and any Settings page pushed above it) stays on top of the stack.
+ */
+export function settingsFilterActiveIn(
+  workspaceRoutes: readonly { readonly name: string }[],
+): boolean {
+  return (
+    settingsOpenIn(workspaceRoutes) ||
+    (workspaceRoutes.some((route) => route.name === "SettingsGovernance") &&
+      isSettingsRoute(workspaceRoutes.at(-1)?.name ?? ""))
+  );
+}
+
+/**
  * A `settings/...` link names only its page, so put the Settings tab's route under it. A bare
  * `settings` link opens `page` beside the list when the window has columns.
  */

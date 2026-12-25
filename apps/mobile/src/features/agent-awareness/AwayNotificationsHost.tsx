@@ -187,7 +187,7 @@ function CardSheet({ target, close }: { target: typeof AwayCardTarget.Type; clos
   const openMergeRules = () => {
     close();
     whenRootNavigationReady(() => {
-      rootNavigationRef.navigate("SettingsGovernance");
+      rootNavigationRef.navigate("SettingsGovernance", { environmentId: target.environmentId });
     });
   };
   return (
@@ -251,7 +251,7 @@ function DigestSheet({
   const openMergeRules = () => {
     later();
     whenRootNavigationReady(() => {
-      rootNavigationRef.navigate("SettingsGovernance");
+      rootNavigationRef.navigate("SettingsGovernance", { environmentId });
     });
   };
   const openThread = (threadId: ThreadId) => {

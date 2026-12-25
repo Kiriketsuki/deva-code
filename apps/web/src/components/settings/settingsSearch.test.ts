@@ -129,7 +129,7 @@ describe("searchSettings", () => {
   it("finds each Rules row by its current and earlier names without a new id or target", () => {
     const RULES_ROWS = {
       "governance-kill-switch": {
-        title: "Pause automatic main merges",
+        title: "Pause main merges",
         scope: "environment-defaults",
       },
       "governance-shell-guard": { title: "Local merge guard", scope: "environment-defaults" },
@@ -154,6 +154,8 @@ describe("searchSettings", () => {
       expect(find(row.title)[0], row.title).toMatchObject({ id, to: "/settings/threads", ...row });
     }
     for (const [query, id] of [
+      ["Resume main merges", "governance-kill-switch"],
+      ["Pause automatic main merges", "governance-kill-switch"],
       ["Pause all main auto-merges", "governance-kill-switch"],
       ["Resume automatic main merges", "governance-kill-switch"],
       ["Resume main auto-merges", "governance-kill-switch"],
@@ -178,6 +180,9 @@ describe("searchSettings", () => {
     );
     for (const query of ["governance", "Roles & governance"]) {
       expect(ids(query), query).toEqual(expect.arrayContaining([...mergeRules, ...roleDefaults]));
+    }
+    for (const query of ["policy", "merge policy", "grant", "kill switch"]) {
+      expect(ids(query), query).toContain("governance-kill-switch");
     }
   });
 

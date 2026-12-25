@@ -1579,3 +1579,25 @@ it("blocks taps for 500 ms when a new merge arrives above a question and keeps M
   expect(screen.text()).toContain("Merged");
   expect(screen.button("Approve and merge #430 into main, shop-app")).toBeUndefined();
 });
+
+it("opens Merge rules for the card's machine when two machines have merge cards", async () => {
+  const first = mergeItem("m-env-a", 441, "2026-12-24T08:00:00.000Z");
+  const pausedBase = mergeItem("m-env-b", 442, "2026-12-24T09:00:00.000Z");
+  const pausedOnOther = {
+    ...pausedBase,
+    mergeApproval: {
+      ...pausedBase.mergeApproval!,
+      lastError: "Pause main merges is on.",
+      lastErrorCode: "main_merges_paused" as const,
+    },
+  } as CoordinatorNeedsYouItem;
+  using screen = setup({ needsYou: [first] });
+  screen.registry.set(hosts, [environmentId, otherEnvironmentId]);
+  screen.publish({ needsYou: [pausedOnOther] }, otherEnvironmentId);
+
+  await screen.render(screenFor("needs-you"));
+  await screen.press("Open Merge rules");
+  expect(mocks.navigate).toHaveBeenCalledExactlyOnceWith("SettingsGovernance", {
+    environmentId: otherEnvironmentId,
+  });
+});

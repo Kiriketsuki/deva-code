@@ -2,7 +2,9 @@ import {
   CoordinatorNeedsYouId,
   CoordinatorQueueConflictError,
   CoordinatorQueueNotFoundError,
+  GovernanceApprovalRequiredError,
   GovernanceMergeDeniedError,
+  GovernanceMergeNotReadyError,
   IsoDateTime,
   NonNegativeInt,
   PositiveInt,
@@ -127,11 +129,13 @@ export type MergeApprovalInFlightEntry =
   | {
       readonly kind: "running";
       readonly environmentId: EnvironmentId;
+      readonly threadId?: ThreadId | undefined;
       readonly action: MergeApprovalInFlightAction;
     }
   | {
       readonly kind: "connection_lost";
       readonly environmentId: EnvironmentId;
+      readonly threadId?: ThreadId | undefined;
       readonly action: MergeApprovalInFlightAction;
       readonly seenSnapshots: ReadonlySet<CoordinatorQueueSnapshot>;
     };
@@ -263,6 +267,31 @@ export type MergeApprovalCustomActionResult =
 const isConflictError = Schema.is(CoordinatorQueueConflictError);
 const isNotFoundError = Schema.is(CoordinatorQueueNotFoundError);
 const isMergeDeniedError = Schema.is(GovernanceMergeDeniedError);
+const isMergeNotReadyError = Schema.is(GovernanceMergeNotReadyError);
+const isApprovalRequiredError = Schema.is(GovernanceApprovalRequiredError);
+
+function joinNonEmptyReasons(reasons: ReadonlyArray<string> | undefined): string | null {
+  if (reasons === undefined || reasons.length === 0) return null;
+  const joined = reasons
+    .map((reason) => reason.trim())
+    .filter((reason) => reason.length > 0)
+    .join(" ");
+  return joined.length > 0 ? joined : null;
+}
+
+/**
+ * Extracts a card-ready cause from a legacy merge error without repeating "Not merged:"
+ * or agent-facing URL and prompt text from tagged error messages.
+ */
+export function extractMergeApprovalErrorCause(error: unknown): string | null {
+  if (isMergeDeniedError(error) || isMergeNotReadyError(error) || isApprovalRequiredError(error)) {
+    return joinNonEmptyReasons(error.reasons);
+  }
+  if (error instanceof Error && error.message.trim().length > 0) {
+    return error.message.trim();
+  }
+  return null;
+}
 
 const LEGACY_CLOSED_CAUSE_CODES: ReadonlySet<MergeBlockCauseCode> = new Set([
   "approval_mismatch",
@@ -1098,7 +1127,7 @@ export function dismissMergeApprovalClosedNotice(
   registry.set(mergeApprovalClosedNoticesAtom, next);
 }
 
-/** Releases connection-lost locks once a fresh server snapshot arrives after reconnect. */
+/** Releases connection-lost locks once a fresh server snapshot covering the thread arrives after reconnect. */
 export function releaseMergeApprovalsOnSnapshot(
   registry: AtomRegistry.AtomRegistry,
   environmentId: EnvironmentId,
@@ -1106,14 +1135,19 @@ export function releaseMergeApprovalsOnSnapshot(
   options?: { readonly threadId?: ThreadId },
 ): void {
   if (snapshot === null) return;
-  observeMergeSnapshot(registry, environmentId, snapshot, options?.threadId ?? null);
+  const snapshotThreadId = options?.threadId;
+  observeMergeSnapshot(registry, environmentId, snapshot, snapshotThreadId ?? null);
   const current = registry.get(mergeApprovalsInFlightAtom);
   let changed = false;
   const next = new Map(current);
   for (const [key, entry] of current) {
+    const coversEntry =
+      snapshotThreadId === undefined ||
+      (entry.threadId !== undefined && entry.threadId === snapshotThreadId);
     if (
       entry.kind === "connection_lost" &&
       entry.environmentId === environmentId &&
+      coversEntry &&
       !entry.seenSnapshots.has(snapshot)
     ) {
       next.delete(key);
@@ -1213,12 +1247,14 @@ export async function runMergeApprovalExclusive<A>(
   approvalId: string,
   action: MergeApprovalInFlightAction,
   work: () => Promise<ExclusiveMergeRunOutcome<A>>,
+  options?: { readonly threadId?: ThreadId },
 ): Promise<{ readonly executed: false } | { readonly executed: true; readonly result: A }> {
   const key = mergeApprovalLockKey(environmentId, approvalId);
   const current = registry.get(mergeApprovalsInFlightAtom);
   if (current.has(key)) return { executed: false };
+  const threadField = options?.threadId === undefined ? {} : { threadId: options.threadId };
   const running = new Map(current);
-  running.set(key, { kind: "running", environmentId, action });
+  running.set(key, { kind: "running", environmentId, ...threadField, action });
   registry.set(mergeApprovalsInFlightAtom, running);
   clearMergeApprovalOutcome(registry, key);
 
@@ -1233,6 +1269,7 @@ export async function runMergeApprovalExclusive<A>(
       latest.set(key, {
         kind: "connection_lost",
         environmentId,
+        ...threadField,
         action,
         seenSnapshots: new Set(keepConnectionLost),
       });
@@ -1401,6 +1438,7 @@ export async function executeMergeApprovalDecision(input: {
       });
       return { result: { kind: "refused_open" as const, cause } };
     },
+    { threadId: item.threadId },
   );
   return run.executed ? run.result : { kind: "skipped" };
 }
@@ -1426,10 +1464,7 @@ export async function executeMergeApprovalCustomAction(input: {
       try {
         await input.execute();
       } catch (cause) {
-        const text =
-          cause instanceof Error && cause.message.trim().length > 0
-            ? cause.message.trim()
-            : input.fallbackError;
+        const text = extractMergeApprovalErrorCause(cause) ?? input.fallbackError;
         return { result: { kind: "failed" as const, cause: text } };
       }
       const outcome = action === "decline" ? ("declined" as const) : ("merged" as const);
@@ -1453,6 +1488,7 @@ export async function executeMergeApprovalCustomAction(input: {
         },
       };
     },
+    { threadId: item.threadId },
   );
   return run.executed ? run.result : { kind: "skipped" };
 }
