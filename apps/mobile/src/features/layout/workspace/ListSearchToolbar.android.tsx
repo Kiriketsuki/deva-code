@@ -1,7 +1,7 @@
 import { useNavigation } from "@react-navigation/native";
 import { useGT } from "gt-react-native";
 import { useEffect } from "react";
-import { BackHandler, Keyboard } from "react-native";
+import { BackHandler, Keyboard, View } from "react-native";
 import { AppBar } from "../../../components/ui/AppBar";
 import { appBarMenuItemsFromActions } from "../../../components/ui/menuActionItems";
 import { useHardwareKeyboardCommand } from "../../keyboard/hardwareKeyboardCommands";
@@ -64,11 +64,13 @@ export function ListSearchToolbar(props: {
       // oxlint-disable-next-line deva/no-untranslated-copy -- product name
       title="Deva Code"
       titleContent={
-        <WorkspaceConnectionTitle
-          grow
-          onPress={() => openSettings(navigation, "SettingsEnvironments")}
-          brand={<SharedSlotTitle tab={section} />}
-        />
+        <View className="flex-row items-center">
+          <WorkspaceConnectionTitle
+            grow
+            onPress={() => openSettings(navigation, "SettingsEnvironments")}
+            brand={<SharedSlotTitle tab={section} />}
+          />
+        </View>
       }
       search={{
         value: tab.query,
