@@ -1175,7 +1175,7 @@ describe("MergeApprovalNeedsYouCard (mobile)", () => {
     const queuesByEnv = {
       ...h.queues!,
       threadSnapshotAtom: (env: EnvironmentId) => (env === envB ? snapB : snapA),
-    } as typeof h.queues;
+    } as unknown as typeof h.queues;
     const governance = {
       listApprovals: { run: mocks.listApprovals, permissionAtom: () => Atom.make(false) },
       decideApproval: { run: mocks.decideApproval, permissionAtom: () => Atom.make(true) },

@@ -3,6 +3,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
+/* oxlint-disable deva/no-mock-soup-in-tests -- jsdom needs stubs for mobile environment, entity, and preference stores; the filter provider and hooks are real. */
 vi.mock("../../state/environments", () => ({
   useEnvironments: () => ({ environments: [] }),
 }));
@@ -14,6 +15,7 @@ vi.mock("../../state/project-grouping", () => ({
     sidebarProjectGroupingMode: "repository" as const,
   }),
 }));
+/* oxlint-enable deva/no-mock-soup-in-tests */
 
 import {
   SettingsEnvironmentFilterProvider,
