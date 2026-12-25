@@ -145,6 +145,7 @@ internal object BackgroundReconnectAlarm {
   @Volatile
   var onWake: (() -> Unit)? = null
 
+  @Volatile
   private var scheduler: ReconnectAlarmScheduler? = null
 
   private fun pendingIntent(context: Context): PendingIntent =

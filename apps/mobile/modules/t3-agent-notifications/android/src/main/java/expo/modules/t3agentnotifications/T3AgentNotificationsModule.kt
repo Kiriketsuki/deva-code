@@ -39,13 +39,13 @@ class T3AgentNotificationsModule : Module() {
       appContext.reactContext?.let {
         BackgroundReconnectAlarm.sync(it, alertsActive, missingIds.toSet())
       }
-    }.runOnQueue(Queues.MAIN)
+    }
 
     Function("finishBackgroundReconnectAttempt") {
       appContext.reactContext?.let {
         BackgroundReconnectAlarm.finishAttempt(it)
       }
-    }.runOnQueue(Queues.MAIN)
+    }
 
     Function("configure") {
         deviceId: String,
