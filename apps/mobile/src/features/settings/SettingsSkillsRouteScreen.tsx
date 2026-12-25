@@ -573,11 +573,15 @@ function SkillRootCardRow({
     );
   }
 
+  const switchAccessibilityLabel = root.label
+    ? gt`${{ label: root.label }}: enable skill root ${{ path: root.path }}`
+    : gt`Enable skill root ${{ path: root.path }}`;
+
   return (
     <View className="gap-2 p-4">
       <SettingsSwitchRow
         label={root.label ?? root.path}
-        accessibilityLabel={gt`Enable skill root ${{ path: root.path }}`}
+        accessibilityLabel={switchAccessibilityLabel}
         subtitle={subtitle}
         value={root.enabled}
         disabled={!canUpdateRoots || isSavingRoots}

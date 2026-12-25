@@ -92,8 +92,12 @@ function spySkillsEnvironment(options?: {
   readonly canUpdateRoots?: boolean;
   readonly canReadSkill?: boolean;
   readonly canWriteSettings?: boolean;
+  readonly roots?: SkillsRegistryListResult["roots"];
 }) {
-  const fixture = makeFixture();
+  const baseFixture = makeFixture();
+  const fixture = options?.roots
+    ? { ...baseFixture, catalog: { ...baseFixture.catalog, roots: options.roots } }
+    : baseFixture;
   const stack = new DisposableStack();
   const canListSkills = options?.canListSkills ?? true;
   const canUpdateRoots = options?.canUpdateRoots ?? true;
@@ -159,7 +163,7 @@ it("renders central roots, loaded skills with source and override badges, and re
   await expect.element(screen.getByText("Central issue triage")).toBeVisible();
   await expect.element(screen.getByText("Loaded skills", { exact: true })).toBeVisible();
   await expect
-    .element(screen.getByRole("switch", { name: "Enable skill root /team/skills" }))
+    .element(screen.getByRole("switch", { name: "Team: enable skill root /team/skills" }))
     .toBeChecked();
   await expect
     .element(screen.getByRole("button", { name: "Remove skill root /team/skills" }))
@@ -200,4 +204,49 @@ it("gates controls when permissions are missing", async () => {
   await expect.element(screen.getByText("Permission required")).toBeVisible();
   await expect.element(screen.getByRole("button", { name: "Reload" })).toBeDisabled();
   await expect.element(screen.getByRole("button", { name: "Add root" })).toBeDisabled();
+});
+
+it("includes the visible label in each skill root switch accessible name", async () => {
+  using _env = spySkillsEnvironment({
+    roots: [
+      {
+        path: "/team/skills",
+        label: "Team",
+        builtIn: false,
+        enabled: true,
+        exists: true,
+        skillCount: 1,
+      },
+      {
+        path: "/extra/skills",
+        builtIn: false,
+        enabled: true,
+        exists: true,
+        skillCount: 2,
+      },
+    ],
+  });
+  await using screen = await renderPanel();
+
+  const labeledTitle = screen.getByText("Team", { exact: true });
+  await expect.element(labeledTitle).toBeVisible();
+  const labeledVisible = labeledTitle.element().textContent?.trim() ?? "";
+  const labeledRow = labeledTitle.element().closest('[data-slot="settings-row"]')!;
+  const labeledName = labeledRow.querySelector('[role="switch"]')?.getAttribute("aria-label") ?? "";
+  expect(labeledVisible).toBe("Team");
+  expect(labeledName).toBe("Team: enable skill root /team/skills");
+  expect(labeledName).toContain(labeledVisible);
+  await expect.element(screen.getByRole("switch", { name: labeledName })).toBeVisible();
+
+  const unlabeledTitle = screen.getByText("/extra/skills", { exact: true }).first();
+  await expect.element(unlabeledTitle).toBeVisible();
+  expect(unlabeledTitle.element().closest("h3")).not.toBeNull();
+  const unlabeledVisible = unlabeledTitle.element().textContent?.trim() ?? "";
+  const unlabeledRow = unlabeledTitle.element().closest('[data-slot="settings-row"]')!;
+  const unlabeledName =
+    unlabeledRow.querySelector('[role="switch"]')?.getAttribute("aria-label") ?? "";
+  expect(unlabeledVisible).toBe("/extra/skills");
+  expect(unlabeledName).toBe("Enable skill root /extra/skills");
+  expect(unlabeledName).toContain(unlabeledVisible);
+  await expect.element(screen.getByRole("switch", { name: unlabeledName })).toBeVisible();
 });

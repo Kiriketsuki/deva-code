@@ -218,7 +218,7 @@ export function McpSignInSheet(props: {
         ) : canDismiss && dismissedServers !== undefined && !dismissedServers.includes(server) ? (
           <Button
             label={gt`Don't ask again`}
-            accessibilityLabel={gt`Don't ask to sign in to ${{ server }} again`}
+            accessibilityLabel={gt`Don't ask again for ${{ server }}`}
             tone="secondary"
             disabled={busy}
             onPress={async () => {

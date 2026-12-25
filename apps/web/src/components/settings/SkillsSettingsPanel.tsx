@@ -659,6 +659,9 @@ function SkillRootRow({
   readonly onRemove: (path: string) => Promise<void>;
 }) {
   const gt = useGT();
+  const switchAriaLabel = root.label
+    ? gt`${{ label: root.label }}: enable skill root ${{ path: root.path }}`
+    : gt`Enable skill root ${{ path: root.path }}`;
   return (
     <SettingsRow
       title={
@@ -684,7 +687,7 @@ function SkillRootRow({
         root.builtIn ? undefined : (
           <div className="flex items-center gap-2">
             <Switch
-              aria-label={gt`Enable skill root ${{ path: root.path }}`}
+              aria-label={switchAriaLabel}
               checked={root.enabled}
               disabled={!canUpdateRoots || isSavingRoots}
               onCheckedChange={(checked) => void onToggle(root.path, checked)}
