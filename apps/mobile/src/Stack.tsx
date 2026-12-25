@@ -164,7 +164,7 @@ import { SettingsRouteScreen } from "./features/settings/SettingsRouteScreen";
 import { SettingsMemoryScreen } from "./features/settings/SettingsMemoryScreen";
 import { SettingsLabsRouteScreen } from "./features/settings/ThreadSettingsSections";
 import { SettingsEnvironmentFilterProvider } from "./features/settings/settings-environment-filter";
-import { openSettings, settingsOpenIn } from "./features/settings/settings-navigation";
+import { openSettings, settingsFilterActiveIn } from "./features/settings/settings-navigation";
 import { DEFAULT_SETTINGS_PAGE } from "./features/layout/workspace/workspace-tab-navigation";
 import {
   isWorkspaceOverlayRoute,
@@ -536,7 +536,7 @@ function RootStackLayout(props: {
 }) {
   const pathname = rootPathnameFromState(props.state);
   const workspaceLocation = workspaceLocationFromState(props.state);
-  const settingsOpen = settingsOpenIn(
+  const settingsFilterActive = settingsFilterActiveIn(
     props.state.routes
       .slice(0, props.state.index + 1)
       .filter((route) => !isWorkspaceOverlayRoute(route.name)),
@@ -562,7 +562,7 @@ function RootStackLayout(props: {
     >
       <HardwareKeyboardCommandProvider pathname={pathname}>
         <ShowcaseReadyMarker />
-        <SettingsEnvironmentFilterProvider open={settingsOpen}>
+        <SettingsEnvironmentFilterProvider open={settingsFilterActive}>
           <WorkspaceConnectionStatusProvider>
             <AndroidWorkspaceTabsProvider state={props.state}>
               <AdaptiveWorkspaceLayout

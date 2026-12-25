@@ -43,6 +43,7 @@ const reactTests = [
   "src/features/pull-requests/guide/useReviewGuide.test.tsx",
   "src/features/queues/staticHtmlPage.test.tsx",
   "src/features/settings/MoneyManager.test.tsx",
+  "src/features/settings/settings-environment-filter.test.tsx",
   "src/features/settings/SettingsServerControlsRouteScreen.test.tsx",
   "src/features/settings/SettingsTemplatesRouteScreen.test.tsx",
   "src/features/settings/SettingsScheduledTasksRouteScreen.test.tsx",

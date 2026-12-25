@@ -88,25 +88,21 @@ const SettingsEnvironmentSelectionContext = createContext<SettingsEnvironmentSel
  * Holds the Settings scope selection across Settings pages, which are separate root routes.
  * It stays mounted for the whole app, so it keeps only the selection; the environment and
  * project data is derived in the hook, by the Settings pages that are mounted. The selection
- * resets when Settings closes.
+ * resets while `open` is false.
  */
 export function SettingsEnvironmentFilterProvider(props: {
   readonly open: boolean;
   readonly children: ReactNode;
 }) {
-  const [wasOpen, setWasOpen] = useState(props.open);
   const [selectedIds, setSelectedIds] = useState<ReadonlySet<EnvironmentId> | null>(null);
   const [selectedProjectKey, setSelectedProjectKey] = useState<string | null>(null);
   // Written only by selectProject, so it can keep a key that the close reset below cleared.
   // Its one reader, a project removal that finishes after Settings closed, then clears an
   // already empty selection, which is harmless.
   const currentProjectKey = useRef<string | null>(null);
-  if (props.open !== wasOpen) {
-    setWasOpen(props.open);
-    if (!props.open && (selectedIds !== null || selectedProjectKey !== null)) {
-      setSelectedIds(null);
-      setSelectedProjectKey(null);
-    }
+  if (!props.open && (selectedIds !== null || selectedProjectKey !== null)) {
+    setSelectedIds(null);
+    setSelectedProjectKey(null);
   }
   const selectProject = (projectKey: string | null) => {
     currentProjectKey.current = projectKey;
