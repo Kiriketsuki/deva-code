@@ -1,0 +1,220 @@
+package expo.modules.t3agentnotifications
+
+import android.app.AlarmManager
+import android.content.Intent
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+
+private const val MINUTE = 60_000L
+
+private class FakeElapsedClock(var nowMs: Long = 10_000L) : ReconnectAlarmClock {
+  override fun elapsedRealtime() = nowMs
+}
+
+private class FakeReconnectPlatform(private val clock: FakeElapsedClock) : ReconnectAlarmPlatform {
+  var scheduledAtMs: Long? = null
+  var scheduleCalls = 0
+  var cancelCalls = 0
+  var wakeLockHeld = false
+  var wakeLockAcquires = 0
+  var wakeLockReleases = 0
+  var lastWakeLockTimeoutMs: Long? = null
+  var wakeEvents = 0
+  private var timeouts = emptyList<Pair<Long, Runnable>>()
+
+  override fun scheduleInexactWhileIdle(triggerAtElapsedMs: Long) {
+    scheduledAtMs = triggerAtElapsedMs
+    scheduleCalls += 1
+  }
+
+  override fun cancelAlarm() {
+    scheduledAtMs = null
+    cancelCalls += 1
+  }
+
+  override fun acquireWakeLock(timeoutMs: Long) {
+    wakeLockHeld = true
+    wakeLockAcquires += 1
+    lastWakeLockTimeoutMs = timeoutMs
+  }
+
+  override fun releaseWakeLock() {
+    wakeLockHeld = false
+    wakeLockReleases += 1
+  }
+
+  override fun postTimeout(task: Runnable, delayMs: Long) {
+    timeouts = timeouts + (clock.nowMs + delayMs to task)
+  }
+
+  override fun removeTimeout(task: Runnable) {
+    timeouts = timeouts.filter { it.second !== task }
+  }
+
+  override fun emitWakeEvent() {
+    wakeEvents += 1
+  }
+
+  fun advance(ms: Long) {
+    val end = clock.nowMs + ms
+    while (true) {
+      val next = timeouts.filter { it.first <= end }.minByOrNull { it.first } ?: break
+      timeouts = timeouts - next
+      clock.nowMs = next.first
+      next.second.run()
+    }
+    clock.nowMs = end
+  }
+}
+
+class BackgroundReconnectAlarmTest {
+  private val clock = FakeElapsedClock()
+  private val platform = FakeReconnectPlatform(clock)
+  private val scheduler = ReconnectAlarmScheduler(clock, platform)
+
+  @Test
+  fun alarmTurnsOnAfterLossAndOffAfterConnect() {
+    scheduler.updateState(alertsActive = true, missingIds = emptySet())
+    assertNull(platform.scheduledAtMs)
+    assertFalse(platform.wakeLockHeld)
+
+    scheduler.updateState(alertsActive = true, missingIds = setOf("server-a"))
+    assertEquals(clock.nowMs + 15 * MINUTE, platform.scheduledAtMs)
+    assertEquals(1, platform.scheduleCalls)
+
+    scheduler.updateState(alertsActive = true, missingIds = emptySet())
+    assertNull(platform.scheduledAtMs)
+    assertFalse(platform.wakeLockHeld)
+  }
+
+  @Test
+  fun alarmStaysOffWhenAlertsAreOffAndCancelsWhenTurnedOff() {
+    scheduler.updateState(alertsActive = false, missingIds = setOf("server-a"))
+    assertNull(platform.scheduledAtMs)
+    assertEquals(0, platform.scheduleCalls)
+
+    scheduler.updateState(alertsActive = true, missingIds = setOf("server-a"))
+    assertEquals(clock.nowMs + 15 * MINUTE, platform.scheduledAtMs)
+
+    scheduler.updateState(alertsActive = false, missingIds = setOf("server-a"))
+    assertNull(platform.scheduledAtMs)
+    assertFalse(platform.wakeLockHeld)
+  }
+
+  @Test
+  fun twoLostServersShareOneAlarm() {
+    scheduler.updateState(alertsActive = true, missingIds = setOf("server-a"))
+    val firstAt = platform.scheduledAtMs
+    assertEquals(1, platform.scheduleCalls)
+
+    platform.advance(5 * MINUTE)
+    scheduler.updateState(alertsActive = true, missingIds = setOf("server-a", "server-b"))
+    assertEquals(firstAt, platform.scheduledAtMs)
+    assertEquals(1, platform.scheduleCalls)
+  }
+
+  @Test
+  fun intervalGrowsToOneHourAndResetsOnConnectOrNewLoss() {
+    scheduler.updateState(alertsActive = true, missingIds = setOf("server-a"))
+    assertEquals(clock.nowMs + 15 * MINUTE, platform.scheduledAtMs)
+
+    // First fire at +15m -> next at +30m.
+    platform.advance(15 * MINUTE)
+    scheduler.onAlarmFired(processAlive = true)
+    assertEquals(clock.nowMs + 30 * MINUTE, platform.scheduledAtMs)
+    scheduler.onAttemptFinished()
+
+    // Second fire at +30m -> next at +60m.
+    platform.advance(30 * MINUTE)
+    scheduler.onAlarmFired(processAlive = true)
+    assertEquals(clock.nowMs + 60 * MINUTE, platform.scheduledAtMs)
+    scheduler.onAttemptFinished()
+
+    // Third fire at +60m -> stays capped at +60m.
+    platform.advance(60 * MINUTE)
+    scheduler.onAlarmFired(processAlive = true)
+    assertEquals(clock.nowMs + 60 * MINUTE, platform.scheduledAtMs)
+    scheduler.onAttemptFinished()
+
+    // New loss resets interval to 15m and pulls in the 60m alarm.
+    platform.advance(5 * MINUTE)
+    scheduler.updateState(alertsActive = true, missingIds = setOf("server-a", "server-b"))
+    assertEquals(clock.nowMs + 15 * MINUTE, platform.scheduledAtMs)
+
+    // Grow again to 30m, then one server connects -> resets to 15m and pulls alarm in.
+    platform.advance(15 * MINUTE)
+    scheduler.onAlarmFired(processAlive = true)
+    assertEquals(clock.nowMs + 30 * MINUTE, platform.scheduledAtMs)
+    scheduler.onAttemptFinished()
+
+    platform.advance(2 * MINUTE)
+    scheduler.updateState(alertsActive = true, missingIds = setOf("server-b"))
+    assertEquals(clock.nowMs + 15 * MINUTE, platform.scheduledAtMs)
+  }
+
+  @Test
+  fun wakeLockReleasesAfterSuccessFailureAndThirtySecondTimeout() {
+    scheduler.updateState(alertsActive = true, missingIds = setOf("server-a"))
+
+    // Released on success (all servers connected).
+    platform.advance(15 * MINUTE)
+    scheduler.onAlarmFired(processAlive = true)
+    assertTrue(platform.wakeLockHeld)
+    assertEquals(30_000L, platform.lastWakeLockTimeoutMs)
+    assertEquals(1, platform.wakeEvents)
+    scheduler.updateState(alertsActive = true, missingIds = emptySet())
+    assertFalse(platform.wakeLockHeld)
+    assertNull(platform.scheduledAtMs)
+
+    // Released on failure (onAttemptFinished).
+    scheduler.updateState(alertsActive = true, missingIds = setOf("server-a"))
+    platform.advance(15 * MINUTE)
+    scheduler.onAlarmFired(processAlive = true)
+    assertTrue(platform.wakeLockHeld)
+    scheduler.onAttemptFinished()
+    assertFalse(platform.wakeLockHeld)
+
+    // Released automatically after 30 seconds timeout if attempt never finishes.
+    platform.advance(30 * MINUTE)
+    scheduler.onAlarmFired(processAlive = true)
+    assertTrue(platform.wakeLockHeld)
+    platform.advance(29_999L)
+    assertTrue(platform.wakeLockHeld)
+    platform.advance(1L)
+    assertFalse(platform.wakeLockHeld)
+  }
+
+  @Test
+  fun deadProcessAlarmCancelsCleanlyWithoutWakeLockOrWakeEvent() {
+    scheduler.updateState(alertsActive = true, missingIds = setOf("server-a"))
+    platform.advance(15 * MINUTE)
+    scheduler.onAlarmFired(processAlive = false)
+    assertNull(platform.scheduledAtMs)
+    assertFalse(platform.wakeLockHeld)
+    assertEquals(0, platform.wakeLockAcquires)
+    assertEquals(0, platform.wakeEvents)
+  }
+}
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [24, 36], manifest = Config.NONE)
+class ReconnectAlarmReceiverTest {
+  @Test
+  fun deadProcessBroadcastDoesNotStartServiceOrCrash() {
+    BackgroundAlertsService.instance = null
+    BackgroundReconnectAlarm.onWake = null
+    val app = RuntimeEnvironment.getApplication()
+    ReconnectAlarmReceiver().onReceive(app, Intent(app, ReconnectAlarmReceiver::class.java))
+    assertNull(shadowOf(app).nextStartedService)
+    val alarms = shadowOf(app.getSystemService(AlarmManager::class.java))
+    assertTrue(alarms.scheduledAlarms.isEmpty())
+  }
+}

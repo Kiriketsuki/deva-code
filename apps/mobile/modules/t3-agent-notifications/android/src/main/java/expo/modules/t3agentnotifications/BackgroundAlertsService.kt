@@ -87,6 +87,7 @@ class BackgroundAlertsService : Service() {
       instance = null
       detach()
     }
+    BackgroundReconnectAlarm.cancelAll(this)
     finishTask()
     super.onDestroy()
   }
@@ -147,6 +148,7 @@ class BackgroundAlertsService : Service() {
     fun stop() {
       val context = instance ?: (owner as? Context) ?: return
       request++
+      BackgroundReconnectAlarm.cancelAll(context)
       instance?.finishTask()
       instance = null
       complete(false)

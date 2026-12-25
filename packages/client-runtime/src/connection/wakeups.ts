@@ -8,7 +8,8 @@ export type ConnectionWakeup =
   | "application-active-long"
   | "application-focused"
   | "credentials-changed"
-  | "network-changed";
+  | "network-changed"
+  | "scheduled-retry";
 
 function isApplicationActiveWakeup(reason: ConnectionWakeup): boolean {
   return (

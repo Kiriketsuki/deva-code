@@ -1,0 +1,117 @@
+import { EnvironmentId } from "@deva/contracts";
+import {
+  AVAILABLE_CONNECTION_STATE,
+  type SupervisorConnectionState,
+} from "@deva/client-runtime/connection";
+import { describe, expect, it, vi } from "vite-plus/test";
+import {
+  createBackgroundReconnectCoordinator,
+  missingBackgroundServerIds,
+  type BackgroundServerSnapshot,
+} from "./background-reconnect";
+
+const ENV_A = EnvironmentId.make("env-a");
+const ENV_B = EnvironmentId.make("env-b");
+
+function state(overrides: Partial<SupervisorConnectionState>): SupervisorConnectionState {
+  return {
+    ...AVAILABLE_CONNECTION_STATE,
+    desired: true,
+    network: "online",
+    ...overrides,
+  };
+}
+
+function server(
+  environmentId: EnvironmentId,
+  overrides: Partial<BackgroundServerSnapshot> = {},
+): BackgroundServerSnapshot {
+  return {
+    environmentId,
+    enabled: true,
+    supported: true,
+    state: state({ phase: "connected", attempt: 1 }),
+    ...overrides,
+  };
+}
+
+describe("background reconnect coordinator", () => {
+  it("counts only enabled supported servers in backoff or connecting", () => {
+    const missing = missingBackgroundServerIds([
+      server(ENV_A, { state: state({ phase: "backoff", attempt: 2 }) }),
+      server(ENV_B, { state: state({ phase: "connecting", attempt: 1 }) }),
+      server(EnvironmentId.make("env-connected"), { state: state({ phase: "connected" }) }),
+      server(EnvironmentId.make("env-off"), { enabled: false, state: state({ phase: "backoff" }) }),
+      server(EnvironmentId.make("env-unsupported"), {
+        supported: false,
+        state: state({ phase: "backoff" }),
+      }),
+      server(EnvironmentId.make("env-blocked"), { state: state({ phase: "blocked" }) }),
+      server(EnvironmentId.make("env-offline"), { state: state({ phase: "offline" }) }),
+    ]);
+    expect(missing).toEqual([ENV_A, ENV_B]);
+  });
+
+  it("emits scheduled-retry on alarm and releases wake lock when the attempt connects or fails", () => {
+    const syncAlarm = vi.fn();
+    const finishAttempt = vi.fn();
+    const emitRetry = vi.fn();
+    const coordinator = createBackgroundReconnectCoordinator({
+      syncAlarm,
+      finishAttempt,
+      emitRetry,
+    });
+
+    // Server A is lost in backoff at attempt 2.
+    coordinator.update(true, [server(ENV_A, { state: state({ phase: "backoff", attempt: 2 }) })]);
+    expect(syncAlarm).toHaveBeenLastCalledWith(true, [ENV_A]);
+
+    // Alarm fires -> triggers one scheduled-retry.
+    coordinator.onAlarmFired();
+    expect(emitRetry).toHaveBeenCalledTimes(1);
+    expect(finishAttempt).not.toHaveBeenCalled();
+
+    // Supervisor moves to connecting attempt 3 -> still in flight.
+    coordinator.update(true, [
+      server(ENV_A, { state: state({ phase: "connecting", attempt: 3 }) }),
+    ]);
+    expect(finishAttempt).not.toHaveBeenCalled();
+
+    // Attempt 3 fails back to backoff -> wake lock finishes immediately.
+    coordinator.update(true, [server(ENV_A, { state: state({ phase: "backoff", attempt: 3 }) })]);
+    expect(finishAttempt).toHaveBeenCalledTimes(1);
+
+    // Next alarm fires and attempt 4 connects -> alarm cleared and wake lock finished.
+    coordinator.onAlarmFired();
+    expect(emitRetry).toHaveBeenCalledTimes(2);
+    coordinator.update(true, [server(ENV_A, { state: state({ phase: "connected", attempt: 4 }) })]);
+    expect(finishAttempt).toHaveBeenCalledTimes(2);
+    expect(syncAlarm).toHaveBeenLastCalledWith(true, []);
+  });
+
+  it("does not re-emit if a second alarm arrives while an attempt is already in flight and releases when alerts turn off", () => {
+    const syncAlarm = vi.fn();
+    const finishAttempt = vi.fn();
+    const emitRetry = vi.fn();
+    const coordinator = createBackgroundReconnectCoordinator({
+      syncAlarm,
+      finishAttempt,
+      emitRetry,
+    });
+
+    coordinator.update(true, [
+      server(ENV_A, { state: state({ phase: "connecting", attempt: 1 }) }),
+    ]);
+    coordinator.onAlarmFired();
+    expect(emitRetry).toHaveBeenCalledTimes(1);
+    coordinator.onAlarmFired();
+    expect(emitRetry).toHaveBeenCalledTimes(1);
+
+    // Alerts turned off cancels alarm and finishes wake lock.
+    coordinator.update(false, [
+      server(ENV_A, { state: state({ phase: "connecting", attempt: 1 }) }),
+    ]);
+    expect(syncAlarm).toHaveBeenLastCalledWith(false, []);
+    expect(finishAttempt).toHaveBeenCalledTimes(1);
+  });
+});

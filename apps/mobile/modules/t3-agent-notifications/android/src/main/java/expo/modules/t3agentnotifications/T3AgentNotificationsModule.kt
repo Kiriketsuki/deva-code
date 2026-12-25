@@ -12,6 +12,18 @@ import expo.modules.kotlin.modules.ModuleDefinition
 class T3AgentNotificationsModule : Module() {
   override fun definition() = ModuleDefinition {
     Name("T3AgentNotifications")
+    Events("onBackgroundReconnectAlarm")
+
+    OnCreate {
+      BackgroundReconnectAlarm.onWake = {
+        sendEvent("onBackgroundReconnectAlarm", emptyMap())
+      }
+    }
+
+    OnDestroy {
+      BackgroundReconnectAlarm.onWake = null
+      appContext.reactContext?.let { BackgroundReconnectAlarm.cancelAll(it) }
+    }
 
     AsyncFunction("startBackgroundAlerts") { channel: String, title: String, promise: Promise ->
       BackgroundAlertsService.start(appContext.reactContext, channel, title, promise)
@@ -22,6 +34,18 @@ class T3AgentNotificationsModule : Module() {
     }.runOnQueue(Queues.MAIN)
 
     Function("backgroundAlertsRunning") { BackgroundAlertsService.running }
+
+    Function("syncBackgroundReconnectAlarm") { alertsActive: Boolean, missingIds: List<String> ->
+      appContext.reactContext?.let {
+        BackgroundReconnectAlarm.sync(it, alertsActive, missingIds.toSet())
+      }
+    }.runOnQueue(Queues.MAIN)
+
+    Function("finishBackgroundReconnectAttempt") {
+      appContext.reactContext?.let {
+        BackgroundReconnectAlarm.finishAttempt(it)
+      }
+    }.runOnQueue(Queues.MAIN)
 
     Function("configure") {
         deviceId: String,
