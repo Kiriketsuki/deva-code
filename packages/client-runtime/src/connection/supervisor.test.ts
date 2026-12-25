@@ -131,10 +131,10 @@ describe("EnvironmentSupervisor scheduled-retry and connection timestamps", () =
           ),
         );
 
-        // First attempt fails immediately and parks in backoff.
+        // First attempt fails immediately and parks in backoff. Never connected, so no loss time yet.
         const backoffState = yield* waitForPhase(supervisor.state, (s) => s.phase === "backoff");
         expect(connectCalls).toBe(1);
-        expect(backoffState.disconnectedSince).toBe(0);
+        expect(backoffState.disconnectedSince).toBeUndefined();
         expect(backoffState.connectedSince).toBeUndefined();
 
         // Without advancing TestClock (simulating stalled uptime clock), scheduled-retry wakes backoff at once.
@@ -290,6 +290,137 @@ describe("EnvironmentSupervisor scheduled-retry and connection timestamps", () =
       yield* Effect.yieldNow;
       yield* Effect.yieldNow;
       expect(connectCalls).toBe(1);
+    }),
+  );
+
+  it.effect(
+    "wakes offline on scheduled-retry, refreshes network status, makes one attempt, and returns to offline if still unreachable",
+    () =>
+      Effect.gen(function* () {
+        const wakeups = yield* Queue.unbounded<ConnectionWakeups.ConnectionWakeup>();
+        let currentNetwork: "offline" | "online" = "offline";
+        let statusReads = 0;
+        let connectCalls = 0;
+        const sessionClosed = yield* Deferred.make<never, ConnectionTransientError>();
+
+        const driver = ConnectionDriver.ConnectionDriver.of({
+          preflight: () => Effect.succeed("ready"),
+          checkHost: () => Effect.succeed("answered"),
+          connect: (_entry, onProgress) =>
+            Effect.gen(function* () {
+              connectCalls += 1;
+              yield* onProgress({ stage: "opening", prepared: PREPARED });
+              if (connectCalls === 1) {
+                return yield* new ConnectionTransientError({
+                  reason: "network",
+                  detail: "Still offline.",
+                });
+              }
+              return {
+                prepared: PREPARED,
+                session: makeFakeSession(sessionClosed),
+                refusedRouteIds: [],
+              };
+            }),
+        });
+
+        const supervisor = yield* EnvironmentSupervisor.make(ENTRY, {
+          initiallyDesired: true,
+        }).pipe(
+          Effect.provideService(
+            Connectivity.Connectivity,
+            Connectivity.Connectivity.of({
+              status: Effect.sync(() => {
+                statusReads += 1;
+                return currentNetwork;
+              }),
+              changes: Stream.empty,
+            }),
+          ),
+          Effect.provideService(ConnectionDriver.ConnectionDriver, driver),
+          Effect.provideService(ConnectionDriver.ConnectionRouteOrder, "saved"),
+          Effect.provideService(
+            ConnectionWakeups.ConnectionWakeups,
+            ConnectionWakeups.ConnectionWakeups.of({
+              changes: Stream.fromQueue(wakeups),
+            }),
+          ),
+        );
+
+        // Parks in offline without a loss timestamp because it never connected yet.
+        const initialOffline = yield* waitForPhase(
+          supervisor.state,
+          (s) => s.phase === "offline" && s.attempt === 1,
+        );
+        expect(connectCalls).toBe(0);
+        expect(initialOffline.disconnectedSince).toBeUndefined();
+        const readsBeforeAlarm = statusReads;
+
+        // Alarm fires while still offline: re-reads network status, makes one attempt, returns to offline with incremented attempt.
+        yield* Queue.offer(wakeups, "scheduled-retry");
+        const secondOffline = yield* waitForPhase(
+          supervisor.state,
+          (s) => s.phase === "offline" && s.attempt > initialOffline.attempt,
+        );
+        expect(statusReads).toBeGreaterThan(readsBeforeAlarm);
+        expect(connectCalls).toBe(1);
+        expect(secondOffline.disconnectedSince).toBeUndefined();
+
+        // No second attempt runs on its own while still offline.
+        yield* Effect.yieldNow;
+        yield* Effect.yieldNow;
+        expect(connectCalls).toBe(1);
+
+        // Network came back during sleep without firing connectivity.changes; next alarm refreshes status and connects.
+        currentNetwork = "online";
+        yield* TestClock.setTime(20_000);
+        yield* Queue.offer(wakeups, "scheduled-retry");
+        const connected = yield* waitForPhase(supervisor.state, (s) => s.phase === "connected");
+        expect(connectCalls).toBe(2);
+        expect(connected.network).toBe("online");
+        expect(connected.connectedSince).toBe(20_000);
+        expect(connected.disconnectedSince).toBeUndefined();
+      }),
+  );
+
+  it.effect("does not wake an available (turned off) supervisor on scheduled-retry", () =>
+    Effect.gen(function* () {
+      const wakeups = yield* Queue.unbounded<ConnectionWakeups.ConnectionWakeup>();
+      let connectCalls = 0;
+
+      const driver = ConnectionDriver.ConnectionDriver.of({
+        preflight: () => Effect.succeed("ready"),
+        checkHost: () => Effect.succeed("answered"),
+        connect: () =>
+          Effect.suspend(() => {
+            connectCalls += 1;
+            return Effect.fail(new ConnectionTransientError({ reason: "network", detail: "no" }));
+          }),
+      });
+
+      const supervisor = yield* EnvironmentSupervisor.make(ENTRY, { initiallyDesired: false }).pipe(
+        Effect.provideService(
+          Connectivity.Connectivity,
+          Connectivity.Connectivity.of({
+            status: Effect.succeed("online"),
+            changes: Stream.empty,
+          }),
+        ),
+        Effect.provideService(ConnectionDriver.ConnectionDriver, driver),
+        Effect.provideService(ConnectionDriver.ConnectionRouteOrder, "saved"),
+        Effect.provideService(
+          ConnectionWakeups.ConnectionWakeups,
+          ConnectionWakeups.ConnectionWakeups.of({
+            changes: Stream.fromQueue(wakeups),
+          }),
+        ),
+      );
+
+      yield* waitForPhase(supervisor.state, (s) => s.phase === "available");
+      yield* Queue.offer(wakeups, "scheduled-retry");
+      yield* Effect.yieldNow;
+      yield* Effect.yieldNow;
+      expect(connectCalls).toBe(0);
     }),
   );
 });

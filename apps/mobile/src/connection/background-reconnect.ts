@@ -19,15 +19,18 @@ export function missingBackgroundServerIds(
       (server) =>
         server.enabled &&
         server.supported &&
-        (server.state.phase === "backoff" || server.state.phase === "connecting"),
+        (server.state.phase === "backoff" ||
+          server.state.phase === "connecting" ||
+          server.state.phase === "offline"),
     )
     .map((server) => server.environmentId)
     .sort();
 }
 
 interface PendingAttempt {
-  readonly startedInConnecting: boolean;
+  readonly startedInPhase: "backoff" | "connecting" | "offline";
   readonly initialAttempt: number;
+  sawConnecting: boolean;
 }
 
 export interface BackgroundReconnectDeps {
@@ -46,18 +49,20 @@ function attemptFinished(
 ): boolean {
   if (snapshot === undefined || !snapshot.enabled || !snapshot.supported) return true;
   const { phase, attempt } = snapshot.state;
-  if (
-    phase === "connected" ||
-    phase === "blocked" ||
-    phase === "offline" ||
-    phase === "available"
-  ) {
+  if (phase === "connected" || phase === "blocked" || phase === "available") {
     return true;
   }
-  if (pending.startedInConnecting) {
-    return phase !== "connecting";
+  if (phase === "connecting") {
+    pending.sawConnecting = true;
+    return false;
   }
-  return phase !== "connecting" && attempt > pending.initialAttempt;
+  if (pending.startedInPhase === "connecting" || pending.sawConnecting) {
+    return true;
+  }
+  if (pending.startedInPhase === "offline" && phase === "backoff") {
+    return true;
+  }
+  return attempt > pending.initialAttempt;
 }
 
 export function createBackgroundReconnectCoordinator(deps: BackgroundReconnectDeps) {
@@ -112,10 +117,15 @@ export function createBackgroundReconnectCoordinator(deps: BackgroundReconnectDe
     const tracked = new Map<string, PendingAttempt>();
     for (const server of latestById.values()) {
       if (!server.enabled || !server.supported) continue;
-      if (server.state.phase === "backoff" || server.state.phase === "connecting") {
+      if (
+        server.state.phase === "backoff" ||
+        server.state.phase === "connecting" ||
+        server.state.phase === "offline"
+      ) {
         tracked.set(server.environmentId, {
-          startedInConnecting: server.state.phase === "connecting",
+          startedInPhase: server.state.phase,
           initialAttempt: server.state.attempt,
+          sawConnecting: server.state.phase === "connecting",
         });
       }
     }

@@ -36,20 +36,28 @@ function server(
 }
 
 describe("background reconnect coordinator", () => {
-  it("counts only enabled supported servers in backoff or connecting", () => {
+  it("counts only enabled supported servers in backoff, connecting, or offline", () => {
+    const ENV_OFFLINE = EnvironmentId.make("env-offline");
     const missing = missingBackgroundServerIds([
       server(ENV_A, { state: state({ phase: "backoff", attempt: 2 }) }),
       server(ENV_B, { state: state({ phase: "connecting", attempt: 1 }) }),
+      server(ENV_OFFLINE, { state: state({ phase: "offline", network: "offline", attempt: 1 }) }),
       server(EnvironmentId.make("env-connected"), { state: state({ phase: "connected" }) }),
       server(EnvironmentId.make("env-off"), { enabled: false, state: state({ phase: "backoff" }) }),
+      server(EnvironmentId.make("env-off-offline"), {
+        enabled: false,
+        state: state({ phase: "offline", network: "offline" }),
+      }),
       server(EnvironmentId.make("env-unsupported"), {
         supported: false,
         state: state({ phase: "backoff" }),
       }),
       server(EnvironmentId.make("env-blocked"), { state: state({ phase: "blocked" }) }),
-      server(EnvironmentId.make("env-offline"), { state: state({ phase: "offline" }) }),
+      server(EnvironmentId.make("env-available"), {
+        state: state({ phase: "available", desired: false }),
+      }),
     ]);
-    expect(missing).toEqual([ENV_A, ENV_B]);
+    expect(missing).toEqual([ENV_A, ENV_B, ENV_OFFLINE]);
   });
 
   it("emits scheduled-retry on alarm and releases wake lock when the attempt connects or fails", () => {
@@ -113,5 +121,47 @@ describe("background reconnect coordinator", () => {
     ]);
     expect(syncAlarm).toHaveBeenLastCalledWith(false, []);
     expect(finishAttempt).toHaveBeenCalledTimes(1);
+  });
+
+  it("arms alarm for offline server, holds lock through one attempt, releases lock on return to offline, and keeps alarm interval growing", () => {
+    const syncAlarm = vi.fn();
+    const finishAttempt = vi.fn();
+    const emitRetry = vi.fn();
+    const coordinator = createBackgroundReconnectCoordinator({
+      syncAlarm,
+      finishAttempt,
+      emitRetry,
+    });
+
+    // Server A enters offline at attempt 1 -> alarm armed once.
+    coordinator.update(true, [
+      server(ENV_A, { state: state({ phase: "offline", network: "offline", attempt: 1 }) }),
+    ]);
+    expect(syncAlarm).toHaveBeenCalledTimes(1);
+    expect(syncAlarm).toHaveBeenLastCalledWith(true, [ENV_A]);
+
+    // Alarm fires -> emits one scheduled-retry.
+    coordinator.onAlarmFired();
+    expect(emitRetry).toHaveBeenCalledTimes(1);
+    expect(finishAttempt).not.toHaveBeenCalled();
+
+    // Unrelated update while still parked at offline attempt 1 must not release lock early.
+    coordinator.update(true, [
+      server(ENV_A, { state: state({ phase: "offline", network: "offline", attempt: 1 }) }),
+    ]);
+    expect(finishAttempt).not.toHaveBeenCalled();
+
+    // Supervisor moves to connecting attempt 1 -> lock stays held.
+    coordinator.update(true, [
+      server(ENV_A, { state: state({ phase: "connecting", network: "offline", attempt: 1 }) }),
+    ]);
+    expect(finishAttempt).not.toHaveBeenCalled();
+
+    // Attempt fails back to offline attempt 2 -> wake lock released immediately, missing set unchanged so alarm interval grows.
+    coordinator.update(true, [
+      server(ENV_A, { state: state({ phase: "offline", network: "offline", attempt: 2 }) }),
+    ]);
+    expect(finishAttempt).toHaveBeenCalledTimes(1);
+    expect(syncAlarm).toHaveBeenCalledTimes(1);
   });
 });

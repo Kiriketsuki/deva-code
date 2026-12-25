@@ -1,3 +1,4 @@
+import { createMessageTimeFormatter } from "@deva/shared/messageTimestamp";
 import { mSource } from "gt-react-native";
 import { describe, expect, it } from "vite-plus/test";
 import { backgroundServerStatusText } from "./backgroundConnectionStatus";
@@ -49,27 +50,21 @@ describe("backgroundServerStatusText", () => {
     ).toBe("Off");
   });
 
-  it("shows connecting before the first connection or loss", () => {
+  it("shows Disconnected or Connecting when the server never connected in this process", () => {
     expect(
       backgroundServerStatusText(
-        {
-          isEnabled: true,
-          connectionState: "connecting",
-        },
+        { isEnabled: true, connectionState: "connecting" },
         formatTime,
         mSource,
       ),
     ).toBe("Connecting...");
-  });
-
-  it("falls back cleanly when no timestamp is recorded yet", () => {
     expect(
       backgroundServerStatusText(
-        { isEnabled: true, connectionState: "connected" },
+        { isEnabled: true, connectionState: "reconnecting" },
         formatTime,
         mSource,
       ),
-    ).toBe("Connected");
+    ).toBe("Disconnected");
     expect(
       backgroundServerStatusText(
         { isEnabled: true, connectionState: "offline" },
@@ -77,5 +72,46 @@ describe("backgroundServerStatusText", () => {
         mSource,
       ),
     ).toBe("Disconnected");
+  });
+
+  it("falls back cleanly when connected without a timestamp", () => {
+    expect(
+      backgroundServerStatusText(
+        { isEnabled: true, connectionState: "connected" },
+        formatTime,
+        mSource,
+      ),
+    ).toBe("Connected");
+  });
+
+  it("includes the date when a loss or connection happened on an earlier day", () => {
+    const formatter = createMessageTimeFormatter(false, "en-US");
+    const now = new Date(2026, 11, 25, 9, 0).getTime();
+    const formatAtNow = (iso: string) => formatter(iso, now);
+    const today = new Date(2026, 11, 25, 8, 15).getTime();
+    const yesterday = new Date(2026, 11, 24, 22, 30).getTime();
+    const lastYear = new Date(2025, 11, 24, 22, 30).getTime();
+
+    expect(
+      backgroundServerStatusText(
+        { isEnabled: true, connectionState: "reconnecting", disconnectedSince: today },
+        formatAtNow,
+        mSource,
+      ),
+    ).toBe("Lost since 8:15 AM");
+    expect(
+      backgroundServerStatusText(
+        { isEnabled: true, connectionState: "reconnecting", disconnectedSince: yesterday },
+        formatAtNow,
+        mSource,
+      ),
+    ).toBe("Lost since 12/24 10:30 PM");
+    expect(
+      backgroundServerStatusText(
+        { isEnabled: true, connectionState: "reconnecting", disconnectedSince: lastYear },
+        formatAtNow,
+        mSource,
+      ),
+    ).toBe("Lost since 12/24/2025 10:30 PM");
   });
 });

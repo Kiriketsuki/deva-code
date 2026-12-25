@@ -127,8 +127,10 @@ internal class ReconnectAlarmScheduler(
   }
 
   companion object {
-    const val INITIAL_INTERVAL_MS = 15L * 60_000L
-    const val MAX_INTERVAL_MS = 60L * 60_000L
+    // Android inexact alarms add up to a 75% window, and Doze throttles while-idle alarms to 9m.
+    // 8.5m -> 17m -> 34m keeps the first window end at 14.875m (<=15m) and max at 59.5m (<=60m).
+    const val INITIAL_INTERVAL_MS = 510_000L
+    const val MAX_INTERVAL_MS = 2_040_000L
     const val WAKE_LOCK_TIMEOUT_MS = 30_000L
   }
 }

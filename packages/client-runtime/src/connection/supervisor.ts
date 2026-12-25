@@ -827,6 +827,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
   // Thread lists compare `confirmedResumes` with the count they saw last, so every later state
   // keeps it. Connection timestamps record the real connect or loss time across background transitions.
   let confirmedResumes = 0;
+  let hasConnected = false;
   let connectedSince: number | null = null;
   let disconnectedSince: number | null = null;
   // These and `reportProgress` are untraced: they run per event inside the attempt's span, and
@@ -1657,6 +1658,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
       ),
     );
     const connectedAt = yield* Clock.currentTimeMillis;
+    hasConnected = true;
     if (connectedSince === null) {
       connectedSince = connectedAt;
     }
@@ -1777,6 +1779,20 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     ),
   );
 
+  const waitForOfflineSignal = dropReplacement.pipe(
+    Effect.andThen(Queue.take(signals)),
+    Effect.repeat({
+      while: (next) => next._tag === "BetterRouteAvailable",
+    }),
+    Effect.map((next) =>
+      next._tag === "Wakeup" && next.reason === "scheduled-retry"
+        ? ("scheduled-retry" as const)
+        : next._tag === "Wakeup" && ConnectionWakeups.resetsRetryBackoff(next.reason)
+          ? ("reset" as const)
+          : ("continue" as const),
+    ),
+  );
+
   const run = Effect.fnUntraced(function* () {
     let failureCount = 0;
     // Approval waits count as attempts but not toward backoff, so a later outage starts low.
@@ -1793,6 +1809,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
       pendingRetry = Option.none();
     };
     let replacing = false;
+    let scheduledRetryOffline = false;
 
     for (;;) {
       const retryRequested = yield* Ref.getAndSet(resetRetryState, false);
@@ -1804,25 +1821,39 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
       if (!currentIntent.desired) {
         resetRetryLadder();
         latestFailure = null;
+        hasConnected = false;
         connectedSince = null;
         disconnectedSince = null;
+        scheduledRetryOffline = false;
         yield* clearLease;
         yield* setState(availableState(currentIntent, generation));
         yield* waitForSignal;
         continue;
       }
       // The platform's offline report can stay wrong after the network is back,
-      // so an explicit retry still tries instead of waiting for it to change.
-      const ignoreOffline = replacing || retryRequested;
+      // so an explicit retry or scheduled wake still tries instead of waiting for it to change.
+      const fromScheduledOffline = scheduledRetryOffline;
+      scheduledRetryOffline = false;
+      const ignoreOffline = replacing || retryRequested || fromScheduledOffline;
       if (currentIntent.network === "offline" && !ignoreOffline) {
         connectedSince = null;
-        if (disconnectedSince === null) {
+        if (hasConnected && disconnectedSince === null) {
           disconnectedSince = yield* Clock.currentTimeMillis;
         }
         yield* clearLease;
         yield* setState(offlineState(currentIntent, generation, failureCount + 1, latestFailure));
-        const applicationActivated = yield* waitForSignal;
-        if (applicationActivated) {
+        const wake = yield* waitForOfflineSignal;
+        if (wake === "scheduled-retry") {
+          const freshNetwork = targetNetwork(yield* connectivity.status);
+          yield* Ref.update(intent, (current) => ({
+            ...current,
+            network: freshNetwork,
+          }));
+          if (freshNetwork !== "offline") {
+            yield* forgetSilentRoutes;
+          }
+          scheduledRetryOffline = true;
+        } else if (wake === "reset") {
           resetRetryLadder();
         }
         continue;
@@ -1877,7 +1908,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
       }
 
       connectedSince = null;
-      if (disconnectedSince === null) {
+      if (hasConnected && disconnectedSince === null) {
         disconnectedSince = yield* Clock.currentTimeMillis;
       }
 
@@ -1946,6 +1977,9 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
         reason: error.reason,
       }));
       const failedIntent = yield* Ref.get(intent);
+      if (fromScheduledOffline && failedIntent.network === "offline") {
+        continue;
+      }
       yield* setState({
         desired: failedIntent.desired,
         network: failedIntent.network,
@@ -2045,7 +2079,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
       Effect.gen(function* () {
         yield* logUnexpectedFailure("loop", cause);
         connectedSince = null;
-        if (disconnectedSince === null) {
+        if (hasConnected && disconnectedSince === null) {
           disconnectedSince = yield* Clock.currentTimeMillis;
         }
         const currentIntent = yield* Ref.get(intent);
