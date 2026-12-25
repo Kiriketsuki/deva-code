@@ -15,6 +15,7 @@ import {
 } from "@deva/contracts";
 import type { OwnerMergeRuleThreadCandidate } from "@deva/client-runtime/state/merge-rules";
 import { RegistryContext } from "@effect/atom-react";
+import * as Effect from "effect/Effect";
 import { Atom, AtomRegistry } from "effect/reactivity";
 import { useState } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
@@ -655,6 +656,92 @@ describe("Settings roles and governance", () => {
       await expect.element(screen.getByText("Loading Owners…")).toBeVisible();
       expect(screen.container.textContent).not.toContain("on Local");
       expect(screen.container.textContent).not.toMatch(FORBIDDEN_MERGE_WORDS);
+    } finally {
+      registry.dispose();
+    }
+  });
+
+  it("scopes pending pause state to the paused machine when GovernanceSettings switches machines", async () => {
+    const registry = AtomRegistry.make();
+    const pauseCalls: Array<{ readonly environmentId: EnvironmentId; readonly paused: boolean }> =
+      [];
+    const writableGovernanceEnv = {
+      ...threadGovernanceEnvironment,
+      setKillSwitch: {
+        ...threadGovernanceEnvironment.setKillSwitch,
+        permissionAtom: () => Atom.make(true),
+        run: (
+          _registry: AtomRegistry.AtomRegistry,
+          input: {
+            readonly environmentId: EnvironmentId;
+            readonly input: { readonly paused: boolean };
+          },
+        ) => {
+          pauseCalls.push({ environmentId: input.environmentId, paused: input.input.paused });
+          return Effect.succeed({
+            paused: input.input.paused,
+            updatedAt: IsoDateTime.make("2026-12-24T00:00:00.000Z"),
+          });
+        },
+      },
+    };
+    const localConnected = makeScopeEnvironment({
+      environmentId: ENV_LOCAL,
+      label: "Local",
+      phase: "connected",
+    });
+    const remoteConnected = makeScopeEnvironment({
+      environmentId: ENV_REMOTE,
+      label: "Remote",
+      phase: "connected",
+    });
+
+    try {
+      await using screen = await render(
+        <RegistryContext.Provider value={registry}>
+          <SettingsScopeContext
+            value={makeSettingsScopeValue([localConnected, remoteConnected], {
+              machine: ENV_LOCAL,
+            })}
+          >
+            <GovernanceSettings governanceEnvironment={writableGovernanceEnv} />
+          </SettingsScopeContext>
+        </RegistryContext.Provider>,
+      );
+
+      await userEvent.click(screen.getByRole("button", { name: "Pause main merges" }));
+      expect(pauseCalls).toEqual([{ environmentId: ENV_LOCAL, paused: true }]);
+      await expect.element(screen.getByText("Paused")).toBeVisible();
+      await expect
+        .element(screen.getByRole("button", { name: "Resume main merges" }))
+        .toBeVisible();
+
+      await screen.rerender(
+        <RegistryContext.Provider value={registry}>
+          <SettingsScopeContext
+            value={makeSettingsScopeValue([localConnected, remoteConnected], {
+              machine: ENV_REMOTE,
+            })}
+          >
+            <GovernanceSettings governanceEnvironment={writableGovernanceEnv} />
+          </SettingsScopeContext>
+        </RegistryContext.Provider>,
+      );
+      await expect.element(screen.getByText("Active")).toBeVisible();
+      await expect.element(screen.getByRole("button", { name: "Pause main merges" })).toBeVisible();
+
+      await screen.rerender(
+        <RegistryContext.Provider value={registry}>
+          <SettingsScopeContext
+            value={makeSettingsScopeValue([localConnected, remoteConnected], {
+              machine: ENV_LOCAL,
+            })}
+          >
+            <GovernanceSettings governanceEnvironment={writableGovernanceEnv} />
+          </SettingsScopeContext>
+        </RegistryContext.Provider>,
+      );
+      await expect.element(screen.getByText("Paused")).toBeVisible();
     } finally {
       registry.dispose();
     }

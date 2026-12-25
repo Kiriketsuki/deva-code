@@ -128,6 +128,7 @@ function KillSwitchRow({
       description={pauseDescriptionForMachine(machineLabel, m)}
       control={
         <KillSwitchControl
+          environmentId={environmentId}
           savedPaused={savedPaused}
           canSet={killSwitch.canSet}
           onSetPaused={killSwitch.setPaused}
@@ -139,23 +140,37 @@ function KillSwitchRow({
 
 /** The Active or Paused badge of Pause main merges, and its Pause or Resume button. */
 export function KillSwitchControl(props: {
+  readonly environmentId?: EnvironmentId | undefined;
   readonly savedPaused: boolean;
   readonly canSet: boolean;
   /** Resolves true when the server accepted the change. */
   readonly onSetPaused: (paused: boolean) => Promise<boolean>;
 }) {
   const m = useMessages();
+  const scopeKey = props.environmentId ?? null;
   // The settings stream confirms the switch a moment after the RPC returns.
-  const [pendingPaused, setPendingPaused] = useState<boolean | null>(null);
-  if (pendingPaused !== null && pendingPaused === props.savedPaused) setPendingPaused(null);
-  const paused = pendingPaused ?? props.savedPaused;
-  const [busy, setBusy] = useState(false);
+  const [pendingPaused, setPendingPaused] = useState<{
+    readonly environmentId: EnvironmentId | null;
+    readonly paused: boolean;
+  } | null>(null);
+  const activePendingPaused =
+    pendingPaused !== null && pendingPaused.environmentId === scopeKey
+      ? pendingPaused.paused
+      : null;
+  if (activePendingPaused !== null && activePendingPaused === props.savedPaused) {
+    setPendingPaused(null);
+  }
+  const paused = activePendingPaused ?? props.savedPaused;
+  const [busyScope, setBusyScope] = useState<EnvironmentId | null | undefined>(undefined);
+  const busy = busyScope !== undefined && busyScope === scopeKey;
 
   const toggle = async () => {
-    setBusy(true);
-    const changed = await props.onSetPaused(!paused);
-    setBusy(false);
-    if (changed) setPendingPaused(!paused);
+    const targetScope = scopeKey;
+    const nextPaused = !paused;
+    setBusyScope(targetScope);
+    const changed = await props.onSetPaused(nextPaused);
+    setBusyScope((current) => (current === targetScope ? undefined : current));
+    if (changed) setPendingPaused({ environmentId: targetScope, paused: nextPaused });
   };
 
   return (

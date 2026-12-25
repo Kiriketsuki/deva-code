@@ -992,6 +992,66 @@ describe("SettingsServerControlsRouteScreen", () => {
       expect(mocks.updateSettings).not.toHaveBeenCalled();
     });
 
+    it("scopes pending pause state to the paused machine when switching to another machine", async () => {
+      const local = environment("local", "Local");
+      const remote = environment("remote", "Remote");
+      mocks.targets = [local];
+      mocks.selectedIds = new Set(["local"]);
+      mocks.threadShells = [
+        {
+          id: ThreadId.make("owner-local"),
+          environmentId: EnvironmentId.make("local"),
+          title: "Owner: Local",
+          archivedAt: null,
+          settledOverride: null,
+          settledAt: null,
+          constitutionSummary: {
+            threadRole: "owner",
+            revision: 1,
+            promptRevision: 1,
+            hasThreadDoc: false,
+            mainMergePreset: "standard",
+          },
+        },
+        {
+          id: ThreadId.make("owner-remote"),
+          environmentId: EnvironmentId.make("remote"),
+          title: "Owner: Remote",
+          archivedAt: null,
+          settledOverride: null,
+          settledAt: null,
+          constitutionSummary: {
+            threadRole: "owner",
+            revision: 1,
+            promptRevision: 1,
+            hasThreadDoc: false,
+            mainMergePreset: "strict",
+          },
+        },
+      ];
+
+      act(() => root.render(<SettingsGovernanceRouteScreen route={{ params: undefined }} />));
+      await act(async () => control('button[aria-label="Pause main merges on Local"]').click());
+      expect(container.textContent).toContain("Paused on Local");
+      expect(section("Owners")!.textContent).toContain("Paused");
+
+      mocks.targets = [remote];
+      mocks.selectedIds = new Set(["remote"]);
+      act(() => root.render(<SettingsGovernanceRouteScreen route={{ params: undefined }} />));
+      expect(container.textContent).toContain("Active on Remote");
+      expect(control('button[aria-label="Pause main merges on Remote"]').textContent).toBe(
+        "Pause main merges",
+      );
+      expect(section("Owners")!.textContent).toContain("Owner: Remote");
+      expect(section("Owners")!.textContent).toContain("Strict");
+      expect(section("Owners")!.textContent).not.toContain("Paused");
+
+      mocks.targets = [local];
+      mocks.selectedIds = new Set(["local"]);
+      act(() => root.render(<SettingsGovernanceRouteScreen route={{ params: undefined }} />));
+      expect(container.textContent).toContain("Paused on Local");
+    });
+
     it("shows a saved pause and resumes it", async () => {
       mocks.targets[0]!.serverConfig.settings.governanceMainAutoMergePaused = true;
       act(() => root.render(<SettingsGovernanceRouteScreen route={{ params: undefined }} />));

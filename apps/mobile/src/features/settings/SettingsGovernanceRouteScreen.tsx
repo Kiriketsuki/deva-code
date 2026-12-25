@@ -195,10 +195,20 @@ export function SettingsGovernanceRouteScreen({
   const writeSettings = useSettingsWriter();
   const [pendingWrites, setPendingWrites] = useState(0);
   // The settings stream confirms the switch a moment after the RPC returns.
-  const [pendingPaused, setPendingPaused] = useState<boolean | null>(null);
-  const [killSwitchBusy, setKillSwitchBusy] = useState(false);
+  const [pendingPaused, setPendingPaused] = useState<{
+    readonly environmentId: EnvironmentId;
+    readonly paused: boolean;
+  } | null>(null);
+  const [killSwitchBusyEnv, setKillSwitchBusyEnv] = useState<EnvironmentId | null>(null);
   const savedPaused = target?.settings.governanceMainAutoMergePaused ?? false;
-  if (pendingPaused !== null && pendingPaused === savedPaused) setPendingPaused(null);
+  const activePendingPaused =
+    pendingPaused !== null && pendingPaused.environmentId === environmentId
+      ? pendingPaused.paused
+      : null;
+  if (activePendingPaused !== null && activePendingPaused === savedPaused) {
+    setPendingPaused(null);
+  }
+  const killSwitchBusy = killSwitchBusyEnv !== null && killSwitchBusyEnv === environmentId;
 
   const pauseManagedReason =
     target === null
@@ -218,11 +228,12 @@ export function SettingsGovernanceRouteScreen({
   };
   const setPaused = async (paused: boolean) => {
     if (environmentId === null || pauseManagedReason !== undefined) return;
-    setKillSwitchBusy(true);
-    const result = await setKillSwitch({ environmentId, input: { paused } });
-    setKillSwitchBusy(false);
+    const targetEnvironmentId = environmentId;
+    setKillSwitchBusyEnv(targetEnvironmentId);
+    const result = await setKillSwitch({ environmentId: targetEnvironmentId, input: { paused } });
+    setKillSwitchBusyEnv((current) => (current === targetEnvironmentId ? null : current));
     if (result._tag === "Success") {
-      setPendingPaused(paused);
+      setPendingPaused({ environmentId: targetEnvironmentId, paused });
       return;
     }
     if (isAtomCommandInterrupted(result)) return;
@@ -234,7 +245,7 @@ export function SettingsGovernanceRouteScreen({
   };
 
   const disabled = !canWrite || pendingWrites > 0;
-  const paused = pendingPaused ?? savedPaused;
+  const paused = activePendingPaused ?? savedPaused;
   const ownerRows =
     environmentId === null ? [] : selectEnvironmentOwnerThreads(threadShells, environmentId);
   const serverPresetSupport = resolveServerPresetSupport(
