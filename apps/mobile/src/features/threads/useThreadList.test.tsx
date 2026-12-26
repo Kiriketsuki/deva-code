@@ -863,15 +863,42 @@ it("anchors a scrolled group screen on steady items across data changes and refu
   // In No group a recent finish can move within Done after the working shelf releases it.
   const doneRow = (id: string) =>
     findItem(buildCards([shell(id, null, done)]), `list-thread:environment-1:${id}`);
-  const above = doneRow("above");
+  const a = doneRow("a");
+  const b = doneRow("b");
+  const c = doneRow("c");
   const finish = doneRow("finish");
+  const other = doneRow("other");
   const below = doneRow("below");
-  const before = [above, finish, below];
-  const after = [finish, above, below];
-  expect(shouldRestoreScrollAnchorItem(before, after, finish)).toBe(false);
-  expect(shouldRestoreScrollAnchorItem(before, after, below)).toBe(true);
-  expect(shouldRestoreScrollAnchorItem(before, [finish, below], finish)).toBe(true);
-  expect(shouldRestoreScrollAnchorItem(before, [doneRow("new"), ...before], finish)).toBe(true);
+  type Rows = ReadonlyArray<typeof finish>;
+  const checkAnchor = (
+    before: Rows,
+    after: Rows,
+    visible: Rows,
+    steady: Rows,
+    expected: typeof finish,
+  ) => {
+    const allowed = (row: typeof finish) => shouldRestoreScrollAnchorItem(before, after, row);
+    // The list tries visible keys in their previous order and stops at the first match.
+    expect(visible.find(allowed)?.key).toBe(expected.key);
+    expect(after.filter(allowed).map((row) => row.key)).toEqual(steady.map((row) => row.key));
+  };
+  const before = [a, b, c, finish, below];
+  const after = [finish, a, b, c, below];
+  const steady = [a, b, c, below];
+  checkAnchor(before, after, [b, c], steady, b);
+  checkAnchor(before, after, [finish, below], steady, below);
+  checkAnchor(before, after, [c, finish, below], steady, c);
+  checkAnchor(after, before, [finish, a, b], steady, a);
+  checkAnchor(
+    [a, b, c, finish, other, below],
+    [other, finish, a, b, c, below],
+    [finish, other, below],
+    steady,
+    below,
+  );
+  checkAnchor([a, finish], [finish, a], [a, finish], [a], a);
+  checkAnchor(before, [b, c, finish, below], [finish, below], [b, c, finish, below], finish);
+  checkAnchor(before, [doneRow("new"), ...before], [finish, below], before, finish);
 
   // 1. New thread arrives in upper card (with a new Working part heading): lower visible row anchors.
   const withNewWork = buildCards([shell("f-work", FARM, working), ...baseThreads]);

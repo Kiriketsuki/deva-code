@@ -148,25 +148,39 @@ function prepareGroupCardAnchorTransition<ItemT extends ScrollAnchorItem>(
       return NEVER_ANCHOR;
     }
   }
-  // Each part is contiguous. Scan both ways to catch both ends of every crossing,
-  // ignoring rows that entered or left the part.
-  const crossed = new Set<string>();
-  for (const direction of [1, -1]) {
-    let last: GroupCardThreadItem | undefined;
-    let furthest = -Infinity;
-    for (let i = direction === 1 ? 0 : next.length - 1; i >= 0 && i < next.length; i += direction) {
-      const row = next[i]!;
-      if (row.type !== "group-card-thread") continue;
-      const index = previousIndex.get(row.key);
-      if (index === undefined) continue;
-      const old = prev[index]!;
-      if (old.type !== row.type || old.cardId !== row.cardId || old.part !== row.part) continue;
-      if (last?.cardId !== row.cardId || last.part !== row.part) furthest = -Infinity;
-      if (index * direction < furthest) crossed.add(row.key);
-      else furthest = index * direction;
-      last = row;
+  // Keep a longest increasing subsequence of old positions per contiguous part.
+  // A finish jumping to the front leaves the rows it passed available as anchors.
+  const steady = new Set<string>();
+  const tails: number[] = [];
+  const predecessor: Array<number | undefined> = [];
+  const finishPart = () => {
+    for (let i = tails.at(-1); i !== undefined; i = predecessor[i]) {
+      steady.add(prev[i]!.key);
     }
+    tails.length = 0;
+  };
+  let last: GroupCardThreadItem | undefined;
+  for (const row of next) {
+    if (row.type !== "group-card-thread") continue;
+    const index = previousIndex.get(row.key);
+    if (index === undefined) continue;
+    const old = prev[index]!;
+    if (old.type !== row.type || old.cardId !== row.cardId || old.part !== row.part) continue;
+    if (last && (last.cardId !== row.cardId || last.part !== row.part)) finishPart();
+    last = row;
+
+    // The smallest tail for each length favors the earlier old row in a two-row swap.
+    let lo = 0;
+    let hi = tails.length;
+    while (lo < hi) {
+      const mid = Math.floor((lo + hi) / 2);
+      if (tails[mid]! < index) lo = mid + 1;
+      else hi = mid;
+    }
+    predecessor[index] = tails[lo - 1];
+    tails[lo] = index;
   }
+  finishPart();
   return (item) => {
     const old = oldItem(item.key);
     if (!old || old.type !== item.type) return false;
@@ -174,9 +188,7 @@ function prepareGroupCardAnchorTransition<ItemT extends ScrollAnchorItem>(
       case "group-card-thread":
         return (
           old.type === "group-card-thread" &&
-          !crossed.has(item.key) &&
-          old.cardId === item.cardId &&
-          old.part === item.part &&
+          steady.has(item.key) &&
           old.row.item.pinned === item.row.item.pinned &&
           old.row.item.snoozed === item.row.item.snoozed
         );
