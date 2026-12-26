@@ -2,10 +2,12 @@ import { EnvironmentId } from "@deva/contracts";
 import { describe, expect, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
+import { Atom, AtomRegistry } from "effect/reactivity";
 import * as TestClock from "effect/testing/TestClock";
 
 import { BearerConnectionProfile, type ConnectionCatalogEntry } from "./catalog.ts";
@@ -18,6 +20,8 @@ import {
   type PreparedConnection,
   type SupervisorConnectionState,
 } from "./model.ts";
+import { createEnvironmentQueryAtomFamily } from "../state/runtime.ts";
+import { EnvironmentRegistry } from "./registry.ts";
 import * as EnvironmentSupervisor from "./supervisor.ts";
 import * as ConnectionWakeups from "./wakeups.ts";
 import type * as RpcSession from "../rpc/session.ts";
@@ -657,6 +661,23 @@ describe("EnvironmentSupervisor scheduled-retry and connection timestamps", () =
       expect(first.connectedSince).toBe(2_000);
       expect(first.generation).toBe(1);
 
+      const run: EnvironmentRegistry["Service"]["run"] = (_, effect) =>
+        Effect.provideService(effect, EnvironmentSupervisor.EnvironmentSupervisor, supervisor);
+      const followStream: EnvironmentRegistry["Service"]["followStream"] = (_, stream) =>
+        Stream.provideService(stream, EnvironmentSupervisor.EnvironmentSupervisor, supervisor);
+      const runtime = Atom.runtime(
+        Layer.succeed(EnvironmentRegistry, { run, followStream } as EnvironmentRegistry["Service"]),
+      );
+      let reads = 0;
+      const query = createEnvironmentQueryAtomFamily(runtime, {
+        label: "handover",
+        execute: () => Effect.sync(() => ++reads),
+      })({ environmentId: ENVIRONMENT_ID, input: undefined });
+      const registry = AtomRegistry.make();
+      yield* Effect.addFinalizer(() => Effect.sync(() => registry.dispose()));
+      yield* AtomRegistry.mount(registry, query);
+      expect(yield* AtomRegistry.getResult(registry, query)).toBe(1);
+
       // Long resume arms a parallel replacement after 150ms; it connects immediately and hands over seamlessly.
       yield* TestClock.setTime(10_000);
       yield* Queue.offer(wakeups, "application-active-long");
@@ -669,6 +690,8 @@ describe("EnvironmentSupervisor scheduled-retry and connection timestamps", () =
       );
       expect(handedOver.connectedSince).toBe(2_000);
       expect(handedOver.disconnectedSince).toBeUndefined();
+      yield* Effect.yieldNow;
+      expect(reads).toBe(2);
     }),
   );
 });
