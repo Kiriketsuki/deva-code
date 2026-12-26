@@ -8,6 +8,7 @@ import { appAtomRegistry } from "../../state/atom-registry";
 import { serverEnvironment } from "../../state/server";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
 import { useAuth } from "@clerk/expo";
+import { useNavigation } from "@react-navigation/native";
 import { useAtomSet, useAtomValue } from "@effect/atom-react";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
@@ -57,6 +58,9 @@ import { runtime } from "../../lib/runtime";
 import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/preferences";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useSavedRemoteConnections } from "../../state/use-remote-environment-registry";
+import { useWorkspaceEnvironments } from "../../state/workspace";
+import { useMessageTimeFormatter } from "../threads/useMessageTimeFormatter";
+import { backgroundServerStatusText } from "./backgroundConnectionStatus";
 import { SettingsRow } from "./components/SettingsRow";
 import { SettingsSection } from "./components/SettingsSection";
 import { SettingsSwitchRow } from "./components/SettingsSwitchRow";
@@ -220,6 +224,10 @@ export function SettingsNotificationsRouteScreen() {
 
 function BackgroundAlertsSettings() {
   const gt = useGT();
+  const m = useMessages();
+  const navigation = useNavigation();
+  const formatTime = useMessageTimeFormatter();
+  const environments = useWorkspaceEnvironments();
   const preferences = useAtomValue(mobilePreferencesAtom);
   const save = useAtomCommand(saveMobilePreferences);
   const status = useAtomValue(backgroundAlertsStatusAtom);
@@ -246,6 +254,19 @@ function BackgroundAlertsSettings() {
         value={enabled}
         onValueChange={(value) => void save({ backgroundAlertsEnabled: value })}
       />
+      {environments.map((environment) => (
+        <SettingsRow
+          key={environment.environmentId}
+          icon="desktopcomputer"
+          label={environment.environmentLabel}
+          value={backgroundServerStatusText(environment, formatTime, m)}
+          onPress={() =>
+            navigation.navigate("SettingsEnvironmentDetail", {
+              environmentId: environment.environmentId,
+            })
+          }
+        />
+      ))}
     </SettingsSection>
   );
 }

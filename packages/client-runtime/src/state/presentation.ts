@@ -77,7 +77,13 @@ function sameConnection(
   left: EnvironmentConnectionPresentation,
   right: EnvironmentConnectionPresentation,
 ): boolean {
-  return left.phase === right.phase && left.error === right.error && left.traceId === right.traceId;
+  return (
+    left.phase === right.phase &&
+    left.error === right.error &&
+    left.traceId === right.traceId &&
+    left.connectedSince === right.connectedSince &&
+    left.disconnectedSince === right.disconnectedSince
+  );
 }
 
 function sameRouteIds(left: ReadonlyArray<string>, right: ReadonlyArray<string>): boolean {
@@ -269,6 +275,8 @@ export interface EnvironmentConnectionSummary {
    */
   readonly isExpectedOffline?: boolean;
   readonly awaitingApproval?: true;
+  readonly connectedSince?: number | null;
+  readonly disconnectedSince?: number | null;
 }
 
 export function projectEnvironmentConnectionSummary(
@@ -290,6 +298,12 @@ export function projectEnvironmentConnectionSummary(
     connectionErrorTraceId: environment.connection.traceId,
     isExpectedOffline: isExpectedOffline(environment),
     ...(environment.connection.awaitingApproval ? { awaitingApproval: true } : {}),
+    ...(environment.connection.connectedSince != null
+      ? { connectedSince: environment.connection.connectedSince }
+      : {}),
+    ...(environment.connection.disconnectedSince != null
+      ? { disconnectedSince: environment.connection.disconnectedSince }
+      : {}),
   };
 }
 
@@ -357,7 +371,9 @@ export function createEnvironmentSummaryAtoms(input: {
         previous.connectionError === next.connectionError &&
         previous.connectionErrorTraceId === next.connectionErrorTraceId &&
         previous.awaitingApproval === next.awaitingApproval &&
-        previous.isExpectedOffline === next.isExpectedOffline
+        previous.isExpectedOffline === next.isExpectedOffline &&
+        previous.connectedSince === next.connectedSince &&
+        previous.disconnectedSince === next.disconnectedSince
       )
         return previous;
       return next;

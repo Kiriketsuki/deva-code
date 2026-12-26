@@ -205,6 +205,10 @@ export interface SupervisorConnectionState {
    * probe, so it had delivered every earlier update. Missing until the first.
    */
   readonly confirmedResumes?: number;
+  /** Wall-clock epoch ms when the current live connection was established. */
+  readonly connectedSince?: number | null;
+  /** Wall-clock epoch ms when the connection was lost or first failed. */
+  readonly disconnectedSince?: number | null;
 }
 
 export const NO_REFUSED_ROUTES: ReadonlyArray<string> = Object.freeze([]);

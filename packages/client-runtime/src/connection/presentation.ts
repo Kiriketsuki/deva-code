@@ -29,6 +29,8 @@ export interface EnvironmentConnectionPresentation {
    * says where to approve it and shows the code, and is not a failure.
    */
   readonly awaitingApproval?: true;
+  readonly connectedSince?: number | null;
+  readonly disconnectedSince?: number | null;
 }
 
 /**
@@ -59,6 +61,10 @@ function failureError(
 export function presentConnectionState(
   state: SupervisorConnectionState,
 ): EnvironmentConnectionPresentation {
+  const timestamps = {
+    ...(state.connectedSince != null ? { connectedSince: state.connectedSince } : {}),
+    ...(state.disconnectedSince != null ? { disconnectedSince: state.disconnectedSince } : {}),
+  };
   if (
     (state.phase === "connecting" || state.phase === "backoff") &&
     state.lastFailure?.reason === "approval-pending"
@@ -67,29 +73,33 @@ export function presentConnectionState(
       phase: "reconnecting",
       ...failureError(state.lastFailure),
       awaitingApproval: true,
+      ...timestamps,
     };
   }
   switch (state.phase) {
     case "available":
       return { phase: "available", error: null, traceId: null };
     case "offline":
-      return { phase: "offline", error: null, traceId: null };
+      return { phase: "offline", error: null, traceId: null, ...timestamps };
     case "connecting":
       return {
         phase: state.attempt <= 1 && state.lastFailure === null ? "connecting" : "reconnecting",
         ...failureError(state.lastFailure),
+        ...timestamps,
       };
     case "connected":
-      return { phase: "connected", error: null, traceId: null };
+      return { phase: "connected", error: null, traceId: null, ...timestamps };
     case "backoff":
       return {
         phase: "reconnecting",
         ...failureError(state.lastFailure),
+        ...timestamps,
       };
     case "blocked":
       return {
         phase: state.lastFailure?.reason === "unsupported" ? "unsupported" : "error",
         ...failureError(state.lastFailure),
+        ...timestamps,
       };
   }
 }
