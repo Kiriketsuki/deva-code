@@ -241,4 +241,80 @@ describe("background reconnect coordinator", () => {
     coordinator.update(true, [server(ENV_A, { state: state({ phase: "backoff", attempt: 2 }) })]);
     expect(syncAlarm).toHaveBeenLastCalledWith(true, [ENV_A]);
   });
+
+  it("rearms when a server recovers after sign-out and later drops again while another stays down", () => {
+    const syncAlarm = vi.fn(() => true);
+    const finishAttempt = vi.fn();
+    const emitRetry = vi.fn();
+    const coordinator = createBackgroundReconnectCoordinator({
+      syncAlarm,
+      finishAttempt,
+      emitRetry,
+    });
+
+    const missingA = server(ENV_A, { state: state({ phase: "backoff", attempt: 1 }) });
+    const missingB = server(ENV_B, { state: state({ phase: "backoff", attempt: 1 }) });
+    const connectedB = server(ENV_B, { state: state({ phase: "connected", attempt: 2 }) });
+
+    // [A, B] missing -> sign out -> cancelled and suppressed.
+    coordinator.update(true, [missingA, missingB]);
+    expect(syncAlarm).toHaveBeenLastCalledWith(true, [ENV_A, ENV_B]);
+    coordinator.onSignOut();
+    expect(syncAlarm).toHaveBeenLastCalledWith(false, []);
+
+    // Repeated unchanged [A, B] stays suppressed.
+    const callsAtSignOut = syncAlarm.mock.calls.length;
+    coordinator.update(true, [missingA, missingB]);
+    expect(syncAlarm).toHaveBeenCalledTimes(callsAtSignOut);
+
+    // B connects -> [A] still stays suppressed, and B leaves suppression.
+    coordinator.update(true, [missingA, connectedB]);
+    expect(syncAlarm).toHaveBeenCalledTimes(callsAtSignOut);
+
+    // B drops again while A is still down -> [A, B] rearms.
+    coordinator.update(true, [missingA, missingB]);
+    expect(syncAlarm).toHaveBeenCalledTimes(callsAtSignOut + 1);
+    expect(syncAlarm).toHaveBeenLastCalledWith(true, [ENV_A, ENV_B]);
+  });
+
+  it("recovers with unchanged IDs after a failed initial schedule or failed reschedule while deduplicating normal syncs", () => {
+    let failSchedule = true;
+    const syncAlarm = vi.fn(() => !failSchedule);
+    const finishAttempt = vi.fn();
+    const emitRetry = vi.fn();
+    const coordinator = createBackgroundReconnectCoordinator({
+      syncAlarm,
+      finishAttempt,
+      emitRetry,
+    });
+
+    // Initial schedule fails (returns false) -> next same-ID update retries and recovers once healthy.
+    coordinator.update(true, [server(ENV_A, { state: state({ phase: "backoff", attempt: 1 }) })]);
+    expect(syncAlarm).toHaveBeenCalledTimes(1);
+
+    failSchedule = false;
+    coordinator.update(true, [
+      server(ENV_A, { state: state({ phase: "connecting", attempt: 2 }) }),
+    ]);
+    expect(syncAlarm).toHaveBeenCalledTimes(2);
+    expect(syncAlarm).toHaveBeenLastCalledWith(true, [ENV_A]);
+
+    // Normal deduplication: unchanged IDs do not re-sync once armed.
+    coordinator.update(true, [server(ENV_A, { state: state({ phase: "backoff", attempt: 2 }) })]);
+    expect(syncAlarm).toHaveBeenCalledTimes(2);
+
+    // Alarm fires with reschedule failure (rescheduled=false): current retry still emits, and next same-ID update recovers.
+    coordinator.onAlarmFired({ rescheduled: false });
+    expect(emitRetry).toHaveBeenCalledTimes(1);
+    coordinator.update(true, [
+      server(ENV_A, { state: state({ phase: "connecting", attempt: 3 }) }),
+    ]);
+    expect(syncAlarm).toHaveBeenCalledTimes(3);
+    expect(syncAlarm).toHaveBeenLastCalledWith(true, [ENV_A]);
+
+    // Once recovered, unchanged IDs deduplicate again and lock releases when attempt finishes.
+    coordinator.update(true, [server(ENV_A, { state: state({ phase: "backoff", attempt: 3 }) })]);
+    expect(syncAlarm).toHaveBeenCalledTimes(3);
+    expect(finishAttempt).toHaveBeenCalledTimes(1);
+  });
 });

@@ -15,8 +15,8 @@ class T3AgentNotificationsModule : Module() {
     Events("onBackgroundReconnectAlarm")
 
     OnCreate {
-      BackgroundReconnectAlarm.onWake = {
-        sendEvent("onBackgroundReconnectAlarm", emptyMap())
+      BackgroundReconnectAlarm.onWake = { rescheduled ->
+        sendEvent("onBackgroundReconnectAlarm", mapOf("rescheduled" to rescheduled))
       }
     }
 
@@ -38,7 +38,7 @@ class T3AgentNotificationsModule : Module() {
     Function("syncBackgroundReconnectAlarm") { alertsActive: Boolean, missingIds: List<String> ->
       appContext.reactContext?.let {
         BackgroundReconnectAlarm.sync(it, alertsActive, missingIds.toSet())
-      }
+      } ?: false
     }
 
     Function("finishBackgroundReconnectAttempt") {

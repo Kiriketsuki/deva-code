@@ -31,6 +31,7 @@ private class FakeReconnectPlatform(private val clock: FakeElapsedClock) : Recon
   var wakeLockReleases = 0
   var lastWakeLockTimeoutMs: Long? = null
   var wakeEvents = 0
+  var lastWakeRescheduled: Boolean? = null
   var throwOnSchedule = false
   var throwOnCancel = false
   var throwOnEmit = false
@@ -69,8 +70,9 @@ private class FakeReconnectPlatform(private val clock: FakeElapsedClock) : Recon
     timeouts = timeouts.filter { it.second !== task }
   }
 
-  override fun emitWakeEvent() {
+  override fun emitWakeEvent(rescheduled: Boolean) {
     wakeEvents += 1
+    lastWakeRescheduled = rescheduled
     if (throwOnEmit) throw IllegalStateException("sendEvent failed")
   }
 
@@ -267,26 +269,49 @@ class BackgroundReconnectAlarmTest {
   }
 
   @Test
-  fun throwingScheduleOrEmitReleasesWakeLockImmediatelyWithoutEscaping() {
-    scheduler.updateState(alertsActive = true, missingIds = setOf("server-a"))
+  fun throwingScheduleStillRunsCurrentRetryAndRecoversOnUnchangedIds() {
+    // 1. Single throw on initial schedule returns false, then unchanged-ID sync recovers and deduplicates.
+    platform.throwOnSchedule = true
+    assertFalse(scheduler.updateState(alertsActive = true, missingIds = setOf("server-a")))
+    assertNull(platform.scheduledAtMs)
 
+    platform.throwOnSchedule = false
+    assertTrue(scheduler.updateState(alertsActive = true, missingIds = setOf("server-a")))
+    val firstAt = clock.nowMs + INITIAL
+    assertEquals(firstAt, platform.scheduledAtMs)
+    val callsAfterInitial = platform.scheduleCalls
+    // Normal deduplication: another unchanged-ID sync does not reschedule AlarmManager.
+    assertTrue(scheduler.updateState(alertsActive = true, missingIds = setOf("server-a")))
+    assertEquals(callsAfterInitial, platform.scheduleCalls)
+
+    // 2. Single throw on reschedule inside onAlarmFired still runs the current retry (wake lock + event with rescheduled=false).
     platform.throwOnSchedule = true
     platform.advance(INITIAL)
     platform.scheduledAtMs = null
     scheduler.onAlarmFired(processAlive = true)
-    assertFalse(platform.wakeLockHeld)
-    assertEquals(1, platform.wakeLockReleases)
+    assertTrue(platform.wakeLockHeld)
+    assertEquals(1, platform.wakeEvents)
+    assertEquals(false, platform.lastWakeRescheduled)
     assertNull(platform.scheduledAtMs)
-    assertEquals(0, platform.wakeEvents)
+    scheduler.onAttemptFinished()
+    assertFalse(platform.wakeLockHeld)
 
+    // Recovery with unchanged IDs schedules at the doubled interval (SECOND) and then deduplicates.
     platform.throwOnSchedule = false
-    scheduler.updateState(alertsActive = true, missingIds = setOf("server-a", "server-b"))
+    assertTrue(scheduler.updateState(alertsActive = true, missingIds = setOf("server-a")))
+    assertEquals(clock.nowMs + SECOND, platform.scheduledAtMs)
+    val callsAfterRecovery = platform.scheduleCalls
+    assertTrue(scheduler.updateState(alertsActive = true, missingIds = setOf("server-a")))
+    assertEquals(callsAfterRecovery, platform.scheduleCalls)
+
+    // 3. Throwing emitWakeEvent after acquiring wake lock releases the lock immediately without escaping.
     platform.throwOnEmit = true
-    platform.advance(INITIAL)
+    platform.advance(SECOND)
     scheduler.onAlarmFired(processAlive = true)
     assertFalse(platform.wakeLockHeld)
     assertEquals(2, platform.wakeLockReleases)
-    assertEquals(clock.nowMs + SECOND, platform.scheduledAtMs)
+    assertEquals(true, platform.lastWakeRescheduled)
+    assertEquals(clock.nowMs + MAX, platform.scheduledAtMs)
   }
 
   @Test
@@ -331,7 +356,7 @@ class ReconnectAlarmReceiverTest {
   @Test
   fun staleSyncAfterServiceStopCancelsInsteadOfArming() {
     BackgroundAlertsService.instance = null
-    BackgroundReconnectAlarm.onWake = {}
+    BackgroundReconnectAlarm.onWake = { _ -> }
     val app = RuntimeEnvironment.getApplication()
     BackgroundReconnectAlarm.sync(app, alertsActive = true, missingIds = setOf("server-a"))
     val alarms = shadowOf(app.getSystemService(AlarmManager::class.java))

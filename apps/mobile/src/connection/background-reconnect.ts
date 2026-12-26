@@ -35,8 +35,15 @@ interface PendingAttempt {
   sawConnecting: boolean;
 }
 
+export interface BackgroundReconnectAlarmEvent {
+  readonly rescheduled?: boolean;
+}
+
 export interface BackgroundReconnectDeps {
-  readonly syncAlarm: (alertsActive: boolean, missingIds: ReadonlyArray<string>) => void;
+  readonly syncAlarm: (
+    alertsActive: boolean,
+    missingIds: ReadonlyArray<string>,
+  ) => boolean | undefined | void;
   readonly finishAttempt: () => void;
   readonly emitRetry: () => void;
   readonly now?: () => number;
@@ -74,6 +81,7 @@ export function createBackgroundReconnectCoordinator(deps: BackgroundReconnectDe
   const attemptTimeoutMs = deps.attemptTimeoutMs ?? DEFAULT_ATTEMPT_TIMEOUT_MS;
   let lastAlertsActive: boolean | null = null;
   let lastMissingIds: ReadonlyArray<string> = [];
+  let alarmSyncSatisfied = true;
   let latestAlertsActive = false;
   let latestById = new Map<string, BackgroundServerSnapshot>();
   let pendingById: Map<string, PendingAttempt> | null = null;
@@ -97,10 +105,20 @@ export function createBackgroundReconnectCoordinator(deps: BackgroundReconnectDe
 
   const syncIfChanged = (alertsActive: boolean, missingIds: ReadonlyArray<string>) => {
     const effectiveIds = alertsActive ? missingIds : [];
-    if (lastAlertsActive === alertsActive && sameIds(lastMissingIds, effectiveIds)) return;
+    if (
+      alarmSyncSatisfied &&
+      lastAlertsActive === alertsActive &&
+      sameIds(lastMissingIds, effectiveIds)
+    ) {
+      return;
+    }
     lastAlertsActive = alertsActive;
     lastMissingIds = effectiveIds;
-    deps.syncAlarm(alertsActive, effectiveIds);
+    try {
+      alarmSyncSatisfied = deps.syncAlarm(alertsActive, effectiveIds) !== false;
+    } catch {
+      alarmSyncSatisfied = false;
+    }
   };
 
   const update = (alertsActive: boolean, servers: ReadonlyArray<BackgroundServerSnapshot>) => {
@@ -117,6 +135,9 @@ export function createBackgroundReconnectCoordinator(deps: BackgroundReconnectDe
       if (!alertsActive || missingIds.length === 0 || hasNewLoss) {
         suppressedMissingIds = null;
         syncIfChanged(alertsActive, missingIds);
+      } else {
+        // Prune recovered or removed IDs so a later drop of those servers rearms.
+        suppressedMissingIds = new Set(missingIds);
       }
     } else {
       syncIfChanged(alertsActive, missingIds);
@@ -140,7 +161,10 @@ export function createBackgroundReconnectCoordinator(deps: BackgroundReconnectDe
     }
   };
 
-  const onAlarmFired = () => {
+  const onAlarmFired = (event?: BackgroundReconnectAlarmEvent) => {
+    if (event?.rescheduled === false) {
+      alarmSyncSatisfied = false;
+    }
     if (!latestAlertsActive || suppressedMissingIds !== null) {
       clearPending();
       deps.finishAttempt();
@@ -185,7 +209,11 @@ export function createBackgroundReconnectCoordinator(deps: BackgroundReconnectDe
     clearPending();
     lastAlertsActive = false;
     lastMissingIds = [];
-    deps.syncAlarm(false, []);
+    try {
+      alarmSyncSatisfied = deps.syncAlarm(false, []) !== false;
+    } catch {
+      alarmSyncSatisfied = false;
+    }
     deps.finishAttempt();
   };
 

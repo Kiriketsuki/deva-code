@@ -21,7 +21,7 @@ internal interface ReconnectAlarmPlatform {
   fun releaseWakeLock()
   fun postTimeout(task: Runnable, delayMs: Long)
   fun removeTimeout(task: Runnable)
-  fun emitWakeEvent()
+  fun emitWakeEvent(rescheduled: Boolean)
 }
 
 /**
@@ -41,13 +41,13 @@ internal class ReconnectAlarmScheduler(
   private val wakeLockTimeout = Runnable { onWakeLockTimeout() }
 
   @Synchronized
-  fun updateState(alertsActive: Boolean, missingIds: Set<String>) {
+  fun updateState(alertsActive: Boolean, missingIds: Set<String>): Boolean {
     if (!alertsActive || missingIds.isEmpty()) {
       this.alertsActive = alertsActive
       this.missingIds = missingIds
       intervalMs = INITIAL_INTERVAL_MS
       cancelAlarmAndReleaseWakeLock()
-      return
+      return true
     }
 
     val becameActive = !this.alertsActive
@@ -72,8 +72,9 @@ internal class ReconnectAlarmScheduler(
           currentWindowEnd == null ||
           desiredWindowEnd < currentWindowEnd))
     ) {
-      scheduleAlarm(now, intervalMs)
+      return scheduleAlarm(now, intervalMs)
     }
+    return true
   }
 
   @Synchronized
@@ -90,22 +91,12 @@ internal class ReconnectAlarmScheduler(
       return
     }
 
-    var scheduled = false
+    intervalMs = (intervalMs * 2).coerceAtMost(MAX_INTERVAL_MS)
+    val rescheduled = scheduleAlarm(clock.elapsedRealtime(), intervalMs)
     try {
       acquireWakeLock()
-      intervalMs = (intervalMs * 2).coerceAtMost(MAX_INTERVAL_MS)
-      val now = clock.elapsedRealtime()
-      val nextAt = now + intervalMs
-      platform.scheduleInexactWhileIdle(nextAt)
-      alarmScheduledAtMs = nextAt
-      alarmWindowEndMs = windowEndFor(now, intervalMs)
-      scheduled = true
-      platform.emitWakeEvent()
+      platform.emitWakeEvent(rescheduled)
     } catch (_: RuntimeException) {
-      if (!scheduled) {
-        alarmScheduledAtMs = null
-        alarmWindowEndMs = null
-      }
       releaseWakeLock()
     }
   }
@@ -128,15 +119,17 @@ internal class ReconnectAlarmScheduler(
     releaseWakeLock()
   }
 
-  private fun scheduleAlarm(now: Long, delayMs: Long) {
+  private fun scheduleAlarm(now: Long, delayMs: Long): Boolean {
     val triggerAt = now + delayMs
-    try {
+    return try {
       platform.scheduleInexactWhileIdle(triggerAt)
       alarmScheduledAtMs = triggerAt
       alarmWindowEndMs = windowEndFor(now, delayMs)
+      true
     } catch (_: RuntimeException) {
       alarmScheduledAtMs = null
       alarmWindowEndMs = null
+      false
     }
   }
 
@@ -187,7 +180,7 @@ internal object BackgroundReconnectAlarm {
   private const val ALARM_REQUEST_CODE = 42301
 
   @Volatile
-  var onWake: (() -> Unit)? = null
+  var onWake: ((Boolean) -> Unit)? = null
 
   @Volatile
   private var scheduler: ReconnectAlarmScheduler? = null
@@ -215,10 +208,10 @@ internal object BackgroundReconnectAlarm {
   }
 
   @Synchronized
-  fun sync(context: Context, alertsActive: Boolean, missingIds: Set<String>) {
+  fun sync(context: Context, alertsActive: Boolean, missingIds: Set<String>): Boolean {
     // Guard against a stale JS-thread sync racing after the foreground service stops.
     val effectiveActive = alertsActive && BackgroundAlertsService.running && onWake != null
-    ensureScheduler(context).updateState(
+    return ensureScheduler(context).updateState(
       effectiveActive,
       if (effectiveActive) missingIds else emptySet(),
     )
@@ -300,8 +293,8 @@ internal object BackgroundReconnectAlarm {
       handler.removeCallbacks(task)
     }
 
-    override fun emitWakeEvent() {
-      onWake?.invoke()
+    override fun emitWakeEvent(rescheduled: Boolean) {
+      onWake?.invoke(rescheduled)
     }
   }
 }

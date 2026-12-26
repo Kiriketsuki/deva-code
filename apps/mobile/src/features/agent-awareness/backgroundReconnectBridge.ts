@@ -2,6 +2,7 @@ import type { ManagedRelaySession } from "@deva/client-runtime/relay";
 import type { Atom, AtomRegistry } from "effect/reactivity";
 import {
   createBackgroundReconnectCoordinator,
+  type BackgroundReconnectAlarmEvent,
   type BackgroundReconnectDeps,
   type BackgroundServerSnapshot,
 } from "../../connection/background-reconnect";
@@ -12,7 +13,9 @@ export interface BackgroundReconnectBridgeOptions extends BackgroundReconnectDep
   readonly alertsStatusAtom: Atom.Atom<BackgroundAlertsStatus>;
   readonly serversAtom: Atom.Atom<ReadonlyArray<BackgroundServerSnapshot>>;
   readonly sessionAtom: Atom.Atom<ManagedRelaySession | null>;
-  readonly subscribeAlarm: (listener: () => void) => () => void;
+  readonly subscribeAlarm: (
+    listener: (event?: BackgroundReconnectAlarmEvent) => void,
+  ) => () => void;
 }
 
 export function attachBackgroundReconnectBridge(
@@ -44,8 +47,8 @@ export function attachBackgroundReconnectBridge(
   const unsubscribeServers = options.registry.subscribe(options.serversAtom, sync, {
     immediate: true,
   });
-  const unsubscribeAlarm = options.subscribeAlarm(() => {
-    coordinator.onAlarmFired();
+  const unsubscribeAlarm = options.subscribeAlarm((event) => {
+    coordinator.onAlarmFired(event);
   });
 
   return () => {
