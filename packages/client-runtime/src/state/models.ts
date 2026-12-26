@@ -225,8 +225,6 @@ export interface EnvironmentThreadShell {
   readonly hasPendingUserInput: boolean;
   readonly pendingUserInputAt?: string | null;
   readonly pendingSubagentRequest?: PendingSubagentRequest | null;
-  /** Distance to each asking thread, by scoped thread key. */
-  readonly pendingRequestSources?: ReadonlyMap<string, PendingRequestSource>;
   readonly hasActionableProposedPlan: boolean;
   readonly pendingBackgroundTasks: ReadonlyArray<
     NonNullable<OrchestrationV2ThreadShell["pendingBackgroundTasks"]>[number]
@@ -338,10 +336,6 @@ export function scopeProject(
 }
 
 export type PendingSubagentRequest = "approval" | "user_input";
-export interface PendingRequestSource {
-  readonly kind: PendingSubagentRequest | "user_only_input";
-  readonly depth: number;
-}
 
 export function presentThreadShell(
   environmentId: EnvironmentId,

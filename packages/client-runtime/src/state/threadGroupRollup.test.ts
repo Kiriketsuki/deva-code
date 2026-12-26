@@ -440,10 +440,7 @@ describe("the states of a tile", () => {
   });
 
   it("counts the request of a subagent on its parent, and of a listed child on the child", () => {
-    const request: Fields = {
-      pendingSubagentRequest: "approval",
-      pendingRequestSources: new Map([["desk:child", { kind: "approval", depth: 1 }]]),
-    };
+    const request: Fields = { pendingSubagentRequest: "approval" };
     expect(rollUp([shell("farm-1", FARM, request)]).tiles[0]!.needsYou).toBe(1);
     const childOfFarm: Fields = { hierarchyParentThreadId: ThreadId.make("farm-1") };
     const child = shell("child", BARN, { ...asks, ...childOfFarm });
@@ -455,35 +452,6 @@ describe("the states of a tile", () => {
     const both = rollUp([shell("farm-1", FARM, request), failedChild]);
     expect(ids(both.needsYou)).toEqual(["farm-1"]);
     expect(both.tiles).toMatchObject([{ groupId: "farm", needsYou: 1, failed: 1 }]);
-  });
-
-  it("counts each source at its nearest open row across three levels", () => {
-    const copied = (depth: number, extra = false): Fields => ({
-      pendingSubagentRequest: "approval",
-      pendingRequestSources: new Map([
-        ["desk:helper", { kind: "approval" as const, depth }],
-        ...(extra ? [["desk:other", { kind: "approval", depth: 1 }] as const] : []),
-      ]),
-    });
-    const parent = shell("parent", FARM, copied(3));
-    const child = shell("child", BARN, { ...copied(2), hierarchyParentThreadId: parent.id });
-    const leaf = shell("leaf", LOFT, { ...copied(1), hierarchyParentThreadId: child.id });
-    const listed = [parent, child, leaf];
-    expect(ids(rollUp(listed).needsYou)).toEqual(["leaf"]);
-    expect(ids(rollUp([child, parent]).needsYou)).toEqual(["child"]);
-    expect(ids(rollUpThreadGroups({ ...input(listed), open: [[parent]] }).needsYou)).toEqual([
-      "parent",
-    ]);
-    for (const own of [asks, copied(3, true)]) {
-      const result = rollUp([{ ...parent, ...own }, child, leaf]);
-      expect(ids(result.needsYou).sort()).toEqual(["leaf", "parent"]);
-      expect(result.tiles[0]?.needsYou).toBe(2);
-    }
-    const limited = shell("child", BARN, {
-      hierarchyParentThreadId: parent.id,
-      runtime: { ...failed.runtime!, lastErrorClass: "usage_limit" },
-    });
-    expect(ids(rollUp([parent, limited]).needsYou)).toEqual(["parent"]);
   });
 });
 

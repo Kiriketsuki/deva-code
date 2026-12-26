@@ -486,12 +486,6 @@ describe("v2 thread shell lists", () => {
 
     withRequest("user_input");
     expect(registry.get(parent)?.pendingSubagentRequest).toBe("user_input");
-    expect(
-      registry.get(parent)?.pendingRequestSources?.get(`${environmentId}:${sideChat.id}`),
-    ).toEqual({
-      kind: "user_input",
-      depth: 1,
-    });
     expect(childThreadInputsTitle(registry.get(inputs))).toBe("Side chat needs input");
     expect(registry.get(threads.navigationThreadShellsAtom).map((thread) => thread.id)).toEqual([
       root.id,
@@ -726,26 +720,6 @@ describe("v2 thread shell lists", () => {
     expect(asking.map((thread) => thread.id)).toEqual([grandchild.id]);
     expect(childThreadInputsTitle(asking)).toBe("Subagent needs approval");
 
-    const sibling = { ...child, id: ThreadId.make("sibling"), pendingRuntimeRequest: approval };
-    const nested = { ...grandchild, pendingRuntimeRequest: approval };
-    const single = registry.get(parent);
-    registry.set(snapshotAtom(environmentId), {
-      ...v2ShellSnapshot,
-      threads: [root, child, nested, sibling],
-    });
-    const pair = registry.get(parent);
-    expect(pair).not.toBe(single);
-    expect(pair?.pendingRequestSources?.get(`${environmentId}:${grandchild.id}`)).toEqual({
-      kind: "approval",
-      depth: 2,
-    });
-    expect(pair?.pendingRequestSources?.size).toBe(2);
-    registry.set(snapshotAtom(environmentId), {
-      ...v2ShellSnapshot,
-      threads: [root, sibling, child, nested],
-    });
-    expect(registry.get(parent)).toBe(pair);
-
     // A question stops at the running reviewer and reaches the root once the reviewer stops.
     const question = {
       ...grandchild,
@@ -827,11 +801,6 @@ describe("v2 thread shell lists", () => {
     expect(registry.get(threads.threadShellAtom(parentRef))?.pendingSubagentRequest).toBe(
       "approval",
     );
-    expect(
-      registry
-        .get(threads.threadShellAtom(parentRef))
-        ?.pendingRequestSources?.get(`${remoteEnvironmentId}:${helper.id}`),
-    ).toEqual({ kind: "approval", depth: 2 });
     expect(registry.get(inputs).map((thread) => `${thread.environmentId}/${thread.id}`)).toEqual([
       `${remoteEnvironmentId}/${helper.id}`,
     ]);
