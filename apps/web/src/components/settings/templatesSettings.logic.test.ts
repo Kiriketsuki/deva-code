@@ -17,6 +17,7 @@ import {
   buildDraftThreadToolOverrides,
   buildNextThreadSkillOverrides,
   buildNextThreadToolOverrides,
+  buildTemplatePickerOptions,
   countKnownProviderSkills,
   createBlankTemplateDraft,
   createClonedTemplateDraft,
@@ -31,6 +32,25 @@ import {
 } from "./templatesSettings.logic";
 
 describe("templatesSettings.logic", () => {
+  it("limits menu text to the name, plain description and startup estimate", () => {
+    const options = buildTemplatePickerOptions({
+      templates: [
+        { ...BUILTIN_ENVIRONMENT_TEMPLATES.coder, starterPrompt: "Private instructions" },
+      ],
+      configuredMcpServerNames: [],
+      knownSkillCount: 0,
+    });
+    expect(options).toEqual([
+      {
+        id: "coder",
+        name: "Coder",
+        description: "Builds a change in the code",
+        budget: expect.stringMatching(/^~[\d,.]+ tokens$/),
+      },
+    ]);
+    expect(JSON.stringify(options)).not.toMatch(/\{\{|\btok\b|KB|Private instructions/);
+  });
+
   it("covers every Deva toolkit in DEVA_TOOLKIT_META", () => {
     expect(DEVA_TOOLKIT_META.map((entry) => entry.id)).toEqual([...DEVA_TOOLKIT_IDS]);
     for (const entry of DEVA_TOOLKIT_META) {

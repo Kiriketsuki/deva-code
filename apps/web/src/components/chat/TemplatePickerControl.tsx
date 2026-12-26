@@ -3,10 +3,7 @@ import {
   type EnvironmentTemplate,
   type EnvironmentTemplateId,
 } from "@deva/contracts";
-import {
-  resolveTemplateTitlePreview,
-  estimateTemplateStartupBudget,
-} from "@deva/shared/environmentTemplates";
+import { estimateTemplateStartupBudget } from "@deva/shared/environmentTemplates";
 import { T, useGT, useMessages, Var } from "gt-react";
 import { LayersIcon, RotateCcwIcon } from "lucide-react";
 
@@ -28,35 +25,10 @@ import { ComposerControl, ComposerControlIcon } from "./ComposerControl";
 import { useComposerMenuProps } from "./composerEventScope";
 import { useComposerMenuState } from "./useComposerMenuState";
 import {
+  buildTemplatePickerOptions,
   formatCompactTemplateBudget,
   isNonDefaultTemplate,
 } from "../settings/templatesSettings.logic";
-
-interface TemplatePickerOption {
-  readonly template: EnvironmentTemplate;
-  readonly titlePreview: string | undefined;
-  readonly compactBudget: string;
-}
-
-function buildTemplatePickerOptions(input: {
-  readonly templates: ReadonlyArray<EnvironmentTemplate>;
-  readonly configuredMcpServerNames: ReadonlyArray<string>;
-  readonly knownSkillCount: number;
-  readonly resolve: ReturnType<typeof useMessages>;
-}): ReadonlyArray<TemplatePickerOption> {
-  return input.templates.map((template) => {
-    const estimate = estimateTemplateStartupBudget({
-      template,
-      configuredMcpServerNames: input.configuredMcpServerNames,
-      knownSkillCount: input.knownSkillCount,
-    });
-    return {
-      template,
-      titlePreview: resolveTemplateTitlePreview({ template }).preview,
-      compactBudget: formatCompactTemplateBudget(estimate, input.resolve),
-    };
-  });
-}
 
 export function TemplatePickerMenuItems({
   templates,
@@ -75,7 +47,6 @@ export function TemplatePickerMenuItems({
   readonly disabledReason?: string | undefined;
   readonly onSelectTemplate: (templateId: EnvironmentTemplateId) => void;
 }) {
-  const gt = useGT();
   const m = useMessages();
   const options = buildTemplatePickerOptions({
     templates,
@@ -86,7 +57,7 @@ export function TemplatePickerMenuItems({
   const showResetToDefault = isNonDefaultTemplate(effectiveTemplateId);
 
   return (
-    <div className="w-72 max-w-full">
+    <div className="w-80 max-w-full">
       <MenuGroup>
         <MenuGroupLabel>
           <T>Environment template</T>
@@ -102,29 +73,19 @@ export function TemplatePickerMenuItems({
             }
           }}
         >
-          {options.map(({ template, compactBudget, titlePreview }) => (
+          {options.map((template) => (
             <MenuRadioItem key={template.id} value={template.id} disabled={disabled} closeOnClick>
               <span className="flex min-w-0 flex-1 items-center justify-between gap-2">
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-sm text-foreground">{template.name}</span>
                   {template.description ? (
-                    <span className="block truncate text-2xs text-muted-foreground">
+                    <span className="block whitespace-normal break-words text-2xs text-muted-foreground">
                       {template.description}
-                    </span>
-                  ) : null}
-                  {titlePreview ? (
-                    <span className="block truncate font-mono text-2xs text-muted-foreground">
-                      {titlePreview}
-                    </span>
-                  ) : null}
-                  {template.starterPrompt?.trim() ? (
-                    <span className="block truncate text-2xs text-muted-foreground/80 italic">
-                      {gt`Starter: ${{ prompt: template.starterPrompt.trim() }}`}
                     </span>
                   ) : null}
                 </span>
                 <span className="shrink-0 font-mono text-2xs text-muted-foreground">
-                  {compactBudget}
+                  {template.budget}
                 </span>
                 <MenuRadioItemIndicator />
               </span>

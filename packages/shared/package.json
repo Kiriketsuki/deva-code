@@ -257,6 +257,10 @@
       "types": "./src/agentTools.ts",
       "import": "./src/agentTools.ts"
     },
+    "./environmentTemplatesCopy": {
+      "types": "./src/environmentTemplatesCopy.ts",
+      "import": "./src/environmentTemplatesCopy.ts"
+    },
     "./environmentTemplates": {
       "types": "./src/environmentTemplates.ts",
       "import": "./src/environmentTemplates.ts"

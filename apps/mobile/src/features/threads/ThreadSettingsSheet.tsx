@@ -13,12 +13,10 @@ import { createV5StackNavigator as createNativeStackNavigator } from "../../nati
 import { useSheetStackOptions } from "../layout/nested-stacks";
 import {
   AuthOrchestrationOperateScope,
-  DEFAULT_ENVIRONMENT_TEMPLATE_ID,
   DEFAULT_SERVER_SETTINGS,
   ProviderInstanceId,
 } from "@deva/contracts";
 import {
-  resolveTemplateTitlePreview,
   estimateTemplateStartupBudget,
   listEnvironmentTemplates,
   resolveEffectiveEnvironmentTemplate,
@@ -117,11 +115,7 @@ import { environmentServerConfigsAtom, serverEnvironment } from "../../state/ser
 import { readEnvironmentScope, useEnvironmentScope } from "../../state/session";
 import { threadEnvironment } from "../../state/threads";
 import { mobilePreferencesAtom } from "../../state/preferences";
-import {
-  formatTemplateCompactBudget,
-  formatTemplateStartupBudget,
-  TEMPLATE_MODE_LABELS,
-} from "../settings/environment-template-helpers";
+import { TemplatePicker, TemplatePickerRow } from "../settings/TemplatePicker";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useNewTaskFlow } from "./new-task-flow-provider";
 import { ScreenContent } from "../../components/ui/ScreenContent";
@@ -240,7 +234,6 @@ function ProviderHeader(props: {
 
 function OptionMenu(props: {
   readonly label: string;
-  readonly accessibilityName?: string;
   readonly value: string | undefined;
   readonly choices: ReadonlyArray<{
     id: string;
@@ -250,16 +243,13 @@ function OptionMenu(props: {
     selected: boolean;
     onPress: () => void;
   }>;
-  readonly isLast?: boolean;
   readonly wrapText?: boolean;
 }) {
   return (
     <Menu
       accessible
       accessibilityRole="button"
-      accessibilityLabel={[props.accessibilityName ?? props.label, props.value]
-        .filter(Boolean)
-        .join(", ")}
+      accessibilityLabel={[props.label, props.value].filter(Boolean).join(", ")}
       actions={props.choices.map((item) => ({
         id: item.id,
         title: item.label,
@@ -275,12 +265,7 @@ function OptionMenu(props: {
         }
       }}
     >
-      <View
-        className={cn(
-          "min-h-[48px] flex-row items-center gap-2 ml-[16px] pr-[14px] py-[10px]",
-          !props.isLast && "border-b border-border-subtle",
-        )}
-      >
+      <View className="ml-[16px] min-h-[48px] flex-row items-center gap-2 border-b border-border-subtle pr-[14px] py-[10px]">
         <Text
           className={cn(
             "text-base text-foreground",
@@ -349,7 +334,6 @@ type ThreadSettingsSessionProps = {
   readonly templateSwitchDisabled?: boolean;
   readonly templateSwitchDisabledReason?: string;
   readonly onUpdateTemplateId?: (templateId: EnvironmentTemplateId) => void;
-  readonly onResetTemplateToDefault?: () => void;
 };
 
 /** The composer draft the sheet edits: the thread's own, or a queued message being edited. */
@@ -377,7 +361,6 @@ type ThreadSettingsSessionValue = {
   readonly templateSwitchDisabled: boolean;
   readonly templateSwitchDisabledReason: string | undefined;
   readonly onSelectTemplate: (templateId: EnvironmentTemplateId) => void;
-  readonly onResetTemplateToDefault: (() => void) | undefined;
   readonly displayedDescriptors: ReadonlyArray<ProviderOptionDescriptor>;
   readonly promptTraits: ReturnType<typeof getPromptControlledTraits>;
   readonly displayedModelSelection: ModelSelection | null;
@@ -650,12 +633,6 @@ function ThreadSettingsSessionProvider(
     if (templateSwitchDisabled) return;
     props.onUpdateTemplateId?.(templateId);
   };
-  const onResetTemplateToDefault =
-    activeTemplate.id !== DEFAULT_ENVIRONMENT_TEMPLATE_ID
-      ? (props.onResetTemplateToDefault ??
-        (() => onSelectTemplate(DEFAULT_ENVIRONMENT_TEMPLATE_ID)))
-      : undefined;
-
   const value = {
     environmentId,
     threadId: props.threadId,
@@ -671,7 +648,6 @@ function ThreadSettingsSessionProvider(
     templateSwitchDisabled,
     templateSwitchDisabledReason: props.templateSwitchDisabledReason,
     onSelectTemplate,
-    onResetTemplateToDefault,
     displayedDescriptors,
     promptTraits,
     displayedModelSelection: props.selectedModel,
@@ -913,12 +889,15 @@ function ThreadSettingsOptionsItem(props: {
         .get(session.environmentId)
         ?.providers.find((provider) => provider.instanceId === session.providerInstanceId) ?? null)
     : null;
-  const titlePreview = resolveTemplateTitlePreview({ template: session.activeTemplate }).preview;
+  const navigation = useNavigation<NativeStackNavigationProp<ThreadSettingsPickerRoutes>>();
+  const locale = useLocale();
   const activeTemplateBudget = estimateTemplateStartupBudget({
     template: session.activeTemplate,
     configuredMcpServerNames: session.configuredMcpServerNames,
   });
-  const activeTemplateCompactBudget = formatTemplateCompactBudget(activeTemplateBudget, m);
+  const tokens = activeTemplateBudget.totalTokens.toLocaleString(locale, {
+    maximumSignificantDigits: activeTemplateBudget.totalTokens >= 1000 ? 1 : 2,
+  });
 
   return (
     <View className="px-[10px] pt-[10px] pb-[12px]">
@@ -1013,7 +992,6 @@ function ThreadSettingsOptionsItem(props: {
         })}
         <Animated.View layout={THREAD_SETTINGS_OPTIONS_LAYOUT_TRANSITION}>
           <OptionMenu
-            isLast
             wrapText
             label={gt`Permissions`}
             value={(() => {
@@ -1032,83 +1010,15 @@ function ThreadSettingsOptionsItem(props: {
             }))}
           />
         </Animated.View>
-      </Animated.View>
-      <View className="mt-3 mb-1.5 flex-row items-center gap-1.5 pl-1.5">
-        <Text className="text-xs font-t3-semibold text-foreground-muted">
-          <T>Environment template</T>
-        </Text>
-        <Text className="shrink text-xs text-foreground-muted" numberOfLines={1}>
-          {`· ${activeTemplateCompactBudget}`}
-        </Text>
-      </View>
-      {titlePreview ? (
-        <Text className="mb-2 pl-1.5 text-xs text-foreground-muted" numberOfLines={1}>
-          {titlePreview}
-        </Text>
-      ) : null}
-      <Animated.View
-        className="overflow-hidden rounded-2xl bg-grouped-card"
-        layout={THREAD_SETTINGS_OPTIONS_LAYOUT_TRANSITION}
-      >
-        <OptionMenu
-          isLast={session.onResetTemplateToDefault === undefined}
+        <TemplatePickerRow
           label={gt({ context: "environment template picker label" })`Template`}
-          accessibilityName={gt`Environment template`}
-          value={`${session.activeTemplate.name} · ${activeTemplateCompactBudget}`}
-          choices={session.availableTemplates.map((template) => {
-            const estimate = estimateTemplateStartupBudget({
-              template,
-              configuredMcpServerNames: session.configuredMcpServerNames,
-            });
-            const baseDescription =
-              session.templateSwitchDisabledReason ??
-              `${m(TEMPLATE_MODE_LABELS[template.mode])} · ${formatTemplateStartupBudget(estimate, m)}`;
-            const hasStarterPrompt = (template.starterPrompt?.trim().length ?? 0) > 0;
-            return {
-              id: template.id,
-              label: template.name,
-              description: [
-                baseDescription,
-                resolveTemplateTitlePreview({ template }).preview,
-                hasStarterPrompt ? gt`Starter prompt` : undefined,
-              ]
-                .filter(Boolean)
-                .join(" · "),
-              disabled: session.templateSwitchDisabled,
-              selected: template.id === session.activeTemplate.id,
-              onPress: () => session.onSelectTemplate(template.id),
-            };
-          })}
+          value={session.activeTemplate.name}
+          onPress={() => navigation.navigate("ThreadSettingsTemplates")}
         />
-        {session.onResetTemplateToDefault !== undefined ? (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={gt`Reset to Default`}
-            accessibilityState={{ disabled: session.templateSwitchDisabled }}
-            disabled={session.templateSwitchDisabled}
-            className="ml-[16px] min-h-[44px] flex-row items-center gap-2 pr-[14px] py-[10px] active:opacity-60 disabled:opacity-45"
-            onPress={() => {
-              void Haptics.selectionAsync();
-              session.onResetTemplateToDefault?.();
-            }}
-          >
-            <SymbolView
-              name="arrow.uturn.backward"
-              size={14}
-              tintColorClassName="accent-primary-text"
-              type="monochrome"
-            />
-            <Text className="text-sm font-t3-medium text-primary-text">
-              <T>Reset to Default</T>
-            </Text>
-          </Pressable>
-        ) : null}
       </Animated.View>
-      {session.templateSwitchDisabledReason ? (
-        <Text className="mt-1 px-1.5 text-xs text-foreground-muted">
-          {session.templateSwitchDisabledReason}
-        </Text>
-      ) : null}
+      <Text className="mt-1.5 px-1.5 text-xs text-foreground-muted">
+        {gt`Adds about ${{ tokens }} tokens when the thread starts`}
+      </Text>
     </View>
   );
 }
@@ -1410,7 +1320,40 @@ function ThreadSettingsMainContent(props: {
   );
 }
 
-const ThreadSettingsPickerStack = createNativeStackNavigator<{ ThreadSettingsModels: undefined }>();
+type ThreadSettingsPickerRoutes = {
+  ThreadSettingsModels: undefined;
+  ThreadSettingsTemplates: undefined;
+};
+const ThreadSettingsPickerStack = createNativeStackNavigator<ThreadSettingsPickerRoutes>();
+
+function ThreadSettingsTemplatesScreen() {
+  const gt = useGT();
+  const session = useThreadSettingsSession();
+  const navigation = useNavigation();
+  const back = () => navigation.goBack();
+  return (
+    <>
+      <AppBar
+        title={gt({ context: "environment template picker label" })`Template`}
+        onBack={back}
+        hideBottomBorder
+      />
+      <ScreenContent surface="screen">
+        <TemplatePicker
+          templates={session.availableTemplates}
+          selectedId={session.activeTemplate.id}
+          disabledReason={
+            session.templateSwitchDisabled
+              ? (session.templateSwitchDisabledReason ?? gt`You cannot change the template now.`)
+              : undefined
+          }
+          onSelect={session.onSelectTemplate}
+          onBack={back}
+        />
+      </ScreenContent>
+    </>
+  );
+}
 
 function ThreadSettingsModelsScreen() {
   const gt = useGT();
@@ -1458,6 +1401,10 @@ export function ThreadSettingsPickerScreen(props: ThreadSettingsSessionProps) {
           name="ThreadSettingsModels"
           component={ThreadSettingsModelsScreen}
           options={{ headerBackVisible: false, title: "" }}
+        />
+        <ThreadSettingsPickerStack.Screen
+          name="ThreadSettingsTemplates"
+          component={ThreadSettingsTemplatesScreen}
         />
       </ThreadSettingsPickerStack.Navigator>
     </ThreadSettingsSessionProvider>
@@ -1591,7 +1538,6 @@ export function ExistingThreadSettingsRouteScreen({
       templateSwitchDisabled={templateSwitchDisabled}
       templateSwitchDisabledReason={templateSwitchDisabledReason}
       onUpdateTemplateId={updateThreadTemplate}
-      onResetTemplateToDefault={() => updateThreadTemplate(DEFAULT_ENVIRONMENT_TEMPLATE_ID)}
       onClose={() => navigation.goBack()}
     />
   );
@@ -1617,7 +1563,6 @@ export function NewTaskThreadSettingsRouteScreen() {
       onUpdateRuntimeMode={flow.setRuntimeMode}
       templateId={flow.effectiveTemplateId}
       onUpdateTemplateId={(templateId) => flow.setTemplateId(templateId)}
-      onResetTemplateToDefault={() => flow.setTemplateId(DEFAULT_ENVIRONMENT_TEMPLATE_ID)}
       onClose={() => navigation.goBack()}
     />
   );

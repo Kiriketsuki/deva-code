@@ -57,6 +57,8 @@ import IconClock from "@tabler/icons-react-native/IconClock";
 import IconInbox from "@tabler/icons-react-native/IconInbox";
 import IconClipboard from "@tabler/icons-react-native/IconClipboard";
 import IconCode from "@tabler/icons-react-native/IconCode";
+import IconCrown from "@tabler/icons-react-native/IconCrown";
+import IconBrowser from "@tabler/icons-react-native/IconBrowser";
 import IconCopy from "@tabler/icons-react-native/IconCopy";
 import IconCursorText from "@tabler/icons-react-native/IconCursorText";
 import IconDatabase from "@tabler/icons-react-native/IconDatabase";
@@ -220,6 +222,8 @@ const ANDROID_ICON_BY_SF_SYMBOL = {
   ticket: IconTicket,
   cloud: IconCloud,
   cube: IconBox,
+  crown: IconCrown,
+  macwindow: IconBrowser,
   "chevron.down": IconChevronDown,
   "character.cursor.ibeam": IconCursorText,
   "chevron.left": IconChevronLeft,
