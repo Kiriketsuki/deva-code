@@ -29,6 +29,7 @@ import {
   draftToPreviewTemplate,
   formatTemplateCompactBudget,
   formatTemplateStartupBudget,
+  groupTemplateTiles,
   planCustomTemplateDeletePatch,
   planCustomTemplateSavePatch,
   PROVIDER_SUPPRESSION_ORDER,
@@ -76,11 +77,16 @@ vi.mock("react-native", () => {
       children?: ReactNode;
       accessibilityLabel?: string;
       accessibilityRole?: string;
+      accessibilityHint?: string;
+      accessibilityState?: { checked?: boolean; disabled?: boolean };
       disabled?: boolean;
       onPress?: () => void;
     }) => (
       <button
         role={props.accessibilityRole}
+        aria-checked={props.accessibilityState?.checked}
+        aria-disabled={props.accessibilityState?.disabled}
+        aria-description={props.accessibilityHint}
         aria-label={props.accessibilityLabel}
         disabled={props.disabled}
         onClick={props.onPress}
@@ -128,6 +134,7 @@ vi.mock("../../components/ui/Chip", () => ({
   ),
 }));
 vi.mock("../../components/ui/Menu", () => ({ Menu: Children }));
+vi.mock("expo-haptics", () => ({ selectionAsync: vi.fn() }));
 vi.mock("../../components/ui/ScreenScrollView", () => ({ ScreenScrollView: Children }));
 vi.mock("../../components/ui/SegmentedControl", () => ({
   SegmentedControl: (props: {
@@ -195,6 +202,22 @@ function makeSettingsTarget(
 }
 
 describe("SettingsTemplatesRouteScreen logic", () => {
+  it("groups presets in picker order and keeps custom overrides out of the built-in groups", () => {
+    const presets = Object.values(BUILTIN_ENVIRONMENT_TEMPLATES).reverse();
+    const ids = (templates: EnvironmentTemplate[]) =>
+      groupTemplateTiles(templates).map((group) => group.templates.map((item) => item.id));
+    expect(ids(presets)).toEqual([
+      ["default", "minimal"],
+      ["owner", "orchestrator", "answerer"],
+      ["coder", "fix", "review", "plan", "research", "browser-qa"],
+    ]);
+    const custom = { ...BUILTIN_ENVIRONMENT_TEMPLATES.owner, builtIn: false, name: "Custom" };
+    expect(ids([BUILTIN_ENVIRONMENT_TEMPLATES.answerer, custom])).toEqual([
+      ["answerer"],
+      ["owner"],
+    ]);
+  });
+
   it("lists all built-in presets with live startup token and byte budgets", () => {
     const templates = listEnvironmentTemplates(DEFAULT_SERVER_SETTINGS);
     expect(templates.map((template) => template.id)).toEqual([...BUILTIN_ENVIRONMENT_TEMPLATE_IDS]);
@@ -699,6 +722,48 @@ describe("SettingsTemplatesRouteScreen field labels", () => {
       input.dispatchEvent(new Event("input", { bubbles: true }));
     });
   };
+
+  it("offers accessible template choices without internal data and returns after selection", async () => {
+    const custom = {
+      ...BUILTIN_ENVIRONMENT_TEMPLATES.coder,
+      builtIn: false,
+      id: "notes",
+      name: "Notes",
+      description: "",
+      starterPrompt: "Private instructions",
+    };
+    mocks.targets = [
+      makeSettingsTarget(localEnvId, {
+        ...DEFAULT_SERVER_SETTINGS,
+        environmentTemplates: { notes: custom },
+      }),
+    ];
+    act(() => root.render(<SettingsTemplatesRouteScreen />));
+    act(() => button("Default template, Default").click());
+    expect(container.textContent).toContain("Your templates");
+    expect(container.textContent).not.toMatch(/\{\{|tok|KB|Private instructions/);
+    expect(button("Notes").textContent).toBe("Notes");
+    expect(button("Default").getAttribute("role")).toBe("radio");
+    expect(button("Default").getAttribute("aria-checked")).toBe("true");
+    expect(button("Coder").getAttribute("aria-checked")).toBe("false");
+    expect(button("Coder").getAttribute("aria-description")).toBe("Builds a change in the code");
+    await act(async () => button("Coder").click());
+    expect(mocks.writeSettings.mock.calls[0]?.[1]).toEqual([
+      { environmentId: localEnvId, patch: { defaultEnvironmentTemplateId: "coder" } },
+    ]);
+    expect(container.querySelector('[role="radio"]')).toBeNull();
+    button("Default template, Default");
+  });
+
+  it("blocks changes when the selected environment is read only", () => {
+    mocks.targets = [makeSettingsTarget(remoteEnvId, DEFAULT_SERVER_SETTINGS)];
+    act(() => root.render(<SettingsTemplatesRouteScreen />));
+    act(() => button("Default template, Default").click());
+    expect(button("Coder").getAttribute("aria-disabled")).toBe("true");
+    expect(button("Coder").disabled).toBe(true);
+    act(() => button("Coder").click());
+    expect(mocks.writeSettings).not.toHaveBeenCalled();
+  });
 
   it("names the allowed MCP servers, native provider switches and child spawning in the editor", () => {
     act(() => button("New custom template").click());

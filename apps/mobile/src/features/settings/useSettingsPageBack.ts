@@ -9,7 +9,7 @@ import { useAdaptiveWorkspaceLayout } from "../layout/adaptive-workspace-context
  * The page's Back action, or undefined for the first page beside the Settings list on wide
  * Android: that page roots the detail column, so Back leaves Settings rather than emptying it.
  */
-export function useSettingsPageBack() {
+export function useSettingsPageBack(onBack?: () => void) {
   const navigation = useNavigation();
   const route = useRoute();
   const { layout } = useAdaptiveWorkspaceLayout();
@@ -17,9 +17,11 @@ export function useSettingsPageBack() {
   const below = routes[routes.findIndex((candidate) => candidate.key === route.key) - 1];
   const columnRoot =
     Platform.OS === "android" && layout.usesSplitView && below?.name === "Settings";
-  useHardwareBack(columnRoot, () => {
-    resetAndroidWorkspace(navigation);
+  useHardwareBack(columnRoot || onBack !== undefined, () => {
+    if (onBack) onBack();
+    else resetAndroidWorkspace(navigation);
     return true;
   });
+  if (onBack) return onBack;
   return columnRoot ? undefined : () => navigation.goBack();
 }

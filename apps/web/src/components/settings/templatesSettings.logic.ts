@@ -23,10 +23,12 @@ import {
 } from "@deva/contracts";
 import {
   DEVA_TOOLKIT_TOOLS,
+  estimateTemplateStartupBudget,
   resolveTemplateToolkitVisibility,
   suggestCustomTemplateId,
   type TemplateStartupBudgetEstimate,
 } from "@deva/shared/environmentTemplates";
+import { templatePickerDescription } from "@deva/shared/environmentTemplatesCopy";
 import * as Schema from "effect/Schema";
 import { mSource, msg, type Msg } from "gt-react";
 
@@ -258,6 +260,29 @@ export function formatCompactTemplateBudget(
       ? `${(estimate.totalTokens / 1_000).toFixed(1)}k`
       : String(estimate.totalTokens);
   return resolve(msg`~${{ tokens }} tok`);
+}
+
+export function buildTemplatePickerOptions(input: {
+  readonly templates: readonly EnvironmentTemplate[];
+  readonly configuredMcpServerNames: readonly string[];
+  readonly knownSkillCount: number;
+  readonly resolve?: MessageResolver;
+}) {
+  const resolve = input.resolve ?? mSource;
+  return input.templates.map((template) => {
+    const { totalTokens } = estimateTemplateStartupBudget({
+      template,
+      configuredMcpServerNames: input.configuredMcpServerNames,
+      knownSkillCount: input.knownSkillCount,
+    });
+    const tokens = totalTokens.toLocaleString();
+    return {
+      id: template.id,
+      name: template.name,
+      description: templatePickerDescription(template, resolve),
+      budget: resolve(msg`~${{ tokens }} tokens`),
+    };
+  });
 }
 
 /** Counts unique skills discovered across all provider snapshots for an environment. */

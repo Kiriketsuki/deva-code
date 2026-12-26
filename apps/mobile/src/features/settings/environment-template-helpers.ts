@@ -33,6 +33,23 @@ const CUSTOM_TEMPLATE_ID_PATTERN = /^[a-z0-9][a-z0-9_-]{0,47}$/;
 const MCP_SERVER_NAME_PATTERN = /^[a-z][a-z0-9_-]{0,47}$/;
 const RESERVED_MCP_NAMES = new Set(["deva-code", "deva-code-direct"]);
 
+export function groupTemplateTiles(templates: readonly EnvironmentTemplate[]) {
+  const presets = new Map(templates.filter((item) => item.builtIn).map((item) => [item.id, item]));
+  const ordered = (...ids: string[]) => ids.flatMap((id) => presets.get(id) ?? []);
+  return [
+    { title: msg("General"), templates: ordered("default", "minimal") },
+    {
+      title: msg({ context: "Templates for leading a project" })`Lead`,
+      templates: ordered("owner", "orchestrator", "answerer"),
+    },
+    {
+      title: msg("Work"),
+      templates: ordered("coder", "fix", "review", "plan", "research", "browser-qa"),
+    },
+    { title: msg("Your templates"), templates: templates.filter((item) => !item.builtIn) },
+  ].filter((group) => group.templates.length > 0);
+}
+
 export const PROVIDER_SUPPRESSION_ORDER = [
   "claudeAgent",
   "codex",
