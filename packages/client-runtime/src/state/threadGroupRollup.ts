@@ -8,7 +8,7 @@ import type { ThreadCoordinationState } from "./threadCoordination.ts";
 import { threadGroupIcons, threadGroupPullRequestCount } from "./threadGroups.ts";
 import { resolveProjectFolderDot, type ThreadListGroupHeading } from "./threadListLayout.ts";
 import { resolveThreadRowState, threadRowStateInput } from "./threadRowState.ts";
-import { resolveThreadListRowStatus } from "./threadStatus.ts";
+import { listedThreadRequests } from "./threadStatus.ts";
 import { buildThreadGroupTree } from "./threadTopology.ts";
 
 type Threads = ReadonlyArray<EnvironmentThreadShell>;
@@ -229,7 +229,7 @@ export function rollUpThreadGroups(input: ThreadGroupRollupInput): ThreadGroupRo
     thread.group ? pathOf(thread.group.id).at(-1)! : null;
 
   const open = input.open.flat();
-  const openKeys = new Set(open.map(keyOf));
+  const requests = listedThreadRequests(input.open);
   const classifyState = (thread: EnvironmentThreadShell): ThreadGroupThreadState => {
     const key = keyOf(thread);
     const coordination = input.coordination.get(key);
@@ -244,17 +244,8 @@ export function rollUpThreadGroups(input: ThreadGroupRollupInput): ThreadGroupRo
       snoozed: false,
       woke: false,
     });
-    if (state?.kind === "needs-you") return "needs-you";
-    // A child without a row, such as a subagent, can ask only through this row.
-    const status = resolveThreadListRowStatus(thread);
-    const copied = status === "approval" || status === "input" || status === "action";
-    // A failed or limited child needs attention too, but it does not ask.
-    const listedChildAsks = coordination?.activeChildren.some(
-      ({ reason, threadKey }) =>
-        (reason === "approval" || reason === "input" || reason === "action") &&
-        openKeys.has(threadKey),
-    );
-    if (copied && !listedChildAsks) return "needs-you";
+    if (requests.has(thread) || (state?.kind === "needs-you" && state.reason === "queue"))
+      return "needs-you";
     if (state?.kind === "failed") return "failed";
     if (state?.kind === "limited") return "limited";
     if (state?.kind === "connection" && state.status === "offline") return "offline";

@@ -1,3 +1,4 @@
+import { scopedThreadKey } from "../environment/scoped.ts";
 import { resolveThreadConnectionStatus, type EnvironmentThreadShell } from "./models.ts";
 import { hasUnseenRunFailure } from "./threadSettled.ts";
 
@@ -74,6 +75,40 @@ export function resolveThreadRequest(thread: ThreadListStatusInput) {
     return waitsOnlyOnUserAction(thread) ? "action" : "input";
   }
   return null;
+}
+
+/** Attribute each request to the closest row in the current list, across all sections. */
+export function listedThreadRequests(
+  sections: ReadonlyArray<ReadonlyArray<EnvironmentThreadShell>>,
+) {
+  type Kind = "approval" | "input" | "action";
+  const nearest = new Map<string, { thread: EnvironmentThreadShell; depth: number; kind: Kind }>();
+  for (const section of sections) {
+    for (const thread of section) {
+      const sources = thread.pendingRequestSources;
+      const own = resolveThreadRequest(
+        sources ? { ...thread, pendingSubagentRequest: null } : thread,
+      );
+      if (own) {
+        nearest.set(scopedThreadKey({ environmentId: thread.environmentId, threadId: thread.id }), {
+          thread,
+          depth: 0,
+          kind: own,
+        });
+      }
+      if (!sources) continue;
+      for (const [source, { depth, kind }] of sources) {
+        if ((nearest.get(source)?.depth ?? Infinity) > depth) {
+          nearest.set(source, { thread, depth, kind: kind === "approval" ? kind : "input" });
+        }
+      }
+    }
+  }
+  const requests = new Map<EnvironmentThreadShell, Kind>();
+  for (const { thread, kind } of nearest.values()) {
+    if (!requests.has(thread) || kind === "approval") requests.set(thread, kind);
+  }
+  return requests;
 }
 
 export function resolveThreadListStatus(thread: ThreadListStatusInput): ThreadListStatus {
