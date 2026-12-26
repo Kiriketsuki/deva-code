@@ -196,11 +196,10 @@ function WorkspaceAppBarView(props: WorkspaceAppBarProps) {
               <RNHostView matchContents={{ vertical: true }}>
                 <View
                   collapsable={false}
-                  className="justify-center"
                   style={{ height: ACTION_SIZE }}
                   onLayout={(event) => setTitleWidth(event.nativeEvent.layout.width)}
                 >
-                  <View style={{ width: titleWidth }}>
+                  <View className="flex-1 justify-center" style={{ width: titleWidth }}>
                     {props.titleContent ?? (
                       <AppText
                         textRole="title"
