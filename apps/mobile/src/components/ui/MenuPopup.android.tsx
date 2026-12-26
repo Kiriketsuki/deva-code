@@ -107,7 +107,7 @@ export function MenuPopupItems(
             </DropdownMenuItem.LeadingIcon>
           ) : null}
           <DropdownMenuItem.Text>
-            <Column>
+            <Column modifiers={action.subtitle ? [padding(0, 8 * scale, 0, 8 * scale)] : []}>
               <Text
                 style={{ typography: "bodyLarge", ...body }}
                 maxLines={action.title.includes("…") ? 1 : undefined}

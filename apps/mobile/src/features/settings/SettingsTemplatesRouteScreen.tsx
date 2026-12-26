@@ -31,7 +31,7 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import { Chip } from "../../components/ui/Chip";
 import * as Dialog from "../../components/ui/Dialog";
-import { Menu } from "../../components/ui/Menu";
+import { TemplatePicker, TemplatePickerRow } from "./TemplatePicker";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
 import { SegmentedControl } from "../../components/ui/SegmentedControl";
 import { cn } from "../../lib/cn";
@@ -73,6 +73,7 @@ import {
 import { useSettingsWriter } from "./useSettingsWriter";
 
 type TemplatesView =
+  | { readonly kind: "picker" }
   | { readonly kind: "list" }
   | { readonly kind: "inspect"; readonly templateId: EnvironmentTemplateId }
   | {
@@ -485,8 +486,38 @@ export function SettingsTemplatesRouteScreen() {
       ? null
       : (allTemplates.find((template) => template.id === uniformDefaultTemplateId) ?? null);
 
+  if (view.kind === "picker") {
+    const back = () => setView({ kind: "list" });
+    return (
+      <SettingsScreen
+        title={gt({ context: "environment template picker label" })`Template`}
+        onBack={back}
+        guardBack
+      >
+        <TemplatePicker
+          templates={allTemplates}
+          selectedId={uniformDefaultTemplateId}
+          disabledReason={
+            canWriteDefaultTemplate
+              ? undefined
+              : (managedDefault ?? gt`You cannot change the default template now.`)
+          }
+          onSelect={(id) => {
+            if (canWriteDefaultTemplate) void runScopedWrite({ defaultEnvironmentTemplateId: id });
+          }}
+          onBack={back}
+        />
+      </SettingsScreen>
+    );
+  }
+
   return (
-    <SettingsScreen title={screenTitle} actions={headerActions} menus={[environmentMenu]}>
+    <SettingsScreen
+      title={screenTitle}
+      guardBack={false}
+      actions={headerActions}
+      menus={[environmentMenu]}
+    >
       <ScrollView
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="on-drag"
@@ -560,56 +591,11 @@ export function SettingsTemplatesRouteScreen() {
                 gt`Applied to new threads unless overridden by a project or thread.`
               }
             >
-              <Menu
-                accessible
-                accessibilityRole="button"
-                accessibilityLabel={gt`Default template, ${{
-                  value: defaultTemplate?.name ?? gt`Mixed`,
-                }}`}
-                actions={allTemplates.map((template) => {
-                  const estimate = budgetFor(template);
-                  return {
-                    id: template.id,
-                    title: template.name,
-                    subtitle: `${m(TEMPLATE_MODE_LABELS[template.mode])} · ${formatTemplateStartupBudget(estimate, m)}`,
-                    state: template.id === uniformDefaultTemplateId ? "on" : "off",
-                    attributes: { disabled: !canWriteDefaultTemplate },
-                  };
-                })}
-                onPressAction={({ nativeEvent }) => {
-                  if (!canWriteDefaultTemplate) return;
-                  const chosen = allTemplates.find((item) => item.id === nativeEvent.event);
-                  if (chosen) {
-                    void runScopedWrite({ defaultEnvironmentTemplateId: chosen.id });
-                  }
-                }}
-              >
-                <View className="min-h-14 flex-row items-center gap-3 px-4 py-3">
-                  <View className="min-w-0 flex-1 gap-0.5">
-                    <Text textRole="body" className="text-foreground" numberOfLines={1}>
-                      <T>Default template</T>
-                    </Text>
-                    {defaultTemplate ? (
-                      <Text textRole="footnote" className="text-foreground-muted" numberOfLines={1}>
-                        {formatTemplateStartupBudget(budgetFor(defaultTemplate), m)}
-                      </Text>
-                    ) : null}
-                  </View>
-                  <Text
-                    textRole="footnote"
-                    className="shrink text-right text-foreground-muted"
-                    numberOfLines={1}
-                  >
-                    {defaultTemplate ? defaultTemplate.name : gt`Mixed`}
-                  </Text>
-                  <SymbolView
-                    name="chevron.down"
-                    size={14}
-                    tintColorClassName="accent-chevron"
-                    type="monochrome"
-                  />
-                </View>
-              </Menu>
+              <TemplatePickerRow
+                label={gt`Default template`}
+                value={defaultTemplate?.name ?? gt`Mixed`}
+                onPress={() => setView({ kind: "picker" })}
+              />
             </SettingsSection>
 
             <SettingsSection
