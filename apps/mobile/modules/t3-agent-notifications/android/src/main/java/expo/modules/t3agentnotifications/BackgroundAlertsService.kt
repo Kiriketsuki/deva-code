@@ -87,6 +87,7 @@ class BackgroundAlertsService : Service() {
       instance = null
       detach()
     }
+    BackgroundReconnectAlarm.cancelAll(this)
     finishTask()
     super.onDestroy()
   }
@@ -149,6 +150,7 @@ class BackgroundAlertsService : Service() {
       request++
       instance?.finishTask()
       instance = null
+      BackgroundReconnectAlarm.cancelAll(context)
       complete(false)
       context.stopService(Intent(context, BackgroundAlertsService::class.java))
     }

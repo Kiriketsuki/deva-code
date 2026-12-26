@@ -182,4 +182,15 @@ class BackgroundFrameSourceTest {
     assertEquals(before + 1, frames.size)
     assertTrue(display.waiting.single() === loop)
   }
+
+  @Test
+  fun slowTicksWaitWhileUptimeClockStandsStill() {
+    source.slow = true
+    source.postFrameCallback(loop)
+    // Uptime does not advance during deep sleep, so no delayed tick runs until uptime resumes.
+    clock.advance(0)
+    assertTrue(frames.isEmpty())
+    clock.advance(BackgroundFrameSource.TICK_MS)
+    assertEquals(listOf((1_000L + BackgroundFrameSource.TICK_MS) * MS), frames)
+  }
 }

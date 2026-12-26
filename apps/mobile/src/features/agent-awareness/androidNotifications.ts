@@ -6,6 +6,12 @@ interface AndroidAgentNotifications {
   startBackgroundAlerts?(channel: string, title: string): Promise<boolean>;
   stopBackgroundAlerts?(): Promise<void>;
   backgroundAlertsRunning?(): boolean;
+  syncBackgroundReconnectAlarm?(alertsActive: boolean, missingIds: ReadonlyArray<string>): boolean;
+  finishBackgroundReconnectAttempt?(): void;
+  addListener?(
+    eventName: "onBackgroundReconnectAlarm",
+    listener: (event?: { readonly rescheduled?: boolean }) => void,
+  ): { remove(): void };
   configure(deviceId: string, userId: string, scheme: string, ongoingEnabled: boolean): void;
   clear(): void;
   setThreadOnScreen?(path: string | null): void;
@@ -29,6 +35,24 @@ export function androidBackgroundAlerts(channel: string, title: string) {
     start: async () => (await native?.startBackgroundAlerts?.(channel, title)) ?? false,
     stop: stopBackgroundAlerts,
   };
+}
+
+export function syncAndroidBackgroundReconnectAlarm(
+  alertsActive: boolean,
+  missingIds: ReadonlyArray<string>,
+): boolean {
+  return native?.syncBackgroundReconnectAlarm?.(alertsActive, missingIds) ?? true;
+}
+
+export function finishAndroidBackgroundReconnectAttempt(): void {
+  native?.finishBackgroundReconnectAttempt?.();
+}
+
+export function subscribeAndroidBackgroundReconnectAlarm(
+  listener: (event?: { readonly rescheduled?: boolean }) => void,
+): () => void {
+  const subscription = native?.addListener?.("onBackgroundReconnectAlarm", listener);
+  return () => subscription?.remove();
 }
 
 export function supportsAndroidAgentNotifications(): boolean {
