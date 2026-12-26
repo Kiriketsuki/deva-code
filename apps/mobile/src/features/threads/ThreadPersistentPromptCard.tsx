@@ -81,7 +81,7 @@ export function ThreadPersistentPromptCard({
         onPress={open}
         className="mb-2 min-h-11 flex-row items-center gap-2 px-2 active:opacity-70"
       >
-        <SymbolView name="doc.text" size={16} tintColorClassName="text-foreground-muted" />
+        <SymbolView name="doc.text" size={16} tintColorClassName="accent-icon-muted" />
         <Text className="text-sm text-foreground-muted">
           {canEdit ? gt`Add Constitution` : gt`No Constitution`}
         </Text>

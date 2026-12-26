@@ -1,6 +1,6 @@
 {
   "name": "@deva/desktop",
-  "version": "0.44.4",
+  "version": "0.44.6",
   "private": true,
   "type": "module",
   "main": "dist-electron/boot.cjs",

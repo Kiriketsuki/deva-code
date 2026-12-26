@@ -1,5 +1,5 @@
 import { useRef } from "react";
-import type { GroupCardItem } from "../home/home-group-items";
+import type { GroupCardItem, GroupCardThreadItem } from "../home/home-group-items";
 import type { ThreadListRowItem } from "./threadList";
 import type { ThreadListShelfSpacerItem } from "./thread-list-shelf-anchor";
 
@@ -108,11 +108,12 @@ function prepareGroupCardAnchorTransition<ItemT extends ScrollAnchorItem>(
   prev: ReadonlyArray<ItemT>,
   next: ReadonlyArray<ItemT>,
 ): (item: ItemT) => boolean {
-  const prevByKey = new Map<string, ItemT>();
-  for (const item of prev) prevByKey.set(item.key, item);
+  const previousIndex = new Map<string, number>();
+  prev.forEach((item, index) => previousIndex.set(item.key, index));
+  const oldItem = (key: string) => prev[previousIndex.get(key) ?? -1];
   // A user fold or unfold changes the tapped line's own state; refuse anchoring so it stays put.
   for (const item of next) {
-    const old = prevByKey.get(item.key);
+    const old = oldItem(item.key);
     if (!old || old.type !== item.type) continue;
     if (
       old.type === "group-card-header" &&
@@ -147,15 +148,47 @@ function prepareGroupCardAnchorTransition<ItemT extends ScrollAnchorItem>(
       return NEVER_ANCHOR;
     }
   }
+  // Keep a longest increasing subsequence of old positions per contiguous part.
+  // A finish jumping to the front leaves the rows it passed available as anchors.
+  const steady = new Set<string>();
+  const tails: number[] = [];
+  const predecessor: Array<number | undefined> = [];
+  const finishPart = () => {
+    for (let i = tails.at(-1); i !== undefined; i = predecessor[i]) {
+      steady.add(prev[i]!.key);
+    }
+    tails.length = 0;
+  };
+  let last: GroupCardThreadItem | undefined;
+  for (const row of next) {
+    if (row.type !== "group-card-thread") continue;
+    const index = previousIndex.get(row.key);
+    if (index === undefined) continue;
+    const old = prev[index]!;
+    if (old.type !== row.type || old.cardId !== row.cardId || old.part !== row.part) continue;
+    if (last && (last.cardId !== row.cardId || last.part !== row.part)) finishPart();
+    last = row;
+
+    // The smallest tail for each length favors the earlier old row in a two-row swap.
+    let lo = 0;
+    let hi = tails.length;
+    while (lo < hi) {
+      const mid = Math.floor((lo + hi) / 2);
+      if (tails[mid]! < index) lo = mid + 1;
+      else hi = mid;
+    }
+    predecessor[index] = tails[lo - 1];
+    tails[lo] = index;
+  }
+  finishPart();
   return (item) => {
-    const old = prevByKey.get(item.key);
+    const old = oldItem(item.key);
     if (!old || old.type !== item.type) return false;
     switch (item.type) {
       case "group-card-thread":
         return (
           old.type === "group-card-thread" &&
-          old.cardId === item.cardId &&
-          old.part === item.part &&
+          steady.has(item.key) &&
           old.row.item.pinned === item.row.item.pinned &&
           old.row.item.snoozed === item.row.item.snoozed
         );
