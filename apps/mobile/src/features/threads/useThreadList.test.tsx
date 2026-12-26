@@ -761,7 +761,7 @@ it("anchors a scrolled group screen on steady items across data changes and refu
   const NOW = "2026-12-20T12:00:00.000Z";
   const shell = (
     id: string,
-    group: ThreadGroup,
+    group: ThreadGroup | null,
     extra: Partial<EnvironmentThreadShell> = {},
   ): EnvironmentThreadShell =>
     makeThreadShellFixture({
@@ -838,7 +838,7 @@ it("anchors a scrolled group screen on steady items across data changes and refu
     });
     return groupScreenItems({
       rows,
-      content: threadGroupContent(rollup, "farm"),
+      content: threadGroupContent(rollup, threads[0]?.group ? "farm" : null),
       stateByThreadKey: rollup.stateByThreadKey,
       collapsedGroupIds: new Set(options.collapsed ?? []),
       expandedQuietCardIds: new Set(options.expandedQuiet ?? []),
@@ -859,6 +859,19 @@ it("anchors a scrolled group screen on steady items across data changes and refu
   };
   const barnWorkKey = "list-thread:environment-1:b-work";
   const barnHeaderKey = "group-card-header:barn";
+
+  // In No group a recent finish can move within Done after the working shelf releases it.
+  const doneRow = (id: string) =>
+    findItem(buildCards([shell(id, null, done)]), `list-thread:environment-1:${id}`);
+  const above = doneRow("above");
+  const finish = doneRow("finish");
+  const below = doneRow("below");
+  const before = [above, finish, below];
+  const after = [finish, above, below];
+  expect(shouldRestoreScrollAnchorItem(before, after, finish)).toBe(false);
+  expect(shouldRestoreScrollAnchorItem(before, after, below)).toBe(true);
+  expect(shouldRestoreScrollAnchorItem(before, [finish, below], finish)).toBe(true);
+  expect(shouldRestoreScrollAnchorItem(before, [doneRow("new"), ...before], finish)).toBe(true);
 
   // 1. New thread arrives in upper card (with a new Working part heading): lower visible row anchors.
   const withNewWork = buildCards([shell("f-work", FARM, working), ...baseThreads]);

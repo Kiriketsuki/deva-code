@@ -1,5 +1,5 @@
 import { useRef } from "react";
-import type { GroupCardItem } from "../home/home-group-items";
+import type { GroupCardItem, GroupCardThreadItem } from "../home/home-group-items";
 import type { ThreadListRowItem } from "./threadList";
 import type { ThreadListShelfSpacerItem } from "./thread-list-shelf-anchor";
 
@@ -108,11 +108,12 @@ function prepareGroupCardAnchorTransition<ItemT extends ScrollAnchorItem>(
   prev: ReadonlyArray<ItemT>,
   next: ReadonlyArray<ItemT>,
 ): (item: ItemT) => boolean {
-  const prevByKey = new Map<string, ItemT>();
-  for (const item of prev) prevByKey.set(item.key, item);
+  const previousIndex = new Map<string, number>();
+  prev.forEach((item, index) => previousIndex.set(item.key, index));
+  const oldItem = (key: string) => prev[previousIndex.get(key) ?? -1];
   // A user fold or unfold changes the tapped line's own state; refuse anchoring so it stays put.
   for (const item of next) {
-    const old = prevByKey.get(item.key);
+    const old = oldItem(item.key);
     if (!old || old.type !== item.type) continue;
     if (
       old.type === "group-card-header" &&
@@ -147,13 +148,33 @@ function prepareGroupCardAnchorTransition<ItemT extends ScrollAnchorItem>(
       return NEVER_ANCHOR;
     }
   }
+  // Each part is contiguous. Scan both ways to catch both ends of every crossing,
+  // ignoring rows that entered or left the part.
+  const crossed = new Set<string>();
+  for (const direction of [1, -1]) {
+    let last: GroupCardThreadItem | undefined;
+    let furthest = -Infinity;
+    for (let i = direction === 1 ? 0 : next.length - 1; i >= 0 && i < next.length; i += direction) {
+      const row = next[i]!;
+      if (row.type !== "group-card-thread") continue;
+      const index = previousIndex.get(row.key);
+      if (index === undefined) continue;
+      const old = prev[index]!;
+      if (old.type !== row.type || old.cardId !== row.cardId || old.part !== row.part) continue;
+      if (last?.cardId !== row.cardId || last.part !== row.part) furthest = -Infinity;
+      if (index * direction < furthest) crossed.add(row.key);
+      else furthest = index * direction;
+      last = row;
+    }
+  }
   return (item) => {
-    const old = prevByKey.get(item.key);
+    const old = oldItem(item.key);
     if (!old || old.type !== item.type) return false;
     switch (item.type) {
       case "group-card-thread":
         return (
           old.type === "group-card-thread" &&
+          !crossed.has(item.key) &&
           old.cardId === item.cardId &&
           old.part === item.part &&
           old.row.item.pinned === item.row.item.pinned &&

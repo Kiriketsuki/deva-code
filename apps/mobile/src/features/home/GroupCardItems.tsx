@@ -9,8 +9,10 @@ import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Menu } from "../../components/ui/Menu";
 import { cn } from "../../lib/cn";
+import { flattenThemeColor } from "../../lib/mobileTheme";
 import { groupQueueCountsAtom } from "../../state/coordinatorQueues";
 import { GroupQueueControls, useQueueCountLabels } from "../queues/QueueControls";
+import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { ThreadGroupIcon } from "../threads/ThreadGroupEditSheet";
 import { useThreadGroupMenu } from "../threads/ThreadListGroupHeader";
 import {
@@ -58,6 +60,12 @@ function GroupCardFrame(props: {
     cardContinuesBelow = false,
   } = props;
   const { scale } = useWindowDimensions();
+  const { themeVariables } = useAppearancePreferences();
+  // The rails overlap across slices, so paint the translucent border over the screen only once.
+  const backgroundColor = flattenThemeColor(
+    themeVariables["--color-border"],
+    themeVariables["--color-screen"],
+  );
   const overlap = groupCardSliceOverlap(scale);
   const cardLeft = GROUP_CARD_OUTER_INSET + rail.depth * indentStep;
   const ownColumn = rail.depth - 1;
@@ -79,8 +87,8 @@ function GroupCardFrame(props: {
         >
           {rail.ancestorContinues[0] ? (
             <View
-              className="bg-border"
               style={{
+                backgroundColor,
                 position: "absolute",
                 left: railOffsetX(0, indentStep),
                 top: -overlap,
@@ -91,8 +99,8 @@ function GroupCardFrame(props: {
           ) : null}
           {rail.ancestorContinues[1] ? (
             <View
-              className="bg-border"
               style={{
+                backgroundColor,
                 position: "absolute",
                 left: railOffsetX(1, indentStep),
                 top: -overlap,
@@ -104,8 +112,8 @@ function GroupCardFrame(props: {
           {ownColumn >= 0 && elbow ? (
             <>
               <View
-                className="bg-border"
                 style={{
+                  backgroundColor,
                   position: "absolute",
                   left: ownRailX,
                   top: -overlap,
@@ -114,8 +122,8 @@ function GroupCardFrame(props: {
                 }}
               />
               <View
-                className="bg-border"
                 style={{
+                  backgroundColor,
                   position: "absolute",
                   left: ownRailX,
                   top: HEADER_ELBOW_TOP,
@@ -125,8 +133,8 @@ function GroupCardFrame(props: {
               />
               {rail.ownContinues ? (
                 <View
-                  className="bg-border"
                   style={{
+                    backgroundColor,
                     position: "absolute",
                     left: ownRailX,
                     top: HEADER_ELBOW_TOP,
@@ -138,8 +146,8 @@ function GroupCardFrame(props: {
             </>
           ) : ownColumn >= 0 && rail.ownContinues ? (
             <View
-              className="bg-border"
               style={{
+                backgroundColor,
                 position: "absolute",
                 left: ownRailX,
                 top: -overlap,
@@ -150,8 +158,8 @@ function GroupCardFrame(props: {
           ) : null}
           {childRailColumn !== null ? (
             <View
-              className="bg-border"
               style={{
+                backgroundColor,
                 position: "absolute",
                 left: railOffsetX(childRailColumn, indentStep),
                 bottom: -overlap,
