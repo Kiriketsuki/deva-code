@@ -115,7 +115,9 @@ vi.mock("../../components/ui/ScreenContent", () => ({ ScreenContent: "div" }));
 vi.mock("../../components/ui/SheetHeader", () => ({ SheetHeader: () => null }));
 vi.mock("../../components/ui/useBarInset", () => ({ useBarOverlap: () => commands.barOverlap }));
 vi.mock("../../components/ui/AppSymbol", () => ({
-  SymbolView: ({ name }: { name: string }) => <span data-symbol={name} />,
+  SymbolView: ({ name, tintColorClassName }: { name: string; tintColorClassName?: string }) => (
+    <span data-symbol={name} data-tint-color-class={tintColorClassName} />
+  ),
 }));
 vi.mock("../../components/ui/Button", () => ({ Button }));
 vi.mock("../../components/ui/Menu", () => ({
@@ -274,6 +276,13 @@ describe("ThreadPersistentPromptCard", () => {
       expect(commands.get).not.toHaveBeenCalled();
     },
   );
+
+  it("tints the empty Constitution icon with an accent utility", async () => {
+    using screen = setup(null);
+    await screen.card();
+    const icon = screen.container.querySelector('[data-symbol="doc.text"]');
+    expect(icon?.getAttribute("data-tint-color-class")).toBe("accent-icon-muted");
+  });
 
   it("shows short text without an expansion action", async () => {
     using screen = setup(original);
