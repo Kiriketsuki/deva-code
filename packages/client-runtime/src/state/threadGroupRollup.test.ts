@@ -96,7 +96,7 @@ function input(
     snoozed: list.snoozedThreads,
     settled: list.settledThreads,
     coordination: resolveThreadCoordinationStates(threads, { now }),
-    openQuestionCounts: new Map(),
+    openQuestionPaths: [],
     pendingSyncKeys: new Set(),
     staleEnvironmentIds: new Set(),
   };
@@ -431,7 +431,7 @@ describe("the states of a tile", () => {
     const base = input([shell("farm-1", FARM, working), shell("farm-2", FARM, working)]);
     const rollup = rollUpThreadGroups({
       ...base,
-      openQuestionCounts: new Map([["desk:farm-1", 2]]),
+      openQuestionPaths: [["desk:farm-1"], ["desk:farm-1"]],
       pendingSyncKeys: new Set(["desk:farm-2"]),
     });
     expect(rollup.tiles[0]).toMatchObject({ needsYou: 1, working: 0 });
@@ -486,6 +486,7 @@ describe("the states of a tile", () => {
     expect(rollUp([parent]).tiles[0]!.needsYou).toBe(1);
     const rollup = rollUp([parent, child]);
     expect(ids(rollup.needsYou).toSorted()).toEqual(["child", "farm-1"]);
+    expect(rollup.stateByThreadKey.get("desk:farm-1")).toBe("quiet");
     expect(rollup.tiles).toMatchObject([{ groupId: "farm", count: 2, needsYou: 2 }]);
     expect(threadGroupContent(rollup, "farm").sections[0]!.stateCounts.needsYou).toBe(1);
     // A listed child that failed does not ask, so it cannot stand in for the request.
@@ -509,7 +510,7 @@ describe("the card parts and section state counts", () => {
   const idleOffline: Fields = { connectionPhase: "offline" };
   const connecting: Fields = { ...working, connectionPhase: "connecting" };
 
-  it("classifies every open thread with one shared rule for tiles and card parts", () => {
+  it("assigns each open row to its card part", () => {
     const base = input([
       shell("ask", FARM, asks),
       shell("queue", FARM, working),
@@ -526,7 +527,7 @@ describe("the card parts and section state counts", () => {
     ]);
     const rollup = rollUpThreadGroups({
       ...base,
-      openQuestionCounts: new Map([["desk:queue", 1]]),
+      openQuestionPaths: [["desk:queue"]],
       pendingSyncKeys: new Set(["desk:pend"]),
     });
     const partOf = (id: string) => {

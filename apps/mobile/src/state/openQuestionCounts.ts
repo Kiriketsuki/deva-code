@@ -1,5 +1,4 @@
 import type { CoordinatorQueuesEnvironmentSnapshot } from "@deva/client-runtime/state/coordinator-queues";
-import type { EnvironmentThreadShell } from "@deva/client-runtime/state/shell";
 import type { ThreadHierarchyNode } from "@deva/client-runtime/state/thread-topology";
 import { Atom } from "effect/reactivity";
 
@@ -34,25 +33,13 @@ export function openQuestionPaths(
   return paths;
 }
 
-/** Badges follow the whole path. A group credits each item to its closest open row only. */
 export function countOpenQuestionsByThread(
   paths: ReadonlyArray<ReadonlyArray<string>>,
-  open?: ReadonlyArray<ReadonlyArray<EnvironmentThreadShell>>,
 ): ReadonlyMap<string, number> {
   const counts = new Map<string, number>();
-  if (paths.length === 0) return counts;
-  let listed: Set<string> | undefined;
-  if (open) {
-    listed = new Set();
-    for (const section of open) {
-      for (const row of section) listed.add(scopedThreadKey(row.environmentId, row.id));
-    }
-  }
   for (const path of paths) {
     for (const key of path) {
-      if (listed && !listed.has(key)) continue;
       counts.set(key, (counts.get(key) ?? 0) + 1);
-      if (listed) break;
     }
   }
   return counts;

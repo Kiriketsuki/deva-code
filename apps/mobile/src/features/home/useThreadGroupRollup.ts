@@ -6,7 +6,6 @@ import { Atom } from "effect/reactivity";
 import { useMemo } from "react";
 
 import { openQuestionPathsAtom } from "../../state/coordinatorQueues";
-import { countOpenQuestionsByThread } from "../../state/openQuestionCounts";
 import { pendingSyncThreadKeysAtom, staleThreadRowEnvironmentIdsAtom } from "../../state/threads";
 import type { ThreadListLayout } from "../threads/threadList";
 
@@ -37,7 +36,7 @@ export function useThreadGroupRollup(input: {
             snoozed: parkedThreads.snoozed,
             settled: parkedThreads.settled,
             coordination: coordinationByThreadKey,
-            openQuestionCounts: countOpenQuestionsByThread(paths, workspaceSections),
+            openQuestionPaths: paths,
             pendingSyncKeys,
             staleEnvironmentIds,
           })

@@ -21,7 +21,8 @@ export interface ThreadGroupRollupInput {
   readonly snoozed: Threads;
   readonly settled: Threads;
   readonly coordination: ReadonlyMap<string, ThreadCoordinationState>;
-  readonly openQuestionCounts: ReadonlyMap<string, number>;
+  /** One path per open queue item, from its thread through the ancestors that show its badge. */
+  readonly openQuestionPaths: ReadonlyArray<ReadonlyArray<string>>;
   /** Threads with a message that still waits to reach its machine. */
   readonly pendingSyncKeys: ReadonlySet<string>;
   readonly staleEnvironmentIds: ReadonlySet<EnvironmentId>;
@@ -107,7 +108,7 @@ export interface ThreadGroupRollup {
   /** The rows that ask for the user, in the order of the tiles. */
   readonly needsYou: Threads;
   readonly contentByGroupId: ReadonlyMap<string | null, ThreadGroupContent>;
-  /** The single classified state of every open thread, shared by tiles and group cards. */
+  /** Card rows keep their badges even when another row contributes to the total. */
   readonly stateByThreadKey: ReadonlyMap<string, ThreadGroupThreadState>;
 }
 
@@ -229,14 +230,21 @@ export function rollUpThreadGroups(input: ThreadGroupRollupInput): ThreadGroupRo
     thread.group ? pathOf(thread.group.id).at(-1)! : null;
 
   const open = input.open.flat();
-  const classifyState = (thread: EnvironmentThreadShell): ThreadGroupThreadState => {
-    const key = keyOf(thread);
+  const openKeys = new Set(open.map(keyOf));
+  const badgeKeys = new Set<string>();
+  const questionOwners = new Set<string>();
+  for (const path of input.openQuestionPaths) {
+    for (const key of path) badgeKeys.add(key);
+    const owner = path.find((key) => openKeys.has(key));
+    if (owner !== undefined) questionOwners.add(owner);
+  }
+  const classifyState = (thread: EnvironmentThreadShell, key: string): ThreadGroupThreadState => {
     const coordination = input.coordination.get(key);
     const state = resolveThreadRowState({
       ...threadRowStateInput({
         thread,
         coordination,
-        openQuestionCount: input.openQuestionCounts.get(key) ?? 0,
+        openQuestionCount: questionOwners.has(key) ? 1 : 0,
         pendingSync: input.pendingSyncKeys.has(key),
         syncing: input.staleEnvironmentIds.has(thread.environmentId),
       }),
@@ -244,9 +252,6 @@ export function rollUpThreadGroups(input: ThreadGroupRollupInput): ThreadGroupRo
       woke: false,
     });
     if (state?.kind === "needs-you") return "needs-you";
-    // A hidden subagent asks through this row. A listed child's request is independent.
-    const status = resolveThreadListRowStatus(thread);
-    if (status === "approval" || status === "input" || status === "action") return "needs-you";
     if (state?.kind === "failed") return "failed";
     if (state?.kind === "limited") return "limited";
     if (state?.kind === "connection" && state.status === "offline") return "offline";
@@ -255,8 +260,25 @@ export function rollUpThreadGroups(input: ThreadGroupRollupInput): ThreadGroupRo
     return "quiet";
   };
   const stateByThreadKey = new Map<string, ThreadGroupThreadState>();
+  const totalStateByThreadKey = new Map<string, ThreadGroupThreadState>();
   for (const thread of open) {
-    stateByThreadKey.set(keyOf(thread), classifyState(thread));
+    const key = keyOf(thread);
+    const own = classifyState(thread, key);
+    const status = resolveThreadListRowStatus(thread);
+    const asks = status === "approval" || status === "input" || status === "action";
+    // A listed child can affect the parent's card placement, but its request is independent
+    // of a hidden helper's request on that parent.
+    const listedChildAsks =
+      asks &&
+      input.coordination
+        .get(key)
+        ?.activeChildren.some(
+          ({ reason, threadKey }) =>
+            (reason === "approval" || reason === "input" || reason === "action") &&
+            openKeys.has(threadKey),
+        );
+    stateByThreadKey.set(key, badgeKeys.has(key) || (asks && !listedChildAsks) ? "needs-you" : own);
+    totalStateByThreadKey.set(key, asks ? "needs-you" : own);
   }
   const countSectionStates = (members: Threads): ThreadGroupSectionStateCounts => {
     let needsYouCount = 0;
@@ -266,7 +288,7 @@ export function rollUpThreadGroups(input: ThreadGroupRollupInput): ThreadGroupRo
     let workingCount = 0;
     let doneCount = 0;
     for (const thread of members) {
-      switch (stateByThreadKey.get(keyOf(thread))) {
+      switch (totalStateByThreadKey.get(keyOf(thread))) {
         case "needs-you":
           needsYouCount += 1;
           break;
@@ -419,7 +441,7 @@ export function rollUpThreadGroups(input: ThreadGroupRollupInput): ThreadGroupRo
       const members = openByRoot.get(groupId)!;
       const counts = countSectionStates(members);
       needsYou.push(
-        ...members.filter((thread) => stateByThreadKey.get(keyOf(thread)) === "needs-you"),
+        ...members.filter((thread) => totalStateByThreadKey.get(keyOf(thread)) === "needs-you"),
       );
       return {
         groupId,

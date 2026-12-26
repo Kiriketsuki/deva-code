@@ -95,6 +95,7 @@ const snoozed: Partial<EnvironmentThreadShell> = {
 };
 
 interface BuildOptions {
+  readonly openQuestionPaths?: string[][];
   readonly settledShelfExpanded?: boolean;
   readonly now?: string;
   readonly delegatedTasksByParentKey?: ReadonlyMap<
@@ -143,7 +144,7 @@ function build(threads: ReadonlyArray<EnvironmentThreadShell>, options: BuildOpt
     snoozed: layout.parkedThreads.snoozed,
     settled: layout.parkedThreads.settled,
     coordination: layout.coordinationByThreadKey,
-    openQuestionCounts: new Map(),
+    openQuestionPaths: options.openQuestionPaths ?? [],
     pendingSyncKeys: new Set(),
     staleEnvironmentIds: new Set(),
   });
@@ -327,6 +328,18 @@ describe("groupScreenItems", () => {
       (item) => item.type === "group-card-header" && item.heading.group.id === "barn",
     );
     expect(barnHeader).toMatchObject({ closesCard: true, childRailColumn: 1 });
+  });
+
+  it("keeps both rows under Needs a look when only the child contributes to the total", () => {
+    const parent = shell("parent", FARM);
+    const child = shell("child", FARM, { hierarchyParentThreadId: parent.id });
+    const { screen, rollup } = build([parent, child], {
+      openQuestionPaths: [["desk:child", "desk:parent"]],
+    });
+    expect(rollup.tiles[0]).toMatchObject({ needsYou: 1, count: 2 });
+    expect(describeItems(screen("farm"))).toEqual(
+      expect.arrayContaining(["(needs-a-look:2 top)", "parent@needs-a-look", "child@needs-a-look"]),
+    );
   });
 
   it("sorts threads into Needs a look, Working, Done, then quiet, preserving order inside each part", () => {

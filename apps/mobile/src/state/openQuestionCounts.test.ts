@@ -100,7 +100,7 @@ describe("countOpenQuestionsByThread", () => {
         snoozed: [],
         settled: parked ? [child] : [],
         coordination: new Map(),
-        openQuestionCounts: countOpenQuestionsByThread(paths, open),
+        openQuestionPaths: paths,
         pendingSyncKeys: new Set(),
         staleEnvironmentIds: new Set(),
       });
