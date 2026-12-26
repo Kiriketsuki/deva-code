@@ -93,6 +93,11 @@ vi.mock("../../components/ui/Menu", () => ({
 vi.mock("../../state/coordinatorQueues", () => ({
   groupQueueCountsAtom: () => ({}),
 }));
+vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
+  useAppearancePreferences: () => ({
+    themeVariables: { "--color-border": "#00000080", "--color-screen": "#FFFFFF" },
+  }),
+}));
 vi.mock("../queues/QueueControls", () => ({
   GroupQueueControls: () => null,
   useQueueCountLabels: () => ({
@@ -423,6 +428,13 @@ describe("GroupCardItems", () => {
         onToggle={vi.fn()}
       />,
     );
+    const rails = container.querySelectorAll('[data-class="absolute inset-0"] > div');
+    expect(rails).toHaveLength(3);
+    for (const segment of rails) {
+      expect(JSON.parse(segment.getAttribute("data-style")!)).toMatchObject({
+        backgroundColor: "#7f7f7f",
+      });
+    }
     expect(seamStyles()).toEqual([
       expect.objectContaining({
         bottom: -0.875,
