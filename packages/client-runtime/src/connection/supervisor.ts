@@ -1901,8 +1901,11 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
           resetRetryLadder();
           replacing = true;
         }
-        if (!replacementReady && !outcome.resetRetry) {
+        if (!replacementReady) {
           connectedSince = null;
+          if (outcome.established && hasConnected && disconnectedSince === null) {
+            disconnectedSince = yield* Clock.currentTimeMillis;
+          }
         }
         continue;
       }

@@ -4,6 +4,8 @@ import * as Effect from "effect/Effect";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 
+const DEFAULT_ATTEMPT_TIMEOUT_MS = 30_000;
+
 export interface BackgroundServerSnapshot {
   readonly environmentId: EnvironmentId;
   readonly enabled: boolean;
@@ -37,6 +39,8 @@ export interface BackgroundReconnectDeps {
   readonly syncAlarm: (alertsActive: boolean, missingIds: ReadonlyArray<string>) => void;
   readonly finishAttempt: () => void;
   readonly emitRetry: () => void;
+  readonly now?: () => number;
+  readonly attemptTimeoutMs?: number;
 }
 
 function sameIds(left: ReadonlyArray<string>, right: ReadonlyArray<string>): boolean {
@@ -66,11 +70,30 @@ function attemptFinished(
 }
 
 export function createBackgroundReconnectCoordinator(deps: BackgroundReconnectDeps) {
+  const now = deps.now ?? Date.now;
+  const attemptTimeoutMs = deps.attemptTimeoutMs ?? DEFAULT_ATTEMPT_TIMEOUT_MS;
   let lastAlertsActive: boolean | null = null;
   let lastMissingIds: ReadonlyArray<string> = [];
   let latestAlertsActive = false;
   let latestById = new Map<string, BackgroundServerSnapshot>();
   let pendingById: Map<string, PendingAttempt> | null = null;
+  let attemptStartedAtMs: number | null = null;
+  let suppressedMissingIds: ReadonlySet<string> | null = null;
+
+  const clearPending = () => {
+    pendingById = null;
+    attemptStartedAtMs = null;
+  };
+
+  const expireStalePending = () => {
+    if (
+      pendingById !== null &&
+      attemptStartedAtMs !== null &&
+      now() - attemptStartedAtMs >= attemptTimeoutMs
+    ) {
+      clearPending();
+    }
+  };
 
   const syncIfChanged = (alertsActive: boolean, missingIds: ReadonlyArray<string>) => {
     const effectiveIds = alertsActive ? missingIds : [];
@@ -88,11 +111,21 @@ export function createBackgroundReconnectCoordinator(deps: BackgroundReconnectDe
     }
     latestById = nextById;
     const missingIds = missingBackgroundServerIds(servers);
-    syncIfChanged(alertsActive, missingIds);
 
+    if (suppressedMissingIds !== null) {
+      const hasNewLoss = missingIds.some((id) => !suppressedMissingIds!.has(id));
+      if (!alertsActive || missingIds.length === 0 || hasNewLoss) {
+        suppressedMissingIds = null;
+        syncIfChanged(alertsActive, missingIds);
+      }
+    } else {
+      syncIfChanged(alertsActive, missingIds);
+    }
+
+    expireStalePending();
     if (pendingById === null) return;
     if (!alertsActive) {
-      pendingById = null;
+      clearPending();
       deps.finishAttempt();
       return;
     }
@@ -102,42 +135,65 @@ export function createBackgroundReconnectCoordinator(deps: BackgroundReconnectDe
       }
     }
     if (pendingById.size === 0) {
-      pendingById = null;
+      clearPending();
       deps.finishAttempt();
     }
   };
 
   const onAlarmFired = () => {
-    if (!latestAlertsActive) {
+    if (!latestAlertsActive || suppressedMissingIds !== null) {
+      clearPending();
       deps.finishAttempt();
       return;
     }
+    expireStalePending();
     if (pendingById !== null) return;
 
-    const tracked = new Map<string, PendingAttempt>();
+    const waiters = new Map<string, PendingAttempt>();
+    const connecting = new Map<string, PendingAttempt>();
     for (const server of latestById.values()) {
       if (!server.enabled || !server.supported) continue;
-      if (
-        server.state.phase === "backoff" ||
-        server.state.phase === "connecting" ||
-        server.state.phase === "offline"
-      ) {
-        tracked.set(server.environmentId, {
+      if (server.state.phase === "backoff" || server.state.phase === "offline") {
+        waiters.set(server.environmentId, {
           startedInPhase: server.state.phase,
           initialAttempt: server.state.attempt,
-          sawConnecting: server.state.phase === "connecting",
+          sawConnecting: false,
+        });
+      } else if (server.state.phase === "connecting") {
+        connecting.set(server.environmentId, {
+          startedInPhase: "connecting",
+          initialAttempt: server.state.attempt,
+          sawConnecting: true,
         });
       }
     }
+    // Prefer waiters that scheduled-retry actually wakes so a long-connecting server
+    // does not hold the wake lock past another server's finished retry attempt.
+    const tracked = waiters.size > 0 ? waiters : connecting;
     if (tracked.size === 0) {
       deps.finishAttempt();
       return;
     }
     pendingById = tracked;
+    attemptStartedAtMs = now();
     deps.emitRetry();
   };
 
-  return { update, onAlarmFired };
+  const onSignOut = () => {
+    const missingNow = missingBackgroundServerIds(Array.from(latestById.values()));
+    suppressedMissingIds = missingNow.length > 0 ? new Set(missingNow) : null;
+    clearPending();
+    lastAlertsActive = false;
+    lastMissingIds = [];
+    deps.syncAlarm(false, []);
+    deps.finishAttempt();
+  };
+
+  const onSignIn = () => {
+    suppressedMissingIds = null;
+  };
+
+  return { update, onAlarmFired, onSignOut, onSignIn };
 }
 
 const wakeupListeners = new Set<() => void>();

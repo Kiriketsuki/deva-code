@@ -1,7 +1,13 @@
+import { AVAILABLE_CONNECTION_STATE } from "@deva/client-runtime/connection";
+import { managedRelaySessionAtom, setManagedRelaySession } from "@deva/client-runtime/relay";
+import { EnvironmentId } from "@deva/contracts";
+import { Atom, AtomRegistry } from "effect/reactivity";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
+import type { BackgroundServerSnapshot } from "../../connection/background-reconnect";
 import { useBackgroundAlerts, type BackgroundAlertsStatus } from "./backgroundAlerts";
+import { attachBackgroundReconnectBridge } from "./backgroundReconnectBridge";
 
 function setup() {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -81,4 +87,88 @@ it.each(["unmount", "off"])("queues a new start behind a pending stop after %s",
   await act(async () => stopped.resolve());
   expect(running).toBe(true);
   expect(screen.status).toHaveBeenLastCalledWith("running");
+});
+
+it("cancels alarm and releases lock on sign-out even with a missing independently paired server, while preserving local-only operation", () => {
+  const registry = AtomRegistry.make();
+  const alertsStatusAtom = Atom.make<BackgroundAlertsStatus>("running");
+  const localEnv = EnvironmentId.make("local-env");
+  const missingLocal: ReadonlyArray<BackgroundServerSnapshot> = [
+    {
+      environmentId: localEnv,
+      enabled: true,
+      supported: true,
+      state: {
+        ...AVAILABLE_CONNECTION_STATE,
+        desired: true,
+        network: "online",
+        phase: "backoff",
+        attempt: 2,
+      },
+    },
+  ];
+  const serversAtom = Atom.make<ReadonlyArray<BackgroundServerSnapshot>>(missingLocal);
+  const syncAlarm = vi.fn();
+  const finishAttempt = vi.fn();
+  const emitRetry = vi.fn();
+  const alarm = { fire: () => {} };
+
+  // Local-only user (never signed in): managedRelaySessionAtom starts null -> normal alarm operation.
+  const detachLocal = attachBackgroundReconnectBridge({
+    registry,
+    alertsStatusAtom,
+    serversAtom,
+    sessionAtom: managedRelaySessionAtom,
+    syncAlarm,
+    finishAttempt,
+    emitRetry,
+    subscribeAlarm: (listener) => {
+      alarm.fire = listener;
+      return () => {
+        alarm.fire = () => {};
+      };
+    },
+  });
+  expect(syncAlarm).toHaveBeenLastCalledWith(true, [localEnv]);
+  alarm.fire();
+  expect(emitRetry).toHaveBeenCalledTimes(1);
+  detachLocal();
+
+  // Signed-in user with the same missing independently paired server -> signs out -> cancels alarm and releases lock.
+  syncAlarm.mockClear();
+  finishAttempt.mockClear();
+  emitRetry.mockClear();
+  setManagedRelaySession(registry, {
+    accountId: "acct-1",
+    readClerkToken: async () => "tok",
+  });
+  const detachSignedIn = attachBackgroundReconnectBridge({
+    registry,
+    alertsStatusAtom,
+    serversAtom,
+    sessionAtom: managedRelaySessionAtom,
+    syncAlarm,
+    finishAttempt,
+    emitRetry,
+    subscribeAlarm: (listener) => {
+      alarm.fire = listener;
+      return () => {
+        alarm.fire = () => {};
+      };
+    },
+  });
+  expect(syncAlarm).toHaveBeenLastCalledWith(true, [localEnv]);
+  alarm.fire();
+  expect(emitRetry).toHaveBeenCalledTimes(1);
+
+  setManagedRelaySession(registry, null);
+  expect(syncAlarm).toHaveBeenLastCalledWith(false, []);
+  expect(finishAttempt).toHaveBeenCalledTimes(1);
+
+  // Unchanged missing local server emission after sign-out does not re-arm the old alarm.
+  const callsAfterSignOut = syncAlarm.mock.calls.length;
+  registry.set(serversAtom, [...missingLocal]);
+  expect(syncAlarm).toHaveBeenCalledTimes(callsAfterSignOut);
+
+  detachSignedIn();
 });

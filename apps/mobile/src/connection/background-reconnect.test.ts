@@ -164,4 +164,81 @@ describe("background reconnect coordinator", () => {
     expect(finishAttempt).toHaveBeenCalledTimes(1);
     expect(syncAlarm).toHaveBeenCalledTimes(1);
   });
+
+  it("expires stale pending bookkeeping after the 30s lock timeout so a later alarm wakes another server", () => {
+    let nowMs = 1_000;
+    const syncAlarm = vi.fn();
+    const finishAttempt = vi.fn();
+    const emitRetry = vi.fn();
+    const coordinator = createBackgroundReconnectCoordinator({
+      syncAlarm,
+      finishAttempt,
+      emitRetry,
+      now: () => nowMs,
+      attemptTimeoutMs: 30_000,
+    });
+
+    // Server A is connecting when alarm 1 fires.
+    coordinator.update(true, [
+      server(ENV_A, { state: state({ phase: "connecting", attempt: 1 }) }),
+    ]);
+    coordinator.onAlarmFired();
+    expect(emitRetry).toHaveBeenCalledTimes(1);
+
+    // Duplicate alarm inside the same 30s attempt is still ignored.
+    nowMs += 5_000;
+    coordinator.onAlarmFired();
+    expect(emitRetry).toHaveBeenCalledTimes(1);
+
+    // Server A stays connecting past the 30s timeout while Server B drops into backoff.
+    nowMs += 30_000;
+    coordinator.update(true, [
+      server(ENV_A, { state: state({ phase: "connecting", attempt: 1 }) }),
+      server(ENV_B, { state: state({ phase: "backoff", attempt: 1 }) }),
+    ]);
+    expect(syncAlarm).toHaveBeenLastCalledWith(true, [ENV_A, ENV_B]);
+
+    // Later real alarm expires stale tracking and wakes Server B even while A is still connecting.
+    coordinator.onAlarmFired();
+    expect(emitRetry).toHaveBeenCalledTimes(2);
+    expect(finishAttempt).not.toHaveBeenCalled();
+
+    // Server B connects while A is still connecting -> lock releases immediately for B's attempt.
+    coordinator.update(true, [
+      server(ENV_A, { state: state({ phase: "connecting", attempt: 1 }) }),
+      server(ENV_B, { state: state({ phase: "connected", attempt: 2 }) }),
+    ]);
+    expect(finishAttempt).toHaveBeenCalledTimes(1);
+  });
+
+  it("cancels alarm and releases lock on sign-out even with a missing independently paired server", () => {
+    const syncAlarm = vi.fn();
+    const finishAttempt = vi.fn();
+    const emitRetry = vi.fn();
+    const coordinator = createBackgroundReconnectCoordinator({
+      syncAlarm,
+      finishAttempt,
+      emitRetry,
+    });
+
+    // Independently paired server A is missing and an alarm attempt is active.
+    coordinator.update(true, [server(ENV_A, { state: state({ phase: "backoff", attempt: 2 }) })]);
+    coordinator.onAlarmFired();
+    expect(syncAlarm).toHaveBeenLastCalledWith(true, [ENV_A]);
+
+    // User signs out -> immediately cancels alarm and releases wake lock.
+    coordinator.onSignOut();
+    expect(syncAlarm).toHaveBeenLastCalledWith(false, []);
+    expect(finishAttempt).toHaveBeenCalledTimes(1);
+
+    // Subsequent snapshot with the same missing local server stays cancelled after sign-out.
+    const syncCalls = syncAlarm.mock.calls.length;
+    coordinator.update(true, [server(ENV_A, { state: state({ phase: "backoff", attempt: 2 }) })]);
+    expect(syncAlarm).toHaveBeenCalledTimes(syncCalls);
+
+    // Turning alerts off and back on, or signing back in, resumes normal alarm scheduling.
+    coordinator.onSignIn();
+    coordinator.update(true, [server(ENV_A, { state: state({ phase: "backoff", attempt: 2 }) })]);
+    expect(syncAlarm).toHaveBeenLastCalledWith(true, [ENV_A]);
+  });
 });

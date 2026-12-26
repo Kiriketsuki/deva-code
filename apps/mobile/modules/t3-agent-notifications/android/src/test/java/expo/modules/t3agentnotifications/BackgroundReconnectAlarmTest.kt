@@ -31,16 +31,22 @@ private class FakeReconnectPlatform(private val clock: FakeElapsedClock) : Recon
   var wakeLockReleases = 0
   var lastWakeLockTimeoutMs: Long? = null
   var wakeEvents = 0
+  var throwOnSchedule = false
+  var throwOnCancel = false
+  var throwOnEmit = false
+  var throwOnRelease = false
   private var timeouts = emptyList<Pair<Long, Runnable>>()
 
   override fun scheduleInexactWhileIdle(triggerAtElapsedMs: Long) {
-    scheduledAtMs = triggerAtElapsedMs
     scheduleCalls += 1
+    if (throwOnSchedule) throw SecurityException("schedule failed")
+    scheduledAtMs = triggerAtElapsedMs
   }
 
   override fun cancelAlarm() {
-    scheduledAtMs = null
     cancelCalls += 1
+    if (throwOnCancel) throw SecurityException("cancel failed")
+    scheduledAtMs = null
   }
 
   override fun acquireWakeLock(timeoutMs: Long) {
@@ -50,8 +56,9 @@ private class FakeReconnectPlatform(private val clock: FakeElapsedClock) : Recon
   }
 
   override fun releaseWakeLock() {
-    wakeLockHeld = false
     wakeLockReleases += 1
+    if (throwOnRelease) throw RuntimeException("release failed")
+    wakeLockHeld = false
   }
 
   override fun postTimeout(task: Runnable, delayMs: Long) {
@@ -64,6 +71,7 @@ private class FakeReconnectPlatform(private val clock: FakeElapsedClock) : Recon
 
   override fun emitWakeEvent() {
     wakeEvents += 1
+    if (throwOnEmit) throw IllegalStateException("sendEvent failed")
   }
 
   fun advance(ms: Long) {
@@ -85,7 +93,7 @@ class BackgroundReconnectAlarmTest {
 
   @Test
   fun intervalBoundsRespectInexactWindowAndDozeMinimum() {
-    // Android's inexact window adds up to 75% (max = 7/4 * base).
+    // Bounds assume the +75% inexact window observed on Android 15 (7/4 * base), not a Doze guarantee.
     assertEquals(510_000L, INITIAL)
     assertEquals(2_040_000L, MAX)
     assertTrue((INITIAL * 7) / 4 <= 15 * MINUTE)
@@ -218,6 +226,92 @@ class BackgroundReconnectAlarmTest {
     assertEquals(0, platform.wakeLockAcquires)
     assertEquals(0, platform.wakeEvents)
   }
+
+  @Test
+  fun lateNewLossOrPartialRecoveryResetsLongAlarmWindowWithoutPostponingShortAlarm() {
+    // Grow server-a to a 34m alarm (observed window ends at +59.5m).
+    scheduler.updateState(alertsActive = true, missingIds = setOf("server-a"))
+    platform.advance(INITIAL)
+    scheduler.onAlarmFired(processAlive = true)
+    scheduler.onAttemptFinished()
+    platform.advance(SECOND)
+    scheduler.onAlarmFired(processAlive = true)
+    scheduler.onAttemptFinished()
+    val longScheduledAt = clock.nowMs + MAX
+    assertEquals(longScheduledAt, platform.scheduledAtMs)
+
+    // At minute 30 of the 34m alarm, server-b drops: 30 + 8.5 = 38.5 > 34,
+    // yet its observed window end (44.875m) is earlier than the old 59.5m window end.
+    platform.advance(30 * MINUTE)
+    scheduler.updateState(alertsActive = true, missingIds = setOf("server-a", "server-b"))
+    assertEquals(clock.nowMs + INITIAL, platform.scheduledAtMs)
+
+    // Grow both servers back to a 34m alarm, then recover server-a at minute 30 -> resets window too.
+    platform.advance(INITIAL)
+    scheduler.onAlarmFired(processAlive = true)
+    scheduler.onAttemptFinished()
+    platform.advance(SECOND)
+    scheduler.onAlarmFired(processAlive = true)
+    scheduler.onAttemptFinished()
+    platform.advance(30 * MINUTE)
+    scheduler.updateState(alertsActive = true, missingIds = setOf("server-b"))
+    assertEquals(clock.nowMs + INITIAL, platform.scheduledAtMs)
+
+    // A short 8.5m alarm is NOT postponed when another server drops at minute 5.
+    val shortAt = platform.scheduledAtMs
+    val callsBefore = platform.scheduleCalls
+    platform.advance(5 * MINUTE)
+    scheduler.updateState(alertsActive = true, missingIds = setOf("server-b", "server-c"))
+    assertEquals(shortAt, platform.scheduledAtMs)
+    assertEquals(callsBefore, platform.scheduleCalls)
+  }
+
+  @Test
+  fun throwingScheduleOrEmitReleasesWakeLockImmediatelyWithoutEscaping() {
+    scheduler.updateState(alertsActive = true, missingIds = setOf("server-a"))
+
+    platform.throwOnSchedule = true
+    platform.advance(INITIAL)
+    platform.scheduledAtMs = null
+    scheduler.onAlarmFired(processAlive = true)
+    assertFalse(platform.wakeLockHeld)
+    assertEquals(1, platform.wakeLockReleases)
+    assertNull(platform.scheduledAtMs)
+    assertEquals(0, platform.wakeEvents)
+
+    platform.throwOnSchedule = false
+    scheduler.updateState(alertsActive = true, missingIds = setOf("server-a", "server-b"))
+    platform.throwOnEmit = true
+    platform.advance(INITIAL)
+    scheduler.onAlarmFired(processAlive = true)
+    assertFalse(platform.wakeLockHeld)
+    assertEquals(2, platform.wakeLockReleases)
+    assertEquals(clock.nowMs + SECOND, platform.scheduledAtMs)
+  }
+
+  @Test
+  fun throwingCancelStillReleasesWakeLockAndThrowingReleaseClearsHeldState() {
+    scheduler.updateState(alertsActive = true, missingIds = setOf("server-a"))
+    platform.advance(INITIAL)
+    scheduler.onAlarmFired(processAlive = true)
+    assertTrue(platform.wakeLockHeld)
+
+    platform.throwOnCancel = true
+    scheduler.cancelAll()
+    assertFalse(platform.wakeLockHeld)
+    assertEquals(1, platform.wakeLockReleases)
+
+    platform.throwOnCancel = false
+    scheduler.updateState(alertsActive = true, missingIds = setOf("server-a"))
+    platform.advance(INITIAL)
+    scheduler.onAlarmFired(processAlive = true)
+    platform.throwOnRelease = true
+    scheduler.onAttemptFinished()
+    assertEquals(2, platform.wakeLockReleases)
+    // Calling again does not re-release since held state cleared despite the earlier throw.
+    scheduler.onAttemptFinished()
+    assertEquals(2, platform.wakeLockReleases)
+  }
 }
 
 @RunWith(RobolectricTestRunner::class)
@@ -232,5 +326,16 @@ class ReconnectAlarmReceiverTest {
     assertNull(shadowOf(app).nextStartedService)
     val alarms = shadowOf(app.getSystemService(AlarmManager::class.java))
     assertTrue(alarms.scheduledAlarms.isEmpty())
+  }
+
+  @Test
+  fun staleSyncAfterServiceStopCancelsInsteadOfArming() {
+    BackgroundAlertsService.instance = null
+    BackgroundReconnectAlarm.onWake = {}
+    val app = RuntimeEnvironment.getApplication()
+    BackgroundReconnectAlarm.sync(app, alertsActive = true, missingIds = setOf("server-a"))
+    val alarms = shadowOf(app.getSystemService(AlarmManager::class.java))
+    assertTrue(alarms.scheduledAlarms.isEmpty())
+    BackgroundReconnectAlarm.onWake = null
   }
 }

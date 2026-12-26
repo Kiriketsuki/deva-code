@@ -148,9 +148,9 @@ class BackgroundAlertsService : Service() {
     fun stop() {
       val context = instance ?: (owner as? Context) ?: return
       request++
-      BackgroundReconnectAlarm.cancelAll(context)
       instance?.finishTask()
       instance = null
+      BackgroundReconnectAlarm.cancelAll(context)
       complete(false)
       context.stopService(Intent(context, BackgroundAlertsService::class.java))
     }

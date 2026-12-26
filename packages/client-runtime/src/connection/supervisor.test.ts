@@ -423,4 +423,252 @@ describe("EnvironmentSupervisor scheduled-retry and connection timestamps", () =
       expect(connectCalls).toBe(0);
     }),
   );
+
+  it.effect(
+    "records loss on a non-seamless silent-socket gap and updates connectedSince on replacement success",
+    () =>
+      Effect.gen(function* () {
+        const wakeups = yield* Queue.unbounded<ConnectionWakeups.ConnectionWakeup>();
+        let connectCalls = 0;
+        const firstClosed = yield* Deferred.make<never, ConnectionTransientError>();
+        const firstProbe = yield* Deferred.make<void>();
+        const secondAttemptGate = yield* Deferred.make<void>();
+        const secondAttemptStarted = yield* Deferred.make<void>();
+        const secondClosed = yield* Deferred.make<never, ConnectionTransientError>();
+        const thirdClosed = yield* Deferred.make<never, ConnectionTransientError>();
+
+        const driver = ConnectionDriver.ConnectionDriver.of({
+          preflight: () => Effect.succeed("ready"),
+          checkHost: () => Effect.succeed("answered"),
+          connect: (_entry, onProgress) =>
+            Effect.gen(function* () {
+              connectCalls += 1;
+              yield* onProgress({ stage: "opening", prepared: PREPARED });
+              if (connectCalls === 1) {
+                return {
+                  prepared: PREPARED,
+                  session: {
+                    ...makeFakeSession(firstClosed),
+                    probe: Deferred.await(firstProbe),
+                  } as unknown as RpcSession.RpcSession,
+                  refusedRouteIds: [],
+                };
+              }
+              if (connectCalls === 2) {
+                yield* Deferred.succeed(secondAttemptStarted, undefined);
+                yield* Deferred.await(secondAttemptGate);
+                return yield* new ConnectionTransientError({
+                  reason: "network",
+                  detail: "Replacement failed.",
+                });
+              }
+              return {
+                prepared: PREPARED,
+                session: makeFakeSession(connectCalls === 3 ? secondClosed : thirdClosed),
+                refusedRouteIds: [],
+              };
+            }),
+        });
+
+        yield* TestClock.setTime(1_000);
+        const supervisor = yield* EnvironmentSupervisor.make(ENTRY, {
+          initiallyDesired: true,
+        }).pipe(
+          Effect.provideService(
+            Connectivity.Connectivity,
+            Connectivity.Connectivity.of({
+              status: Effect.succeed("online"),
+              changes: Stream.empty,
+            }),
+          ),
+          Effect.provideService(ConnectionDriver.ConnectionDriver, driver),
+          Effect.provideService(ConnectionDriver.ConnectionRouteOrder, "saved"),
+          Effect.provideService(
+            ConnectionWakeups.ConnectionWakeups,
+            ConnectionWakeups.ConnectionWakeups.of({
+              changes: Stream.fromQueue(wakeups),
+            }),
+          ),
+        );
+
+        const initialConnected = yield* waitForPhase(
+          supervisor.state,
+          (s) => s.phase === "connected",
+        );
+        expect(initialConnected.connectedSince).toBe(1_000);
+
+        // Trigger a network-changed health probe whose socket stays silent while checkHost answers.
+        // Loopback answers quickly, so SocketSilent fires at SILENT_SOCKET_CHECK_AFTER (500ms),
+        // well before the 3s probe timeout -> Interrupted(resetRetry=true) with replacementReady=false.
+        yield* TestClock.setTime(5_000);
+        yield* Queue.offer(wakeups, "network-changed");
+        yield* Effect.yieldNow;
+        yield* Effect.yieldNow;
+        yield* TestClock.adjust("500 millis");
+        yield* Deferred.await(secondAttemptStarted);
+
+        // Replacement attempt started after a real gap (no ready replacement): connectedSince cleared, disconnectedSince recorded at gap time (5_500).
+        const gapState = yield* SubscriptionRef.get(supervisor.state);
+        expect(gapState.phase).toBe("connecting");
+        expect(gapState.connectedSince).toBeUndefined();
+        expect(gapState.disconnectedSince).toBe(5_500);
+
+        // Replacement attempt fails later at t = 6_000 -> keeps original gap timestamp (5_500), not 6_000.
+        yield* TestClock.setTime(6_000);
+        yield* Deferred.succeed(secondAttemptGate, undefined);
+        const failedState = yield* waitForPhase(supervisor.state, (s) => s.phase === "backoff");
+        expect(failedState.disconnectedSince).toBe(5_500);
+
+        // Next attempt connects via scheduled-retry -> records NEW connectedSince (6_100), not 1_000.
+        yield* TestClock.setTime(6_100);
+        yield* Queue.offer(wakeups, "scheduled-retry");
+        const reconnected = yield* waitForPhase(supervisor.state, (s) => s.phase === "connected");
+        expect(reconnected.connectedSince).toBe(6_100);
+        expect(reconnected.disconnectedSince).toBeUndefined();
+      }),
+  );
+
+  it.effect(
+    "updates connectedSince when a non-seamless silent-socket replacement connects immediately",
+    () =>
+      Effect.gen(function* () {
+        const wakeups = yield* Queue.unbounded<ConnectionWakeups.ConnectionWakeup>();
+        let connectCalls = 0;
+        const firstClosed = yield* Deferred.make<never, ConnectionTransientError>();
+        const firstProbe = yield* Deferred.make<void>();
+        const secondClosed = yield* Deferred.make<never, ConnectionTransientError>();
+
+        const driver = ConnectionDriver.ConnectionDriver.of({
+          preflight: () => Effect.succeed("ready"),
+          checkHost: () => Effect.succeed("answered"),
+          connect: (_entry, onProgress) =>
+            Effect.gen(function* () {
+              connectCalls += 1;
+              yield* onProgress({ stage: "opening", prepared: PREPARED });
+              if (connectCalls === 1) {
+                return {
+                  prepared: PREPARED,
+                  session: {
+                    ...makeFakeSession(firstClosed),
+                    probe: Deferred.await(firstProbe),
+                  } as unknown as RpcSession.RpcSession,
+                  refusedRouteIds: [],
+                };
+              }
+              return {
+                prepared: PREPARED,
+                session: makeFakeSession(secondClosed),
+                refusedRouteIds: [],
+              };
+            }),
+        });
+
+        yield* TestClock.setTime(1_000);
+        const supervisor = yield* EnvironmentSupervisor.make(ENTRY, {
+          initiallyDesired: true,
+        }).pipe(
+          Effect.provideService(
+            Connectivity.Connectivity,
+            Connectivity.Connectivity.of({
+              status: Effect.succeed("online"),
+              changes: Stream.empty,
+            }),
+          ),
+          Effect.provideService(ConnectionDriver.ConnectionDriver, driver),
+          Effect.provideService(ConnectionDriver.ConnectionRouteOrder, "saved"),
+          Effect.provideService(
+            ConnectionWakeups.ConnectionWakeups,
+            ConnectionWakeups.ConnectionWakeups.of({
+              changes: Stream.fromQueue(wakeups),
+            }),
+          ),
+        );
+
+        const initial = yield* waitForPhase(supervisor.state, (s) => s.phase === "connected");
+        expect(initial.connectedSince).toBe(1_000);
+
+        yield* TestClock.setTime(5_000);
+        yield* Queue.offer(wakeups, "network-changed");
+        yield* Effect.yieldNow;
+        yield* Effect.yieldNow;
+        yield* TestClock.adjust("500 millis");
+        const replaced = yield* waitForPhase(
+          supervisor.state,
+          (s) => s.phase === "connected" && s.generation === 2,
+        );
+        expect(replaced.connectedSince).toBe(5_500);
+        expect(replaced.disconnectedSince).toBeUndefined();
+      }),
+  );
+
+  it.effect("preserves connectedSince across a truly seamless replacement handover", () =>
+    Effect.gen(function* () {
+      const wakeups = yield* Queue.unbounded<ConnectionWakeups.ConnectionWakeup>();
+      let connectCalls = 0;
+      const firstClosed = yield* Deferred.make<never, ConnectionTransientError>();
+      const firstProbe = yield* Deferred.make<void>();
+      const secondClosed = yield* Deferred.make<never, ConnectionTransientError>();
+
+      const driver = ConnectionDriver.ConnectionDriver.of({
+        preflight: () => Effect.succeed("ready"),
+        checkHost: () => Effect.succeed("answered"),
+        connect: (_entry, onProgress) =>
+          Effect.gen(function* () {
+            connectCalls += 1;
+            yield* onProgress({ stage: "opening", prepared: PREPARED });
+            if (connectCalls === 1) {
+              return {
+                prepared: PREPARED,
+                session: {
+                  ...makeFakeSession(firstClosed),
+                  probe: Deferred.await(firstProbe),
+                } as unknown as RpcSession.RpcSession,
+                refusedRouteIds: [],
+              };
+            }
+            return {
+              prepared: PREPARED,
+              session: makeFakeSession(secondClosed),
+              refusedRouteIds: [],
+            };
+          }),
+      });
+
+      yield* TestClock.setTime(2_000);
+      const supervisor = yield* EnvironmentSupervisor.make(ENTRY, { initiallyDesired: true }).pipe(
+        Effect.provideService(
+          Connectivity.Connectivity,
+          Connectivity.Connectivity.of({
+            status: Effect.succeed("online"),
+            changes: Stream.empty,
+          }),
+        ),
+        Effect.provideService(ConnectionDriver.ConnectionDriver, driver),
+        Effect.provideService(ConnectionDriver.ConnectionRouteOrder, "saved"),
+        Effect.provideService(
+          ConnectionWakeups.ConnectionWakeups,
+          ConnectionWakeups.ConnectionWakeups.of({
+            changes: Stream.fromQueue(wakeups),
+          }),
+        ),
+      );
+
+      const first = yield* waitForPhase(supervisor.state, (s) => s.phase === "connected");
+      expect(first.connectedSince).toBe(2_000);
+      expect(first.generation).toBe(1);
+
+      // Long resume arms a parallel replacement after 150ms; it connects immediately and hands over seamlessly.
+      yield* TestClock.setTime(10_000);
+      yield* Queue.offer(wakeups, "application-active-long");
+      yield* Effect.yieldNow;
+      yield* Effect.yieldNow;
+      yield* TestClock.adjust("200 millis");
+      const handedOver = yield* waitForPhase(
+        supervisor.state,
+        (s) => s.phase === "connected" && s.generation === 2,
+      );
+      expect(handedOver.connectedSince).toBe(2_000);
+      expect(handedOver.disconnectedSince).toBeUndefined();
+    }),
+  );
 });

@@ -1,11 +1,11 @@
 import { AVAILABLE_CONNECTION_STATE } from "@deva/client-runtime/connection";
+import { managedRelaySessionAtom } from "@deva/client-runtime/relay";
 import { useAtomSet, useAtomValue } from "@effect/atom-react";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { useGT } from "gt-react-native";
 import { useEffect, useMemo } from "react";
 import { Platform } from "react-native";
 import {
-  createBackgroundReconnectCoordinator,
   emitBackgroundReconnectWakeup,
   type BackgroundServerSnapshot,
 } from "../../connection/background-reconnect";
@@ -21,6 +21,7 @@ import {
   syncAndroidBackgroundReconnectAlarm,
 } from "./androidNotifications";
 import { type BackgroundAlertsStatus, useBackgroundAlerts } from "./backgroundAlerts";
+import { attachBackgroundReconnectBridge } from "./backgroundReconnectBridge";
 import { agentAlertChannelAtom, notificationStatusAtom } from "./notificationStatus";
 
 export const backgroundAlertsStatusAtom = Atom.make<BackgroundAlertsStatus>("starting").pipe(
@@ -85,29 +86,16 @@ export function BackgroundAlertsHost() {
   // oxlint-disable-next-line deva/no-unreasoned-state-sync -- Bridge native Android reconnect alarms and supervisor state outside React renders so background drops update immediately.
   useEffect(() => {
     if (Platform.OS !== "android") return;
-    const coordinator = createBackgroundReconnectCoordinator({
+    return attachBackgroundReconnectBridge({
+      registry: appAtomRegistry,
+      alertsStatusAtom: backgroundAlertsStatusAtom,
+      serversAtom: backgroundServerSnapshotsAtom,
+      sessionAtom: managedRelaySessionAtom,
       syncAlarm: syncAndroidBackgroundReconnectAlarm,
       finishAttempt: finishAndroidBackgroundReconnectAttempt,
       emitRetry: emitBackgroundReconnectWakeup,
+      subscribeAlarm: subscribeAndroidBackgroundReconnectAlarm,
     });
-    const sync = () => {
-      const alertsActive = appAtomRegistry.get(backgroundAlertsStatusAtom) === "running";
-      const snapshots = appAtomRegistry.get(backgroundServerSnapshotsAtom);
-      coordinator.update(alertsActive, snapshots);
-    };
-    const unsubscribeStatus = appAtomRegistry.subscribe(backgroundAlertsStatusAtom, sync);
-    const unsubscribeServers = appAtomRegistry.subscribe(backgroundServerSnapshotsAtom, sync, {
-      immediate: true,
-    });
-    const unsubscribeAlarm = subscribeAndroidBackgroundReconnectAlarm(() => {
-      coordinator.onAlarmFired();
-    });
-    return () => {
-      unsubscribeAlarm();
-      unsubscribeServers();
-      unsubscribeStatus();
-      coordinator.update(false, []);
-    };
   }, []);
 
   return null;
