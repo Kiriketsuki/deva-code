@@ -1,5 +1,12 @@
 import type { CoordinatorQueuesEnvironmentSnapshot } from "@deva/client-runtime/state/coordinator-queues";
-import type { ThreadHierarchyNode } from "@deva/client-runtime/state/thread-topology";
+import {
+  rollUpThreadGroups,
+  threadGroupContent,
+} from "@deva/client-runtime/state/thread-group-rollup";
+import {
+  resolveThreadHierarchy,
+  type ThreadHierarchyNode,
+} from "@deva/client-runtime/state/thread-topology";
 import {
   EnvironmentId,
   ThreadId,
@@ -9,7 +16,12 @@ import {
 import { Atom, AtomRegistry } from "effect/reactivity";
 import { describe, expect, it, vi } from "vite-plus/test";
 
-import { countOpenQuestionsByThread, makeOpenQuestionCountsAtom } from "./openQuestionCounts";
+import {
+  countOpenQuestionsByThread,
+  makeOpenQuestionPathsAtom,
+  openQuestionPaths,
+} from "./openQuestionCounts";
+import { makeThreadShellFixture } from "../test-fixtures";
 
 const ENV = EnvironmentId.make("env-a");
 const PARENT = ThreadId.make("parent");
@@ -48,18 +60,70 @@ function snapshot(items: {
 }
 
 describe("countOpenQuestionsByThread", () => {
+  const helper = ThreadId.make("helper");
+  const group = { id: "barn", name: "Barn", parentGroupId: "farm" };
+  const parent = makeThreadShellFixture({
+    environmentId: ENV,
+    id: PARENT,
+    group: { id: "farm", name: "Farm" },
+  });
+  const child = makeThreadShellFixture({
+    environmentId: ENV,
+    id: CHILD,
+    hierarchyParentThreadId: PARENT,
+    group,
+  });
+  const hidden = makeThreadShellFixture({
+    environmentId: ENV,
+    id: helper,
+    lineage: { parentThreadId: CHILD, rootThreadId: CHILD, relationshipToParent: "subagent" },
+  });
+  const hierarchy = resolveThreadHierarchy([parent, child, hidden]).nodesByKey;
+  it.each([
+    { asks: [CHILD], parked: false, rows: [CHILD] },
+    { asks: [helper], parked: false, rows: [CHILD] },
+    { asks: [PARENT, CHILD], parked: false, rows: [CHILD, PARENT] },
+    { asks: [CHILD, helper], parked: false, rows: [CHILD] },
+    { asks: [CHILD], parked: true, rows: [PARENT] },
+    { asks: [helper], parked: true, rows: [PARENT] },
+  ])(
+    "counts $asks on the closest open rows with parked child $parked",
+    ({ asks, parked, rows }) => {
+      const snapshots = snapshot({ needsYou: asks.map((id) => needsYou(id)) });
+      const open = [[parent], parked ? [] : [child]];
+      const paths = openQuestionPaths(snapshots, () => hierarchy);
+      const counts = countOpenQuestionsByThread(paths);
+      expect(counts.get(`${ENV}:${PARENT}`)).toBe(asks.length);
+      const rollup = rollUpThreadGroups({
+        threads: [parent, child],
+        open,
+        snoozed: [],
+        settled: parked ? [child] : [],
+        coordination: new Map(),
+        openQuestionCounts: countOpenQuestionsByThread(paths, open),
+        pendingSyncKeys: new Set(),
+        staleEnvironmentIds: new Set(),
+      });
+      expect(rollup.needsYou.map((thread) => thread.id).toSorted()).toEqual(rows);
+      expect(rollup.tiles[0]?.needsYou).toBe(rows.length);
+      if (!parked)
+        expect(threadGroupContent(rollup, "farm").sections[0]?.stateCounts.needsYou).toBe(1);
+    },
+  );
+
   it("gives a thread with waits only no Needs You count, on the row or its parent", () => {
     const counts = countOpenQuestionsByThread(
-      snapshot({ waits: [wait(CHILD), wait(PARENT)] }),
-      () => HIERARCHY,
+      openQuestionPaths(snapshot({ waits: [wait(CHILD), wait(PARENT)] }), () => HIERARCHY),
     );
     expect(counts.size).toBe(0);
   });
 
   it("counts Needs You items on the row and rolls them up to the parent", () => {
     const counts = countOpenQuestionsByThread(
-      snapshot({ needsYou: [needsYou(CHILD), needsYou(CHILD, "resolved")] }),
-      () => HIERARCHY,
+      openQuestionPaths(
+        snapshot({ needsYou: [needsYou(CHILD), needsYou(CHILD, "resolved")] }),
+        () => HIERARCHY,
+      ),
     );
     expect(counts.get(`${ENV}:${CHILD}`)).toBe(1);
     expect(counts.get(`${ENV}:${PARENT}`)).toBe(1);
@@ -67,15 +131,17 @@ describe("countOpenQuestionsByThread", () => {
 
   it("counts only the Needs You items when waits are open too", () => {
     const counts = countOpenQuestionsByThread(
-      snapshot({ needsYou: [needsYou(CHILD)], waits: [wait(CHILD), wait(CHILD)] }),
-      () => HIERARCHY,
+      openQuestionPaths(
+        snapshot({ needsYou: [needsYou(CHILD)], waits: [wait(CHILD), wait(CHILD)] }),
+        () => HIERARCHY,
+      ),
     );
     expect(counts.get(`${ENV}:${CHILD}`)).toBe(1);
     expect(counts.get(`${ENV}:${PARENT}`)).toBe(1);
   });
 
   it("returns no counts when nothing is open", () => {
-    expect(countOpenQuestionsByThread([], () => HIERARCHY).size).toBe(0);
+    expect(countOpenQuestionsByThread([]).size).toBe(0);
   });
 
   it("does not build the hierarchy until a question is open", () => {
@@ -83,7 +149,8 @@ describe("countOpenQuestionsByThread", () => {
     const snapshots = Atom.make(
       snapshot({ needsYou: [needsYou(CHILD, "resolved")], waits: [wait(CHILD)] }),
     );
-    const countsAtom = makeOpenQuestionCountsAtom(snapshots, Atom.make(buildHierarchy));
+    const pathsAtom = makeOpenQuestionPathsAtom(snapshots, Atom.make(buildHierarchy));
+    const countsAtom = Atom.make((get) => countOpenQuestionsByThread(get(pathsAtom)));
     const registry = AtomRegistry.make();
     using _registry = { [Symbol.dispose]: () => registry.dispose() };
 

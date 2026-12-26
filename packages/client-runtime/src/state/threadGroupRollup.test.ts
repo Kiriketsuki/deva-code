@@ -1,8 +1,15 @@
-import { EnvironmentId, ProjectId, ThreadId, type ThreadGroup } from "@deva/contracts";
+import {
+  EnvironmentId,
+  ProjectId,
+  RuntimeRequestId,
+  ThreadId,
+  type ThreadGroup,
+} from "@deva/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import { presentThreadShell, type EnvironmentThreadShell } from "./models.ts";
-import { v2ThreadShell } from "./orchestrationV2TestFixtures.ts";
+import { v2Now, v2ThreadShell } from "./orchestrationV2TestFixtures.ts";
+import { pendingSubagentRequestsByThread } from "./threadShell.ts";
 import { resolveThreadCoordinationStates } from "./threadCoordination.ts";
 import {
   rollUpThreadGroups,
@@ -439,17 +446,51 @@ describe("the states of a tile", () => {
     ).toBe(0);
   });
 
-  it("counts the request of a subagent on its parent, and of a listed child on the child", () => {
-    const request: Fields = { pendingSubagentRequest: "approval" };
-    expect(rollUp([shell("farm-1", FARM, request)]).tiles[0]!.needsYou).toBe(1);
-    const childOfFarm: Fields = { hierarchyParentThreadId: ThreadId.make("farm-1") };
-    const child = shell("child", BARN, { ...asks, ...childOfFarm });
-    const rollup = rollUp([shell("farm-1", FARM, request), child]);
-    expect(ids(rollup.needsYou)).toEqual(["child"]);
-    expect(rollup.tiles).toMatchObject([{ groupId: "farm", count: 2, needsYou: 1 }]);
+  it("keeps a hidden helper's approval when a listed child asks for its own approval", () => {
+    const farm = shell("farm-1", FARM);
+    const childOfFarm: Fields = { hierarchyParentThreadId: farm.id };
+    const child = presentThreadShell(DESK, {
+      ...shell("child", BARN).source,
+      group: BARN,
+      hierarchyParentThreadId: farm.id,
+      status: "running",
+      pendingRuntimeRequest: {
+        id: RuntimeRequestId.make("second"),
+        kind: "command",
+        createdAt: v2Now,
+      },
+    });
+    const requests = pendingSubagentRequestsByThread([
+      farm.source,
+      child.source,
+      {
+        ...v2ThreadShell,
+        id: ThreadId.make("helper"),
+        creationSource: "mcp",
+        status: "running",
+        lineage: {
+          parentThreadId: farm.id,
+          rootThreadId: farm.id,
+          relationshipToParent: "subagent",
+        },
+        pendingRuntimeRequest: {
+          id: RuntimeRequestId.make("ask"),
+          kind: "command",
+          createdAt: v2Now,
+        },
+      },
+    ]);
+    const approval = requests.get(farm.id);
+    if (approval !== "approval") throw new Error("Missing helper approval");
+    const parent = presentThreadShell(DESK, { ...farm.source, group: FARM }, approval);
+    expect(rollUp([parent]).tiles[0]!.needsYou).toBe(1);
+    const rollup = rollUp([parent, child]);
+    expect(ids(rollup.needsYou).toSorted()).toEqual(["child", "farm-1"]);
+    expect(rollup.tiles).toMatchObject([{ groupId: "farm", count: 2, needsYou: 2 }]);
+    expect(threadGroupContent(rollup, "farm").sections[0]!.stateCounts.needsYou).toBe(1);
     // A listed child that failed does not ask, so it cannot stand in for the request.
     const failedChild = shell("child", BARN, { ...failed, ...childOfFarm });
-    const both = rollUp([shell("farm-1", FARM, request), failedChild]);
+    const both = rollUp([parent, failedChild]);
     expect(ids(both.needsYou)).toEqual(["farm-1"]);
     expect(both.tiles).toMatchObject([{ groupId: "farm", needsYou: 1, failed: 1 }]);
   });
