@@ -593,7 +593,7 @@ function runInEnvironment<A, E, R>(
  * refreshes on its next read.
  */
 const refreshOnSignalWhileRead =
-  <V>(signal: Atom.Atom<unknown>, isFinal: (value: V) => boolean) =>
+  <V>(signal: Atom.Atom<unknown>, skipRefresh: (value: V) => boolean) =>
   <A extends V>(self: Atom.Atom<A>): Atom.Atom<A> => {
     // The signal value each registry's data was read under. Held outside the node because the
     // registry can sweep this node while `self` keeps the data, and the rebuilt node must still
@@ -605,14 +605,14 @@ const refreshOnSignalWhileRead =
         const current = get(signal);
         const cacheAtom = self.initialValueTarget ?? self;
         const wasLive = get.registry.getNodes().has(cacheAtom);
-        get.subscribe(self, (value) => get.setSelf(value));
         const changed =
           wasLive &&
           readUnder.has(get.registry) &&
           !signal.equals(readUnder.get(get.registry), current);
         readUnder.set(get.registry, current);
-        if (changed && !isFinal(get.once(self))) get.refresh(self);
-        return get.once(self);
+        if (changed && !skipRefresh(get.once(self))) get.refresh(self);
+        // A subscription would keep the cache active after its last reader leaves.
+        return get(self);
       },
       { initialValueTarget: self },
     );
@@ -627,16 +627,14 @@ export const screenPollingPausedAtom = Atom.make(false).pipe(
   Atom.withLabel("screen-polling-paused"),
 );
 
-/**
- * A resumed app probes its connection, and the answer or a reconnect runs each mounted query again.
- * This wait is longer than the probe of a long resume, so old data is not read two times.
- */
-const RESUME_REFRESH_DELAY_MS = 2_000;
+// Allow the longest probe (15 seconds) to answer first. Some pauses have no probe.
+const RESUME_POLL_FALLBACK_MS = 20_000;
 
-/** The rest of a poll interval after a pause. A clock change cannot make it longer. */
-const resumedPollMs = (intervalMs: number, readAt: number): number =>
+const resumedPollMs = (intervalMs: number, readAt: number): number => {
   // oxlint-disable-next-line effecttsgo/global-date -- `AsyncResult` timestamps come from `Date.now`.
-  Math.min(intervalMs, Math.max(RESUME_REFRESH_DELAY_MS, readAt + intervalMs - Date.now()));
+  const remaining = readAt + intervalMs - Date.now();
+  return Math.min(intervalMs, remaining > 0 ? remaining : RESUME_POLL_FALLBACK_MS);
+};
 
 const answeredAt = (result: AsyncResult.AsyncResult<unknown, unknown>): number | undefined => {
   const success =
@@ -736,12 +734,43 @@ export const revalidateOnMount =
 export const selectEnvironmentQueryData = <A, E>(result: AsyncResult.AsyncResult<A, E>): A | null =>
   AsyncResult.getOrElse(result, () => null);
 
-const connectionAtomsByRuntime = new WeakMap<
-  object,
-  (
-    environmentId: EnvironmentIdType,
-  ) => Atom.Atom<AsyncResult.AsyncResult<EnvironmentConnection | null>>
->();
+type ConnectionAtom = Atom.Atom<AsyncResult.AsyncResult<EnvironmentConnection | null>>;
+const connectionAtomsByRuntime = new WeakMap<object, (id: EnvironmentIdType) => ConnectionAtom>();
+
+// Only a session or availability change invalidates every query. A successful probe
+// leaves the session in place and lets each query check the age of its own answer.
+function makeQuerySignals(source: ConnectionAtom) {
+  const connection = Atom.withEquality(
+    Atom.make((get) => {
+      const current = AsyncResult.getOrElse(get(source), () => null);
+      if (current === null) return null;
+      const [{ phase, lastFailure }, session] = current;
+      return [{ phase, lastFailure }, session] as const;
+    }),
+    (a, b) =>
+      a === b ||
+      (a !== null &&
+        b !== null &&
+        a[0].phase === b[0].phase &&
+        a[0].lastFailure === b[0].lastFailure &&
+        Option.getOrNull(a[1]) === Option.getOrNull(b[1])),
+  );
+  const resumes = Atom.make(
+    (get) => AsyncResult.getOrElse(get(source), () => null)?.[0].confirmedResumes ?? 0,
+  );
+  return { connection, resumes };
+}
+
+const signalsByConnection = new WeakMap<ConnectionAtom, ReturnType<typeof makeQuerySignals>>();
+
+function querySignals(source: ConnectionAtom) {
+  let signals = signalsByConnection.get(source);
+  if (signals === undefined) {
+    signals = makeQuerySignals(source);
+    signalsByConnection.set(source, signals);
+  }
+  return signals;
+}
 
 /**
  * One connection atom per environment for every query on a runtime, so a reader of the session
@@ -831,10 +860,7 @@ export function createEnvironmentQueryAtomFamily<R, ER, Input, A, E>(
         | EnvironmentRegistry.EnvironmentNotRegisteredError
         | EnvironmentRpcUnavailableError
       >((get) => {
-        const connection = AsyncResult.getOrElse(
-          get(connectionAtom(target.environmentId)),
-          () => null,
-        );
+        const connection = get(querySignals(connectionAtom(target.environmentId)).connection);
         // A refetch that returns equal content keeps the previous value's
         // references, so readers of the data skip re-rendering on idle polls.
         const share = (value: A): A =>
@@ -965,12 +991,22 @@ export function createEnvironmentQueryAtomFamily<R, ER, Input, A, E>(
     if (entry === undefined) {
       const isFinal = (result: AsyncResult.AsyncResult<A, unknown>) =>
         options.isFinal !== undefined && Option.exists(AsyncResult.value(result), options.isFinal);
-      // Interval and trigger wrappers stay outside the cache TTL so unmounted queries stop
-      // polling and drop their subscription to `cache` immediately while `cache` stays warm.
+      // Keep the wrappers outside the cache TTL so polling can stop while the cache stays warm.
+      const limitMs = options.refreshIntervalMs ?? Math.max(options.staleTimeMs ?? 0, 30_000);
+      const { resumes } = querySignals(connectionAtom(target.environmentId));
+      const resumed = cache.pipe(
+        refreshOnSignalWhileRead(
+          resumes,
+          (result: AsyncResult.AsyncResult<A, unknown>) =>
+            result.waiting ||
+            isFinal(result) ||
+            (result._tag !== "Failure" && !isStale(result, limitMs)),
+        ),
+      );
       const intervalQuery =
         options.refreshIntervalMs === undefined
-          ? cache
-          : cache.pipe(refreshEveryUntilFinal(options.refreshIntervalMs, isFinal));
+          ? resumed
+          : resumed.pipe(refreshEveryUntilFinal(options.refreshIntervalMs, isFinal));
       const refreshTrigger = options.refreshTrigger?.(target, cache);
       const active =
         refreshTrigger === undefined

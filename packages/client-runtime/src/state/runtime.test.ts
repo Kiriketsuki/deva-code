@@ -92,6 +92,7 @@ const makeEnvironmentQueryHarness = Effect.fn("TestEnvironmentQuery.makeHarness"
   {
     refreshTrigger,
     refreshIntervalMs,
+    staleTimeMs = 60_000,
     idleTtlMs,
     persistence,
     initialState,
@@ -101,6 +102,7 @@ const makeEnvironmentQueryHarness = Effect.fn("TestEnvironmentQuery.makeHarness"
   }: {
     readonly refreshTrigger?: Atom.Atom<unknown>;
     readonly refreshIntervalMs?: number;
+    readonly staleTimeMs?: number;
     readonly onAnswer?: QueryAnswerHandler<undefined, A>;
     readonly isFinal?: (value: A) => boolean;
     readonly idleTtlMs?: number;
@@ -144,7 +146,7 @@ const makeEnvironmentQueryHarness = Effect.fn("TestEnvironmentQuery.makeHarness"
   );
   const family = createEnvironmentQueryAtomFamily(runtime, {
     label: "test.environment-query",
-    staleTimeMs: 60_000,
+    staleTimeMs,
     ...(persistence === undefined ? {} : { persistence }),
     execute: () => execute,
     ...(refreshTrigger === undefined ? {} : { refreshTrigger: () => refreshTrigger }),
@@ -2213,6 +2215,62 @@ describe("environment query lifecycle", () => {
     }),
   );
 
+  it.effect("ignores connection metadata while the same session stays connected", () =>
+    Effect.gen(function* () {
+      let reads = 0;
+      const harness = yield* makeEnvironmentQueryHarness(Effect.sync(() => ++reads));
+      const registry = yield* mountEnvironmentQuery(harness.atom);
+      expect(yield* readEnvironmentQuery(registry, harness.atom)).toBe(1);
+      for (const change of [
+        { connectedSince: 1 },
+        { disconnectedSince: 2 },
+        { network: "unknown" as const },
+        { attempt: 2 },
+        { refusedRouteIds: ["route"] },
+      ]) {
+        yield* SubscriptionRef.update(harness.supervisorState, (state) => ({
+          ...state,
+          ...change,
+        }));
+        yield* Effect.yieldNow;
+        expect(reads).toBe(1);
+      }
+    }),
+  );
+
+  it.effect(
+    "uses the stale time with a 30 second minimum on a confirmed return without a poll",
+    () =>
+      Effect.gen(function* () {
+        let now = 0;
+        using _now = vi.spyOn(Date, "now").mockImplementation(() => now);
+        for (const [staleTimeMs, limit] of [
+          [0, 30_000],
+          [60_000, 60_000],
+          [Infinity, 240_000],
+        ] as const) {
+          let reads = 0;
+          now = 0;
+          const harness = yield* makeEnvironmentQueryHarness(
+            Effect.sync(() => ++reads),
+            { staleTimeMs },
+          );
+          const registry = yield* mountEnvironmentQuery(harness.atom);
+          yield* readEnvironmentQuery(registry, harness.atom);
+          const initial = reads;
+          for (const [index, age] of [limit - 1, limit, limit + 1].entries()) {
+            now = age;
+            yield* SubscriptionRef.set(
+              harness.supervisorState,
+              queryConnectionState({ confirmedResumes: index + 1 }),
+            );
+            yield* Effect.yieldNow;
+            expect(reads).toBe(initial + (age >= limit && staleTimeMs !== Infinity ? 1 : 0));
+          }
+        }
+      }),
+  );
+
   it.effect("stops interval polling and reconnect refetches while unmounted", () =>
     Effect.gen(function* () {
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
@@ -2319,12 +2377,14 @@ describe("environment query lifecycle", () => {
 
 describe("paused screen polling", () => {
   const INTERVAL_MS = 60_000;
-  const RESUME_DELAY_MS = 2_000;
+  const RESUME_DELAY_MS = 20_000;
 
   const makePollHarness = Effect.fn("TestPausedPolling.make")(function* (
     options: {
       readonly execute?: (count: number) => Effect.Effect<number, TestQueryError>;
       readonly isFinal?: (value: number) => boolean;
+      readonly interval?: boolean;
+      readonly refreshTrigger?: Atom.Atom<unknown>;
     } = {},
   ) {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"], now: 1_000_000 });
@@ -2334,7 +2394,9 @@ describe("paused screen polling", () => {
     const harness = yield* makeEnvironmentQueryHarness(
       Effect.suspend(() => execute((executions += 1))),
       {
-        refreshIntervalMs: INTERVAL_MS,
+        ...(options.interval === false ? {} : { refreshIntervalMs: INTERVAL_MS }),
+        ...(options.refreshTrigger === undefined ? {} : { refreshTrigger: options.refreshTrigger }),
+        staleTimeMs: Infinity,
         ...(options.isFinal === undefined ? {} : { isFinal: options.isFinal }),
       },
     );
@@ -2352,7 +2414,16 @@ describe("paused screen polling", () => {
     yield* Effect.addFinalizer(() => Effect.sync(() => registry.dispose()));
     return {
       registry,
+      runtime: harness.runtime,
       supervisorState: harness.supervisorState,
+      replaceSession: SubscriptionRef.set(
+        harness.supervisorSession,
+        Option.some({ ...QUERY_RPC_SESSION }),
+      ),
+      confirm: SubscriptionRef.update(harness.supervisorState, (state) => ({
+        ...state,
+        confirmedResumes: (state.confirmedResumes ?? 0) + 1,
+      })),
       atom: harness.atom,
       executions: () => executions,
       setPaused: (paused: boolean) => registry.set(screenPollingPausedAtom, paused),
@@ -2395,26 +2466,84 @@ describe("paused screen polling", () => {
     }),
   );
 
-  it.effect("reads old data one time when the connection also confirms the return", () =>
+  it.effect(
+    "reads once on a late confirmation and keeps polling through a quick second return",
+    () =>
+      Effect.gen(function* () {
+        const poll = yield* makePollHarness();
+        poll.registry.mount(poll.atom);
+        yield* poll.advance(0);
+        poll.setPaused(true);
+        yield* poll.advance(90_000);
+        poll.setPaused(false);
+        yield* poll.advance(15_000);
+        expect(poll.executions()).toBe(1);
+        yield* poll.confirm;
+        yield* poll.advance(0);
+        expect(poll.executions()).toBe(2);
+        poll.setPaused(true);
+        yield* poll.advance(1_000);
+        poll.setPaused(false);
+        yield* poll.confirm;
+        yield* poll.advance(INTERVAL_MS - 1_001);
+        expect(poll.executions()).toBe(2);
+        yield* poll.advance(1);
+        expect(poll.executions()).toBe(3);
+      }),
+  );
+
+  it.effect("uses a confirmation before polling resumes and then waits one interval", () =>
     Effect.gen(function* () {
       const poll = yield* makePollHarness();
       poll.registry.mount(poll.atom);
       yield* poll.advance(0);
       poll.setPaused(true);
-      yield* poll.advance(2 * INTERVAL_MS);
-
-      poll.setPaused(false);
-      yield* poll.advance(1_500);
-      expect(poll.executions()).toBe(1);
-      yield* SubscriptionRef.set(
-        poll.supervisorState,
-        queryConnectionState({ confirmedResumes: 1 }),
-      );
+      yield* poll.advance(90_000);
+      yield* poll.confirm;
       yield* poll.advance(0);
       expect(poll.executions()).toBe(2);
+      poll.setPaused(false);
       yield* poll.advance(INTERVAL_MS - 1);
       expect(poll.executions()).toBe(2);
       yield* poll.advance(1);
+      expect(poll.executions()).toBe(3);
+    }),
+  );
+
+  it.effect("restarts the interval from a replacement session instead of the fallback timer", () =>
+    Effect.gen(function* () {
+      const poll = yield* makePollHarness();
+      poll.registry.mount(poll.atom);
+      yield* poll.advance(0);
+      poll.setPaused(true);
+      yield* poll.advance(90_000);
+      poll.setPaused(false);
+      yield* poll.advance(3_000);
+      yield* poll.replaceSession;
+      yield* SubscriptionRef.set(poll.supervisorState, queryConnectionState({ generation: 2 }));
+      yield* poll.advance(INTERVAL_MS - 1);
+      expect(poll.executions()).toBe(2);
+      yield* poll.advance(1);
+      expect(poll.executions()).toBe(3);
+    }),
+  );
+
+  it.effect("waits for a new session after an offline return and restarts its interval", () =>
+    Effect.gen(function* () {
+      const poll = yield* makePollHarness();
+      poll.registry.mount(poll.atom);
+      yield* poll.advance(0);
+      poll.setPaused(true);
+      yield* poll.advance(90_000);
+      yield* SubscriptionRef.set(poll.supervisorState, queryConnectionState({ phase: "offline" }));
+      poll.setPaused(false);
+      yield* poll.advance(100_000);
+      expect(poll.executions()).toBe(1);
+      yield* poll.replaceSession;
+      yield* SubscriptionRef.set(poll.supervisorState, queryConnectionState({ generation: 2 }));
+      yield* poll.advance(0);
+      expect(poll.executions()).toBe(2);
+      yield* poll.advance(INTERVAL_MS);
       expect(poll.executions()).toBe(3);
     }),
   );
@@ -2448,6 +2577,7 @@ describe("paused screen polling", () => {
       yield* poll.advance(10_000);
 
       poll.setPaused(false);
+      yield* poll.confirm;
       yield* poll.advance(29_999);
       expect(poll.executions()).toBe(1);
       yield* poll.advance(1);
@@ -2463,6 +2593,7 @@ describe("paused screen polling", () => {
       poll.setPaused(true);
       yield* poll.advance(2 * INTERVAL_MS);
       poll.setPaused(false);
+      yield* poll.confirm;
       yield* poll.advance(2 * INTERVAL_MS);
       expect(poll.executions()).toBe(1);
     }),
@@ -2480,8 +2611,40 @@ describe("paused screen polling", () => {
       poll.setPaused(true);
       yield* poll.advance(2 * INTERVAL_MS);
       poll.setPaused(false);
+      yield* poll.confirm;
       yield* poll.advance(2 * INTERVAL_MS);
       expect(poll.executions()).toBe(1);
+    }),
+  );
+
+  it.effect.each([
+    { name: "plain", interval: false },
+    { name: "polling", interval: true },
+    { name: "triggered", interval: true, refreshTrigger: Atom.make(0) },
+  ])("defers a new session's read of an idle $name query until its next mount", (options) =>
+    Effect.gen(function* () {
+      const poll = yield* makePollHarness(options);
+      // Another screen still reads the same connection after the row unmounts.
+      const sibling = createEnvironmentQueryAtomFamily(poll.runtime, {
+        label: "test.sibling",
+        execute: () => Effect.void,
+      });
+      poll.registry.mount(
+        sibling({ environmentId: QUERY_ENVIRONMENT.environmentId, input: undefined }),
+      );
+      const unmount = poll.registry.mount(poll.atom);
+      poll.registry.get(Atom.make((get) => get(poll.atom)).pipe(Atom.keepAlive));
+      yield* poll.advance(0);
+      unmount();
+      yield* poll.replaceSession;
+      yield* poll.advance(0);
+      expect(poll.executions()).toBe(1);
+      const remount = poll.registry.mount(poll.atom);
+      yield* poll.advance(0);
+      expect(poll.executions()).toBe(2);
+      remount();
+      yield* poll.advance(2 * INTERVAL_MS);
+      expect(poll.executions()).toBe(2);
     }),
   );
 
@@ -2528,6 +2691,7 @@ describe("paused screen polling", () => {
       poll.setPaused(true);
       yield* poll.advance(INTERVAL_MS / 2);
       poll.setPaused(false);
+      yield* poll.confirm;
       yield* poll.advance(RESUME_DELAY_MS);
       expect(poll.executions()).toBe(2);
 
@@ -2536,6 +2700,23 @@ describe("paused screen polling", () => {
       expect(poll.registry.get(poll.atom)).toMatchObject({ value: 2, waiting: false });
       yield* poll.advance(INTERVAL_MS - 1);
       expect(poll.executions()).toBe(2);
+    }),
+  );
+
+  it.effect("retries a failure with a recent previous answer on confirmation", () =>
+    Effect.gen(function* () {
+      const poll = yield* makePollHarness({
+        execute: (count) =>
+          count === 2 ? Effect.fail(new TestQueryError({ message: "no" })) : Effect.succeed(count),
+      });
+      poll.registry.mount(poll.atom);
+      yield* poll.advance(0);
+      poll.registry.refresh(poll.atom);
+      yield* poll.advance(0);
+      expect(poll.registry.get(poll.atom)._tag).toBe("Failure");
+      yield* poll.confirm;
+      yield* poll.advance(0);
+      expect(poll.executions()).toBe(3);
     }),
   );
 
