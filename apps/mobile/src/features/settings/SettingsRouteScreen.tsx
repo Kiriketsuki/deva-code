@@ -37,6 +37,7 @@ import { openSettings } from "./settings-navigation";
 import { usePaneRole } from "../../components/ui/Pane";
 import { useGT, useMessages } from "gt-react-native";
 import { openAccount } from "../layout/account-presentation";
+import { ReleaseUpdateSection } from "../updates/ReleaseUpdateSection";
 
 export function SettingsRouteScreen() {
   const list = useSettingsListPlacement();
@@ -222,6 +223,7 @@ function SettingsList(props: { readonly connections: readonly SettingsListRow[] 
               : Math.max(Math.max(insets.bottom, 18) + 18, workspace?.bottomClearance ?? 0),
         }}
       >
+        {query.trim() ? null : <ReleaseUpdateSection />}
         {sections.length ? (
           sections.map((section, index) => (
             <SettingsSection key={section.title ?? `untitled-${index}`} title={section.title}>

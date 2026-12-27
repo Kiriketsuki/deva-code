@@ -18,6 +18,19 @@ const runtimeVersionPolicy =
   process.env.MOBILE_VERSION_POLICY ??
   (APP_VARIANT === "development" ? "appVersion" : "fingerprint");
 
+// GitHub releases only the production build with a release version. Each other build has no permission
+// to install apps and never asks GitHub for a release.
+const githubUpdates =
+  APP_VARIANT === "production" && androidVersionCode(repoEnv.DEVA_MOBILE_VERSION) > 1;
+// The hosts of GitHubClient.kt. A certificate authority that the user installed must not reach them,
+// because the SHA-256 of an update is only as safe as the connection that brings it.
+const GITHUB_UPDATE_HOSTS = [
+  "api.github.com",
+  "github.com",
+  "release-assets.githubusercontent.com",
+  "objects.githubusercontent.com",
+];
+
 const personalTeamBundleIdentifier = repoEnv.DEVA_IOS_PERSONAL_TEAM_BUNDLE_ID?.trim();
 const IOS_BUNDLE_IDENTIFIER_PATTERN = /^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/;
 
@@ -343,6 +356,7 @@ const config: ExpoConfig = {
     predictiveBackGestureEnabled: true,
     // expo-sensors declares this for its pedometer, which the app does not use.
     blockedPermissions: ["android.permission.ACTIVITY_RECOGNITION"],
+    ...(githubUpdates ? { permissions: ["android.permission.REQUEST_INSTALL_PACKAGES"] } : {}),
     ...(hostedAppHost
       ? {
           intentFilters: [
@@ -507,7 +521,10 @@ const config: ExpoConfig = {
     ["expo-sensors", { motionPermission: false }],
     // Mods run in reverse order; expo-widgets must create and wipe the target before assets are added.
     ...(!isIosPersonalTeamBuild ? ["./plugins/withWidgetLogoAsset.cjs", widgetsPlugin] : []),
-    "./plugins/withAndroidNetworkSecurityConfig.cjs",
+    [
+      "./plugins/withAndroidNetworkSecurityConfig.cjs",
+      { systemTrustHosts: githubUpdates ? GITHUB_UPDATE_HOSTS : [] },
+    ],
     "./plugins/withAndroidGradleHeap.cjs",
     "./plugins/withAndroidInputBackground.cjs",
     "./plugins/withAndroidModernPopupMenu.cjs",
@@ -521,6 +538,7 @@ const config: ExpoConfig = {
   ],
   extra: {
     appVariant: APP_VARIANT,
+    ...(githubUpdates ? { githubUpdates } : {}),
     iosPersonalTeamBuild: isIosPersonalTeamBuild,
     relay: {
       url: repoEnv.DEVA_RELAY_URL ?? null,

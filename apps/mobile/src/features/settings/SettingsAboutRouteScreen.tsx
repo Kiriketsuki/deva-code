@@ -17,6 +17,7 @@ import {
   registerHiddenUpdateTap,
   runAppUpdateCheck,
 } from "../updates/app-updates";
+import { CheckForUpdatesRow, ReleaseUpdateSection } from "../updates/ReleaseUpdateSection";
 import { SettingsRow } from "./components/SettingsRow";
 import { SettingsSection } from "./components/SettingsSection";
 import { SettingsScreen } from "./components/SettingsScreen";
@@ -34,6 +35,7 @@ export function SettingsAboutRouteScreen() {
         contentContainerClassName="gap-6 px-5 pt-4"
         contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 18) + 18 }}
       >
+        <ReleaseUpdateSection />
         <AppSettingsSection />
       </ScrollView>
     </SettingsScreen>
@@ -107,7 +109,8 @@ function AppSettingsSection() {
               : null;
 
   const versionRow = (
-    <View className="flex-row items-center gap-4 p-4">
+    // The version goes to its own line when a large font leaves too little room beside the label.
+    <View className="flex-row flex-wrap items-center gap-4 p-4">
       <SymbolView
         name="info.circle"
         size={22}
@@ -115,7 +118,7 @@ function AppSettingsSection() {
         type="monochrome"
         weight="regular"
       />
-      <Text className="flex-1 text-lg text-foreground">
+      <Text className="grow text-lg text-foreground">
         <T>Version</T>
       </Text>
       <View className="items-end">
@@ -149,6 +152,7 @@ function AppSettingsSection() {
       ) : (
         versionRow
       )}
+      <CheckForUpdatesRow />
     </SettingsSection>
   );
 }

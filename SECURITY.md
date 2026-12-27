@@ -111,6 +111,7 @@ The server reads each text in a Deva Code tool call of an agent before the tool 
 - Managed policy: [`apps/server/src/policy`](apps/server/src/policy)
 - Remote links & relay connector: [`apps/server/src/cloud/CloudLink.ts`](apps/server/src/cloud/CloudLink.ts), [`infra/relay/src/environments/EnvironmentConnector.ts`](infra/relay/src/environments/EnvironmentConnector.ts)
 - GitHub login of a provider instance: [`apps/server/src/provider/withheldLogin.ts`](apps/server/src/provider/withheldLogin.ts), applied where [`ProviderInstanceRegistry.ts`](apps/server/src/provider/ProviderInstanceRegistry.ts) creates a driver
+- Update of the Android app from GitHub: [`GitHubClient.kt`](apps/mobile/modules/t3-app-update/android/src/main/java/expo/modules/t3appupdate/GitHubClient.kt) limits the hosts, and [`UpdateInstaller.kt`](apps/mobile/modules/t3-app-update/android/src/main/java/expo/modules/t3appupdate/UpdateInstaller.kt) checks the file before Android gets it
 - Desktop preview isolation: [`apps/desktop/src/preview/WebviewPreferences.ts`](apps/desktop/src/preview/WebviewPreferences.ts)
 
 ## Verification Note

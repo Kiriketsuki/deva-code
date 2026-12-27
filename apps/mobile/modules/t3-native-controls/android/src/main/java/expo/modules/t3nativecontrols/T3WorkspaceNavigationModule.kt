@@ -91,6 +91,9 @@ class T3WorkspaceNavigationModule : Module() {
       Prop("badge") { view: T3WorkspaceNavigationView, value: Map<String, String> ->
         view.badge = value
       }
+      Prop("settingsDot") { view: T3WorkspaceNavigationView, value: String ->
+        view.settingsDot = value
+      }
       Prop("badgeColor") { view: T3WorkspaceNavigationView, value: Int -> view.badgeColor = value }
       Prop("badgeContentColor") { view: T3WorkspaceNavigationView, value: Int ->
         view.badgeContentColor = value
@@ -169,6 +172,7 @@ class T3WorkspaceNavigationView(
   var actionColor by mutableStateOf(0)
   var actionContentColor by mutableStateOf(0)
   var badge by mutableStateOf(emptyMap<String, String>())
+  var settingsDot by mutableStateOf("")
   var badgeColor by mutableStateOf(0)
   var badgeContentColor by mutableStateOf(0)
 
@@ -233,7 +237,7 @@ class T3WorkspaceNavigationView(
             Row(Modifier.weight(weights[index])) {
               NavigationBarItem(
                 // The bar silences an icon beside a label, so the item itself says the badge.
-                modifier = if (hasBadge(tab)) {
+                modifier = if (hasBadge(tab) || hasDot(tab)) {
                   Modifier.semantics { contentDescription = spokenTitle(tab, tabTitle(tab)) }
                 } else {
                   Modifier
@@ -506,8 +510,13 @@ class T3WorkspaceNavigationView(
 
   private fun hasBadge(tab: String) = badge["tab"] == tab
 
-  private fun spokenTitle(tab: String, title: String) =
-    if (hasBadge(tab)) "$title, ${badge["label"]}" else title
+  private fun hasDot(tab: String) = tab == "settings" && settingsDot.isNotEmpty()
+
+  private fun spokenTitle(tab: String, title: String) = listOfNotNull(
+    title,
+    badge["label"].takeIf { hasBadge(tab) },
+    settingsDot.takeIf { hasDot(tab) },
+  ).joinToString(", ")
 
   /**
    * The badge lies over the icon and takes no width, so it never moves a label. Its text keeps
@@ -516,13 +525,15 @@ class T3WorkspaceNavigationView(
    */
   @Composable
   private fun badged(tab: String, icon: @Composable () -> Unit) {
-    if (!hasBadge(tab)) {
+    if (!hasBadge(tab) && !hasDot(tab)) {
       icon()
       return
     }
     BadgedBox(
       badge = {
-        if (rail || floating) {
+        if (!hasBadge(tab)) {
+          Badge(containerColor = Color(actionColor))
+        } else if (rail || floating) {
           Badge(containerColor = Color(badgeColor))
         } else {
           Badge(
@@ -541,7 +552,16 @@ class T3WorkspaceNavigationView(
           }
         }
       },
-    ) { icon() }
+    ) {
+      icon()
+      // Both can be on Settings. The badge keeps its corner, and the dot takes the other one.
+      if (hasBadge(tab) && hasDot(tab)) {
+        Badge(
+          Modifier.align(Alignment.TopStart).offset(x = -DOT_SHIFT, y = -DOT_SHIFT),
+          containerColor = Color(actionColor),
+        )
+      }
+    }
   }
 
   private fun tabTitle(tab: String) = tabTitles[tab] ?: when (tab) {
@@ -585,6 +605,7 @@ class T3WorkspaceNavigationView(
 
     // Material lays a text badge over half of the icon. The shift leaves the icon readable.
     val BADGE_SHIFT = 6.dp
+    val DOT_SHIFT = 3.dp
     val BADGE_TEXT = 10.dp
     val BADGE_LINE = 14.dp
 

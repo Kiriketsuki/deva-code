@@ -1,3 +1,5 @@
+import * as NodeFS from "node:fs";
+
 import { afterEach, expect, it, vi } from "vite-plus/test";
 
 import appleAppSiteAssociation from "../web/public/.well-known/apple-app-site-association.json";
@@ -13,6 +15,7 @@ vi.mock("../../scripts/lib/public-config.ts", () => ({
         EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY: process.env.EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY,
         EXPO_PUBLIC_CLERK_RELYING_PARTY: process.env.EXPO_PUBLIC_CLERK_RELYING_PARTY,
         DEVA_EAS_PROJECT_ID: process.env.DEVA_EAS_PROJECT_ID,
+        DEVA_MOBILE_VERSION: process.env.DEVA_MOBILE_VERSION,
       }).filter(([, value]) => value !== undefined),
     ),
 }));
@@ -67,6 +70,41 @@ it("includes hosted app and Clerk domains only when explicitly configured", asyn
   expect(config.android?.intentFilters?.[0]?.data).toEqual([
     { scheme: "https", host: "deva.example.com", pathPrefix: "/threads/" },
   ]);
+});
+
+it.each([
+  ["production", "0.45.0", true],
+  ["production", undefined, false],
+  ["preview", "0.45.0", false],
+  ["development", "0.45.0", false],
+])(
+  "lets APP_VARIANT=%s with version %s install its own update: %s",
+  async (variant, version, on) => {
+    vi.stubEnv("DEVA_MOBILE_VERSION", version);
+    const config = await loadConfig(variant);
+    expect(config.extra?.githubUpdates === true).toBe(on);
+    expect(config.android?.permissions ?? []).toEqual(
+      on ? ["android.permission.REQUEST_INSTALL_PACKAGES"] : [],
+    );
+  },
+);
+
+it("trusts only system certificates for exactly the hosts that the update may open", async () => {
+  vi.stubEnv("DEVA_MOBILE_VERSION", "0.45.0");
+  const config = await loadConfig("production");
+  const plugin = config.plugins?.find(
+    (entry) => Array.isArray(entry) && entry[0]?.includes("withAndroidNetworkSecurityConfig"),
+  );
+  const client = NodeFS.readFileSync(
+    new URL(
+      "./modules/t3-app-update/android/src/main/java/expo/modules/t3appupdate/GitHubClient.kt",
+      import.meta.url,
+    ),
+    "utf8",
+  );
+  const hosts = /GITHUB_HOSTS = setOf\(([^)]*)\)/.exec(client)?.[1]?.match(/[\w.-]+\.com/g);
+  expect(hosts?.length).toBeGreaterThan(0);
+  expect(plugin?.[1]).toEqual({ systemTrustHosts: hosts });
 });
 
 // expo-observe's Android module throws at startup without a project ID, which left a black screen (#78).
