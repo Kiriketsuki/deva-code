@@ -557,6 +557,7 @@ function RootStackLayout(props: {
   return (
     <NewTaskFlowProvider
       active={draftRouteOnTop}
+      projectPickerOpen={props.state.routes.some((route) => route.name === "NewTaskProject")}
       flowKey={draftRoute === undefined ? undefined : newTaskFlowKey(draftRoute)}
       routeDraftId={routeDraftId}
     >

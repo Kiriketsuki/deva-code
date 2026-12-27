@@ -261,6 +261,7 @@ const NewTaskFlowContext = React.createContext<NewTaskFlowContextValue | null>(n
 export function NewTaskFlowProvider(
   props: React.PropsWithChildren<{
     active?: boolean;
+    projectPickerOpen?: boolean;
     /** Identifies the draft route this flow serves; a new key starts a fresh flow. */
     flowKey?: string;
     routeDraftId?: string;
@@ -383,7 +384,12 @@ export function NewTaskFlowProvider(
       projectsForEnvironment[0] ??
       null);
 
-  const linkedEnvironments = useLinkedEnvironments(selectedProject?.environmentId ?? null);
+  // A picker can cover the draft, so its route still needs names even when inactive.
+  const needsLinkNames =
+    activeDraftKey !== null || props.flowKey !== undefined || props.projectPickerOpen;
+  const linkedEnvironments = useLinkedEnvironments(
+    needsLinkNames ? (selectedProject?.environmentId ?? null) : null,
+  );
   const storedStickyModelSelection = useStickyComposerModelSelection();
   const modelSelectionNow = useNowMinuteMs();
   const projectDefaults = useNewTaskProjectDefaults(selectedProject);
