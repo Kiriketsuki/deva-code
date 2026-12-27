@@ -2079,10 +2079,78 @@
   "6a30aeecab42375f": "Mute until tomorrow 08:00",
   "28714496056d1bcf": "Show a digest after this many minutes away (1 to 240).",
   "475014a864b36f29": "Minutes away before the welcome back digest",
+  "be29ada76e7ec8c3": "Connection history",
   "98b9c7c8c8938bc9": "Off",
   "f1a58e3ff8258b54": ["Connected since ", ["time"]],
   "74f805b57527b1fd": ["Lost since ", ["time"]],
   "35d6cd4b8328d0ae": "Disconnected",
+  "4513fa7a96e02814": "Android stopped the app",
+  "d7179251d6d4ab82": "App was closed",
+  "ddbc8d8849a5a676": "App crashed",
+  "35311ed86b07d892": "App stopped responding",
+  "529f59144ce26929": "App updated",
+  "be7b3844e6cfeac2": "App was not running",
+  "1470e2eb80b70ca2": ["Android stopped the app from ", ["start"], " to ", ["end"]],
+  "815edc11d6113dbf": "The app was stopped in the background",
+  "f303c44987f0cad8": ["The app was stopped in the background from ", ["start"], " to ", ["end"]],
+  "60ebccc89923531c": ["App was closed from ", ["start"], " to ", ["end"]],
+  "dff038448d3ab88d": ["App crashed from ", ["start"], " to ", ["end"]],
+  "0527b08de662b42c": ["App stopped responding from ", ["start"], " to ", ["end"]],
+  "bc91ee4a42b8abb1": ["App updated from ", ["start"], " to ", ["end"]],
+  "545860e5a3bda1cf": ["App was not running from ", ["start"], " to ", ["end"]],
+  "7a2f5c78c3ce0c0a": ["Lost since ", ["start"]],
+  "033359db8695addc": [["server"], ": lost since ", ["start"]],
+  "21cfd93a0db27e07": [
+    "Lost ",
+    ["start"],
+    " to ",
+    ["end"],
+    ", ",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " alarm retry"],
+        "other": [["count"], " alarm retries"]
+      }
+    ]
+  ],
+  "3156460ad235b2dc": [
+    ["server"],
+    ": lost ",
+    ["start"],
+    " to ",
+    ["end"],
+    ", ",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " alarm retry"],
+        "other": [["count"], " alarm retries"]
+      }
+    ]
+  ],
+  "54a2d080ea66185c": ["Lost ", ["start"], " to ", ["end"], ", no alarm retries"],
+  "11b81b0b6672b13d": [["server"], ": lost ", ["start"], " to ", ["end"], ", no alarm retries"],
+  "c1d48e4d48a37643": ["Lost ", ["start"], " to ", ["end"]],
+  "a25d32c22322008d": [["server"], ": lost ", ["start"], " to ", ["end"]],
+  "8b0f4fd2fc72dc41": [["start"], " to ", ["end"]],
+  "2a742fa75a6e3835": [
+    "Battery settings can stop ",
+    ["product"],
+    " in the background. Set Battery saver or Power to No restrictions and turn on Autostart or Background autostart to make this less likely."
+  ],
+  "84f66c9c87b2a73a": [
+    "Android restricted background activity for ",
+    ["product"],
+    ". Set Battery usage to Unrestricted in App info to make stops less likely."
+  ],
+  "bbc305ca67c3a2fe": [
+    "Battery settings can stop ",
+    ["product"],
+    " in the background. Set Battery usage to Unrestricted to make this less likely."
+  ],
   "5e23ec9df03ed48a": "No changes",
   "1a81ba3d88b688b6": "Select range end",
   "eaddaf7b04ab7acf": "This diff is too large to show in full.",
@@ -2456,6 +2524,12 @@
   "e23d70029f516309": "Turn off Live Activity preference",
   "3282ec1a1be28f04": "Live Update Settings",
   "e9d767f444ae7a87": "Couldn't open Settings",
+  "a725f6e8feb6ab12": [
+    "Open Android Settings, select ",
+    ["product"],
+    ", then set Battery to Unrestricted."
+  ],
+  "6f3a0ce3f25eb75c": "Battery settings",
   "abaa2b6c8a1e93c9": [
     "Open Android Settings, select ",
     ["product"],
@@ -14218,6 +14292,16 @@
   "649cf2b56d20bc6c": "Repositories appear here once this thread changes them.",
   "712008dc3d24f18f": "This thread has no repository worktrees yet.",
   "c40dd083ef2241c1": "Show fewer",
+  "fd972c756114669d": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Show ", ["count"], " older entry"],
+        "other": ["Show ", ["count"], " older entries"]
+      }
+    ]
+  ],
   "97979066245a093e": ["Show ", ["count"], " more"],
   "969c326dfa29e816": "Other repositories…",
   "81b1680c7d256484": ["Adding a worktree of ", ["name"], "…"],

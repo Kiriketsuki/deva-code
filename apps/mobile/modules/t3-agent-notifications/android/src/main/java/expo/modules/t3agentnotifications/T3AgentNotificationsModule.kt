@@ -47,6 +47,24 @@ class T3AgentNotificationsModule : Module() {
       }
     }
 
+    Function("readBackgroundStop") { allowFinalize: Boolean ->
+      appContext.reactContext?.let { BackgroundStopTracker.readPendingStop(it, allowFinalize)?.toWireMap() }
+    }
+
+    Function("clearBackgroundStop") { startedAt: Double ->
+      if (startedAt.isFinite()) {
+        appContext.reactContext?.let { BackgroundStopTracker.clearPendingStop(it, startedAt.toLong()) }
+      }
+    }
+
+    Function("getBatterySettingsState") {
+      appContext.reactContext?.let { BackgroundStopTracker.readBatteryState(it).toWireMap() }
+    }
+
+    Function("openBatterySettings") { preferAppInfo: Boolean ->
+      appContext.reactContext?.let { BackgroundStopTracker.openSettings(it, preferAppInfo) } ?: false
+    }
+
     Function("configure") {
         deviceId: String,
         userId: String,

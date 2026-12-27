@@ -5,9 +5,14 @@ import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 
 const DEFAULT_ATTEMPT_TIMEOUT_MS = 30_000;
+// Matches ReconnectAlarmScheduler.INITIAL_INTERVAL_MS (8.5m) and its +75% inexact window.
+export const BACKGROUND_RECONNECT_INITIAL_INTERVAL_MS = 510_000;
+export const BACKGROUND_RECONNECT_FIRST_ALARM_WINDOW_MS =
+  (BACKGROUND_RECONNECT_INITIAL_INTERVAL_MS * 7) / 4;
 
 export interface BackgroundServerSnapshot {
   readonly environmentId: EnvironmentId;
+  readonly label?: string;
   readonly enabled: boolean;
   readonly supported: boolean;
   readonly state: SupervisorConnectionState;
@@ -46,6 +51,7 @@ export interface BackgroundReconnectDeps {
   ) => boolean | undefined | void;
   readonly finishAttempt: () => void;
   readonly emitRetry: () => void;
+  readonly onRetryStarted?: (environmentIds: ReadonlyArray<EnvironmentId>) => void;
   readonly now?: () => number;
   readonly attemptTimeoutMs?: number;
 }
@@ -83,8 +89,8 @@ export function createBackgroundReconnectCoordinator(deps: BackgroundReconnectDe
   let lastMissingIds: ReadonlyArray<string> = [];
   let alarmSyncSatisfied = true;
   let latestAlertsActive = false;
-  let latestById = new Map<string, BackgroundServerSnapshot>();
-  let pendingById: Map<string, PendingAttempt> | null = null;
+  let latestById = new Map<EnvironmentId, BackgroundServerSnapshot>();
+  let pendingById: Map<EnvironmentId, PendingAttempt> | null = null;
   let attemptStartedAtMs: number | null = null;
   let suppressedMissingIds: ReadonlySet<string> | null = null;
 
@@ -123,7 +129,7 @@ export function createBackgroundReconnectCoordinator(deps: BackgroundReconnectDe
 
   const update = (alertsActive: boolean, servers: ReadonlyArray<BackgroundServerSnapshot>) => {
     latestAlertsActive = alertsActive;
-    const nextById = new Map<string, BackgroundServerSnapshot>();
+    const nextById = new Map<EnvironmentId, BackgroundServerSnapshot>();
     for (const server of servers) {
       nextById.set(server.environmentId, server);
     }
@@ -173,8 +179,8 @@ export function createBackgroundReconnectCoordinator(deps: BackgroundReconnectDe
     expireStalePending();
     if (pendingById !== null) return;
 
-    const waiters = new Map<string, PendingAttempt>();
-    const connecting = new Map<string, PendingAttempt>();
+    const waiters = new Map<EnvironmentId, PendingAttempt>();
+    const connecting = new Map<EnvironmentId, PendingAttempt>();
     for (const server of latestById.values()) {
       if (!server.enabled || !server.supported) continue;
       if (server.state.phase === "backoff" || server.state.phase === "offline") {
@@ -200,6 +206,9 @@ export function createBackgroundReconnectCoordinator(deps: BackgroundReconnectDe
     }
     pendingById = tracked;
     attemptStartedAtMs = now();
+    if (waiters.size > 0) {
+      deps.onRetryStarted?.(Array.from(waiters.keys()));
+    }
     deps.emitRetry();
   };
 
