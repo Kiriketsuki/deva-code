@@ -8,6 +8,7 @@ import type { QueueItemSign } from "./useQueueItemCommand";
 export function QueueCommandSign(props: {
   readonly sign: QueueItemSign;
   readonly showBusy: boolean;
+  readonly maxFontSizeMultiplier?: number | undefined;
 }) {
   const { sign } = props;
   const busy = props.showBusy && sign.busy;
@@ -22,7 +23,11 @@ export function QueueCommandSign(props: {
           </Text>
         </View>
       ) : null}
-      {sign.line !== null ? <Text textRole="footnote">{sign.line}</Text> : null}
+      {sign.line !== null ? (
+        <Text textRole="footnote" maxFontSizeMultiplier={props.maxFontSizeMultiplier}>
+          {sign.line}
+        </Text>
+      ) : null}
     </View>
   );
 }

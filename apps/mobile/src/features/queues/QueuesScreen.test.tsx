@@ -1250,6 +1250,37 @@ it("keeps the card of an item that leaves the list before the reply", async () =
   expect(screen.text()).toContain("All clear");
 });
 
+it("hides a resolved question while its retry check continues without a sign", async () => {
+  vi.useFakeTimers();
+  try {
+    const item = { ...question, status: "resolved", steerStatus: "failed" } as const;
+    using screen = setup({ needsYou: [item] });
+    let read = (_: Items) => {};
+    mocks.follow.mockImplementation(
+      (_registry: unknown, input: { until: (value: CoordinatorQueueSnapshot) => boolean }) =>
+        Effect.callback<void>((resume) => {
+          read = (items) => {
+            if (input.until(snapshot(items))) resume(Effect.void);
+          };
+        }),
+    );
+    mocks.retry.mockReturnValue(Effect.interrupt);
+    await screen.render(screenFor("needs-you"));
+    await screen.press("Show resolved");
+    await screen.press("Retry steer");
+    await act(async () => read({ needsYou: [{ ...item, steerStatus: "pending" }] }));
+    expect(screen.text()).toContain("The server has your retry.");
+    await act(async () => vi.advanceTimersByTimeAsync(120_000));
+    await screen.press("Hide resolved");
+    expect(screen.text()).not.toContain("Colour?");
+    await act(async () => read({ needsYou: [{ ...item, steerStatus: "sent" }] }));
+    expect(screen.text()).toContain("Steer retried");
+    expect(mocks.retry).toHaveBeenCalledOnce();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("reads the result of a retry whose reply was lost", async () => {
   using screen = setup({ decisions: [undelivered] });
   let read = (_: Items) => {};

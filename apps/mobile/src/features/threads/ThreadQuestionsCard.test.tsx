@@ -140,7 +140,7 @@ function setup(requestId?: CoordinatorNeedsYouId) {
     container,
     button,
     publish,
-    render: (visible = true) =>
+    render: (visible = true, compact = false) =>
       act(async () =>
         root.render(
           <RegistryContext.Provider value={registry}>
@@ -150,6 +150,7 @@ function setup(requestId?: CoordinatorNeedsYouId) {
                 threadId={threadId}
                 {...(requestId ? { requestId } : {})}
                 working
+                compact={compact}
                 maxHeight={290}
                 onInputFocusChange={inputFocus}
               />
@@ -618,6 +619,13 @@ describe("the sign of a running command", () => {
     await screen.read(colour);
     expect(screen.text()).toContain(UNCONFIRMED);
     expect(screen.button("Send answers")?.disabled).toBe(false);
+    await screen.render(true, true);
+    expect(screen.button("Questions")).toBeUndefined();
+    expect(screen.text()).toContain(UNCONFIRMED);
+    expect(screen.button("Send answers")?.disabled).toBe(false);
+    expect(screen.button("Dismiss")?.disabled).toBe(false);
+    await screen.render();
+    expect(screen.button("Questions")).toBeDefined();
     await screen.wait(40_000);
     await screen.read(colour);
     await act(async () => screen.publish([]));

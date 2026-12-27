@@ -167,10 +167,12 @@ function useWorkingItems(
   const commands = useAtomValue(queueItemCommandsAtom);
   const [seen, setSeen] = useState<ReadonlyArray<ScopedCoordinatorNeedsYouItem>>([]);
   const listedKeys = new Set(listed.map(needsYouKey));
-  const gone = seen.filter(
-    (entry) => !listedKeys.has(needsYouKey(entry)) && commands.has(needsYouKey(entry)),
-  );
-  const next = [...listed.filter((entry) => commands.has(needsYouKey(entry))), ...gone];
+  const working = (entry: ScopedCoordinatorNeedsYouItem) => {
+    const command = commands.get(needsYouKey(entry));
+    return command && !command.hidden;
+  };
+  const gone = seen.filter((entry) => !listedKeys.has(needsYouKey(entry)) && working(entry));
+  const next = [...listed.filter(working), ...gone];
   if (
     next.length !== seen.length ||
     next.some((entry, index) => entry.item !== seen[index]?.item)
