@@ -2252,6 +2252,7 @@ function ThreadDetailBody(
                           <ThreadQuestionsCard
                             environmentId={props.environmentId}
                             threadId={props.selectedThread.id}
+                            compact={isKeyboardVisible && screenAreaHeight < 720}
                             working={props.activeThreadBusy}
                             maxHeight={Math.max(
                               164,

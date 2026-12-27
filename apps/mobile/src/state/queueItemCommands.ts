@@ -18,6 +18,7 @@ import { runExclusive } from "./queueItemsInFlight";
 
 interface TrackedCommand extends QueueItemCommand {
   readonly id: number;
+  readonly hidden?: boolean;
   readonly itemKeys: readonly string[];
   /** Ends the check of a lost reply when later taps took over all of its items. */
   readonly check: AbortController;
@@ -41,7 +42,7 @@ export const queueCommandSlowAtom = Atom.family((startedAt: number) =>
 );
 
 /** The server lets a retry claim a delivery that stays pending for this time. */
-const DELIVERY_FOLLOW_MS = 120_000;
+const RETRY_PENDING_MS = 120_000;
 
 let lastCommandId = 0;
 
@@ -116,13 +117,13 @@ export async function runQueueItemCommand<A, E>(
     check: new AbortController(),
   };
   /** Changes only the entries that no later command took over. */
-  const show = (phase: TrackedCommand["phase"] | null) =>
+  const show = (phase: TrackedCommand["phase"] | null, hidden = false) =>
     registry.set(
       queueItemCommandsAtom,
       new Map(
         [...commands()].flatMap(([key, entry]) => {
           if (entry.id !== command.id) return [[key, entry] as const];
-          return phase === null ? [] : [[key, { ...entry, phase }] as const];
+          return phase === null ? [] : [[key, { ...entry, phase, hidden }] as const];
         }),
       ),
     );
@@ -156,7 +157,7 @@ export async function runQueueItemCommand<A, E>(
   return new Promise((resolve) => {
     let shown: TrackedCommand["phase"] = "checking";
     let delivering: CoordinatorNeedsYouItem["id"] | null = null;
-    let deliveryTimer: ReturnType<typeof setTimeout> | undefined;
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
     const wait = (phase: TrackedCommand["phase"]) => {
       if (shown !== phase) show(phase);
       shown = phase;
@@ -172,28 +173,31 @@ export async function runQueueItemCommand<A, E>(
         }
         const own = ownIds();
         if (own.size === 0) return true;
-        const outcome = queueItemOutcome(command.attempts, snapshot, own);
-        if (outcome.kind === "delivering") return wait("delivering");
+        const outcome = queueItemOutcome(command.attempts, snapshot, own, shown === "delivering");
+        if (outcome.kind === "delivering") {
+          // Hide the sign but keep ownership until delivery ends or another tap takes over.
+          retryTimer ??= setTimeout(() => show("delivering", true), RETRY_PENDING_MS);
+          return wait("delivering");
+        }
         if (outcome.kind === "open") {
           if (shown === "checking") run.onUnconfirmed?.(result);
           return wait("unconfirmed");
         }
         show(null);
         resolve({ kind: "checked", outcome });
-        // The save comes before the delivery, which can still fail and then needs a Retry.
+        // The retry window does not end delivery. A late failure still needs its Retry.
         const item = queueItemDelivery(outcome);
         if (item?.steerStatus !== "pending") return true;
         delivering = item.id;
-        deliveryTimer = setTimeout(() => command.check.abort(), DELIVERY_FOLLOW_MS);
         return false;
       }, command.check.signal)
       .then(() => {
-        clearTimeout(deliveryTimer);
+        clearTimeout(retryTimer);
         // The check itself ended, so only the failure of the command is known. After a result this
         // changes nothing.
         const left = ownIds().size > 0;
         show(null);
-        resolve(left ? { kind: "reply", result } : null);
+        resolve(left && shown !== "delivering" ? { kind: "reply", result } : null);
       });
   });
 }

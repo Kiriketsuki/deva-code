@@ -79,27 +79,36 @@ it("takes over the form key of a command that lost all of its items", async () =
   registry.dispose();
 });
 
-it("stops the read of a delivery that stays pending", async () => {
+it("keeps checking a pending retry until a later tap takes over", async () => {
   vi.useFakeTimers();
   const registry = AtomRegistry.make();
   const check = reader();
-  const onDelivery = vi.fn();
+  const execute = vi.fn(lost);
   const run = runQueueItemCommand(registry, {
     items: [{ id, key: "item" }],
-    attempt,
-    execute: lost,
+    attempt: { action: "retry", target: { targetKind: "needs_you", id } },
+    execute,
     follow: check.follow,
-    onDelivery,
   });
   await vi.advanceTimersByTimeAsync(0);
   const pending = snapshot({ status: "resolved", answers, steerStatus: "pending" });
   check.read(pending);
-  expect(await run).toMatchObject({ kind: "checked", outcome: { kind: "saved" } });
+  expect(registry.get(queueItemCommandsAtom).get("item")?.phase).toBe("delivering");
   await vi.advanceTimersByTimeAsync(60_000);
   check.read(pending);
   expect(check.ended).not.toHaveBeenCalled();
   await vi.advanceTimersByTimeAsync(60_000);
+  expect(check.ended).not.toHaveBeenCalled();
+  const next = await runQueueItemCommand(registry, {
+    items: [{ id, key: "item" }],
+    attempt: { action: "retry", target: { targetKind: "needs_you", id } },
+    execute: async () => AsyncResult.success("done"),
+    follow: reader().follow,
+  });
+  expect(next).toMatchObject({ kind: "reply" });
   expect(check.ended).toHaveBeenCalledOnce();
-  expect(onDelivery).not.toHaveBeenCalled();
+  expect(await run).toBeNull();
+  expect(registry.get(queueItemCommandsAtom).size).toBe(0);
+  expect(execute).toHaveBeenCalledOnce();
   registry.dispose();
 });

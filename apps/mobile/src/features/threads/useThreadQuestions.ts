@@ -73,7 +73,7 @@ const noticeByThread = Atom.family((_key: string) =>
   Atom.make<Notice | null>(null).pipe(Atom.keepAlive),
 );
 const RECEIPT_MS = 4_500;
-// The server gives up a pending delivery after this time.
+// Hide the pending receipt while the delivery check continues.
 const PENDING_RECEIPT_MS = 120_000;
 const CLOSED_ITEM_NOTICE_MS = 10_000;
 const NO_QUERY = Atom.make(AsyncResult.initial<never>());
@@ -239,7 +239,7 @@ export function useThreadQuestions({
     if (end.outcome.kind !== "saved") {
       const lines = queueItemOutcomeLines(end.outcome, attempt.action).map((line) => m(line));
       tell(lines.join("\n"), "danger", itemIds, true);
-      // The list shows one toast. A failed delivery needs its Retry more than this text.
+      // A failed delivery also needs its Retry in the list.
       const item = queueItemDelivery(end.outcome);
       return item && (!onAnswered || item.steerStatus === "failed") ? item : null;
     }
@@ -256,7 +256,8 @@ export function useThreadQuestions({
         () => dismiss({ environmentId, input: { id } }),
         () => {
           // The item leaves the card, and nothing on the screen says why.
-          speak(m(DISMISSED_LINE));
+          if (onClosed) onClosed(m(DISMISSED_LINE));
+          else speak(m(DISMISSED_LINE));
           return null;
         },
       );

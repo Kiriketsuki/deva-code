@@ -140,7 +140,7 @@ function setup(requestId?: CoordinatorNeedsYouId) {
     container,
     button,
     publish,
-    render: (visible = true) =>
+    render: (visible = true, compact = false) =>
       act(async () =>
         root.render(
           <RegistryContext.Provider value={registry}>
@@ -150,6 +150,7 @@ function setup(requestId?: CoordinatorNeedsYouId) {
                 threadId={threadId}
                 {...(requestId ? { requestId } : {})}
                 working
+                compact={compact}
                 maxHeight={290}
                 onInputFocusChange={inputFocus}
               />
@@ -569,6 +570,33 @@ describe("the sign of a running command", () => {
     expect(screen.text()).toBe("Answers sent. Agent kept working.");
   });
 
+  it.each(["sent", "failed"] as const)(
+    "reports a lost Retry that becomes %s after the sign expires",
+    async (status) => {
+      using screen = live(legacy.id);
+      await tapSend(screen);
+      await act(async () => screen.publish([]));
+      const failed = { ...saved(), steerStatus: "failed", steerDelivery: null };
+      await screen.reply(Effect.succeed({ items: [failed], decisions: [] }));
+      await screen.press("Retry");
+      await screen.reply(Effect.interrupt);
+      const pending = { ...failed, steerStatus: "pending" };
+      await screen.read(pending);
+      expect(screen.text()).toContain("The server has your retry.");
+      await screen.wait(121_000);
+      await screen.read(pending);
+      expect(screen.text()).not.toContain("The server has your retry.");
+      const before = screen.spoken().length;
+      await screen.read(status === "sent" ? saved() : failed);
+      const message =
+        status === "sent" ? "Answers sent. Agent kept working." : "Answers saved. Delivery failed.";
+      expect(screen.text()).toContain(message);
+      expect(screen.spoken().slice(before)).toEqual([message]);
+      expect(screen.button("Retry")?.disabled).toBe(status === "sent" ? undefined : false);
+      expect(commands.retry).toHaveBeenCalledOnce();
+    },
+  );
+
   it("reads the save from the server after a lost reply", async () => {
     using screen = live(legacy.id);
     await tapSend(screen);
@@ -591,6 +619,13 @@ describe("the sign of a running command", () => {
     await screen.read(colour);
     expect(screen.text()).toContain(UNCONFIRMED);
     expect(screen.button("Send answers")?.disabled).toBe(false);
+    await screen.render(true, true);
+    expect(screen.button("Questions")).toBeUndefined();
+    expect(screen.text()).toContain(UNCONFIRMED);
+    expect(screen.button("Send answers")?.disabled).toBe(false);
+    expect(screen.button("Dismiss")?.disabled).toBe(false);
+    await screen.render();
+    expect(screen.button("Questions")).toBeDefined();
     await screen.wait(40_000);
     await screen.read(colour);
     await act(async () => screen.publish([]));
@@ -659,7 +694,7 @@ describe("the sign of a running command", () => {
     await act(async () => screen.publish([]));
     await screen.read({ ...saved(), steerStatus: "pending", steerDelivery: null });
     expect(screen.text()).toBe("Answers saved. Delivery pending.");
-    await screen.wait(10_000);
+    await screen.wait(121_000);
     await screen.read({ ...saved(), steerStatus: "failed", steerDelivery: null });
     expect(screen.text()).toContain("Answers saved. Delivery failed.");
     await screen.wait(60_000);

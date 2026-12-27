@@ -8,6 +8,7 @@ import { BusyMark } from "./BusyMark";
 /** A compact pill button for a card's action row, with a full-size touch target. */
 export function PillAction(props: {
   readonly label: string;
+  readonly maxFontSizeMultiplier?: number | undefined;
   readonly accessibilityLabel?: string;
   readonly icon?: AppSymbolName;
   readonly disabled?: boolean;
@@ -45,7 +46,11 @@ export function PillAction(props: {
     >
       <View className={cn("flex-row items-center justify-center gap-1.5", busy && "opacity-0")}>
         {props.icon ? <SymbolView name={props.icon} size={14} tintColorClassName={tint} /> : null}
-        <Text textRole="footnote" className={textClassName}>
+        <Text
+          textRole="footnote"
+          maxFontSizeMultiplier={props.maxFontSizeMultiplier}
+          className={textClassName}
+        >
           {props.label}
         </Text>
       </View>
@@ -53,7 +58,11 @@ export function PillAction(props: {
         // Holds the width of the busy text before the tap, so the row never moves.
         <View className="h-0 flex-row gap-1.5 overflow-hidden opacity-0">
           <View className="w-5" />
-          <Text textRole="footnote" className={textClassName}>
+          <Text
+            textRole="footnote"
+            maxFontSizeMultiplier={props.maxFontSizeMultiplier}
+            className={textClassName}
+          >
             {busyLabel}
           </Text>
         </View>
@@ -66,6 +75,8 @@ export function PillAction(props: {
             textRole="footnote"
             numberOfLines={1}
             adjustsFontSizeToFit
+            minimumFontScale={0.85}
+            maxFontSizeMultiplier={props.maxFontSizeMultiplier}
             className={textClassName}
           >
             {busyLabel}

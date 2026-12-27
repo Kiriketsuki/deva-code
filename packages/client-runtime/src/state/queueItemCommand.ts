@@ -181,13 +181,15 @@ export function queueItemOutcome(
   attempts: QueueItemCommand["attempts"],
   items: Items,
   only?: ReadonlySet<string>,
+  retryWasPending = false,
 ): QueueItemOutcome {
   const current = attempts.at(-1)!;
   if (current.action === "retry") {
     const { target } = current;
     const status = deliveryStatus(target, items);
     if (status === undefined) return { kind: "replaced" };
-    if (status === "failed") return { kind: "open" };
+    // Until we see the retry pending, a failure can still belong to the previous delivery.
+    if (status === "failed" && !retryWasPending) return { kind: "open" };
     if (status === "pending") return { kind: "delivering" };
     const item =
       target.targetKind === "needs_you"

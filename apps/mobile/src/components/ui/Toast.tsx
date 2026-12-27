@@ -79,7 +79,9 @@ function ToastContent(props: ToastProps & { readonly glassReady?: boolean }) {
   ) : null;
   // oxlint-disable-next-line deva/no-unreasoned-state-sync -- announces the toast message to VoiceOver through AccessibilityInfo
   useEffect(() => {
-    if (Platform.OS === "ios") AccessibilityInfo.announceForAccessibility(props.message);
+    if (Platform.OS === "ios") {
+      AccessibilityInfo.announceForAccessibilityWithOptions(props.message, { queue: true });
+    }
   }, [props.message]);
   const surface = (
     <GlassSurface

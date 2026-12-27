@@ -55,7 +55,8 @@ export interface QueueItemSign extends QueueItemCommandView {
 export function useQueueItemCommand(keys: readonly string[]): QueueItemCommand | null {
   return useAtomValue(
     queueItemCommandsAtom,
-    (commands) => keys.map((key) => commands.get(key)).find((command) => command) ?? null,
+    (commands) =>
+      keys.map((key) => commands.get(key)).find((command) => command && !command.hidden) ?? null,
   );
 }
 

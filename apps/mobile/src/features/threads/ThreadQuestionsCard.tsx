@@ -69,6 +69,7 @@ function QuestionBody({
   visual,
   pageKey,
   scrolls,
+  maxHeight,
   onInputFocusChange,
   editable,
   value,
@@ -80,6 +81,7 @@ function QuestionBody({
   pageKey: string;
   /** A nested scroll view would hide the input from the list that keeps it above the keyboard. */
   scrolls: boolean;
+  maxHeight: number | undefined;
   onInputFocusChange: (focused: boolean) => void;
   editable: boolean;
   value: string | undefined;
@@ -120,6 +122,7 @@ function QuestionBody({
     <ScrollView
       ref={scroll}
       className="min-h-0 shrink"
+      style={{ maxHeight }}
       contentContainerClassName="gap-2 py-2"
       keyboardShouldPersistTaps="handled"
       nestedScrollEnabled
@@ -170,6 +173,7 @@ export function ThreadQuestionsCard(
     /** Takes a result that no receipt says, for the same reason. */
     onClosed?: (message: string, tone?: "danger") => void;
     working?: boolean;
+    compact?: boolean;
     /** Omit it inside a scrolling list. There the list scrolls the whole card. */
     maxHeight?: number;
     onInputFocusChange: (focused: boolean) => void;
@@ -225,7 +229,7 @@ export function ThreadQuestionsCard(
         <Text
           accessibilityRole="alert"
           textRole="footnote"
-          className={cn("py-1", notice.tone === "danger" && "text-danger-foreground")}
+          className={cn("pt-1 pb-3", notice.tone === "danger" && "text-danger-foreground")}
         >
           {notice.text}
         </Text>
@@ -239,16 +243,49 @@ export function ThreadQuestionsCard(
     sign?.action === "retry"
       ? receipt?.steerStatus === "failed"
       : pageOpen && (sign?.action === "send" ? lastPage : signOnPage);
-  const commandSign = sign ? <QueueCommandSign sign={sign} showBusy={!buttonShowsSign} /> : null;
+  // With the controls back, cap the questions alone so the warning and buttons fit together.
+  const pinSign = pageOpen && sign && !sign.locked;
+  // Above a short keyboard viewport the warning needs the header's space and a single action row.
+  const compact = pinSign && props.compact;
+  const maxFontSizeMultiplier = compact ? 1.2 : undefined;
+  const commandSign = sign ? (
+    <QueueCommandSign
+      sign={sign}
+      showBusy={!buttonShowsSign}
+      maxFontSizeMultiplier={maxFontSizeMultiplier}
+    />
+  ) : null;
+  // A delivery receipt and an earlier answer can share the card. Allow one more action row.
+  const maxHeight =
+    props.maxHeight !== undefined && !page && receipt && notice
+      ? props.maxHeight + 44
+      : props.maxHeight;
+  const result = (
+    <>
+      {feedback}
+      {commandSign}
+    </>
+  );
   return (
     <View
       className="mx-3 mb-1 overflow-hidden rounded-[20px] border border-border bg-card-alt px-3"
-      style={{ maxHeight: sheetSummary && (!page || collapsed) ? undefined : props.maxHeight }}
+      style={{ maxHeight: (sheetSummary && !pageOpen) || pinSign ? undefined : maxHeight }}
     >
-      {!page || collapsed ? sheetSummary : null}
-      {!page || collapsed ? feedback : null}
-      {!page || collapsed ? commandSign : null}
-      {page ? (
+      {!pageOpen ? sheetSummary : null}
+      {!pageOpen && (receipt || notice || sign) ? (
+        maxHeight !== undefined && !sheetSummary ? (
+          <ScrollView
+            className="min-h-0 shrink"
+            keyboardShouldPersistTaps="handled"
+            nestedScrollEnabled
+          >
+            {result}
+          </ScrollView>
+        ) : (
+          result
+        )
+      ) : null}
+      {page && !compact ? (
         <Pressable
           accessibilityRole="button"
           accessibilityState={{ expanded: !collapsed }}
@@ -288,6 +325,9 @@ export function ThreadQuestionsCard(
               ) : null
             }
             scrolls={props.maxHeight !== undefined}
+            maxHeight={
+              compact ? 76 : pinSign && maxHeight !== undefined ? maxHeight / 2 : undefined
+            }
             onInputFocusChange={props.onInputFocusChange}
             editable={editable}
             value={
@@ -371,9 +411,10 @@ export function ThreadQuestionsCard(
             </View>
           </QuestionBody>
           {commandSign}
-          <View className="flex-row items-center justify-between gap-1.5 pb-2">
+          <View className="flex-row flex-wrap items-center justify-between gap-1.5 pb-2">
             <PillAction
               label={gt`Dismiss`}
+              maxFontSizeMultiplier={maxFontSizeMultiplier}
               busyLabel={m(QUEUE_ACTION_BUSY_LABELS.dismiss)}
               busy={signOnPage && sign?.action === "dismiss" && sign.busy}
               disabled={!canDismiss}
@@ -386,6 +427,7 @@ export function ThreadQuestionsCard(
               <PillAction
                 primary
                 label={gt`Send answers`}
+                maxFontSizeMultiplier={maxFontSizeMultiplier}
                 busyLabel={m(QUEUE_ACTION_BUSY_LABELS.send)}
                 busy={sign?.action === "send" && sign.busy}
                 disabled={!canSend}

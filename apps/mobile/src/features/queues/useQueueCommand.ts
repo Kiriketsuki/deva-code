@@ -46,15 +46,16 @@ export interface QueueItemIdentity {
 }
 
 /** Announces a saved change by what the agent got. */
-export function useDeliveryNotice(item: Pick<QueueItemIdentity, "name" | "onUndelivered">) {
+export function useDeliveryNotice(item: QueueItemIdentity) {
   const gt = useGT();
   const notify = use(QueueNoticeContext);
+  const key = queueItemKey(item.environmentId, item.target);
   return (status: CoordinatorSteerStatus, done: string) => {
     if (status !== "failed") {
-      notify({ message: done });
+      notify(key, { message: done, description: item.name });
       return;
     }
-    notify({
+    notify(key, {
       message: gt`Saved, but the agent did not get it`,
       description: item.name,
       tone: "danger",
@@ -94,9 +95,10 @@ export function useQueueCommand(item: QueueItemIdentity) {
     }
     if (isAtomCommandInterrupted(result)) return false;
     const error = squashAtomCommandFailure(result);
-    if (copy.conflict && isCoordinatorQueueConflictError(error)) notify(copy.conflict);
+    if (copy.conflict && isCoordinatorQueueConflictError(error))
+      notify(key, { ...copy.conflict, tone: "danger" });
     else
-      notify({
+      notify(key, {
         message: copy.failed,
         description: errorDisplayMessage(error, m) ?? gt`Please try again.`,
         tone: "danger",
@@ -124,7 +126,7 @@ export function useQueueCommand(item: QueueItemIdentity) {
     if (end.kind === "reply") report(end.result, copy);
     else if (end.outcome.kind === "saved") announce(end.outcome.status, copy.done);
     else
-      notify({
+      notify(key, {
         message: queueItemOutcomeLines(end.outcome, "retry")
           .map((line) => m(line))
           .join("\n"),
