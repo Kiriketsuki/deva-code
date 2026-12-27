@@ -121,6 +121,7 @@ describe("background loss history", () => {
         serverLabel: "Sample Alpha",
         startedAt: lossStart,
         endedAt: lossEnd,
+        alarmRetries: 0,
       },
     ]);
   });
@@ -539,5 +540,92 @@ describe("background loss history", () => {
       nowMs: shortStart + 10_000,
     });
     expect(afterStale).toBe(history);
+  });
+
+  it("counts alarm retries in memory per open loss and saves the count only when the loss ends", () => {
+    const tracker = createBackgroundLossTracker();
+    const start = Date.UTC(2026, 11, 25, 8, 40, 0);
+    const end = Date.UTC(2026, 11, 25, 11, 3, 0);
+
+    let history = tracker.reconcile([], {
+      alertsActive: true,
+      alertsTurnedOff: false,
+      catalogReady: true,
+      servers: [
+        server(ENV_A, "Sample Alpha", {
+          state: connectionState({ phase: "backoff", disconnectedSince: start }),
+        }),
+        server(ENV_B, "Sample Beta", {
+          state: connectionState({ phase: "backoff", disconnectedSince: start }),
+        }),
+      ],
+      nowMs: start,
+    });
+    expect(history).toHaveLength(2);
+
+    // 5 alarm retries for ENV_A only; ENV_B gets 0 retries.
+    for (let i = 0; i < 5; i++) {
+      tracker.recordAlarmRetry([ENV_A]);
+    }
+    // Reconciling while still disconnected does not write.
+    const unchanged = tracker.reconcile(history, {
+      alertsActive: true,
+      alertsTurnedOff: false,
+      catalogReady: true,
+      servers: [
+        server(ENV_A, "Sample Alpha", {
+          state: connectionState({ phase: "backoff", attempt: 6, disconnectedSince: start }),
+        }),
+        server(ENV_B, "Sample Beta", {
+          state: connectionState({ phase: "backoff", attempt: 1, disconnectedSince: start }),
+        }),
+      ],
+      nowMs: start + 20 * MINUTE,
+    });
+    expect(unchanged).toBe(history);
+
+    history = tracker.reconcile(history, {
+      alertsActive: true,
+      alertsTurnedOff: false,
+      catalogReady: true,
+      servers: [
+        server(ENV_A, "Sample Alpha", {
+          state: connectionState({ phase: "connected", connectedSince: end }),
+        }),
+        server(ENV_B, "Sample Beta", {
+          state: connectionState({ phase: "connected", connectedSince: end }),
+        }),
+      ],
+      nowMs: end,
+    });
+    const entryA = history.find((e) => e.kind === "server-loss" && e.environmentId === ENV_A);
+    const entryB = history.find((e) => e.kind === "server-loss" && e.environmentId === ENV_B);
+    expect(entryA).toMatchObject({ alarmRetries: 5 });
+    expect(entryB).toMatchObject({ alarmRetries: 0 });
+
+    // Older store without alarmRetries decodes cleanly; negative or fractional retries fail decode.
+    expect(
+      decodeBackgroundLossHistory([
+        {
+          kind: "server-loss",
+          environmentId: "env-a",
+          serverLabel: "Old",
+          startedAt: start,
+          endedAt: end,
+        },
+      ]),
+    ).toHaveLength(1);
+    expect(
+      decodeBackgroundLossHistory([
+        {
+          kind: "server-loss",
+          environmentId: "env-a",
+          serverLabel: "Bad",
+          startedAt: start,
+          endedAt: end,
+          alarmRetries: -1,
+        },
+      ]),
+    ).toEqual([]);
   });
 });

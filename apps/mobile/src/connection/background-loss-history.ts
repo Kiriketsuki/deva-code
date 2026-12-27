@@ -12,12 +12,15 @@ const EpochMs = Schema.Finite.check(
   Schema.isLessThanOrEqualTo(MAX_EPOCH_MS),
 );
 
+const RetryCount = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
+
 export const ServerLossHistoryEntrySchema = Schema.Struct({
   kind: Schema.Literal("server-loss"),
   environmentId: EnvironmentIdSchema,
   serverLabel: Schema.NonEmptyString,
   startedAt: EpochMs,
   endedAt: Schema.NullOr(EpochMs),
+  alarmRetries: Schema.optional(RetryCount),
 }).check(Schema.makeFilter((e) => e.endedAt === null || e.endedAt >= e.startedAt));
 
 export const BackgroundAppStopCauseSchema = Schema.Literals([
@@ -61,6 +64,7 @@ export interface ReconcileLossHistoryInput {
   readonly nowMs: number;
   readonly stop?: AndroidBackgroundStop | null;
   readonly ignoredDisconnectedSince?: ReadonlyMap<EnvironmentId, number>;
+  readonly alarmRetriesById?: ReadonlyMap<EnvironmentId, number>;
 }
 
 export const decodeBackgroundLossHistory = (raw: unknown): ReadonlyArray<BackgroundLossEntry> =>
@@ -75,7 +79,9 @@ const sameEntry = (a: BackgroundLossEntry, b: BackgroundLossEntry) =>
   a.startedAt === b.startedAt &&
   a.endedAt === b.endedAt &&
   (a.kind === "server-loss" && b.kind === "server-loss"
-    ? a.environmentId === b.environmentId && a.serverLabel === b.serverLabel
+    ? a.environmentId === b.environmentId &&
+      a.serverLabel === b.serverLabel &&
+      a.alarmRetries === b.alarmRetries
     : a.kind === "app-stopped" &&
       b.kind === "app-stopped" &&
       a.cause === b.cause &&
@@ -154,7 +160,13 @@ export function reconcileBackgroundLossHistory(
           openById.delete(s.environmentId);
           const endedAt = Math.max(open.startedAt, s.state.connectedSince);
           if (endedAt - open.startedAt >= MIN_BACKGROUND_LOSS_MS) {
-            kept.push({ ...open, serverLabel: label, endedAt });
+            const alarmRetries = input.alarmRetriesById?.get(s.environmentId);
+            kept.push({
+              ...open,
+              serverLabel: label,
+              endedAt,
+              ...(alarmRetries === undefined ? {} : { alarmRetries }),
+            });
           }
         }
       } else if (
@@ -192,11 +204,21 @@ export function reconcileBackgroundLossHistory(
 
 export function createBackgroundLossTracker() {
   const ignored = new Map<EnvironmentId, number>();
+  const retries = new Map<EnvironmentId, number>();
   return {
+    recordAlarmRetry(environmentIds: ReadonlyArray<EnvironmentId>) {
+      for (const id of environmentIds) {
+        const count = retries.get(id);
+        if (count !== undefined) retries.set(id, count + 1);
+      }
+    },
     reconcile(
       entries: ReadonlyArray<BackgroundLossEntry>,
-      input: Omit<ReconcileLossHistoryInput, "ignoredDisconnectedSince">,
+      input: Omit<ReconcileLossHistoryInput, "ignoredDisconnectedSince" | "alarmRetriesById">,
     ) {
+      const hadOpen = new Set<EnvironmentId>();
+      for (const e of entries)
+        if (e.kind === "server-loss" && e.endedAt === null) hadOpen.add(e.environmentId);
       if (input.catalogReady) {
         const savedIds = new Set(input.servers.map((s) => s.environmentId));
         for (const s of input.servers) {
@@ -207,10 +229,22 @@ export function createBackgroundLossTracker() {
         }
         for (const id of ignored.keys()) if (!savedIds.has(id)) ignored.delete(id);
       }
-      return reconcileBackgroundLossHistory(entries, {
+      const next = reconcileBackgroundLossHistory(entries, {
         ...input,
         ignoredDisconnectedSince: ignored,
+        alarmRetriesById: retries,
       });
+      const stillOpen = new Set<EnvironmentId>();
+      for (const e of next) {
+        if (e.kind === "server-loss" && e.endedAt === null) {
+          stillOpen.add(e.environmentId);
+          if (!hadOpen.has(e.environmentId) && !retries.has(e.environmentId)) {
+            retries.set(e.environmentId, 0);
+          }
+        }
+      }
+      for (const id of retries.keys()) if (!stillOpen.has(id)) retries.delete(id);
+      return next;
     },
   };
 }

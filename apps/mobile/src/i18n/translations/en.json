@@ -2100,6 +2100,39 @@
   "545860e5a3bda1cf": ["App was not running from ", ["start"], " to ", ["end"]],
   "7a2f5c78c3ce0c0a": ["Lost since ", ["start"]],
   "033359db8695addc": [["server"], ": lost since ", ["start"]],
+  "381c1a7491281006": [
+    "Lost ",
+    ["start"],
+    " to ",
+    ["end"],
+    ", ",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " retry"],
+        "other": [["count"], " retries"]
+      }
+    ]
+  ],
+  "4e26cf7e8f4bbc24": [
+    ["server"],
+    ": lost ",
+    ["start"],
+    " to ",
+    ["end"],
+    ", ",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " retry"],
+        "other": [["count"], " retries"]
+      }
+    ]
+  ],
+  "da7fc6b969f5571f": ["Lost ", ["start"], " to ", ["end"], ", no retries"],
+  "1b71c8c0fe945549": [["server"], ": lost ", ["start"], " to ", ["end"], ", no retries"],
   "c1d48e4d48a37643": ["Lost ", ["start"], " to ", ["end"]],
   "a25d32c22322008d": [["server"], ": lost ", ["start"], " to ", ["end"]],
   "8b0f4fd2fc72dc41": [["start"], " to ", ["end"]],

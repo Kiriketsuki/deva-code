@@ -5,7 +5,7 @@ import { useAtomSet, useAtomValue } from "@effect/atom-react";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { useGT } from "gt-react-native";
 import { useEffect, useMemo } from "react";
-import { Platform } from "react-native";
+import { AppState, Platform } from "react-native";
 import {
   emitBackgroundReconnectWakeup,
   type BackgroundServerSnapshot,
@@ -101,6 +101,25 @@ export function BackgroundAlertsHost() {
   // oxlint-disable-next-line deva/no-unreasoned-state-sync -- Bridge native Android reconnect alarms and supervisor state outside React renders so background drops update immediately.
   useEffect(() => {
     if (Platform.OS !== "android") return;
+    const historyBridge = attachBackgroundLossHistoryBridge({
+      registry: appAtomRegistry,
+      alertsStatusAtom: backgroundAlertsStatusAtom,
+      catalogAtom: backgroundLossCatalogAtom,
+      preferencesAtom: mobilePreferencesAtom,
+      loadFailedAtom: mobilePreferencesLoadFailedAtom,
+      readStop: readAndroidBackgroundStop,
+      clearStop: clearAndroidBackgroundStop,
+      subscribeAppActive: (listener) => {
+        const sub = AppState.addEventListener("change", (next) => {
+          if (next === "active") listener();
+        });
+        return () => sub.remove();
+      },
+      saveHistory: (backgroundLossHistory) =>
+        runAtomCommand(appAtomRegistry, saveMobilePreferences, { backgroundLossHistory }).then(
+          AsyncResult.isSuccess,
+        ),
+    });
     const detachReconnect = attachBackgroundReconnectBridge({
       registry: appAtomRegistry,
       alertsStatusAtom: backgroundAlertsStatusAtom,
@@ -109,23 +128,11 @@ export function BackgroundAlertsHost() {
       syncAlarm: syncAndroidBackgroundReconnectAlarm,
       finishAttempt: finishAndroidBackgroundReconnectAttempt,
       emitRetry: emitBackgroundReconnectWakeup,
+      onRetryStarted: historyBridge.recordAlarmRetry,
       subscribeAlarm: subscribeAndroidBackgroundReconnectAlarm,
     });
-    const detachHistory = attachBackgroundLossHistoryBridge({
-      registry: appAtomRegistry,
-      alertsStatusAtom: backgroundAlertsStatusAtom,
-      catalogAtom: backgroundLossCatalogAtom,
-      preferencesAtom: mobilePreferencesAtom,
-      loadFailedAtom: mobilePreferencesLoadFailedAtom,
-      readStop: readAndroidBackgroundStop,
-      clearStop: clearAndroidBackgroundStop,
-      saveHistory: (backgroundLossHistory) =>
-        runAtomCommand(appAtomRegistry, saveMobilePreferences, { backgroundLossHistory }).then(
-          AsyncResult.isSuccess,
-        ),
-    });
     return () => {
-      detachHistory();
+      historyBridge.detach();
       detachReconnect();
     };
   }, []);

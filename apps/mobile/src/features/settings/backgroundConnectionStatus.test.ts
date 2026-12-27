@@ -217,6 +217,131 @@ describe("formatBackgroundLossEntry", () => {
     });
   });
 
+  it("formats alarm retry counts with plurals, suppresses zero before first alarm window, and omits retries for older entries", () => {
+    const formatter = createMessageTimeFormatter(true, "en-US");
+    const now = new Date(2026, 11, 25, 12, 0).getTime();
+    const formatAtNow = (iso: string, ref?: number) => formatter(iso, ref ?? now);
+    const envA = EnvironmentId.make("env-a");
+    const start = new Date(2026, 11, 25, 8, 40).getTime();
+    const longEnd = new Date(2026, 11, 25, 11, 3).getTime();
+
+    expect(
+      formatBackgroundLossEntry(
+        {
+          kind: "server-loss",
+          environmentId: envA,
+          serverLabel: "Sample Alpha",
+          startedAt: start,
+          endedAt: longEnd,
+          alarmRetries: 5,
+        },
+        undefined,
+        formatAtNow,
+        now,
+        mSource,
+      ),
+    ).toEqual({
+      title: "Sample Alpha",
+      subtitle: "Lost 08:40 to 11:03, 5 retries",
+      accessibilityLabel: "Sample Alpha: lost 08:40 to 11:03, 5 retries",
+    });
+
+    expect(
+      formatBackgroundLossEntry(
+        {
+          kind: "server-loss",
+          environmentId: envA,
+          serverLabel: "Sample Alpha",
+          startedAt: start,
+          endedAt: start + 10 * 60_000,
+          alarmRetries: 1,
+        },
+        undefined,
+        formatAtNow,
+        now,
+        mSource,
+      ),
+    ).toEqual({
+      title: "Sample Alpha",
+      subtitle: "Lost 08:40 to 08:50, 1 retry",
+      accessibilityLabel: "Sample Alpha: lost 08:40 to 08:50, 1 retry",
+    });
+
+    expect(
+      formatBackgroundLossEntry(
+        {
+          kind: "server-loss",
+          environmentId: envA,
+          serverLabel: "Sample Alpha",
+          startedAt: start,
+          endedAt: longEnd,
+          alarmRetries: 0,
+        },
+        undefined,
+        formatAtNow,
+        now,
+        mSource,
+      ),
+    ).toEqual({
+      title: "Sample Alpha",
+      subtitle: "Lost 08:40 to 11:03, no retries",
+      accessibilityLabel: "Sample Alpha: lost 08:40 to 11:03, no retries",
+    });
+
+    // Under the first alarm window (8.5m * 7/4 = 892.5s), zero retries is normal -> no retry words.
+    expect(
+      formatBackgroundLossEntry(
+        {
+          kind: "server-loss",
+          environmentId: envA,
+          serverLabel: "Sample Alpha",
+          startedAt: start,
+          endedAt: start + 892_499,
+          alarmRetries: 0,
+        },
+        undefined,
+        formatAtNow,
+        now,
+        mSource,
+      ).subtitle,
+    ).toBe("Lost 08:40 to 08:54");
+
+    // At the first alarm window limit (892.5s), zero retries reports "no retries".
+    expect(
+      formatBackgroundLossEntry(
+        {
+          kind: "server-loss",
+          environmentId: envA,
+          serverLabel: "Sample Alpha",
+          startedAt: start,
+          endedAt: start + 892_500,
+          alarmRetries: 0,
+        },
+        undefined,
+        formatAtNow,
+        now,
+        mSource,
+      ).subtitle,
+    ).toBe("Lost 08:40 to 08:54, no retries");
+
+    // Older store entry without alarmRetries shows no retry words even after hours.
+    expect(
+      formatBackgroundLossEntry(
+        {
+          kind: "server-loss",
+          environmentId: envA,
+          serverLabel: "Sample Alpha",
+          startedAt: start,
+          endedAt: longEnd,
+        },
+        undefined,
+        formatAtNow,
+        now,
+        mSource,
+      ).subtitle,
+    ).toBe("Lost 08:40 to 11:03");
+  });
+
   it("formats each app stop cause with truthful copy and full accessibility labels", () => {
     const formatter = createMessageTimeFormatter(true, "en-US");
     const now = new Date(2026, 11, 25, 10, 0).getTime();

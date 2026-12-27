@@ -5,6 +5,8 @@ import {
 } from "@deva/client-runtime/connection";
 import { describe, expect, it, vi } from "vite-plus/test";
 import {
+  BACKGROUND_RECONNECT_FIRST_ALARM_WINDOW_MS,
+  BACKGROUND_RECONNECT_INITIAL_INTERVAL_MS,
   createBackgroundReconnectCoordinator,
   missingBackgroundServerIds,
   type BackgroundServerSnapshot,
@@ -316,5 +318,31 @@ describe("background reconnect coordinator", () => {
     coordinator.update(true, [server(ENV_A, { state: state({ phase: "backoff", attempt: 3 }) })]);
     expect(syncAlarm).toHaveBeenCalledTimes(3);
     expect(finishAttempt).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports started alarm retries only when an alarm actually triggers a retry", () => {
+    expect(BACKGROUND_RECONNECT_INITIAL_INTERVAL_MS).toBe(510_000);
+    expect(BACKGROUND_RECONNECT_FIRST_ALARM_WINDOW_MS).toBe((510_000 * 7) / 4);
+    const onRetryStarted = vi.fn();
+    const coordinator = createBackgroundReconnectCoordinator({
+      syncAlarm: vi.fn(),
+      finishAttempt: vi.fn(),
+      emitRetry: vi.fn(),
+      onRetryStarted,
+    });
+
+    // Alerts off or no missing server -> no retry started.
+    coordinator.update(false, [server(ENV_A, { state: state({ phase: "backoff", attempt: 1 }) })]);
+    coordinator.onAlarmFired();
+    expect(onRetryStarted).not.toHaveBeenCalled();
+
+    coordinator.update(true, [server(ENV_A, { state: state({ phase: "backoff", attempt: 1 }) })]);
+    coordinator.onAlarmFired();
+    expect(onRetryStarted).toHaveBeenCalledTimes(1);
+    expect(onRetryStarted).toHaveBeenLastCalledWith([ENV_A]);
+
+    // Duplicate alarm while attempt is still in flight -> ignored.
+    coordinator.onAlarmFired();
+    expect(onRetryStarted).toHaveBeenCalledTimes(1);
   });
 });

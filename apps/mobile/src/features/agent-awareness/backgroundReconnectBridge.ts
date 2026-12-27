@@ -36,18 +36,15 @@ export interface BackgroundLossHistoryBridgeOptions {
   readonly readStop: () => AndroidBackgroundStop | null;
   readonly clearStop: () => void;
   readonly saveHistory: (history: ReadonlyArray<BackgroundLossEntry>) => Promise<boolean> | boolean;
+  readonly subscribeAppActive?: (listener: () => void) => () => void;
   readonly now?: () => number;
 }
 
-export function attachBackgroundLossHistoryBridge(
-  options: BackgroundLossHistoryBridgeOptions,
-): () => void {
+export function attachBackgroundLossHistoryBridge(options: BackgroundLossHistoryBridgeOptions) {
   const now = options.now ?? Date.now;
   const tracker = createBackgroundLossTracker();
   let hydrated = false;
-  let stopCleared = false;
   let stopAckInFlight = false;
-  let cachedStop: AndroidBackgroundStop | null | undefined;
   let history: ReadonlyArray<BackgroundLossEntry> = [];
   const sync = () => {
     if (options.loadFailedAtom && options.registry.get(options.loadFailedAtom)) return;
@@ -57,8 +54,7 @@ export function attachBackgroundLossHistoryBridge(
       hydrated = true;
       history = preferences.value.backgroundLossHistory ?? [];
     }
-    if (cachedStop === undefined) cachedStop = options.readStop();
-    const stop = stopCleared || stopAckInFlight ? null : cachedStop;
+    const stop = stopAckInFlight ? null : options.readStop();
     const catalog = options.registry.get(options.catalogAtom);
     const next = tracker.reconcile(history, {
       alertsActive: options.registry.get(options.alertsStatusAtom) === "running",
@@ -76,25 +72,24 @@ export function attachBackgroundLossHistoryBridge(
       void Promise.resolve(options.saveHistory(next)).then((saved) => {
         if (!ackingStop) return;
         stopAckInFlight = false;
-        if (saved) {
-          stopCleared = true;
-          options.clearStop();
-        } else if (history === next) {
-          history = previous;
-        }
+        if (saved) options.clearStop();
+        else if (history === next) history = previous;
       });
     } else if (stop !== null) {
-      stopCleared = true;
       options.clearStop();
     }
   };
   const unsubs = [
     ...(options.loadFailedAtom ? [options.registry.subscribe(options.loadFailedAtom, sync)] : []),
+    ...(options.subscribeAppActive ? [options.subscribeAppActive(sync)] : []),
     options.registry.subscribe(options.preferencesAtom, sync),
     options.registry.subscribe(options.alertsStatusAtom, sync),
     options.registry.subscribe(options.catalogAtom, sync, { immediate: true }),
   ];
-  return () => unsubs.forEach((unsub) => unsub());
+  return {
+    recordAlarmRetry: tracker.recordAlarmRetry,
+    detach: () => unsubs.forEach((unsub) => unsub()),
+  };
 }
 
 export function attachBackgroundReconnectBridge(

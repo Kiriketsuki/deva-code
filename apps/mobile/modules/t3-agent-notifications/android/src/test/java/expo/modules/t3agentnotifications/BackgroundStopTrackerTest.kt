@@ -240,7 +240,7 @@ class BackgroundStopTrackerTest {
 @Config(sdk = [24, 36], manifest = Config.NONE)
 class BackgroundStopTrackerAndroidTest {
   @Test
-  fun serviceOnDestroyClearsMarkOnlyForCurrentInstance() {
+  fun serviceOnDestroyRecordsUserStopForUnwantedEndAndNotForWantedStopOrStaleInstance() {
     val app = RuntimeEnvironment.getApplication()
     BackgroundStopTracker.resetForTesting(app)
     BackgroundAlertsService.instance = null
@@ -256,10 +256,54 @@ class BackgroundStopTrackerAndroidTest {
     assertNotNull(BackgroundStopTracker.readMarkForTesting(app))
     assertEquals(current.get(), BackgroundAlertsService.instance)
 
-    // Destroying the current instance (e.g. stopWithTask on Recents swipe) clears the mark.
-    current.destroy()
+    // Wanted stop() clears the mark and records no user stop.
+    BackgroundAlertsService.stop()
     assertNull(BackgroundAlertsService.instance)
     assertNull(BackgroundStopTracker.readMarkForTesting(app))
+    current.destroy()
+    assertNull(BackgroundStopTracker.readPendingStop(app, nowMs = System.currentTimeMillis() + 120_000L))
+
+    // Unwanted onDestroy (Recents swipe with stopWithTask=true) clears the mark and records a user stop.
+    val swiped = Robolectric.buildService(BackgroundAlertsService::class.java).create()
+    BackgroundAlertsService.instance = swiped.get()
+    BackgroundStopTracker.markRunning(app)
+    val swipeAt = System.currentTimeMillis()
+    swiped.destroy()
+    assertNull(BackgroundAlertsService.instance)
+    assertNull(BackgroundStopTracker.readMarkForTesting(app))
+
+    // Reopening within 60 seconds stays quiet (same process).
+    assertNull(BackgroundStopTracker.readPendingStop(app, nowMs = swipeAt + 30_000L))
+
+    // Swipe again, stay in the same process, reopen after 90 seconds -> one "user" stop, cleared once read & acked.
+    val swipedLong = Robolectric.buildService(BackgroundAlertsService::class.java).create()
+    BackgroundAlertsService.instance = swipedLong.get()
+    BackgroundStopTracker.markRunning(app)
+    val longSwipeAt = System.currentTimeMillis()
+    swipedLong.destroy()
+    val sameProcessStop = BackgroundStopTracker.readPendingStop(app, nowMs = longSwipeAt + 90_000L)
+    assertNotNull(sameProcessStop)
+    assertEquals(BackgroundStopCause.USER, sameProcessStop?.cause)
+    assertFalse(sameProcessStop!!.mayBeBattery)
+    assertTrue(sameProcessStop.endedAtMs - sameProcessStop.startedAtMs >= 60_000L)
+    BackgroundStopTracker.clearPendingStop(app)
+    assertNull(BackgroundStopTracker.readPendingStop(app, nowMs = longSwipeAt + 120_000L))
+
+    // Swipe followed by process death (simulated via memory reset) produces one "user" stop from swipe time, no battery blame.
+    val swipedThenKilled = Robolectric.buildService(BackgroundAlertsService::class.java).create()
+    BackgroundAlertsService.instance = swipedThenKilled.get()
+    BackgroundStopTracker.markRunning(app)
+    val killSwipeAt = System.currentTimeMillis()
+    swipedThenKilled.destroy()
+    assertNull(BackgroundStopTracker.readMarkForTesting(app))
+    BackgroundStopTracker.resetMemoryForTesting()
+    val postKillStop = BackgroundStopTracker.readPendingStop(app, nowMs = killSwipeAt + 90_000L)
+    assertNotNull(postKillStop)
+    assertEquals(BackgroundStopCause.USER, postKillStop?.cause)
+    assertFalse(postKillStop!!.mayBeBattery)
+    assertTrue(postKillStop.startedAtMs in (killSwipeAt - 1_000L)..(killSwipeAt + 5_000L))
+    BackgroundStopTracker.clearPendingStop(app)
+    assertNull(BackgroundStopTracker.readPendingStop(app, nowMs = killSwipeAt + 120_000L))
   }
 
   @Test

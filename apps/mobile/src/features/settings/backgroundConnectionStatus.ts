@@ -1,11 +1,12 @@
 import type { EnvironmentConnectionPhase } from "@deva/client-runtime/connection";
-import { msg, type Msg } from "gt-react-native";
+import { msg, part, plural, type Msg } from "gt-react-native";
 
 import type {
   AndroidBatterySettingsState,
   BackgroundAppStopCause,
   BackgroundLossEntry,
 } from "../../connection/background-loss-history";
+import { BACKGROUND_RECONNECT_FIRST_ALARM_WINDOW_MS } from "../../connection/background-reconnect";
 import type { MessageResolver } from "../../i18n/messages";
 
 export interface BackgroundServerStatusInput {
@@ -113,6 +114,42 @@ export function formatBackgroundLossEntry(
       };
     }
     const { start, end } = formatLossTimeRange(entry.startedAt, entry.endedAt, formatTime, nowMs);
+    const retries = entry.alarmRetries;
+    if (retries !== undefined && retries > 0) {
+      return {
+        title: server,
+        subtitle: resolve(
+          msg`Lost ${{ start }} to ${{ end }}, ${plural(
+            { count: retries },
+            {
+              one: part`${{ count: retries }} retry`,
+              other: part`${{ count: retries }} retries`,
+            },
+          )}`,
+        ),
+        accessibilityLabel: resolve(
+          msg`${{ server }}: lost ${{ start }} to ${{ end }}, ${plural(
+            { count: retries },
+            {
+              one: part`${{ count: retries }} retry`,
+              other: part`${{ count: retries }} retries`,
+            },
+          )}`,
+        ),
+      };
+    }
+    if (
+      retries === 0 &&
+      entry.endedAt - entry.startedAt >= BACKGROUND_RECONNECT_FIRST_ALARM_WINDOW_MS
+    ) {
+      return {
+        title: server,
+        subtitle: resolve(msg`Lost ${{ start }} to ${{ end }}, no retries`),
+        accessibilityLabel: resolve(
+          msg`${{ server }}: lost ${{ start }} to ${{ end }}, no retries`,
+        ),
+      };
+    }
     return {
       title: server,
       subtitle: resolve(msg`Lost ${{ start }} to ${{ end }}`),

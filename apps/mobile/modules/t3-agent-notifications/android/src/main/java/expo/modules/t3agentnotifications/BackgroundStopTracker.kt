@@ -100,8 +100,10 @@ internal object BackgroundStopTracker {
   private const val KEY_PID = "active_pid"
   private const val KEY_STARTED_AT = "active_started_at"
   private const val KEY_PENDING = "pending_stop"
+  private const val MIN_USER_STOP_GAP_MS = 60_000L
   private var captured = false
   private var pendingStop: BackgroundStopRecord? = null
+  private var pendingUserStopAtMs: Long? = null
 
   private fun prefs(context: Context) =
     context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -115,13 +117,27 @@ internal object BackgroundStopTracker {
 
   private fun encodePending(r: BackgroundStopRecord) = "${r.startedAtMs},${r.endedAtMs},${r.cause.wire},${r.mayBeBattery}"
 
-  private fun decodePending(raw: String?): BackgroundStopRecord? {
-    val p = raw?.split(',') ?: return null
-    if (p.size != 4) return null
-    val start = p[0].toLongOrNull() ?: return null
-    val end = p[1].toLongOrNull() ?: return null
-    val cause = BackgroundStopCause.values().firstOrNull { it.wire == p[2] } ?: return null
-    return if (start >= 0L && end >= start) BackgroundStopRecord(start, end, cause, p[3] == "true") else null
+  private fun loadStoredPending(raw: String?) {
+    val p = raw?.split(',') ?: return
+    if (p.size != 4) return
+    val start = p[0].toLongOrNull() ?: return
+    val end = p[1].toLongOrNull() ?: return
+    val cause = BackgroundStopCause.values().firstOrNull { it.wire == p[2] } ?: return
+    if (start < 0L) return
+    if (end == -1L && cause == BackgroundStopCause.USER) pendingUserStopAtMs = start
+    else if (end >= start) pendingStop = BackgroundStopRecord(start, end, cause, p[3] == "true")
+  }
+
+  private fun finalizeUserStopIfNeeded(context: Context, nowMs: Long) {
+    val swipeAt = pendingUserStopAtMs ?: return
+    pendingUserStopAtMs = null
+    if (nowMs - swipeAt >= MIN_USER_STOP_GAP_MS) {
+      val record = BackgroundStopRecord(swipeAt, nowMs, BackgroundStopCause.USER, false)
+      pendingStop = record
+      prefs(context).edit().putString(KEY_PENDING, encodePending(record)).commit()
+    } else {
+      prefs(context).edit().remove(KEY_PENDING).apply()
+    }
   }
 
   private fun readExits(context: Context, savedPid: Int): List<ProcessExitSample> {
@@ -135,43 +151,53 @@ internal object BackgroundStopTracker {
   }
 
   @Synchronized
-  private fun captureIfNeeded(context: Context) {
+  private fun captureIfNeeded(context: Context, nowMs: Long) {
     if (captured) return
     captured = true
     val store = prefs(context)
-    pendingStop = decodePending(store.getString(KEY_PENDING, null))
+    loadStoredPending(store.getString(KEY_PENDING, null))
     val mark = readMark(context) ?: return
     if (mark.pid == Process.myPid()) return
     // Gap ends when alerts or history start again, not when an earlier headless process spawned.
     val resolved = resolvePreviousStop(
-      mark, Process.myPid(), System.currentTimeMillis(), SystemClock.elapsedRealtime(),
+      mark, Process.myPid(), nowMs, SystemClock.elapsedRealtime(),
       Build.VERSION.SDK_INT, readExits(context, mark.pid),
     )
     val editor = store.edit().remove(KEY_PID).remove(KEY_STARTED_AT)
     if (resolved != null) {
+      pendingUserStopAtMs = null
       pendingStop = resolved
       editor.putString(KEY_PENDING, encodePending(resolved))
     }
     editor.commit()
   }
 
-  @Synchronized fun markRunning(context: Context) {
-    captureIfNeeded(context)
-    prefs(context).edit().putInt(KEY_PID, Process.myPid()).putLong(KEY_STARTED_AT, System.currentTimeMillis()).apply()
+  @Synchronized fun markRunning(context: Context, nowMs: Long = System.currentTimeMillis()) {
+    captureIfNeeded(context, nowMs)
+    finalizeUserStopIfNeeded(context, nowMs)
+    prefs(context).edit().putInt(KEY_PID, Process.myPid()).putLong(KEY_STARTED_AT, nowMs).apply()
   }
 
-  @Synchronized fun clearRunningMark(context: Context) {
-    captureIfNeeded(context)
+  @Synchronized fun clearRunningMark(context: Context, nowMs: Long = System.currentTimeMillis()) {
+    captureIfNeeded(context, nowMs)
     prefs(context).edit().remove(KEY_PID).remove(KEY_STARTED_AT).apply()
   }
 
-  @Synchronized fun readPendingStop(context: Context): BackgroundStopRecord? {
-    captureIfNeeded(context)
+  @Synchronized fun recordUserStop(context: Context, nowMs: Long = System.currentTimeMillis()) {
+    captureIfNeeded(context, nowMs)
+    pendingStop = null; pendingUserStopAtMs = nowMs
+    prefs(context).edit().remove(KEY_PID).remove(KEY_STARTED_AT)
+      .putString(KEY_PENDING, "$nowMs,-1,${BackgroundStopCause.USER.wire},false").commit()
+  }
+
+  @Synchronized fun readPendingStop(context: Context, nowMs: Long = System.currentTimeMillis()): BackgroundStopRecord? {
+    captureIfNeeded(context, nowMs)
+    finalizeUserStopIfNeeded(context, nowMs)
     return pendingStop
   }
 
   @Synchronized fun clearPendingStop(context: Context) {
-    pendingStop = null
+    pendingStop = null; pendingUserStopAtMs = null
     prefs(context).edit().remove(KEY_PENDING).apply()
   }
 
@@ -191,10 +217,10 @@ internal object BackgroundStopTracker {
 
   @VisibleForTesting @Synchronized internal fun readMarkForTesting(context: Context) = readMark(context)
   @VisibleForTesting @Synchronized internal fun writePendingStopForTesting(context: Context, record: BackgroundStopRecord) {
-    captured = false; pendingStop = null; prefs(context).edit().putString(KEY_PENDING, encodePending(record)).commit()
+    captured = false; pendingStop = null; pendingUserStopAtMs = null; prefs(context).edit().putString(KEY_PENDING, encodePending(record)).commit()
   }
-  @VisibleForTesting @Synchronized internal fun resetMemoryForTesting() { captured = false; pendingStop = null }
+  @VisibleForTesting @Synchronized internal fun resetMemoryForTesting() { captured = false; pendingStop = null; pendingUserStopAtMs = null }
   @VisibleForTesting @Synchronized internal fun resetForTesting(context: Context) {
-    captured = false; pendingStop = null; prefs(context).edit().clear().commit()
+    captured = false; pendingStop = null; pendingUserStopAtMs = null; prefs(context).edit().clear().commit()
   }
 }

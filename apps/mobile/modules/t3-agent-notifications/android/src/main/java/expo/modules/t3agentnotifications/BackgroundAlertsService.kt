@@ -87,7 +87,7 @@ class BackgroundAlertsService : Service() {
     if (instance === this) {
       instance = null
       detach()
-      BackgroundStopTracker.clearRunningMark(this)
+      BackgroundStopTracker.recordUserStop(this)
     }
     BackgroundReconnectAlarm.cancelAll(this)
     finishTask()
