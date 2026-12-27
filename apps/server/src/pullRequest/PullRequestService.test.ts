@@ -1833,6 +1833,9 @@ it.effect("asks on its own for a repository a search could not vouch for", () =>
         projectId: "p2" as ProjectId,
         projectTitle: "docs",
         message: "acme/docs could not be read.",
+        provider: SourceControlProviderKind.make("github"),
+        host: "github.com",
+        repository: "acme/docs",
         reason: "rate-limited",
       },
     ]);
@@ -1842,6 +1845,54 @@ it.effect("asks on its own for a repository a search could not vouch for", () =>
     );
   }),
 );
+it.effect("reports host, repository, reason and login for each unreadable repository", () => {
+  const names = Array.from({ length: 13 }, (_, index) => `sample-org/app-${index + 1}`);
+  const github = SourceControlProviderKind.make("github");
+  return Effect.gen(function* () {
+    const service = yield* makeService({
+      projects: [...names, "sample-user/notes"].map((repository) =>
+        project({
+          id: repository,
+          title: repository.split("/")[1]!,
+          workspaceRoot: `/${repository}`,
+          repository,
+        }),
+      ),
+      providers: [
+        fakePullRequestProvider(github, {
+          listChangeRequests: ({ repository }) =>
+            repository.startsWith("sample-org/")
+              ? Effect.fail(
+                  new PullRequestProviderError({
+                    provider: github,
+                    operation: "listChangeRequests",
+                    reason: "not-found",
+                    detail: "Not found.",
+                    account: "personal",
+                  }),
+                )
+              : Effect.succeed({
+                  items: [changeRequest(1, "2026-07-02T00:00:00Z")],
+                  truncated: false,
+                  continues: true,
+                }),
+        }),
+      ],
+    });
+    const result = yield* service.list({ state: "open" });
+    expect(result.entries.map(({ repository }) => repository)).toEqual(["sample-user/notes"]);
+    expect(result.errors.map(({ repository }) => repository).toSorted()).toEqual(names.toSorted());
+    for (const error of result.errors) {
+      expect(error).toMatchObject({
+        provider: "github",
+        host: "github.com",
+        reason: "not-found",
+        account: "personal",
+        message: `${error.repository} could not be read.`,
+      });
+    }
+  });
+});
 it.effect("fills in the line counts for the rows it is given", () =>
   Effect.gen(function* () {
     const asked: Array<unknown> = [];

@@ -55,6 +55,7 @@ import {
   type TrackerIssueLink,
 } from "@deva/source-control-core/server/IssueTracker";
 import { asIssueTrackerAccount } from "@deva/source-control-core/server/IssueTrackerHost";
+import { refusedLoginOf } from "@deva/source-control-core/server/pullRequestUtils";
 import { parseUrl } from "@deva/shared/url";
 
 import * as IssueTrackerBindings from "../persistence/IssueTrackerBindings.ts";
@@ -575,6 +576,15 @@ const make = Effect.gen(function* () {
                 ? `${project.project.title} (${project.scope})`
                 : project.project.title,
               message: trackerDetail(page.failure),
+              host: project.host,
+              ...(project.scope.includes("/")
+                ? {
+                    provider: SourceControlProviderKind.make(project.tracker),
+                    repository: project.scope,
+                  }
+                : {}),
+              ...(page.failure.reason === "failed" ? {} : { reason: page.failure.reason }),
+              ...refusedLoginOf(page.failure),
             });
             return;
           }

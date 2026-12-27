@@ -1655,6 +1655,22 @@
   "b8a8a3eef202d4c7": "Oldest",
   "536afa69113b3cdc": "PRs Requesting My Review",
   "263bd7018f7790f3": "Add an environment in Settings to browse its pull requests.",
+  "f9a1a77b8581c21e": "Authorize the account on the website of the organization, then refresh the list.",
+  "32c1b24855effcaf": [
+    "Sign in on ",
+    ["environment"],
+    " with an account that can see them, or choose the account for ",
+    ["owner"],
+    " in the web app."
+  ],
+  "19d2be8c90359cd3": ["Sign in on ", ["environment"], " with an account that can see them."],
+  "d619438754827422": [
+    "Sign in to ",
+    ["host"],
+    " on ",
+    ["environment"],
+    " with an account that can see them."
+  ],
   "d289eb0bd431a35a": "Reconnect to load pull requests that aren't saved on this device.",
   "cbfec98cfb7088bb": "Couldn't load pull requests",
   "76f19bbff9d34c06": "No matching pull requests",
@@ -4896,6 +4912,46 @@
     ]
   ],
   "fdd298e5952bda51": "Answer the question to edit queued messages",
+  "bd67aaef2446ae02": [["environment"], " could not load the list"],
+  "e6b3539621aa12ea": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " project is not readable on ", ["environment"]],
+        "other": [["count"], " projects are not readable on ", ["environment"]]
+      }
+    ]
+  ],
+  "aff346cc4292e7a8": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " repository of ", ["owner"], " is not readable on ", ["environment"]],
+        "other": [
+          ["count"],
+          " repositories of ",
+          ["owner"],
+          " are not readable on ",
+          ["environment"]
+        ]
+      }
+    ]
+  ],
+  "5894c3be3dfba510": "The host",
+  "0800e9b24b36d809": "The organization requires its single sign-on for this account.",
+  "e710452ebba83360": [["owner"], " requires its single sign-on for this account."],
+  "574e7d8d24970aa4": [["host"], " does not show them to the account that the computer uses."],
+  "92ad487d399d0508": [["host"], " does not show them to the account ", ["account"], "."],
+  "3b46f94130716af7": ["The computer has no working account for ", ["host"], "."],
+  "f554b101abce7b15": [["host"], " limits the requests for now. The list reads them again later."],
+  "5ee4c9d2b1ee773e": "The server gave no reason.",
+  "0d8af1d270365a9b": [
+    "A token on ",
+    ["environment"],
+    " answers before any account. Replace that token with one that can see them, or remove it."
+  ],
   "84207cfdd492fd97": "Context, no code",
   "ea21c65daf87e2cb": "Enter a name for this view.",
   "e904762129dd1de6": ["Use ", ["max"], " characters or fewer."],
@@ -12045,6 +12101,8 @@
   "57ba0600cdc36994": "watching, conflicting",
   "1d6d0b1412e7f7db": "Conflicting",
   "627487be0e11d5fd": "Environment",
+  "5c6c9c1200507768": ["Show all (", ["count"], ")"],
+  "c40bd75608f92d5c": "Show everything that is not readable",
   "a33449919483e344": "Loading more pull requests",
   "a589406d363b1dd7": "Retry loading more pull requests",
   "a4eda188f4f06e36": "Load more pull requests",
@@ -12122,6 +12180,7 @@
   "f3174755b76d201b": ["Settled: ", ["title"]],
   "bffbde386696893e": "Could not save the description",
   "f8b4193df470d2e8": "Could not update viewed files.",
+  "70ee7202916e0510": "Couldn't load everything. Try again.",
   "67f3bf55b1e3c2b9": "Could not restore review drafts. Reopen this screen to retry.",
   "c0b63ef11f7acaf9": ["Ask about #", ["number"]],
   "875071cd22e01c61": "Could not paste image",

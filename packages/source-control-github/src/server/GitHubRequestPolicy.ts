@@ -131,6 +131,11 @@ export class GitHubApiResponseError extends Schema.TaggedError<GitHubApiResponse
     status: Schema.Int,
     githubErrors: Schema.optionalKey(Schema.Array(Schema.String)),
     githubErrorTypes: Schema.optionalKey(Schema.Array(Schema.NullOr(Schema.String))),
+    /** The organization wants this login to sign in through its single sign-on first. */
+    signOnRequired: Schema.optionalKey(Schema.Boolean),
+    /** The source and the login of the refused credential, when known. */
+    credential: Schema.optionalKey(GitHubCredentials.GitHubCredentialSource),
+    account: Schema.optionalKey(Schema.String),
   },
 ) {
   override get message(): string {
@@ -145,6 +150,32 @@ export const isForbiddenResponse = (error: GitHubApiResponseError): boolean =>
   error.status === 403 ||
   (error.githubErrorTypes?.includes("FORBIDDEN") === true &&
     error.githubErrorTypes.every((type) => type === "FORBIDDEN" || type === "NOT_FOUND"));
+
+const isResponseError = Schema.is(GitHubApiResponseError);
+const isNotFoundError = Schema.is(GitHubApiNotFoundError);
+
+/** GitHub names the sign-in page of the organization in this header of a refusal. */
+export const requiresSignOn = (headers: Readonly<Record<string, string | undefined>>): boolean =>
+  /^\s*required\b/i.test(headers["x-github-sso"] ?? "");
+
+/** What a list says about the login that GitHub refused, beside the reason. */
+export const refusedLogin = (
+  error: unknown,
+): {
+  readonly account?: string;
+  readonly signOnRequired?: true;
+  readonly usesToken?: true;
+} => {
+  const refused =
+    (isResponseError(error) && (error.signOnRequired === true || isForbiddenResponse(error))) ||
+    (isNotFoundError(error) && error.accessHint !== undefined);
+  if (!refused) return {};
+  return {
+    ...(isResponseError(error) && error.signOnRequired === true ? { signOnRequired: true } : {}),
+    ...(error.account === undefined ? {} : { account: error.account }),
+    ...(error.credential === "settings" || error.credential === "env" ? { usesToken: true } : {}),
+  };
+};
 
 export type GitHubApiError =
   | GitHubCredentials.GitHubCredentialUnavailableError
@@ -530,6 +561,9 @@ export const make = Effect.gen(function* () {
             ...context,
             status: answer.status ?? 200,
             ...(answer.messages === undefined ? {} : { githubErrors: answer.messages }),
+            ...(requiresSignOn(answer.headers) ? { signOnRequired: true } : {}),
+            ...(held.source === undefined ? {} : { credential: held.source }),
+            ...(held.account === undefined ? {} : { account: held.account }),
           });
       }
     });

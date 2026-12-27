@@ -3296,6 +3296,36 @@ layer("GitHubPullRequestApi.layer", (it) => {
       }),
   );
 
+  it.effect("says when an organization requires its single sign-on", () =>
+    Effect.gen(function* () {
+      const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
+      const refusal = (message: string) => ({
+        data: { repository: null },
+        errors: [{ type: "FORBIDDEN", path: ["repository"], message }],
+      });
+      const list = (message: string) => {
+        mockedExecute.mockReturnValueOnce(Effect.succeed(output(pullRequests(0, 1))));
+        mockedExecute.mockReturnValueOnce(Effect.succeed(output(encodeJson(refusal(message)))));
+        return Effect.flip(
+          cli.listPullRequests({
+            cwd: "/w",
+            host: "github.com",
+            repository: "sample-org/app",
+            state: "open",
+            involvement: "all",
+            viewer: "personal",
+            limit: 20,
+          }),
+        );
+      };
+      expect(yield* list("Resource protected by organization SAML enforcement.")).toMatchObject({
+        _tag: "GitHubApiResponseError",
+        signOnRequired: true,
+      });
+      expect(yield* list("Resource not accessible.")).not.toHaveProperty("signOnRequired");
+    }),
+  );
+
   const refusedChecks = (suffix: ReadonlyArray<string | number> = [], message?: string) => ({
     type: "FORBIDDEN",
     message: message ?? "Resource not accessible by personal access token",

@@ -339,14 +339,24 @@ const fromClientError = (
     operation: target.operation,
     githubErrors: describeErrors(error),
   };
+  const { repositoryVisible, ...refused } = refusedCredential(error);
   return isNotFoundOnly(error)
-    ? new GitHubRequestPolicy.GitHubApiNotFoundError({ ...context, ...refusedCredential(error) })
+    ? new GitHubRequestPolicy.GitHubApiNotFoundError({
+        ...context,
+        ...refused,
+        ...(repositoryVisible === undefined ? {} : { repositoryVisible }),
+      })
     : new GitHubRequestPolicy.GitHubApiResponseError({
         ...context,
+        ...refused,
         status: reason.status ?? 200,
         githubErrorTypes: reason.errors.map((graphQlError) =>
           typeof graphQlError["type"] === "string" ? graphQlError["type"] : null,
         ),
+        ...(GitHubRequestPolicy.requiresSignOn(reason.headers ?? Headers.empty) ||
+        reason.errors.some(({ message }) => /\bSAML enforcement\b/i.test(message))
+          ? { signOnRequired: true }
+          : {}),
       });
 };
 

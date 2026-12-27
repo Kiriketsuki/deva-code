@@ -192,6 +192,24 @@ export const SourceControlFailureReason = Schema.Literals([
 ]);
 export type SourceControlFailureReason = typeof SourceControlFailureReason.Type;
 
+/**
+ * Which repository a list could not read and why, so a client can group the errors. Absent from
+ * servers that predate them, which send only a text. The login is a name, never a token.
+ */
+export const RepositoryReadErrorFields = {
+  provider: Schema.optional(SourceControlProviderKind),
+  host: Schema.optional(TrimmedNonEmptyString),
+  /** `owner/name` as the forge names it. Absent for a tracker scope that is not a repository. */
+  repository: Schema.optional(TrimmedNonEmptyString),
+  reason: Schema.optional(SourceControlFailureReason),
+  /** The login the server used, when it knows the name. */
+  account: Schema.optional(TrimmedNonEmptyString),
+  /** The organization wants that login to sign in through its single sign-on first. */
+  signOnRequired: Schema.optional(Schema.Boolean),
+  /** A saved token or one from the environment was refused. It outranks every account rule. */
+  usesToken: Schema.optional(Schema.Boolean),
+};
+
 export class SourceControlProviderError extends Schema.TaggedError<SourceControlProviderError>()(
   "SourceControlProviderError",
   {
