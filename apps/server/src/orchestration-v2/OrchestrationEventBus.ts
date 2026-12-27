@@ -3,7 +3,6 @@ import {
   CommandId,
   IsoDateTime,
   isProviderNativeSubagentThread,
-  MessageId,
   NonNegativeInt,
   OrchestrationBusEvent,
   OrchestrationBusEventType,
@@ -582,7 +581,7 @@ const make = Effect.gen(function* () {
         const events = pendingRows.map((row) => decodeBusEventJson(row.payload_json));
         const digest = canonicalJsonDigest({ subscriberThreadId, deliveryIds });
         const batchCommandId = CommandId.make(`server:event-bus:${digest}`);
-        const batchMessageId = MessageId.make(`message:event-bus:${digest}`);
+        const batchMessageId = ParentRunNotice.busWakeMessageId(batchCommandId);
         const text = formatBatchWakeText(events);
         const envelope = buildBatchEnvelope(subscriberThreadId, events);
 

@@ -33,7 +33,7 @@ import {
   threadErrorSummary,
   usageLimitRunPresentedAsLatest,
 } from "@deva/shared/orchestrationV2ThreadError";
-import { threadPullRequestsOf } from "../sourceControl/threadPullRequests.ts";
+import { ownsOpenPullRequest, threadPullRequestsOf } from "../sourceControl/threadPullRequests.ts";
 import {
   anchorsModelSwitch,
   isModelSwitchCandidate,
@@ -284,6 +284,7 @@ export type ProjectionSettlementCandidate = Pick<
   | "branch"
   | "worktreePath"
   | "lineage"
+  | "hierarchyParentThreadId"
   | "pullRequests"
   | "linkedPullRequest"
   | "branchPullRequest"
@@ -313,6 +314,8 @@ export type ProjectionSettlementCandidate = Pick<
   Pick<OrchestrationV2AppThread, "lastSnoozeWakeAt"> & {
     /** Latest user or MCP agent message; automatic server and provider wakes are excluded. */
     readonly latestResumingMessageAt: DateTime.Utc | null;
+    /** A queued run, an enabled bound task or an open pull request of its own keeps a used result. */
+    readonly holdsUsedResult?: boolean;
   };
 
 const epochMillis = (value: DateTime.Utc | null | undefined) =>
@@ -1743,6 +1746,7 @@ type SettlementThreadRow = Pick<
   | "latest_user_message_at"
 > & {
   readonly latest_resuming_message_at: string | null;
+  readonly has_later_work: number;
 };
 
 type ShellItemCountRow = {
@@ -12585,7 +12589,16 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   )
                 ORDER BY message.updated_at DESC, message.message_id DESC
                 LIMIT 1
-              ) AS latest_resuming_message_at
+              ) AS latest_resuming_message_at,
+              (
+                EXISTS (
+                  SELECT 1 FROM scheduled_tasks task
+                  WHERE task.thread_id = t.thread_id AND task.enabled = 1
+                ) OR EXISTS (
+                  SELECT 1 FROM orchestration_v2_projection_runs queued
+                  WHERE queued.thread_id = t.thread_id AND queued.status = 'queued'
+                )
+              ) AS has_later_work
             FROM orchestration_v2_projection_threads t
             LEFT JOIN orchestration_v2_projection_runs r ON r.run_id = (
               SELECT latest.run_id FROM orchestration_v2_projection_runs latest
@@ -12752,6 +12765,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                     row.latest_resuming_message_at === null
                       ? null
                       : DateTime.makeUnsafe(row.latest_resuming_message_at),
+                  holdsUsedResult: row.has_later_work === 1 || ownsOpenPullRequest(thread),
                   activityRunStatus: null,
                   activityRunStartedAt: null,
                   pendingRuntimeRequest: null,

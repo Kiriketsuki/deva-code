@@ -15,6 +15,7 @@ import {
   WS_METHODS,
   type OrchestrationV2Command,
 } from "@deva/contracts";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
@@ -156,6 +157,18 @@ describe("WS provenance hardening and human presence classification", () => {
     assert.strictEqual(sanitizedSettle.type, "thread.settle");
     if (sanitizedSettle.type !== "thread.settle") return;
     assert.isUndefined(sanitizedSettle.settledByThreadId);
+
+    const sanitizedAutoSettle = ThreadManagementService.withCreationProvenance(
+      {
+        type: "thread.auto-settle",
+        commandId: CommandId.make("cmd:spoof-auto-settle"),
+        threadId,
+        snapshotAt: DateTime.makeUnsafe("2026-12-27T12:00:00.000Z"),
+        settledByThreadId: ThreadId.make("thread:spoofed-parent"),
+      },
+      { createdBy: "user", creationSource: "web", envelope: { origin: "human", channel: "web" } },
+    );
+    assert.notProperty(sanitizedAutoSettle, "settledByThreadId");
   });
 
   it("excludes non-human WS subjects and classifies only explicit human interactions", () => {
