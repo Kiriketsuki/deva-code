@@ -371,8 +371,8 @@ export function CommandPalette(props: {
       {
         key: "templates",
         kind: "action",
-        title: gt`Environment templates`,
-        searchTerms: ["templates", "presets", "toolkits", "mcp", "skills"],
+        title: gt`Constitutions`,
+        searchTerms: ["constitutions", "roles", "presets", "toolkits", "mcp", "skills"],
         run: () => openSettings(navigation, "SettingsTemplates"),
       },
       {

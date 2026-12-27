@@ -1,5 +1,6 @@
 import {
   AuthOrchestrationOperateScope,
+  DEFAULT_SERVER_SETTINGS,
   CommandId,
   EnvironmentId,
   MessageId,
@@ -60,6 +61,7 @@ const state = vi.hoisted(() => ({
     session: null,
   },
   config: {
+    settings: undefined as typeof DEFAULT_SERVER_SETTINGS | undefined,
     shellThreadFamilies: false,
     providers: [{ instanceId: "codex", driver: "codex", models: [] }],
     environment: { capabilities: {} },
@@ -458,6 +460,40 @@ describe("queued task launches", () => {
         ...creation,
       },
     });
+
+  it.each([true, false])(
+    "resolves a draft queued before settings loaded (custom %s)",
+    async (custom) => {
+      state.config.settings = {
+        ...DEFAULT_SERVER_SETTINGS,
+        defaultEnvironmentTemplateId: "review",
+      };
+      state.cleanups.push(() => {
+        state.config.settings = undefined;
+      });
+      setOperateGrant("secondary", true);
+      await state.manager.enqueue({
+        ...queuedTask({
+          constitution: custom
+            ? { threadRole: "reviewer", customRoleId: "missing", promptSnapshot: "Mine" }
+            : { threadDoc: "Rules" },
+        }),
+        ...(custom ? { toolOverrides: { templateId: "missing" } } : {}),
+      });
+      await runDrain();
+      const sent = state.start.mock.calls[0]?.[0].input.bootstrap.createThread;
+      expect(sent.constitution).toMatchObject(
+        custom
+          ? { threadRole: "reviewer", customRoleId: null, promptSnapshot: "Mine" }
+          : {
+              threadRole: "reviewer",
+              threadDoc: "Rules",
+              promptSnapshot: expect.stringMatching(/./),
+            },
+      );
+      if (custom) expect(sent.toolOverrides.templateId).toBe("default");
+    },
+  );
 
   it("deletes an unsent task when the host reconnects while confirmation is open", async () => {
     const queued = queuedTask();

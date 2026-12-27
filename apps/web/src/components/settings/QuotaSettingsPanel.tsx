@@ -1,7 +1,7 @@
 import { randomUUID } from "../../lib/utils";
 import { useAtomValue } from "@effect/atom-react";
 import { useState } from "react";
-import { useGT, useMessages } from "gt-react";
+import { msg, useGT, useMessages } from "gt-react";
 import { AuthSettingsWriteScope, type EnvironmentId } from "@deva/contracts";
 import { useEnvironmentScope } from "../../state/session";
 import {
@@ -44,6 +44,7 @@ export function QuotaSettingsPanel({
     config.settings,
     providers,
     randomUUID,
+    msg("Template"),
   );
   const patch = draft && quotaPatch(draft);
   return (

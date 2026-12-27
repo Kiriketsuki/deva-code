@@ -51,7 +51,7 @@ const { Children, mocks } = vi.hoisted(() => ({
   mocks: { targets: [] as unknown[], writeSettings: vi.fn() },
 }));
 
-/* oxlint-disable deva/no-mock-soup-in-tests -- jsdom cannot load native views (react-native, the symbol, chip, menu, scroll and segmented controls), navigation (the Settings screen, the environment filter and menu) or device state (environment scopes and the settings writer). The screen, the template editor and inspector, the draft rules, Button, SettingsSection, SettingsSwitchRow, AppText and the settings writer input stay real. */
+/* oxlint-disable deva/no-mock-soup-in-tests -- jsdom cannot load native views (react-native, the symbol, chip, menu, scroll and segmented controls), navigation (the Settings screen, the environment filter and menu) or device state (environment scopes and the settings writer). The screen, the role editor and inspector, the draft rules, Button, SettingsSection, SettingsSwitchRow, AppText and the settings writer input stay real. */
 vi.mock("react-native", () => {
   const Box = (tag: "div" | "span") =>
     function Box(props: { children?: ReactNode; className?: string; accessibilityLabel?: string }) {
@@ -171,6 +171,7 @@ vi.mock("./components/SettingsEnvironmentFilterHeader", () => ({
 vi.mock("./settings-environment-filter", () => ({
   useSettingsEnvironmentFilter: () => ({
     selectedTargets: mocks.targets,
+    availableTargets: mocks.targets,
     projectGroups: [],
     selectedProjectKey: null,
   }),
@@ -257,7 +258,7 @@ describe("SettingsTemplatesRouteScreen logic", () => {
     expect(templateUsesNativeSuppression(BUILTIN_ENVIRONMENT_TEMPLATES.minimal)).toBe(true);
   });
 
-  it("clones a built-in preset into a non-colliding custom template save patch", () => {
+  it("clones a built-in preset into a non-colliding custom role save patch", () => {
     const existingIds = new Set<string>(BUILTIN_ENVIRONMENT_TEMPLATE_IDS);
     const draft = createCloneTemplateDraft(BUILTIN_ENVIRONMENT_TEMPLATES.coder, existingIds, [
       "github",
@@ -287,7 +288,7 @@ describe("SettingsTemplatesRouteScreen logic", () => {
     });
   });
 
-  it("creates and validates a custom template with toolkits, MCPs, skills, and child policy", () => {
+  it("creates and validates a custom role with toolkits, MCPs, skills, and child policy", () => {
     const base = createEmptyCustomTemplateDraft(new Set(BUILTIN_ENVIRONMENT_TEMPLATE_IDS));
     const edited = {
       ...base,
@@ -350,7 +351,7 @@ describe("SettingsTemplatesRouteScreen logic", () => {
     expect(reservedMcp.ok).toBe(false);
   });
 
-  it("edits an existing custom template with locked ID and deletes custom templates cleanly", () => {
+  it("edits an existing custom role with locked ID and deletes custom roles cleanly", () => {
     const existing: EnvironmentTemplate = {
       id: "qa-custom",
       name: "QA Custom",
@@ -385,7 +386,7 @@ describe("SettingsTemplatesRouteScreen logic", () => {
       },
     });
 
-    // Deleting a non-default custom template only removes it.
+    // Deleting a non-default custom role only removes it.
     expect(
       planCustomTemplateDeletePatch({
         templateId: "qa-custom",
@@ -395,7 +396,7 @@ describe("SettingsTemplatesRouteScreen logic", () => {
       environmentTemplates: { "qa-custom": null },
     });
 
-    // Deleting the active default custom template resets the default to "default".
+    // Deleting the active default custom role resets the default to "default".
     expect(
       planCustomTemplateDeletePatch({
         templateId: "qa-custom",
@@ -433,7 +434,7 @@ describe("SettingsTemplatesRouteScreen logic", () => {
     ).toBeNull();
   });
 
-  it("plans default template selection across environment and project scopes", () => {
+  it("plans default role selection across environment and project scopes", () => {
     const settings: ServerSettings = {
       ...DEFAULT_SERVER_SETTINGS,
       defaultEnvironmentTemplateId: "default",
@@ -747,6 +748,44 @@ describe("SettingsTemplatesRouteScreen field labels", () => {
     });
   };
 
+  it("copies the thread prompt, restrictions and tools to one machine", async () => {
+    act(() =>
+      root.render(
+        <SettingsTemplatesRouteScreen
+          key="copy"
+          seed={{
+            environmentId: localEnvId,
+            template: BUILTIN_ENVIRONMENT_TEMPLATES.owner,
+            threadRole: "owner",
+            prompt: "Check first.",
+            deny: ["merge"],
+          }}
+        />,
+      ),
+    );
+    expect(named("Role prompt").value).toBe("Check first.");
+    expect(mocks.writeSettings).not.toHaveBeenCalled();
+    type("Name", "Lead");
+    await act(async () => button("Create role").click());
+    expect(mocks.writeSettings.mock.calls[0]?.[1]).toMatchObject([
+      {
+        environmentId: localEnvId,
+        patch: {
+          environmentTemplates: { lead: { skills: BUILTIN_ENVIRONMENT_TEMPLATES.owner.skills } },
+          threadCustomRoles: [
+            {
+              id: "lead",
+              name: "Lead",
+              baseRole: "owner",
+              prompt: "Check first.",
+              deny: ["merge"],
+            },
+          ],
+        },
+      },
+    ]);
+  });
+
   it("offers accessible template choices without internal data and returns after selection", async () => {
     const custom = {
       ...BUILTIN_ENVIRONMENT_TEMPLATES.coder,
@@ -763,8 +802,8 @@ describe("SettingsTemplatesRouteScreen field labels", () => {
       }),
     ];
     act(() => root.render(<SettingsTemplatesRouteScreen />));
-    act(() => button("Default template, Default").click());
-    expect(container.textContent).toContain("Your templates");
+    act(() => button("Default role, Default").click());
+    expect(container.textContent).toContain("Your roles");
     expect(container.textContent).not.toMatch(/\{\{|tok|KB|Private instructions/);
     expect(button("Notes").textContent).toBe("Notes");
     expect(button("Default").getAttribute("role")).toBe("radio");
@@ -776,13 +815,13 @@ describe("SettingsTemplatesRouteScreen field labels", () => {
       { environmentId: localEnvId, patch: { defaultEnvironmentTemplateId: "coder" } },
     ]);
     expect(container.querySelector('[role="radio"]')).toBeNull();
-    button("Default template, Default");
+    button("Default role, Default");
   });
 
   it("blocks changes when the selected environment is read only", () => {
     mocks.targets = [makeSettingsTarget(remoteEnvId, DEFAULT_SERVER_SETTINGS)];
     act(() => root.render(<SettingsTemplatesRouteScreen />));
-    act(() => button("Default template, Default").click());
+    act(() => button("Default role, Default").click());
     expect(button("Coder").getAttribute("aria-disabled")).toBe("true");
     expect(button("Coder").disabled).toBe(true);
     act(() => button("Coder").click());
@@ -790,10 +829,10 @@ describe("SettingsTemplatesRouteScreen field labels", () => {
   });
 
   it("names the allowed MCP servers, native provider switches and child spawning in the editor", () => {
-    act(() => button("New custom template").click());
+    act(() => button("New custom role").click());
 
     expect(texts()).toEqual(
-      expect.arrayContaining(["Allowed MCP servers", "Skills", "Child template spawning"]),
+      expect.arrayContaining(["Allowed MCP servers", "Skills", "Child roles"]),
     );
     expect(named("Suppress native provider MCP servers").checked).toBe(true);
     expect(named("Include native provider skills").checked).toBe(false);
@@ -802,12 +841,12 @@ describe("SettingsTemplatesRouteScreen field labels", () => {
     named("Allowed skill names (comma-separated)");
     named("Allowed skill tags (comma-separated)");
     expect(button("Attenuated only").getAttribute("aria-checked")).toBe("true");
-    button("All templates");
-    button("Explicit template list");
+    button("All roles");
+    button("Specific roles");
   });
 
   it("saves the same values under the new labels", async () => {
-    act(() => button("New custom template").click());
+    act(() => button("New custom role").click());
     type("Name", "Reviewer");
     act(() => named("Include native provider skills").click());
     act(() => named("Suppress native provider MCP servers").click());
@@ -815,9 +854,9 @@ describe("SettingsTemplatesRouteScreen field labels", () => {
     type("Additional allowed MCP servers", "playwright");
     type("Allowed skill names (comma-separated)", "test-t3-app, agent-browser");
     type("Allowed skill tags (comma-separated)", "ui, review");
-    act(() => button("Explicit template list").click());
+    act(() => button("Specific roles").click());
     act(() => button("Coder").click());
-    await act(async () => button("Create template").click());
+    await act(async () => button("Create role").click());
 
     expect(mocks.writeSettings).toHaveBeenCalledTimes(1);
     const [, writes] = mocks.writeSettings.mock.calls[0] as [unknown, Array<{ patch: unknown }>];
@@ -844,12 +883,12 @@ describe("SettingsTemplatesRouteScreen field labels", () => {
 
   it.each([
     { option: "Attenuated only", saved: "attenuated" },
-    { option: "All templates", saved: "all" },
+    { option: "All roles", saved: "all" },
   ])("saves allowChildTemplates $saved from the $option option", async ({ option, saved }) => {
-    act(() => button("New custom template").click());
+    act(() => button("New custom role").click());
     type("Name", "Wide");
     act(() => button(option).click());
-    await act(async () => button("Create template").click());
+    await act(async () => button("Create role").click());
 
     const [, writes] = mocks.writeSettings.mock.calls[0] as [unknown, Array<{ patch: unknown }>];
     expect(writes).toEqual([
@@ -862,7 +901,7 @@ describe("SettingsTemplatesRouteScreen field labels", () => {
     ]);
   });
 
-  it("uses the editor names in the template details", () => {
+  it("uses the editor names in the role details", () => {
     const row = [...container.querySelectorAll("button")].find((candidate) =>
       candidate.getAttribute("aria-label")?.startsWith("Coder, Allowlist, "),
     );
@@ -874,7 +913,7 @@ describe("SettingsTemplatesRouteScreen field labels", () => {
         "Native provider MCP servers: Suppressed where supported",
         "Native provider skills: Suppressed where supported",
         "Allowed skill names: None",
-        "Child template spawning",
+        "Child roles",
         "Attenuated only (same or narrower)",
       ]),
     );

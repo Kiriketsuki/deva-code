@@ -26,7 +26,6 @@ import { clampFileAttachmentUploadBytes } from "@deva/client-runtime/state/attac
 import { pastedTextDisposition, replaceTextSelection } from "@deva/client-runtime/text-paste";
 import {
   AuthOrchestrationOperateScope,
-  DEFAULT_ENVIRONMENT_TEMPLATE_ID,
   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
   type EnvironmentId,
@@ -34,6 +33,7 @@ import {
   type ModelSelection,
   type ServerConfig as T3ServerConfig,
   type ThreadToolOverrides,
+  type ThreadConstitutionInput,
   type UsageLimitsReport,
 } from "@deva/contracts";
 import {
@@ -95,6 +95,7 @@ import { useProject, useProjects, useVisibleThreadShells } from "../../state/ent
 import { useMentionableEnvironments } from "../../state/environments";
 import { useLinkedEnvironments } from "../../state/peerLinks";
 import { readEnvironmentScope, useEnvironmentScopeDenied } from "../../state/session";
+import { composerRoleLabel } from "../../lib/threadRoleLabels";
 import { pinSkillInToolOverrides } from "../../lib/threadToolOverrides";
 import { scopeProjectRef } from "@deva/client-runtime/environment";
 
@@ -190,6 +191,7 @@ export interface ThreadComposerProps {
   readonly environmentLabel: string | null;
   readonly selectedThread: EnvironmentThreadShell;
   readonly threadToolOverrides?: ThreadToolOverrides;
+  readonly queuedConstitution?: ThreadConstitutionInput | undefined;
   readonly onPinDraftSkill?: (skillName: string) => void;
   readonly disableKeepJitSkill?: boolean;
   readonly reportedModelSelection?: ModelSelection | null;
@@ -356,6 +358,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
   const threadRole = props.selectedThread.constitutionSummary?.threadRole;
   const readResetGeneration = useComposerDraftResetGeneration(composerDraftKey);
   const {
+    constitution: draftConstitution,
     text: draftMessage,
     attachments: draftAttachments,
     context: draftContext,
@@ -916,12 +919,12 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
         !props.canOperateThread ||
         props.connectionState !== "connected");
   const keepSkillAccessibilityHint = props.isDraft
-    ? gt`Pins this skill to the new thread without changing the template.`
+    ? gt`Pins this skill to the new thread without changing the role.`
     : isThreadWorking
       ? gt`Wait for the active turn to finish before keeping this skill for the thread.`
       : !props.canOperateThread
         ? gt`This connection cannot change thread skills.`
-        : gt`Pins this skill to the thread without changing the template.`;
+        : gt`Pins this skill to the thread without changing the role.`;
   const handleKeepSkillForThread = (skillName: string) => {
     if (keepSkillDisabled) return;
     if (props.isDraft) {
@@ -953,21 +956,32 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
         setPinningSkill((current) => (current === skillName ? null : current));
       });
   };
-  const templateControl =
-    activeTemplate !== null && activeTemplate.id !== DEFAULT_ENVIRONMENT_TEMPLATE_ID ? (
-      <ComposerInlineControl
-        size={usesLargeControls ? "large" : "regular"}
-        icon="square.grid.2x2"
-        label={activeTemplate.name}
-        iconOnly={!compactEditor.isExpanded}
-        selected
-        showChevron={false}
-        maxWidth={130}
-        accessibilityLabel={gt`Environment template: ${{ name: activeTemplate.name }}`}
-        accessibilityHint={gt`Opens thread settings to change the template`}
-        onPress={openSettings}
-      />
-    ) : null;
+  const identity = props.isDraft
+    ? draftConstitution
+    : (props.queuedConstitution ?? props.selectedThread.constitutionSummary);
+  const roleName = activeTemplate
+    ? composerRoleLabel(
+        activeTemplate,
+        identity,
+        props.isDraft || props.queuedConstitution !== undefined,
+        props.serverConfig?.settings ?? null,
+        messages,
+      )
+    : null;
+  const templateControl = roleName ? (
+    <ComposerInlineControl
+      size={usesLargeControls ? "large" : "regular"}
+      icon="square.grid.2x2"
+      label={roleName}
+      iconOnly={!compactEditor.isExpanded}
+      selected
+      showChevron={false}
+      maxWidth={130}
+      accessibilityLabel={gt`Constitution: ${{ name: roleName }}`}
+      accessibilityHint={gt`Opens thread settings to change the role`}
+      onPress={openSettings}
+    />
+  ) : null;
 
   const compactBeforeSend =
     props.compactBeforeSend && !showResumeAction && queuedEdit === null

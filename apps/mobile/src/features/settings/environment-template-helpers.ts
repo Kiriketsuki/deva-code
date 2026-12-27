@@ -46,7 +46,7 @@ export function groupTemplateTiles(templates: readonly EnvironmentTemplate[]) {
       title: msg("Work"),
       templates: ordered("coder", "fix", "review", "plan", "research", "browser-qa"),
     },
-    { title: msg("Your templates"), templates: templates.filter((item) => !item.builtIn) },
+    { title: msg("Your roles"), templates: templates.filter((item) => !item.builtIn) },
   ].filter((group) => group.templates.length > 0);
 }
 
@@ -120,6 +120,9 @@ export const DEVA_TOOLKIT_LABELS: Readonly<Record<DevaToolkitId, string | Msg>> 
 export type ChildTemplatePolicyMode = "attenuated" | "all" | "specific";
 
 export interface CustomTemplateDraft {
+  readonly role?:
+    | Pick<import("@deva/contracts").RoleDefinition, "baseRole" | "prompt" | "deny">
+    | undefined;
   readonly id: string;
   readonly idLocked: boolean;
   readonly idTouched: boolean;
@@ -363,10 +366,10 @@ export function validateCustomTemplateDraft(
   | { readonly ok: false; readonly error: string } {
   const trimmedName = draft.name.trim();
   if (trimmedName.length === 0) {
-    return { ok: false, error: resolve(msg("Enter a template name.")) };
+    return { ok: false, error: resolve(msg("Enter a role name.")) };
   }
   if (trimmedName.length > 80) {
-    return { ok: false, error: resolve(msg("Template name must be 80 characters or fewer.")) };
+    return { ok: false, error: resolve(msg("Role name must be 80 characters or fewer.")) };
   }
   const trimmedId = draft.id.trim();
   if (!CUSTOM_TEMPLATE_ID_PATTERN.test(trimmedId)) {
@@ -374,7 +377,7 @@ export function validateCustomTemplateDraft(
       ok: false,
       error: resolve(
         msg(
-          "Template ID must start with a lowercase letter or digit and use only lowercase letters, digits, hyphens, or underscores (max 48 characters).",
+          "Role ID must start with a lowercase letter or digit and use only lowercase letters, digits, hyphens, or underscores (max 48 characters).",
         ),
       ),
     };
@@ -389,13 +392,13 @@ export function validateCustomTemplateDraft(
   ) {
     return {
       ok: false,
-      error: resolve(msg("Built-in template IDs are reserved. Choose a different ID.")),
+      error: resolve(msg("Built-in role IDs are reserved. Choose a different ID.")),
     };
   }
   if (!draft.idLocked && existingCustomIds.has(trimmedId)) {
     return {
       ok: false,
-      error: resolve(msg("A custom template with this ID already exists.")),
+      error: resolve(msg("A custom role with this ID already exists.")),
     };
   }
   const trimmedDescription = draft.description.trim();

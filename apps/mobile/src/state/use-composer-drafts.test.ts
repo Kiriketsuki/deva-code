@@ -15,6 +15,7 @@ import * as Option from "effect/Option";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { afterEach, describe, expect, it } from "@effect/vitest";
 import {
+  DEFAULT_SERVER_SETTINGS,
   CommandId,
   ComposerContextId,
   EnvironmentId,
@@ -1410,6 +1411,46 @@ describe("mobile composer drafts", () => {
     expect(getComposerDraftSnapshot(second).text).toBe("second idea");
   });
 
+  it.each([
+    ["built-in", "owner", "owner", null, true, "owner", null],
+    ["missing template", "missing", "reviewer", null, true, "default", null],
+    ["missing custom reviewer", "missing", "reviewer", "custom", true, "default", null],
+    ["unloaded settings", "missing", "reviewer", "custom", false, "missing", "custom"],
+    ["unknown base", "missing", undefined, "custom", true, "default", "custom"],
+    ["potentially restricted worker", "missing", "worker", "custom", true, "default", "custom"],
+  ] as const)(
+    "keeps text and limits on a move with %s",
+    (_, templateId, threadRole, customRoleId, loaded, expectedTemplate, expectedCustom) => {
+      const key = createNewTaskDraft({
+        environmentId: EnvironmentId.make("one"),
+        projectId: ProjectId.make("a"),
+      });
+      updateComposerDraftSettings(key, {
+        templateId,
+        constitution: {
+          ...(threadRole ? { threadRole } : {}),
+          customRoleId,
+          mainMergeGrant: { preset: "autonomous" },
+          threadDoc: "My rules",
+          promptSnapshot: "My prompt",
+        },
+      });
+      retargetNewTaskDraft(key, {
+        environmentId: EnvironmentId.make("two"),
+        projectId: ProjectId.make("b"),
+        settings: loaded ? DEFAULT_SERVER_SETTINGS : undefined,
+      });
+      const moved = getComposerDraftSnapshot(key);
+      expect(moved.constitution?.mainMergeGrant).toBeUndefined();
+      expect(moved.constitution).toMatchObject({
+        threadDoc: "My rules",
+        promptSnapshot: "My prompt",
+        threadRole: threadRole ?? "none",
+        customRoleId: expectedCustom,
+      });
+      expect(moved.templateId).toBe(expectedTemplate);
+    },
+  );
   it("retargets a new-task draft to another project, keeping only a pull request workspace", () => {
     const from = {
       environmentId: EnvironmentId.make("environment-1"),

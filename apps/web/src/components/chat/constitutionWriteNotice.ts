@@ -12,7 +12,7 @@ import {
   keptConstitutionAtom,
   leaveConstitution,
   type KeptConstitution,
-} from "./keptConstitutionEdits";
+} from "@deva/client-runtime/state/kept-constitution-edits";
 
 export type ConstitutionWrite = "save" | "merge-setting" | "role-prompt-sync";
 

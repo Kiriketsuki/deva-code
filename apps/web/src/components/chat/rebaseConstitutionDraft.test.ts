@@ -5,7 +5,7 @@ import {
   addDroppedPromptEdit,
   droppedPromptEdit,
   rebaseConstitutionDraft,
-} from "./rebaseConstitutionDraft";
+} from "@deva/client-runtime/state/rebase-constitution-draft";
 
 const previous: ConstitutionDraft = {
   standingAuthority: "ask-first",

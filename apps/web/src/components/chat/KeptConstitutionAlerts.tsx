@@ -11,7 +11,7 @@ import {
   keptValueKey,
   type ConstitutionField,
   type KeptConstitutionValue,
-} from "./keptConstitutionEdits";
+} from "@deva/client-runtime/state/kept-constitution-edits";
 import { UnsavedTextAlert } from "./ThreadConstitutionDraftAlerts";
 import { ORCH_MERGE_MODE_COPY, OWNER_SCOPE_KIND_COPY } from "./ThreadGovernanceFields";
 import { resolveThreadRoleLabel } from "./ThreadRolePicker";

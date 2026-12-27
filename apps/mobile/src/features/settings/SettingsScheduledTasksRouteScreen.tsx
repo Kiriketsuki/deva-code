@@ -1387,7 +1387,7 @@ function TaskForm({
                 <T>Requests with the same key run only once within 7 days.</T>
               </Text>
               <FormField
-                label={gt`Coalesce key template`}
+                label={gt`Coalesce key pattern`}
                 value={draft.schedule.coalesceKey}
                 placeholder="{{body.id}}"
                 disabled={saving}

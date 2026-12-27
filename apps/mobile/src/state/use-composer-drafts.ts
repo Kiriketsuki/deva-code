@@ -1,3 +1,5 @@
+import { ThreadConstitutionInput, type ServerSettings } from "@deva/contracts";
+import { draftTemplateId, portableRole } from "../lib/draftConstitution";
 import { withoutVoiceReferences } from "@deva/client-runtime/user-message";
 import { useAtomValue } from "@effect/atom-react";
 import { getMessages, msg } from "gt-react-native";
@@ -514,6 +516,7 @@ export interface ComposerDraft {
   readonly modelSelection?: ModelSelection;
   readonly runtimeMode?: RuntimeMode;
   readonly interactionMode?: ProviderInteractionMode;
+  readonly constitution?: ThreadConstitutionInput;
   readonly templateId?: EnvironmentTemplateId;
   readonly skillOverrides?: Readonly<Record<string, boolean>>;
   /** `/clear` armed this draft: its next message starts a fresh provider session. */
@@ -559,6 +562,7 @@ export type ComposerDraftSettingsUpdate = Pick<
   | "modelSelection"
   | "runtimeMode"
   | "interactionMode"
+  | "constitution"
   | "templateId"
   | "skillOverrides"
   | "freshContext"
@@ -596,6 +600,7 @@ const ComposerDraftSchema = Schema.Struct({
   modelSelection: Schema.optional(ModelSelectionSchema),
   runtimeMode: Schema.optional(RuntimeModeSchema),
   interactionMode: Schema.optional(ProviderInteractionModeSchema),
+  constitution: Schema.optional(ThreadConstitutionInput),
   templateId: Schema.optional(EnvironmentTemplateIdSchema),
   skillOverrides: Schema.optional(Schema.Record(TrimmedNonEmptyString, Schema.Boolean)),
   freshContext: Schema.optional(Schema.Boolean),
@@ -786,6 +791,7 @@ function isEmptyDraft(draft: ComposerDraft): boolean {
     draft.modelSelection === undefined &&
     draft.runtimeMode === undefined &&
     draft.interactionMode === undefined &&
+    draft.constitution === undefined &&
     draft.templateId === undefined &&
     (draft.skillOverrides === undefined || Object.keys(draft.skillOverrides).length === 0) &&
     draft.freshContext !== true &&
@@ -855,6 +861,7 @@ export function decodePersistedComposerState(value: unknown): {
               draft.attachments.length === 0 &&
               draft.runtimeMode === undefined &&
               draft.interactionMode === undefined &&
+              draft.constitution === undefined &&
               draft.templateId === undefined &&
               (draft.skillOverrides === undefined ||
                 Object.keys(draft.skillOverrides).length === 0) &&
@@ -1843,6 +1850,7 @@ export function clearComposerDraftContentState(
     context: _context,
     modelSelection,
     workspaceSelection,
+    constitution,
     templateId,
     skillOverrides,
     project: _project,
@@ -1854,6 +1862,7 @@ export function clearComposerDraftContentState(
     ...(options?.clearWorkspaceSelection || workspaceSelection === undefined
       ? {}
       : { workspaceSelection }),
+    ...(options?.clearToolOverrides || constitution === undefined ? {} : { constitution }),
     ...(options?.clearToolOverrides || templateId === undefined ? {} : { templateId }),
     ...(options?.clearToolOverrides || skillOverrides === undefined ? {} : { skillOverrides }),
     text: "",
@@ -2012,6 +2021,7 @@ export function sameComposerDraftState(a: ComposerDraft, b: ComposerDraft): bool
     a.modelSelection === b.modelSelection &&
     a.runtimeMode === b.runtimeMode &&
     a.interactionMode === b.interactionMode &&
+    a.constitution === b.constitution &&
     a.templateId === b.templateId &&
     a.skillOverrides === b.skillOverrides &&
     a.freshContext === b.freshContext &&
@@ -2044,6 +2054,7 @@ export function undoComposerDraftMergeState(
       | "modelSelection"
       | "runtimeMode"
       | "interactionMode"
+      | "constitution"
       | "templateId"
       | "skillOverrides"
       | "freshContext"
@@ -2067,6 +2078,7 @@ export function undoComposerDraftMergeState(
     modelSelection: undoSetting("modelSelection"),
     runtimeMode: undoSetting("runtimeMode"),
     interactionMode: undoSetting("interactionMode"),
+    constitution: undoSetting("constitution"),
     templateId: undoSetting("templateId"),
     skillOverrides: undoSetting("skillOverrides"),
     freshContext: undoSetting("freshContext"),
@@ -2177,9 +2189,17 @@ export function newWorktreeBase(selection: ComposerDraftWorkspaceSelection | und
     : null;
 }
 
+type DraftDestination = {
+  readonly environmentId: EnvironmentId;
+  readonly projectId: ProjectId;
+  readonly settings?:
+    | Pick<ServerSettings, "threadCustomRoles" | "environmentTemplates">
+    | undefined;
+};
+
 export function retargetNewTaskDraft(
   draftKey: string,
-  project: { readonly environmentId: EnvironmentId; readonly projectId: ProjectId },
+  project: DraftDestination,
   options?: { readonly keepPullRequestWorkspace?: boolean; readonly keepWorktreeBase?: boolean },
 ): void {
   updateComposerDrafts((current) => {
@@ -2192,7 +2212,9 @@ export function retargetNewTaskDraft(
     ) {
       return current;
     }
-    const { workspaceSelection, ...retained } = normalizeDraft(existing);
+    const { workspaceSelection, constitution, ...retained } = normalizeDraft(existing);
+    const templateId = draftTemplateId(retained.templateId, project.settings);
+    const { mainMergeGrant: _grant, ...portable } = constitution ?? {};
     // The PR checkout is recreated on the target machine, so only the old local path is dropped.
     const base = options?.keepWorktreeBase ? newWorktreeBase(workspaceSelection) : null;
     const keptWorkspaceSelection =
@@ -2220,6 +2242,8 @@ export function retargetNewTaskDraft(
       ...current,
       [draftKey]: {
         ...retained,
+        ...(templateId ? { templateId } : {}),
+        ...(constitution ? { constitution: portableRole(portable, project.settings) } : {}),
         ...(keptWorkspaceSelection ? { workspaceSelection: keptWorkspaceSelection } : {}),
         attachments,
         project: {
@@ -2235,7 +2259,7 @@ export function retargetNewTaskDraft(
 /** Retargets a saved draft after loading. Returns false if absent or cancelled before the write. */
 export async function retargetSavedNewTaskDraft(
   draftKey: string,
-  project: { readonly environmentId: EnvironmentId; readonly projectId: ProjectId },
+  project: DraftDestination,
   signal?: AbortSignal,
 ): Promise<boolean> {
   await waitForComposerDraftsLoaded();
@@ -2347,6 +2371,7 @@ type ComposerDraftSettings = Pick<
   | "modelSelection"
   | "runtimeMode"
   | "interactionMode"
+  | "constitution"
   | "templateId"
   | "skillOverrides"
   | "freshContext"
@@ -2359,6 +2384,7 @@ const composerDraftSettingsAtom = Atom.family((draftKey: string) =>
       modelSelection: draft.modelSelection,
       runtimeMode: draft.runtimeMode,
       interactionMode: draft.interactionMode,
+      constitution: draft.constitution,
       templateId: draft.templateId,
       skillOverrides: draft.skillOverrides,
       freshContext: draft.freshContext,
@@ -2369,6 +2395,7 @@ const composerDraftSettingsAtom = Atom.family((draftKey: string) =>
         a.modelSelection === b.modelSelection &&
         a.runtimeMode === b.runtimeMode &&
         a.interactionMode === b.interactionMode &&
+        a.constitution === b.constitution &&
         a.templateId === b.templateId &&
         a.skillOverrides === b.skillOverrides &&
         a.freshContext === b.freshContext,

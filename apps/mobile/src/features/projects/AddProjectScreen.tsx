@@ -795,6 +795,7 @@ function isActiveRoute(
 }
 
 function useOpenNewTaskDraft() {
+  const serverConfigByEnvironmentId = useServerConfigs();
   const navigation = useNavigation<NativeStackNavigationProp<ReactNavigation.RootParamList>>();
   const selectDetail = useSelectWorkspaceDetail();
   return async (
@@ -818,6 +819,7 @@ function useOpenNewTaskDraft() {
     const carried =
       chooserDraft !== null &&
       (await retargetSavedNewTaskDraft(chooserDraft, {
+        settings: serverConfigByEnvironmentId.get(params.environmentId)?.settings,
         environmentId: params.environmentId,
         projectId: params.projectId,
       }).catch(() => false));

@@ -1,9 +1,17 @@
-import { ProjectId, ProviderInstanceId } from "@deva/contracts";
+import {
+  ProjectId,
+  ThreadId,
+  NonNegativeInt,
+  IsoDateTime,
+  buildMainMergeGrant,
+  ProviderInstanceId,
+} from "@deva/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import { serializeComposerMessageForServer } from "./composerContext";
 
 import {
+  prepareLocalRestart,
   buildProjectThreadStartTurnInput,
   type ProjectThreadStartTurnSpec,
 } from "./projectThreadStartTurn";
@@ -13,6 +21,41 @@ import {
   pinSkillInToolOverrides,
 } from "./threadToolOverrides";
 
+it("reads before cancellation and preserves the Constitution on a local restart", async () => {
+  const calls: string[] = [];
+  const cancel = async () => {
+    calls.push("cancel");
+    return true;
+  };
+  const failed = await prepareLocalRestart(async () => null, cancel);
+  expect(failed).toBeNull();
+  expect(calls).toEqual([]);
+  const updatedAt = IsoDateTime.make("2026-12-19T00:00:00.000Z");
+  const grant = buildMainMergeGrant("human_only", { updatedAt, updatedBy: "author" });
+  const fields = {
+    threadRole: "reviewer",
+    customRoleId: "custom",
+    promptSnapshot: "Review",
+    threadDoc: "Check",
+    stakeholders: [],
+  } as const;
+  const result = await prepareLocalRestart(async () => {
+    calls.push("read");
+    return {
+      ...fields,
+      threadId: ThreadId.make("old"),
+      revision: NonNegativeInt.make(1),
+      promptRevision: NonNegativeInt.make(1),
+      promptSourceHash: "",
+      updatedAt,
+      mainMergeGrant: grant,
+    };
+  }, cancel);
+  expect(calls).toEqual(["read", "cancel"]);
+  expect(result).toMatchObject({ ...fields, mainMergeGrant: { preset: "human_only" } });
+  expect(result?.mainMergeGrant).not.toHaveProperty("updatedBy");
+  expect(result).not.toHaveProperty("threadId");
+});
 describe("project thread title", () => {
   it.each([
     {
@@ -52,11 +95,15 @@ describe("project thread title", () => {
         titleText,
         titlePrefix: "Build:",
         hierarchyRole: "build",
+        constitution: { threadRole: "owner", promptSnapshot: "Lead", threadDoc: "Keep" },
+        toolOverrides: { templateId: "owner" },
       });
       expect(named.titleSeed).toBe(titleText === "Login" ? "Build: Login" : titleText);
       expect(named.bootstrap.createThread).toMatchObject({
         title: named.titleSeed,
         hierarchyRole: "build",
+        constitution: { threadRole: "owner", promptSnapshot: "Lead", threadDoc: "Keep" },
+        toolOverrides: { templateId: "owner" },
       });
     }
     expect(input.bootstrap.createThread.title).toBe(input.titleSeed);

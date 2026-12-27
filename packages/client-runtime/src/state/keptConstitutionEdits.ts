@@ -1,7 +1,4 @@
-import {
-  isRoleSelectionChanged,
-  type ConstitutionDraft,
-} from "@deva/client-runtime/state/thread-constitution";
+import { isRoleSelectionChanged, type ConstitutionDraft } from "./threadConstitution.ts";
 import type { ThreadConstitutionRevisionConflictError } from "@deva/contracts";
 import { Atom } from "effect/reactivity";
 
@@ -10,7 +7,7 @@ import {
   droppedPromptEditKey,
   rebaseConstitutionDraft,
   type DroppedPromptEdit,
-} from "./rebaseConstitutionDraft";
+} from "./rebaseConstitutionDraft.ts";
 
 export type SaveFailure =
   | { readonly kind: "conflict"; readonly error: ThreadConstitutionRevisionConflictError }
@@ -232,7 +229,7 @@ export function takeWaitingEdits(
   let value = draftOf(kept, server);
   let { values, droppedPrompts } = kept;
   const inDraft = new Set<number>();
-  for (const edit of kept.waiting.toSorted((left, right) => right.id - left.id)) {
+  for (const edit of [...kept.waiting].sort((left, right) => right.id - left.id)) {
     const rebased = rebaseConstitutionDraft(edit.base, server, edit.draft);
     const dropped = droppedPromptEdit(edit.base, server, edit.draft);
     droppedPrompts = addDroppedPrompt(droppedPrompts, dropped, true);

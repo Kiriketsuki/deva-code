@@ -1,169 +1,155 @@
 import { scopeThreadRef } from "@deva/client-runtime/environment";
-import { runAtomCommand } from "@deva/client-runtime/state/runtime";
+import { draftConstitution } from "../../lib/draftConstitution";
+import { resolveThreadConstitutionSummary } from "@deva/client-runtime/state/thread-constitution";
 import {
-  THREAD_DOC_FILENAME,
-  derivePersistentPromptPreview,
-} from "@deva/client-runtime/state/thread-constitution";
+  findCustomRoleDefinition,
+  type ThreadRoleSettings,
+} from "@deva/client-runtime/state/thread-governance";
 import {
-  DEFAULT_ENVIRONMENT_TEMPLATE_ID,
+  isBuiltInEnvironmentTemplateId,
+  ThreadId,
   type EnvironmentId,
   type EnvironmentTemplate,
+  type GovernanceRoleId,
+  type ProjectId,
   type ThreadConstitutionSummary,
-  type ThreadId,
 } from "@deva/contracts";
-import { RegistryContext, useAtomValue } from "@effect/atom-react";
+import { templatePickerDescription } from "@deva/shared/environmentTemplatesCopy";
+import { useAtomValue } from "@effect/atom-react";
 import { useNavigation } from "@react-navigation/native";
+import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
+import type {
+  ThreadConstitutionRouteParams,
+  ThreadSettingsPickerRoutes,
+} from "./thread-settings-routes";
 import { useGT, useMessages } from "gt-react-native";
-import { use, useEffect, useState } from "react";
-import { Pressable, ScrollView, View } from "react-native";
-
+import { Pressable, View } from "react-native";
 import { AppText as Text } from "../../components/ui/AppText";
-import { Button } from "../../components/ui/Button";
 import { SymbolView } from "../../components/ui/AppSymbol";
-import { resolveMobileThreadRoleLabel } from "../../lib/threadRoleLabels";
+import { constitutionRoleLabel } from "../../lib/threadRoleLabels";
 import { serverEnvironment } from "../../state/server";
 import { threadConstitutionEnvironment } from "../../state/threadConstitution";
+import { useComposerDraftSettings } from "../../state/use-composer-drafts";
+import { roleIcons } from "../settings/TemplatePicker";
+
+export function RoleIdentity({
+  template,
+  threadRole,
+  customRoleId,
+  customRoleName,
+  settings,
+  card = false,
+}: {
+  template: EnvironmentTemplate;
+  threadRole: GovernanceRoleId;
+  customRoleId?: string | null | undefined;
+  customRoleName?: string | undefined;
+  settings: ThreadRoleSettings | null;
+  card?: boolean;
+}) {
+  const m = useMessages();
+  const gt = useGT();
+  const { matches, name } = constitutionRoleLabel(
+    template,
+    { threadRole, customRoleId, customRoleName },
+    settings,
+    m,
+  );
+  const definition = findCustomRoleDefinition(settings, customRoleId);
+  const description =
+    customRoleId && settings && !definition
+      ? gt`Role unavailable`
+      : !matches
+        ? gt`Tools and skills from ${{ name: template.name }}`
+        : !card
+          ? gt`Sets the role, its prompt, its tools and its skills`
+          : templatePickerDescription(template, m);
+  const icon =
+    matches && template.builtIn && isBuiltInEnvironmentTemplateId(template.id)
+      ? roleIcons[template.id]
+      : "square.grid.2x2";
+  return (
+    <>
+      <View className="size-11 items-center justify-center rounded-xl bg-primary/15">
+        <SymbolView name={icon} size={23} tintColorClassName="accent-primary-text" />
+      </View>
+      <View className="flex-1">
+        {card ? (
+          <Text textRole="label" className="text-foreground-muted">{gt`Constitution`}</Text>
+        ) : null}
+        <Text textRole="body" className="font-t3-semibold text-foreground">
+          {name}
+        </Text>
+        {description ? (
+          <Text textRole="label" className="text-foreground-muted">
+            {description}
+          </Text>
+        ) : null}
+      </View>
+    </>
+  );
+}
 
 export function ThreadPersistentPromptCard({
   environmentId,
   threadId,
   summary,
   template,
+  draftKey,
+  queued,
+  projectId,
 }: {
   environmentId: EnvironmentId;
-  threadId: ThreadId;
+  threadId?: ThreadId | undefined;
+  queued?: ThreadConstitutionRouteParams["queued"];
+  draftKey?: string | null | undefined;
+  projectId?: ProjectId | null | undefined;
   summary: ThreadConstitutionSummary | undefined;
   template: EnvironmentTemplate;
 }) {
   const gt = useGT();
-  const m = useMessages();
-  const navigation = useNavigation();
-  const registry = use(RegistryContext);
-  const ref = scopeThreadRef(environmentId, threadId);
+  const navigation = useNavigation<NativeStackNavigationProp<ThreadSettingsPickerRoutes>>();
+  const ref = scopeThreadRef(environmentId, threadId ?? ThreadId.make(draftKey!));
   const cached = useAtomValue(threadConstitutionEnvironment.cachedAtom(ref));
-  const canEdit = useAtomValue(threadConstitutionEnvironment.update.permissionAtom(environmentId));
   const settings = useAtomValue(serverEnvironment.settingsValueAtom(environmentId));
-  const preview = derivePersistentPromptPreview({ cached, summary });
-  const [expanded, setExpanded] = useState(false);
-  const [retry, setRetry] = useState(0);
-  const [failedRequest, setFailedRequest] = useState<string | null>(null);
-  const requestKey = JSON.stringify([environmentId, threadId, preview.revision, retry]);
-  const open = () => navigation.navigate("ThreadConstitution", { environmentId, threadId });
-
-  // oxlint-disable-next-line deva/no-unreasoned-state-sync -- hydrate only revisions advertised by the server shell
-  useEffect(() => {
-    if (!preview.needsHydration) return;
-    let active = true;
-    void runAtomCommand(
-      registry,
-      threadConstitutionEnvironment.get,
-      { environmentId, input: { threadId } },
-      { reportFailure: false },
-    ).then((result) => {
-      if (
-        active &&
-        (result._tag !== "Success" || result.value.constitution.revision < preview.revision)
-      )
-        setFailedRequest(requestKey);
-    });
-    return () => {
-      active = false;
-    };
-  }, [registry, environmentId, threadId, preview.revision, preview.needsHydration, requestKey]);
-
-  const templateName = template.id !== DEFAULT_ENVIRONMENT_TEMPLATE_ID ? template.name : undefined;
-  if (!preview.isConfigured && !preview.needsHydration && !templateName) {
-    return (
-      <Pressable
-        accessibilityRole="button"
-        disabled={!canEdit}
-        accessibilityState={{ disabled: !canEdit }}
-        onPress={open}
-        className="mb-2 min-h-11 flex-row items-center gap-2 px-2 active:opacity-70"
-      >
-        <SymbolView name="doc.text" size={16} tintColorClassName="accent-icon-muted" />
-        <Text className="text-sm text-foreground-muted">
-          {canEdit ? gt`Add Constitution` : gt`No Constitution`}
-        </Text>
-      </Pressable>
-    );
-  }
-
-  const roleLabel = resolveMobileThreadRoleLabel({ ...preview, settings, m });
+  const local = useComposerDraftSettings(draftKey ?? null);
+  const current = queued
+    ? draftConstitution(queued.constitution ?? { threadRole: "none" }, template, settings)
+    : draftKey
+      ? draftConstitution(local.constitution, template, settings)
+      : resolveThreadConstitutionSummary(cached, summary);
+  const customRoleName =
+    !draftKey && !queued && summary?.customRoleId === current?.customRoleId
+      ? summary?.customRoleName
+      : undefined;
+  const { name } = constitutionRoleLabel(
+    template,
+    { ...current, customRoleName },
+    settings,
+    useMessages(),
+  );
   return (
-    <View className="mb-3 rounded-2xl bg-grouped-card px-4 pb-3 pt-1">
-      <View className="flex-row items-center justify-between">
-        <Text className="shrink font-t3-semibold text-foreground">{gt`Constitution`}</Text>
-        <Button
-          label={canEdit ? gt`Edit` : gt`View`}
-          accessibilityLabel={canEdit ? gt`Edit Constitution` : gt`View Constitution`}
-          size="compact"
-          tone="text"
-          onPress={open}
-        />
-      </View>
-      <View className="flex-row flex-wrap gap-1">
-        {preview.hasRole ? (
-          <Text className="rounded-lg bg-subtle px-2 py-1 text-xs text-foreground">
-            {roleLabel}
-          </Text>
-        ) : null}
-        {templateName ? (
-          <Text className="rounded-lg bg-subtle px-2 py-1 text-xs text-foreground">
-            {templateName}
-          </Text>
-        ) : null}
-        {preview.hasDoc ? (
-          <Text className="rounded-lg bg-subtle px-2 py-1 text-xs text-foreground">
-            {THREAD_DOC_FILENAME}
-          </Text>
-        ) : null}
-      </View>
-      {!preview.needsHydration && preview.source === "promptSnapshot" ? (
-        <Text className="pt-2 font-t3-semibold text-xs text-foreground">{gt`Role prompt`}</Text>
-      ) : null}
-      {preview.needsHydration ? (
-        failedRequest === requestKey ? (
-          <View className="flex-row items-center gap-2 pt-2">
-            <Text accessibilityRole="alert" className="shrink text-sm text-danger-foreground">
-              {gt`Could not load the Constitution.`}
-            </Text>
-            <Button
-              label={gt`Retry`}
-              size="compact"
-              tone="text"
-              onPress={() => setRetry((n) => n + 1)}
-            />
-          </View>
-        ) : (
-          <Text className="pt-2 text-sm text-foreground-muted">{gt`Loading…`}</Text>
-        )
-      ) : preview.isTruncated ? (
-        <View className="gap-1 pt-2">
-          {expanded ? (
-            <ScrollView nestedScrollEnabled className="max-h-48">
-              <Text className="text-sm text-foreground-secondary">{preview.fullText}</Text>
-            </ScrollView>
-          ) : null}
-          <Pressable
-            accessibilityRole="button"
-            accessibilityState={{ expanded }}
-            onPress={() => setExpanded((value) => !value)}
-            className="gap-1 active:opacity-70"
-          >
-            {!expanded ? (
-              <Text numberOfLines={3} className="text-sm text-foreground-secondary">
-                {preview.previewText}
-              </Text>
-            ) : null}
-            <Text className="text-xs text-primary-text">
-              {expanded ? gt`Show less` : gt`Show more`}
-            </Text>
-          </Pressable>
-        </View>
-      ) : preview.fullText ? (
-        <Text className="pt-2 text-sm text-foreground-secondary">{preview.previewText}</Text>
-      ) : null}
-    </View>
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={gt`View Constitution, ${{ name }}`}
+      onPress={() =>
+        navigation.navigate("ThreadSettingsConstitution", {
+          ...ref,
+          ...(queued ? { queued, projectId: projectId ?? null } : {}),
+          ...(draftKey ? { draftKey, projectId: projectId ?? null } : {}),
+        })
+      }
+      className="mb-3 flex-row items-center gap-3 rounded-2xl bg-grouped-card px-4 py-3.5 active:opacity-70"
+    >
+      <RoleIdentity
+        card
+        template={template}
+        threadRole={current?.threadRole ?? "none"}
+        customRoleId={current?.customRoleId}
+        customRoleName={customRoleName}
+        settings={settings}
+      />
+      <SymbolView name="chevron.right" size={15} tintColorClassName="accent-chevron" />
+    </Pressable>
   );
 }

@@ -104,7 +104,7 @@ import {
   type KeptConstitution,
   type SaveFailure,
   type SentConstitutionEdit,
-} from "./keptConstitutionEdits";
+} from "@deva/client-runtime/state/kept-constitution-edits";
 import { OwnerMainMergePanel } from "./OwnerMainMergePanel";
 import { ThreadConstitutionAuthoritySection } from "./ThreadConstitutionAuthoritySection";
 import {

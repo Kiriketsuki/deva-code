@@ -109,7 +109,7 @@ const SETTINGS_SEARCH_TERMS = {
   ],
   SettingsQuota: [msg("Crunch mode"), msg("Fallback chain"), msg("Set priority")],
   SettingsTemplates: [
-    msg({ context: "settings search keyword" })`environment templates`,
+    msg({ context: "settings search keyword" })`constitutions`,
     msg({ context: "settings search keyword" })`presets`,
     msg({ context: "settings search keyword" })`toolkits`,
     "mcp",

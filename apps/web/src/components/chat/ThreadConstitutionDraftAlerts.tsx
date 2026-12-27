@@ -9,7 +9,10 @@ import { useId, type ReactNode } from "react";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "../ui/alert";
 import { Button } from "../ui/button";
 import { MessageCopyButton } from "./MessageCopyButton";
-import { droppedPromptEditKey, type DroppedPromptEdit } from "./rebaseConstitutionDraft";
+import {
+  droppedPromptEditKey,
+  type DroppedPromptEdit,
+} from "@deva/client-runtime/state/rebase-constitution-draft";
 import { resolveThreadRoleLabel } from "./ThreadRolePicker";
 
 export interface ConstitutionConflictAlertProps {

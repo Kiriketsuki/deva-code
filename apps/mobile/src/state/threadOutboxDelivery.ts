@@ -35,6 +35,8 @@ import * as Schema from "effect/Schema";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { type M, getMessages, msg, select } from "gt-react-native";
 
+import { resolveEffectiveEnvironmentTemplate } from "@deva/shared/environmentTemplates";
+import { draftConstitution, draftTemplateId } from "../lib/draftConstitution";
 import { createDebugLogger } from "../lib/debugLog";
 import type { DraftComposerAttachment } from "../lib/composerImages";
 import { scopedThreadKey } from "../lib/scopedEntities";
@@ -439,6 +441,7 @@ export const recoverEditedCreationAfterDelivery = Effect.fn("ThreadOutbox.recove
         ...(kept.runtimeMode !== undefined ? { runtimeMode: kept.runtimeMode } : {}),
         ...(kept.interactionMode !== undefined ? { interactionMode: kept.interactionMode } : {}),
         ...extractDraftToolOverrides(kept.toolOverrides),
+        ...(kept.creation?.constitution ? { constitution: kept.creation.constitution } : {}),
       });
       // Flush before removal: append only schedules persistence, leaving the queue as the sole durable copy.
       yield* storage("flush-drafts", kept.messageId, () => flushComposerDrafts());
@@ -549,6 +552,9 @@ export const restoreRejectedQueuedMessage = Effect.fn("ThreadOutbox.restoreRejec
           ? { interactionMode: queuedMessage.interactionMode }
           : {}),
         ...extractDraftToolOverrides(queuedMessage.toolOverrides),
+        ...(queuedMessage.creation?.constitution
+          ? { constitution: queuedMessage.creation.constitution }
+          : {}),
         ...(queuedMessage.freshContext ? { freshContext: true } : {}),
         ...(queuedMessage.creation
           ? {
@@ -1228,6 +1234,21 @@ export function createThreadOutboxDelivery(): {
         startFromOrigin: false,
       };
     }
+    const templateId = draftTemplateId(
+      queuedMessage.toolOverrides?.templateId,
+      serverConfig.settings,
+    );
+    const tools = templateId
+      ? { ...queuedMessage.toolOverrides, templateId }
+      : queuedMessage.toolOverrides;
+    const constitution =
+      creation.constitution && serverConfig.settings
+        ? draftConstitution(
+            creation.constitution,
+            resolveEffectiveEnvironmentTemplate(serverConfig.settings, creation.projectId, tools),
+            serverConfig.settings,
+          )
+        : creation.constitution;
     launchedCreations.set(persistedMessage.messageId, { revision: deliveryRevision, workspace });
     const deliveryResult = yield* deliveryCommand(threadEnvironment.startTurn, {
       environmentId: queuedMessage.environmentId,
@@ -1242,6 +1263,7 @@ export function createThreadOutboxDelivery(): {
           titleText: queuedMessage.text,
           titlePrefix: creation.titlePrefix,
           hierarchyRole: creation.hierarchyRole,
+          constitution,
           ...serializeComposerMessageForServer(
             trimMessageText(queuedMessage.text),
             uploadedComposerContext(
@@ -1254,9 +1276,7 @@ export function createThreadOutboxDelivery(): {
           modelSelection: sendSettings.modelSelection,
           runtimeMode: sendSettings.runtimeMode,
           interactionMode: sendSettings.interactionMode,
-          ...(queuedMessage.toolOverrides === undefined
-            ? {}
-            : { toolOverrides: queuedMessage.toolOverrides }),
+          ...(tools === undefined ? {} : { toolOverrides: tools }),
           workspaceMode: workspace.workspaceMode,
           branch: workspace.branch,
           worktreePath: workspace.worktreePath,

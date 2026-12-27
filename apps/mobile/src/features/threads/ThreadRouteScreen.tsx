@@ -4,7 +4,11 @@ import { errorDisplayMessage } from "@deva/client-runtime/errors";
 import { useRememberThreadProject } from "./useRememberThreadProject";
 import { useOpenPullRequest } from "../../native/useOpenPullRequest";
 import { makeTurnCommandMetadata } from "../../lib/commandMetadata";
-import { buildProjectThreadStartTurnInput } from "../../lib/projectThreadStartTurn";
+import { threadConstitutionEnvironment } from "../../state/threadConstitution";
+import {
+  prepareLocalRestart,
+  buildProjectThreadStartTurnInput,
+} from "../../lib/projectThreadStartTurn";
 import { armAgentAwarenessLiveActivityForLocalWork } from "../agent-awareness/remoteRegistration";
 import { useWorktreeSetup } from "./use-worktree-setup";
 import { worktreeSetupAgentStarted } from "@deva/client-runtime/worktree-setup";
@@ -1437,6 +1441,9 @@ function ThreadRouteContent(
       onConfirm: () => void stopConfirmedRun(stopTarget),
     });
   };
+  const readConstitution = useAtomCommand(threadConstitutionEnvironment.get, {
+    reportFailure: false,
+  });
   const startLocalThread = useAtomCommand(threadEnvironment.startTurn, "work locally");
   const localResendBusy = useRef(false);
   const currentToolOverrides =
@@ -1446,11 +1453,26 @@ function ThreadRouteContent(
     if (!selectedThread || !selectedThreadProject || !setupMessage || localResendBusy.current)
       return;
     localResendBusy.current = true;
-    const result = await cancelWorktreeSetup({
+    const target = {
       environmentId: selectedThread.environmentId,
       input: { threadId: selectedThread.id },
-    });
-    if (result._tag !== "Success" || !result.value.cancelled) {
+    };
+    const constitution = await prepareLocalRestart(
+      async () => {
+        const read = await readConstitution(target);
+        if (read._tag === "Success") return read.value.constitution;
+        Dialog.alert(
+          gt`Could not load the Constitution.`,
+          gt`Worktree setup continues. Try again.`,
+        );
+        return null;
+      },
+      async () => {
+        const result = await cancelWorktreeSetup(target);
+        return result._tag === "Success" && result.value.cancelled;
+      },
+    );
+    if (!constitution) {
       localResendBusy.current = false;
       return;
     }
@@ -1461,6 +1483,7 @@ function ThreadRouteContent(
       input: buildProjectThreadStartTurnInput(
         {
           ...metadata,
+          constitution,
           projectId: selectedThread.projectId,
           projectCwd: selectedThreadProject.workspaceRoot,
           text: setupMessage.text,

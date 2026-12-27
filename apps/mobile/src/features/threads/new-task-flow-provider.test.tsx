@@ -537,10 +537,9 @@ it("saves the effort chosen in the picker over the previously remembered effort"
   });
 });
 
-it("stores pinned draft skills and forwards templateId + skills in pending task toolOverrides", async () => {
-  using screen = setup();
+function setDraftServer(settings: typeof DEFAULT_SERVER_SETTINGS) {
   mocks.serverConfig.mockReturnValue({
-    settings: DEFAULT_SERVER_SETTINGS,
+    settings,
     providers: [
       {
         instanceId: "codex",
@@ -553,6 +552,52 @@ it("stores pinned draft skills and forwards templateId + skills in pending task 
       },
     ],
   });
+}
+
+it.each([false, true])(
+  "resolves draft roles when settings arrive before send (custom %s)",
+  async (custom) => {
+    using screen = setup();
+    setDraftServer({ ...DEFAULT_SERVER_SETTINGS, defaultEnvironmentTemplateId: "review" });
+    await screen.render(true);
+    act(() => screen.current.setPrompt("Review the changes"));
+    act(() =>
+      mocks.writeSettings(
+        screen.current.draftKey,
+        custom
+          ? {
+              templateId: "missing",
+              constitution: {
+                threadRole: "reviewer",
+                customRoleId: "custom",
+                promptSnapshot: "Mine",
+              },
+            }
+          : { constitution: { threadDoc: "Rules" } },
+      ),
+    );
+    const queued = screen.current.buildPendingTaskMessage({
+      threadId: "thread-draft-jit",
+      messageId: "message-draft-jit",
+      commandId: "command-draft-jit",
+      createdAt: "2026-09-04T00:00:00Z",
+    });
+    expect(queued?.creation?.constitution).toMatchObject(
+      custom
+        ? { threadRole: "reviewer", customRoleId: null, promptSnapshot: "Mine" }
+        : {
+            threadRole: "reviewer",
+            threadDoc: "Rules",
+            promptSnapshot: expect.stringMatching(/./),
+          },
+    );
+    if (custom) expect(queued?.toolOverrides?.templateId).toBe("default");
+  },
+);
+
+it("stores pinned draft skills and forwards templateId + skills in pending task toolOverrides", async () => {
+  using screen = setup();
+  setDraftServer(DEFAULT_SERVER_SETTINGS);
   await screen.render(true);
   act(() => screen.current.setPrompt("Use $secret-skill on this task"));
   act(() => screen.current.setTemplateId("browser-qa"));
@@ -571,6 +616,10 @@ it("stores pinned draft skills and forwards templateId + skills in pending task 
     messageId: "message-draft-jit",
     commandId: "command-draft-jit",
     createdAt: "2026-09-04T00:00:00Z",
+  });
+  expect(queued?.creation?.constitution).toMatchObject({
+    threadRole: "none",
+    promptSnapshot: "",
   });
   expect(queued?.toolOverrides).toEqual({
     templateId: "browser-qa",

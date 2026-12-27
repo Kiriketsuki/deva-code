@@ -1,24 +1,18 @@
 import { getPromptControlledTraits, getTraitSelectChange } from "@deva/client-runtime/model-traits";
-import { errorDisplayMessage } from "@deva/client-runtime/errors";
-import {
-  isAtomCommandInterrupted,
-  squashAtomCommandFailure,
-} from "@deva/client-runtime/state/runtime";
-import { threadRuntimeIsActive } from "@deva/client-runtime/state/shell";
 import { ThreadPersistentPromptCard } from "./ThreadPersistentPromptCard";
+import { ThreadConstitutionSheet } from "./ThreadConstitutionSheet";
+import type {
+  ThreadConstitutionRouteParams,
+  ThreadSettingsPickerRoutes,
+} from "./thread-settings-routes";
 import { Menu } from "../../components/ui/Menu";
 import { T, useGT, useLocale, useMessages, plural, part } from "gt-react-native";
 import * as Dialog from "../../components/ui/Dialog";
 import { createV5StackNavigator as createNativeStackNavigator } from "../../native/createV5StackNavigator";
 import { useSheetStackOptions } from "../layout/nested-stacks";
-import {
-  AuthOrchestrationOperateScope,
-  DEFAULT_SERVER_SETTINGS,
-  ProviderInstanceId,
-} from "@deva/contracts";
+import { DEFAULT_SERVER_SETTINGS, ProviderInstanceId } from "@deva/contracts";
 import {
   estimateTemplateStartupBudget,
-  listEnvironmentTemplates,
   resolveEffectiveEnvironmentTemplate,
 } from "@deva/shared/environmentTemplates";
 import {
@@ -39,7 +33,6 @@ import type {
   ServerSettings,
   ThreadId,
   ThreadConstitutionSummary,
-  ThreadToolOverrides,
 } from "@deva/contracts";
 import type { LegendListRenderItemProps } from "@legendapp/list/react-native";
 import { RegistryContext, useAtomMount, useAtomValue } from "@effect/atom-react";
@@ -58,7 +51,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { Pressable, ScrollView, View } from "react-native";
+import { Pressable, ScrollView, useWindowDimensions, View } from "react-native";
 import { READABLE_WIDTH_STYLE, ROW_MIN_HEIGHT } from "../../components/ui/listMetrics";
 import { RefreshControl } from "../../components/ui/RefreshControl";
 import Animated, {
@@ -87,7 +80,7 @@ import {
   withStoredThreadModelOptions,
 } from "../../lib/modelOptions";
 import { groupModelsBySubProvider } from "@deva/client-runtime/providerSubProviders";
-import { applyProviderOptionSelection } from "../../lib/providerOptions";
+import { modelOptionRows, applyProviderOptionSelection } from "../../lib/providerOptions";
 import { resolveProviderOptionDescriptors } from "../../lib/providerOptions";
 import {
   rememberModelOptions,
@@ -112,10 +105,7 @@ import { useSelectedThreadWorktree } from "../../state/use-selected-thread-workt
 import { providerWorkspaceSnapshotRefresh } from "../../state/provider-workspace-snapshot-refresh";
 import { threadAllowsProviderSwitch } from "../../state/thread-provider-switching";
 import { environmentServerConfigsAtom, serverEnvironment } from "../../state/server";
-import { readEnvironmentScope, useEnvironmentScope } from "../../state/session";
-import { threadEnvironment } from "../../state/threads";
 import { mobilePreferencesAtom } from "../../state/preferences";
-import { TemplatePicker, TemplatePickerRow } from "../settings/TemplatePicker";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useNewTaskFlow } from "./new-task-flow-provider";
 import { ScreenContent } from "../../components/ui/ScreenContent";
@@ -244,7 +234,10 @@ function OptionMenu(props: {
     onPress: () => void;
   }>;
   readonly wrapText?: boolean;
+  readonly last?: boolean;
 }) {
+  const { width, fontScale } = useWindowDimensions();
+  const stacked = width < 340 || fontScale >= 1.3;
   return (
     <Menu
       accessible
@@ -265,23 +258,26 @@ function OptionMenu(props: {
         }
       }}
     >
-      <View className="ml-[16px] min-h-[48px] flex-row items-center gap-2 border-b border-border-subtle pr-[14px] py-[10px]">
-        <Text
-          className={cn(
-            "text-base text-foreground",
-            props.wrapText ? "max-w-[50%] shrink-0" : "shrink",
-          )}
-          numberOfLines={props.wrapText ? undefined : 1}
-        >
-          {props.label}
-        </Text>
-        <View className="grow" />
-        <Text
-          className={cn("shrink text-[15px] text-foreground-muted", props.wrapText && "text-right")}
-          numberOfLines={props.wrapText ? undefined : 1}
-        >
-          {props.value}
-        </Text>
+      <View
+        className={cn(
+          "ml-[16px] min-h-[48px] flex-row items-center gap-2 pr-[14px] py-[10px]",
+          !props.last && "border-b border-border-subtle",
+        )}
+      >
+        <View className={cn("flex-1", !stacked && "flex-row items-center justify-between gap-2")}>
+          <Text
+            className={cn("text-base text-foreground", !stacked && "shrink")}
+            numberOfLines={stacked || props.wrapText ? undefined : 1}
+          >
+            {props.label}
+          </Text>
+          <Text
+            className={cn("text-[15px] text-foreground-muted", !stacked && "shrink text-right")}
+            numberOfLines={stacked || props.wrapText ? undefined : 1}
+          >
+            {props.value}
+          </Text>
+        </View>
         <SymbolView
           name={{ ios: "chevron.up.chevron.down", android: "keyboard_arrow_down" }}
           size={12}
@@ -294,12 +290,18 @@ function OptionMenu(props: {
 }
 
 function SwitchRow(props: {
+  readonly last: boolean;
   readonly label: string;
   readonly value: boolean;
   readonly onValueChange: (value: boolean) => void;
 }) {
   return (
-    <View className="ml-4 min-h-[48px] flex-row items-center justify-between gap-2 border-b border-border-subtle pr-3.5 py-2">
+    <View
+      className={cn(
+        "ml-4 min-h-[48px] flex-row items-center justify-between gap-2 pr-3.5 py-2",
+        !props.last && "border-b border-border-subtle",
+      )}
+    >
       <Text className="shrink text-base text-foreground" numberOfLines={1}>
         {props.label}
       </Text>
@@ -314,6 +316,8 @@ function SwitchRow(props: {
 
 type ThreadSettingsSessionProps = {
   readonly threadId?: ThreadId | undefined;
+  readonly queued?: ThreadConstitutionRouteParams["queued"];
+  readonly newDraftKey?: string | null | undefined;
   readonly constitutionSummary?: ThreadConstitutionSummary | undefined;
   readonly environmentId: EnvironmentId | null;
   readonly projectId: ProjectId | null;
@@ -331,9 +335,6 @@ type ThreadSettingsSessionProps = {
   readonly runtimeMode: RuntimeMode;
   readonly onUpdateRuntimeMode: (mode: RuntimeMode) => void;
   readonly templateId?: EnvironmentTemplateId;
-  readonly templateSwitchDisabled?: boolean;
-  readonly templateSwitchDisabledReason?: string;
-  readonly onUpdateTemplateId?: (templateId: EnvironmentTemplateId) => void;
 };
 
 /** The composer draft the sheet edits: the thread's own, or a queued message being edited. */
@@ -344,7 +345,10 @@ export type ExistingThreadSettingsRouteParams = {
 };
 
 type ThreadSettingsSessionValue = {
+  readonly projectId: ProjectId | null;
   readonly threadId?: ThreadId | undefined;
+  readonly queued?: ThreadConstitutionRouteParams["queued"];
+  readonly newDraftKey?: string | null | undefined;
   readonly constitutionSummary?: ThreadConstitutionSummary | undefined;
   readonly environmentId: EnvironmentId | null;
   readonly providerInstanceId?: ProviderInstanceId;
@@ -356,11 +360,7 @@ type ThreadSettingsSessionValue = {
   readonly runtimeModeChoices: ReadonlyArray<RuntimeModeChoice>;
   readonly onUpdateRuntimeMode: (mode: RuntimeMode) => void;
   readonly activeTemplate: EnvironmentTemplate;
-  readonly availableTemplates: ReadonlyArray<EnvironmentTemplate>;
   readonly configuredMcpServerNames: ReadonlyArray<string>;
-  readonly templateSwitchDisabled: boolean;
-  readonly templateSwitchDisabledReason: string | undefined;
-  readonly onSelectTemplate: (templateId: EnvironmentTemplateId) => void;
   readonly displayedDescriptors: ReadonlyArray<ProviderOptionDescriptor>;
   readonly promptTraits: ReturnType<typeof getPromptControlledTraits>;
   readonly displayedModelSelection: ModelSelection | null;
@@ -618,7 +618,6 @@ function ThreadSettingsSessionProvider(
     props.cwd && scannedInstanceId ? { instanceId: scannedInstanceId, cwd: props.cwd } : null;
 
   const effectiveSettings = settings ?? DEFAULT_SERVER_SETTINGS;
-  const availableTemplates = listEnvironmentTemplates(effectiveSettings);
   const configuredMcpServerNames = Object.entries(effectiveSettings.mcpServers)
     .filter(([, cfg]) => cfg.enabled)
     .map(([name]) => name);
@@ -627,15 +626,12 @@ function ThreadSettingsSessionProvider(
     props.projectId,
     props.templateId === undefined ? undefined : { templateId: props.templateId },
   );
-  const templateSwitchDisabled =
-    props.templateSwitchDisabled === true || props.onUpdateTemplateId === undefined;
-  const onSelectTemplate = (templateId: EnvironmentTemplateId) => {
-    if (templateSwitchDisabled) return;
-    props.onUpdateTemplateId?.(templateId);
-  };
   const value = {
     environmentId,
     threadId: props.threadId,
+    newDraftKey: props.newDraftKey,
+    queued: props.queued,
+    projectId: props.projectId,
     constitutionSummary: props.constitutionSummary,
     ...(providerInstanceId ? { providerInstanceId } : {}),
     providerGroups,
@@ -643,11 +639,7 @@ function ThreadSettingsSessionProvider(
     runtimeModeChoices,
     onUpdateRuntimeMode: props.onUpdateRuntimeMode,
     activeTemplate,
-    availableTemplates,
     configuredMcpServerNames,
-    templateSwitchDisabled,
-    templateSwitchDisabledReason: props.templateSwitchDisabledReason,
-    onSelectTemplate,
     displayedDescriptors,
     promptTraits,
     displayedModelSelection: props.selectedModel,
@@ -889,7 +881,6 @@ function ThreadSettingsOptionsItem(props: {
         .get(session.environmentId)
         ?.providers.find((provider) => provider.instanceId === session.providerInstanceId) ?? null)
     : null;
-  const navigation = useNavigation<NativeStackNavigationProp<ThreadSettingsPickerRoutes>>();
   const locale = useLocale();
   const activeTemplateBudget = estimateTemplateStartupBudget({
     template: session.activeTemplate,
@@ -902,10 +893,13 @@ function ThreadSettingsOptionsItem(props: {
   return (
     <View className="px-[10px] pt-[10px] pb-[12px]">
       <ChatGptSharingStatus provider={selectedProvider} />
-      {session.environmentId && session.threadId ? (
+      {session.environmentId && (session.threadId || session.newDraftKey) ? (
         <ThreadPersistentPromptCard
           environmentId={session.environmentId}
           threadId={session.threadId}
+          draftKey={session.newDraftKey}
+          queued={session.queued}
+          projectId={session.projectId}
           summary={session.constitutionSummary}
           template={session.activeTemplate}
         />
@@ -924,7 +918,33 @@ function ThreadSettingsOptionsItem(props: {
         className="overflow-hidden rounded-2xl bg-grouped-card"
         layout={THREAD_SETTINGS_OPTIONS_LAYOUT_TRANSITION}
       >
-        {session.displayedDescriptors.map((descriptor) => {
+        {modelOptionRows(session.displayedDescriptors).map((descriptor, index, rows) => {
+          const last = index === rows.length - 1;
+          if (descriptor === "permissions")
+            return (
+              <Animated.View key="permissions" layout={THREAD_SETTINGS_OPTIONS_LAYOUT_TRANSITION}>
+                <OptionMenu
+                  last={last}
+                  wrapText
+                  label={gt`Permissions`}
+                  value={(() => {
+                    const label = session.runtimeModeChoices.find(
+                      (choice) => choice.mode === session.runtimeMode,
+                    )?.label;
+                    return label === undefined ? undefined : m(label);
+                  })()}
+                  choices={session.runtimeModeChoices.map((choice) => ({
+                    id: choice.mode,
+                    label: m(choice.label),
+                    description: choice.disabledReason ?? m(choice.description),
+                    disabled: choice.disabledReason !== undefined,
+                    selected: choice.mode === session.runtimeMode,
+                    onPress: () => session.onUpdateRuntimeMode(choice.mode),
+                  }))}
+                />
+              </Animated.View>
+            );
+
           if (descriptor.type === "select") {
             const primary = descriptor.id === session.promptTraits.primarySelectDescriptor?.id;
             const controlled = primary && session.promptTraits.ultrathinkPromptControlled;
@@ -945,6 +965,7 @@ function ThreadSettingsOptionsItem(props: {
                 layout={THREAD_SETTINGS_OPTIONS_LAYOUT_TRANSITION}
               >
                 <OptionMenu
+                  last={last}
                   label={descriptor.label}
                   value={
                     controlled
@@ -983,6 +1004,7 @@ function ThreadSettingsOptionsItem(props: {
               layout={THREAD_SETTINGS_OPTIONS_LAYOUT_TRANSITION}
             >
               <SwitchRow
+                last={last}
                 label={descriptor.label}
                 value={descriptor.currentValue ?? false}
                 onValueChange={(value) => session.applyOptionChange(descriptor.id, value)}
@@ -990,31 +1012,6 @@ function ThreadSettingsOptionsItem(props: {
             </Animated.View>
           );
         })}
-        <Animated.View layout={THREAD_SETTINGS_OPTIONS_LAYOUT_TRANSITION}>
-          <OptionMenu
-            wrapText
-            label={gt`Permissions`}
-            value={(() => {
-              const label = session.runtimeModeChoices.find(
-                (choice) => choice.mode === session.runtimeMode,
-              )?.label;
-              return label === undefined ? undefined : m(label);
-            })()}
-            choices={session.runtimeModeChoices.map((choice) => ({
-              id: choice.mode,
-              label: m(choice.label),
-              description: choice.disabledReason ?? m(choice.description),
-              disabled: choice.disabledReason !== undefined,
-              selected: choice.mode === session.runtimeMode,
-              onPress: () => session.onUpdateRuntimeMode(choice.mode),
-            }))}
-          />
-        </Animated.View>
-        <TemplatePickerRow
-          label={gt({ context: "environment template picker label" })`Template`}
-          value={session.activeTemplate.name}
-          onPress={() => navigation.navigate("ThreadSettingsTemplates")}
-        />
       </Animated.View>
       <Text className="mt-1.5 px-1.5 text-xs text-foreground-muted">
         {gt`Adds about ${{ tokens }} tokens when the thread starts`}
@@ -1320,40 +1317,7 @@ function ThreadSettingsMainContent(props: {
   );
 }
 
-type ThreadSettingsPickerRoutes = {
-  ThreadSettingsModels: undefined;
-  ThreadSettingsTemplates: undefined;
-};
 const ThreadSettingsPickerStack = createNativeStackNavigator<ThreadSettingsPickerRoutes>();
-
-function ThreadSettingsTemplatesScreen() {
-  const gt = useGT();
-  const session = useThreadSettingsSession();
-  const navigation = useNavigation();
-  const back = () => navigation.goBack();
-  return (
-    <>
-      <AppBar
-        title={gt({ context: "environment template picker label" })`Template`}
-        onBack={back}
-        hideBottomBorder
-      />
-      <ScreenContent surface="screen">
-        <TemplatePicker
-          templates={session.availableTemplates}
-          selectedId={session.activeTemplate.id}
-          disabledReason={
-            session.templateSwitchDisabled
-              ? (session.templateSwitchDisabledReason ?? gt`You cannot change the template now.`)
-              : undefined
-          }
-          onSelect={session.onSelectTemplate}
-          onBack={back}
-        />
-      </ScreenContent>
-    </>
-  );
-}
 
 function ThreadSettingsModelsScreen() {
   const gt = useGT();
@@ -1403,8 +1367,8 @@ export function ThreadSettingsPickerScreen(props: ThreadSettingsSessionProps) {
           options={{ headerBackVisible: false, title: "" }}
         />
         <ThreadSettingsPickerStack.Screen
-          name="ThreadSettingsTemplates"
-          component={ThreadSettingsTemplatesScreen}
+          name="ThreadSettingsConstitution"
+          component={ThreadConstitutionSheet}
         />
       </ThreadSettingsPickerStack.Navigator>
     </ThreadSettingsSessionProvider>
@@ -1414,7 +1378,6 @@ export function ThreadSettingsPickerScreen(props: ThreadSettingsSessionProps) {
 export function ExistingThreadSettingsRouteScreen({
   route,
 }: StaticScreenProps<ExistingThreadSettingsRouteParams>) {
-  const gt = useGT();
   const m = useMessages();
   const navigation = useNavigation<NativeStackNavigationProp<Record<string, object | undefined>>>();
   // Reads the same environmentId/threadId params as the Thread route beneath it.
@@ -1435,16 +1398,6 @@ export function ExistingThreadSettingsRouteScreen({
   const draftSettings = useComposerDraftSettings(draftKey);
   const threadDraftSettings = useComposerDraftSettings(threadKey);
   const prompt = useComposerDraft(draftKey).text;
-  const canOperate = useEnvironmentScope(
-    selectedThread?.environmentId ?? null,
-    AuthOrchestrationOperateScope,
-  );
-  const setToolOverrides = useAtomCommand(threadEnvironment.setToolOverrides, {
-    label: "change thread template",
-    reportFailure: false,
-  });
-  const [updatingTemplate, setUpdatingTemplate] = useState(false);
-
   if (!selectedThread) {
     return <View className="flex-1 bg-sheet" />;
   }
@@ -1470,48 +1423,10 @@ export function ExistingThreadSettingsRouteScreen({
     selectThreadModel(route.params, selection, m);
   const currentToolOverrides =
     structure?.projection.thread.toolOverrides ?? selectedThread.source.toolOverrides;
-  const isThreadWorking = threadRuntimeIsActive(selectedThread.runtime);
-  const templateSwitchDisabled = isThreadWorking || !canOperate || updatingTemplate;
-  const templateSwitchDisabledReason = isThreadWorking
-    ? gt`Stop the active turn before switching templates.`
-    : !canOperate
-      ? gt`This connection cannot change thread templates.`
-      : undefined;
-  const updateThreadTemplate = (templateId: EnvironmentTemplateId) => {
-    if (
-      templateSwitchDisabled ||
-      !readEnvironmentScope(selectedThread.environmentId, AuthOrchestrationOperateScope)
-    ) {
-      return;
-    }
-    setUpdatingTemplate(true);
-    const nextOverrides: ThreadToolOverrides = {
-      ...currentToolOverrides,
-      templateId,
-    };
-    void setToolOverrides({
-      environmentId: selectedThread.environmentId,
-      input: {
-        threadId: selectedThread.id,
-        toolOverrides: nextOverrides,
-      },
-    })
-      .then((result) => {
-        if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
-          const error = squashAtomCommandFailure(result);
-          Dialog.alert(
-            gt`Could not update template`,
-            errorDisplayMessage(error, m) ?? String(error),
-          );
-        }
-      })
-      .finally(() => setUpdatingTemplate(false));
-  };
-
   return (
     <ThreadSettingsPickerScreen
       key={draftKey}
-      threadId={selectedThreadCreation === null ? selectedThread.id : undefined}
+      threadId={selectedThread.id}
       constitutionSummary={selectedThread.constitutionSummary}
       environmentId={selectedThread.environmentId}
       projectId={selectedThread.projectId}
@@ -1534,10 +1449,20 @@ export function ExistingThreadSettingsRouteScreen({
       }}
       runtimeMode={threadDraftSettings.runtimeMode ?? selectedThread.runtimeMode}
       onUpdateRuntimeMode={(runtimeMode) => updateComposerDraftSettings(threadKey, { runtimeMode })}
-      templateId={currentToolOverrides?.templateId}
-      templateSwitchDisabled={templateSwitchDisabled}
-      templateSwitchDisabledReason={templateSwitchDisabledReason}
-      onUpdateTemplateId={updateThreadTemplate}
+      templateId={
+        (selectedThreadCreation
+          ? selectedThreadCreation.message.toolOverrides
+          : currentToolOverrides
+        )?.templateId
+      }
+      queued={
+        selectedThreadCreation
+          ? {
+              constitution: selectedThreadCreation.message.creation?.constitution,
+              toolOverrides: selectedThreadCreation.message.toolOverrides,
+            }
+          : undefined
+      }
       onClose={() => navigation.goBack()}
     />
   );
@@ -1562,7 +1487,7 @@ export function NewTaskThreadSettingsRouteScreen() {
       runtimeMode={flow.runtimeMode}
       onUpdateRuntimeMode={flow.setRuntimeMode}
       templateId={flow.effectiveTemplateId}
-      onUpdateTemplateId={(templateId) => flow.setTemplateId(templateId)}
+      newDraftKey={flow.draftKey}
       onClose={() => navigation.goBack()}
     />
   );
