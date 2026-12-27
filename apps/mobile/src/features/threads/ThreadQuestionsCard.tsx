@@ -240,14 +240,32 @@ export function ThreadQuestionsCard(
       ? receipt?.steerStatus === "failed"
       : pageOpen && (sign?.action === "send" ? lastPage : signOnPage);
   const commandSign = sign ? <QueueCommandSign sign={sign} showBusy={!buttonShowsSign} /> : null;
+  // A delivery receipt and an earlier answer can share the card. Allow one more action row.
+  const maxHeight =
+    props.maxHeight !== undefined && !page && receipt && notice
+      ? props.maxHeight + 44
+      : props.maxHeight;
+  const result = (
+    <>
+      {feedback}
+      {commandSign}
+    </>
+  );
   return (
     <View
       className="mx-3 mb-1 overflow-hidden rounded-[20px] border border-border bg-card-alt px-3"
-      style={{ maxHeight: sheetSummary && (!page || collapsed) ? undefined : props.maxHeight }}
+      style={{ maxHeight: sheetSummary && !pageOpen ? undefined : maxHeight }}
     >
-      {!page || collapsed ? sheetSummary : null}
-      {!page || collapsed ? feedback : null}
-      {!page || collapsed ? commandSign : null}
+      {!pageOpen ? sheetSummary : null}
+      {!pageOpen && (receipt || notice || sign) ? (
+        maxHeight !== undefined && !sheetSummary ? (
+          <ScrollView className="min-h-0 shrink" nestedScrollEnabled>
+            {result}
+          </ScrollView>
+        ) : (
+          result
+        )
+      ) : null}
       {page ? (
         <Pressable
           accessibilityRole="button"
@@ -295,6 +313,7 @@ export function ThreadQuestionsCard(
             }
             onChange={(text) => change(customAnswer(page.question, page.answer, text))}
           >
+            {sign && !sign.locked ? commandSign : null}
             {feedback}
             <View className="flex-row flex-wrap items-center gap-1.5">
               <Text className="font-t3-semibold">{page.question.prompt}</Text>
@@ -370,7 +389,7 @@ export function ThreadQuestionsCard(
               })}
             </View>
           </QuestionBody>
-          {commandSign}
+          {sign?.locked ? commandSign : null}
           <View className="flex-row flex-wrap items-center justify-between gap-1.5 pb-2">
             <PillAction
               label={gt`Dismiss`}
