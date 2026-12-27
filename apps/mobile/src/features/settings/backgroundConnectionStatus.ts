@@ -122,8 +122,8 @@ export function formatBackgroundLossEntry(
           msg`Lost ${{ start }} to ${{ end }}, ${plural(
             { count: retries },
             {
-              one: part`${{ count: retries }} retry`,
-              other: part`${{ count: retries }} retries`,
+              one: part`${{ count: retries }} alarm retry`,
+              other: part`${{ count: retries }} alarm retries`,
             },
           )}`,
         ),
@@ -131,8 +131,8 @@ export function formatBackgroundLossEntry(
           msg`${{ server }}: lost ${{ start }} to ${{ end }}, ${plural(
             { count: retries },
             {
-              one: part`${{ count: retries }} retry`,
-              other: part`${{ count: retries }} retries`,
+              one: part`${{ count: retries }} alarm retry`,
+              other: part`${{ count: retries }} alarm retries`,
             },
           )}`,
         ),
@@ -144,9 +144,9 @@ export function formatBackgroundLossEntry(
     ) {
       return {
         title: server,
-        subtitle: resolve(msg`Lost ${{ start }} to ${{ end }}, no retries`),
+        subtitle: resolve(msg`Lost ${{ start }} to ${{ end }}, no alarm retries`),
         accessibilityLabel: resolve(
-          msg`${{ server }}: lost ${{ start }} to ${{ end }}, no retries`,
+          msg`${{ server }}: lost ${{ start }} to ${{ end }}, no alarm retries`,
         ),
       };
     }

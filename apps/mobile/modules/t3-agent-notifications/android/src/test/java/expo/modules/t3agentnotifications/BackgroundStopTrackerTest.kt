@@ -201,6 +201,33 @@ class BackgroundStopTrackerTest {
       ),
     )
 
+    // F14: User-closed exits under 60s are ignored; 60s and above record App was closed.
+    for (reason in listOf(ApplicationExitInfo.REASON_USER_REQUESTED, ApplicationExitInfo.REASON_USER_STOPPED)) {
+      assertNull(
+        "reason=$reason 59s",
+        resolvePreviousStop(
+          mark = mark,
+          currentPid = 200,
+          nowMs = 1_259_000L,
+          elapsedRealtimeMs = 1_500_000L,
+          sdkInt = 35,
+          exits = listOf(ProcessExitSample(pid = 100, timestampMs = 1_200_000L, reason = reason, status = 0)),
+        ),
+      )
+      assertEquals(
+        "reason=$reason 60s",
+        BackgroundStopRecord(1_200_000L, 1_260_000L, BackgroundStopCause.USER, mayBeBattery = false),
+        resolvePreviousStop(
+          mark = mark,
+          currentPid = 200,
+          nowMs = 1_260_000L,
+          elapsedRealtimeMs = 1_500_000L,
+          sdkInt = 35,
+          exits = listOf(ProcessExitSample(pid = 100, timestampMs = 1_200_000L, reason = reason, status = 0)),
+        ),
+      )
+    }
+
     // Android 10 and older (API 29): same boot has no known stop time -> null; reboot shows gap without reason.
     assertNull(
       resolvePreviousStop(
@@ -275,19 +302,25 @@ class BackgroundStopTrackerAndroidTest {
     // Reopening within 60 seconds stays quiet (same process).
     assertNull(BackgroundStopTracker.readPendingStop(app, nowMs = swipeAt + 30_000L))
 
-    // Swipe again, stay in the same process, reopen after 90 seconds -> one "user" stop, cleared once read & acked.
+    // Swipe again, stay in the same process, background syncs at 30s and 90s leave the open swipe untouched (F13).
     val swipedLong = Robolectric.buildService(BackgroundAlertsService::class.java).create()
     BackgroundAlertsService.instance = swipedLong.get()
     BackgroundStopTracker.markRunning(app)
     val longSwipeAt = System.currentTimeMillis()
     swipedLong.destroy()
-    val sameProcessStop = BackgroundStopTracker.readPendingStop(app, nowMs = longSwipeAt + 90_000L)
+    assertNull(BackgroundStopTracker.readPendingStop(app, allowFinalize = false, nowMs = longSwipeAt + 30_000L))
+    assertNull(BackgroundStopTracker.readPendingStop(app, allowFinalize = false, nowMs = longSwipeAt + 90_000L))
+
+    // App opens at 150s -> swipe closes at 150s and clears only when acknowledged with its own startedAt.
+    val sameProcessStop = BackgroundStopTracker.readPendingStop(app, allowFinalize = true, nowMs = longSwipeAt + 150_000L)
     assertNotNull(sameProcessStop)
     assertEquals(BackgroundStopCause.USER, sameProcessStop?.cause)
     assertFalse(sameProcessStop!!.mayBeBattery)
-    assertTrue(sameProcessStop.endedAtMs - sameProcessStop.startedAtMs >= 60_000L)
-    BackgroundStopTracker.clearPendingStop(app)
-    assertNull(BackgroundStopTracker.readPendingStop(app, nowMs = longSwipeAt + 120_000L))
+    assertEquals(longSwipeAt + 150_000L, sameProcessStop.endedAtMs)
+    BackgroundStopTracker.clearPendingStop(app, sameProcessStop.startedAtMs - 1L)
+    assertEquals(sameProcessStop, BackgroundStopTracker.readPendingStop(app, allowFinalize = true, nowMs = longSwipeAt + 160_000L))
+    BackgroundStopTracker.clearPendingStop(app, sameProcessStop.startedAtMs)
+    assertNull(BackgroundStopTracker.readPendingStop(app, allowFinalize = true, nowMs = longSwipeAt + 170_000L))
 
     // Swipe followed by process death (simulated via memory reset) produces one "user" stop from swipe time, no battery blame.
     val swipedThenKilled = Robolectric.buildService(BackgroundAlertsService::class.java).create()
@@ -297,17 +330,18 @@ class BackgroundStopTrackerAndroidTest {
     swipedThenKilled.destroy()
     assertNull(BackgroundStopTracker.readMarkForTesting(app))
     BackgroundStopTracker.resetMemoryForTesting()
-    val postKillStop = BackgroundStopTracker.readPendingStop(app, nowMs = killSwipeAt + 90_000L)
+    assertNull(BackgroundStopTracker.readPendingStop(app, allowFinalize = false, nowMs = killSwipeAt + 30_000L))
+    val postKillStop = BackgroundStopTracker.readPendingStop(app, allowFinalize = true, nowMs = killSwipeAt + 90_000L)
     assertNotNull(postKillStop)
     assertEquals(BackgroundStopCause.USER, postKillStop?.cause)
     assertFalse(postKillStop!!.mayBeBattery)
     assertTrue(postKillStop.startedAtMs in (killSwipeAt - 1_000L)..(killSwipeAt + 5_000L))
-    BackgroundStopTracker.clearPendingStop(app)
-    assertNull(BackgroundStopTracker.readPendingStop(app, nowMs = killSwipeAt + 120_000L))
+    BackgroundStopTracker.clearPendingStop(app, postKillStop.startedAtMs)
+    assertNull(BackgroundStopTracker.readPendingStop(app, allowFinalize = true, nowMs = killSwipeAt + 120_000L))
   }
 
   @Test
-  fun persistsPendingStopAcrossProcessRestartsUntilCleared() {
+  fun persistsPendingStopAcrossProcessRestartsAndIgnoresLateClearForOlderStop() {
     val app = RuntimeEnvironment.getApplication()
     BackgroundStopTracker.resetForTesting(app)
     val record = BackgroundStopRecord(1_000_000L, 1_500_000L, BackgroundStopCause.BACKGROUND, true)
@@ -319,7 +353,22 @@ class BackgroundStopTrackerAndroidTest {
     BackgroundStopTracker.resetMemoryForTesting()
     assertEquals(record, BackgroundStopTracker.readPendingStop(app))
 
-    BackgroundStopTracker.clearPendingStop(app)
+    // A newer finalized stop replaces the old one; a late clear for the old startedAt must not delete it (F6).
+    val newer = BackgroundStopRecord(2_000_000L, 2_500_000L, BackgroundStopCause.BACKGROUND, true)
+    BackgroundStopTracker.writePendingStopForTesting(app, newer)
+    assertEquals(newer, BackgroundStopTracker.readPendingStop(app))
+    BackgroundStopTracker.clearPendingStop(app, record.startedAtMs)
+    assertEquals(newer, BackgroundStopTracker.readPendingStop(app))
+
+    // A newer open user swipe must also survive a late clear for an older stop.
+    BackgroundStopTracker.recordUserStop(app, nowMs = 3_000_000L)
+    BackgroundStopTracker.clearPendingStop(app, newer.startedAtMs)
+    assertEquals(
+      BackgroundStopRecord(3_000_000L, 3_090_000L, BackgroundStopCause.USER, false),
+      BackgroundStopTracker.readPendingStop(app, allowFinalize = true, nowMs = 3_090_000L),
+    )
+
+    BackgroundStopTracker.clearPendingStop(app, 3_000_000L)
     assertNull(BackgroundStopTracker.readPendingStop(app))
     BackgroundStopTracker.resetMemoryForTesting()
     assertNull(BackgroundStopTracker.readPendingStop(app))

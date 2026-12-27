@@ -56,6 +56,8 @@ internal fun isXiaomiDevice(manufacturer: String?, brand: String?): Boolean =
     it.equals("xiaomi", true) || it.equals("redmi", true) || it.equals("poco", true)
   }
 
+internal const val MIN_USER_STOP_GAP_MS = 60_000L
+
 internal fun resolvePreviousStop(
   mark: RunningMark?, currentPid: Int, nowMs: Long, elapsedRealtimeMs: Long, sdkInt: Int, exits: List<ProcessExitSample>,
 ): BackgroundStopRecord? {
@@ -65,7 +67,9 @@ internal fun resolvePreviousStop(
     val exit = exits.firstOrNull { it.pid == mark.pid && it.timestampMs in range }
     if (exit != null) {
       val c = classifyExitReason(exit.reason, exit.status)
-      return BackgroundStopRecord(exit.timestampMs.coerceIn(mark.startedAtMs, nowMs), nowMs, c.cause, c.mayBeBattery)
+      val startedAt = exit.timestampMs.coerceIn(mark.startedAtMs, nowMs)
+      if (c.cause == BackgroundStopCause.USER && nowMs - startedAt < MIN_USER_STOP_GAP_MS) return null
+      return BackgroundStopRecord(startedAt, nowMs, c.cause, c.mayBeBattery)
     }
   }
   // Reboot fallback when no saved-PID exit exists; never blame the battery.
@@ -100,7 +104,6 @@ internal object BackgroundStopTracker {
   private const val KEY_PID = "active_pid"
   private const val KEY_STARTED_AT = "active_started_at"
   private const val KEY_PENDING = "pending_stop"
-  private const val MIN_USER_STOP_GAP_MS = 60_000L
   private var captured = false
   private var pendingStop: BackgroundStopRecord? = null
   private var pendingUserStopAtMs: Long? = null
@@ -190,15 +193,15 @@ internal object BackgroundStopTracker {
       .putString(KEY_PENDING, "$nowMs,-1,${BackgroundStopCause.USER.wire},false").commit()
   }
 
-  @Synchronized fun readPendingStop(context: Context, nowMs: Long = System.currentTimeMillis()): BackgroundStopRecord? {
-    captureIfNeeded(context, nowMs)
-    finalizeUserStopIfNeeded(context, nowMs)
+  @Synchronized fun readPendingStop(context: Context, allowFinalize: Boolean = true, nowMs: Long = System.currentTimeMillis()): BackgroundStopRecord? {
+    if (allowFinalize) { captureIfNeeded(context, nowMs); finalizeUserStopIfNeeded(context, nowMs) }
     return pendingStop
   }
 
-  @Synchronized fun clearPendingStop(context: Context) {
-    pendingStop = null; pendingUserStopAtMs = null
-    prefs(context).edit().remove(KEY_PENDING).apply()
+  @Synchronized fun clearPendingStop(context: Context, startedAtMs: Long) {
+    if (pendingStop?.startedAtMs != startedAtMs) return
+    pendingStop = null
+    if (pendingUserStopAtMs == null) prefs(context).edit().remove(KEY_PENDING).apply()
   }
 
   fun readBatteryState(context: Context): AndroidBatteryState {

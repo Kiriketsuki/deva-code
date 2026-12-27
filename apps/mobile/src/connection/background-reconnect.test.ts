@@ -345,4 +345,42 @@ describe("background reconnect coordinator", () => {
     coordinator.onAlarmFired();
     expect(onRetryStarted).toHaveBeenCalledTimes(1);
   });
+
+  it("F12: counts only waiting (backoff or offline) servers on alarm wake, never connecting servers", () => {
+    const ENV_OFFLINE = EnvironmentId.make("env-offline");
+    const finishAttempt = vi.fn();
+    const emitRetry = vi.fn();
+    const onRetryStarted = vi.fn();
+    const coordinator = createBackgroundReconnectCoordinator({
+      syncAlarm: vi.fn(),
+      finishAttempt,
+      emitRetry,
+      onRetryStarted,
+    });
+
+    // Only connecting servers: wake lock and emitRetry still run, but retry count ignores them.
+    coordinator.update(true, [
+      server(ENV_A, { state: state({ phase: "connecting", attempt: 1 }) }),
+    ]);
+    coordinator.onAlarmFired();
+    expect(emitRetry).toHaveBeenCalledTimes(1);
+    expect(onRetryStarted).not.toHaveBeenCalled();
+
+    // Connecting attempt finishes -> releases lock.
+    coordinator.update(true, [server(ENV_A, { state: state({ phase: "backoff", attempt: 1 }) })]);
+    expect(finishAttempt).toHaveBeenCalledTimes(1);
+
+    // Mix of connecting, backoff, and offline -> only backoff and offline servers are counted.
+    coordinator.update(true, [
+      server(ENV_A, { state: state({ phase: "connecting", attempt: 2 }) }),
+      server(ENV_B, { state: state({ phase: "backoff", attempt: 2 }) }),
+      server(ENV_OFFLINE, {
+        state: state({ phase: "offline", network: "offline", attempt: 1 }),
+      }),
+    ]);
+    coordinator.onAlarmFired();
+    expect(emitRetry).toHaveBeenCalledTimes(2);
+    expect(onRetryStarted).toHaveBeenCalledTimes(1);
+    expect(onRetryStarted.mock.calls[0]?.[0]?.slice().sort()).toEqual([ENV_B, ENV_OFFLINE].sort());
+  });
 });

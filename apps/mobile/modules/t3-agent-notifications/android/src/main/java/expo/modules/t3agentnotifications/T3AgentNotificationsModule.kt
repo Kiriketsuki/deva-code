@@ -47,12 +47,14 @@ class T3AgentNotificationsModule : Module() {
       }
     }
 
-    Function("readBackgroundStop") {
-      appContext.reactContext?.let { BackgroundStopTracker.readPendingStop(it)?.toWireMap() }
+    Function("readBackgroundStop") { allowFinalize: Boolean ->
+      appContext.reactContext?.let { BackgroundStopTracker.readPendingStop(it, allowFinalize)?.toWireMap() }
     }
 
-    Function("clearBackgroundStop") {
-      appContext.reactContext?.let { BackgroundStopTracker.clearPendingStop(it) }
+    Function("clearBackgroundStop") { startedAt: Double ->
+      if (startedAt.isFinite()) {
+        appContext.reactContext?.let { BackgroundStopTracker.clearPendingStop(it, startedAt.toLong()) }
+      }
     }
 
     Function("getBatterySettingsState") {

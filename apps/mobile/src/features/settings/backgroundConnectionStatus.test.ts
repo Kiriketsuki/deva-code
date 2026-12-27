@@ -242,8 +242,8 @@ describe("formatBackgroundLossEntry", () => {
       ),
     ).toEqual({
       title: "Sample Alpha",
-      subtitle: "Lost 08:40 to 11:03, 5 retries",
-      accessibilityLabel: "Sample Alpha: lost 08:40 to 11:03, 5 retries",
+      subtitle: "Lost 08:40 to 11:03, 5 alarm retries",
+      accessibilityLabel: "Sample Alpha: lost 08:40 to 11:03, 5 alarm retries",
     });
 
     expect(
@@ -263,8 +263,8 @@ describe("formatBackgroundLossEntry", () => {
       ),
     ).toEqual({
       title: "Sample Alpha",
-      subtitle: "Lost 08:40 to 08:50, 1 retry",
-      accessibilityLabel: "Sample Alpha: lost 08:40 to 08:50, 1 retry",
+      subtitle: "Lost 08:40 to 08:50, 1 alarm retry",
+      accessibilityLabel: "Sample Alpha: lost 08:40 to 08:50, 1 alarm retry",
     });
 
     expect(
@@ -284,8 +284,8 @@ describe("formatBackgroundLossEntry", () => {
       ),
     ).toEqual({
       title: "Sample Alpha",
-      subtitle: "Lost 08:40 to 11:03, no retries",
-      accessibilityLabel: "Sample Alpha: lost 08:40 to 11:03, no retries",
+      subtitle: "Lost 08:40 to 11:03, no alarm retries",
+      accessibilityLabel: "Sample Alpha: lost 08:40 to 11:03, no alarm retries",
     });
 
     // Under the first alarm window (8.5m * 7/4 = 892.5s), zero retries is normal -> no retry words.
@@ -306,7 +306,7 @@ describe("formatBackgroundLossEntry", () => {
       ).subtitle,
     ).toBe("Lost 08:40 to 08:54");
 
-    // At the first alarm window limit (892.5s), zero retries reports "no retries".
+    // At the first alarm window limit (892.5s), zero retries reports "no alarm retries".
     expect(
       formatBackgroundLossEntry(
         {
@@ -322,7 +322,7 @@ describe("formatBackgroundLossEntry", () => {
         now,
         mSource,
       ).subtitle,
-    ).toBe("Lost 08:40 to 08:54, no retries");
+    ).toBe("Lost 08:40 to 08:54, no alarm retries");
 
     // Older store entry without alarmRetries shows no retry words even after hours.
     expect(

@@ -33,50 +33,73 @@ export interface BackgroundLossHistoryBridgeOptions {
   }>;
   readonly preferencesAtom: Atom.Atom<AsyncResult.AsyncResult<Preferences, unknown>>;
   readonly loadFailedAtom?: Atom.Atom<boolean>;
-  readonly readStop: () => AndroidBackgroundStop | null;
-  readonly clearStop: () => void;
+  readonly readStop: (allowFinalize: boolean) => AndroidBackgroundStop | null;
+  readonly clearStop: (startedAt: number) => void;
   readonly saveHistory: (history: ReadonlyArray<BackgroundLossEntry>) => Promise<boolean> | boolean;
+  readonly isAppActive?: () => boolean;
   readonly subscribeAppActive?: (listener: () => void) => () => void;
   readonly now?: () => number;
 }
+
+const hasStop = (entries: ReadonlyArray<BackgroundLossEntry>, stop: AndroidBackgroundStop) =>
+  entries.some(
+    (e) => e.kind === "app-stopped" && e.startedAt === stop.startedAt && e.cause === stop.cause,
+  );
 
 export function attachBackgroundLossHistoryBridge(options: BackgroundLossHistoryBridgeOptions) {
   const now = options.now ?? Date.now;
   const tracker = createBackgroundLossTracker();
   let hydrated = false;
-  let stopAckInFlight = false;
-  let history: ReadonlyArray<BackgroundLossEntry> = [];
+  let detached = false;
+  let saveInFlight = false;
+  let rerunAfterSave = false;
+  let committedHistory: ReadonlyArray<BackgroundLossEntry> = [];
   const sync = () => {
+    if (detached) return;
+    if (saveInFlight) {
+      rerunAfterSave = true;
+      return;
+    }
     if (options.loadFailedAtom && options.registry.get(options.loadFailedAtom)) return;
     const preferences = options.registry.get(options.preferencesAtom);
     if (!AsyncResult.isSuccess(preferences)) return;
     if (!hydrated) {
       hydrated = true;
-      history = preferences.value.backgroundLossHistory ?? [];
+      committedHistory = preferences.value.backgroundLossHistory ?? [];
     }
-    const stop = stopAckInFlight ? null : options.readStop();
+    const alertsActive = options.registry.get(options.alertsStatusAtom) === "running";
+    const stop = options.readStop(alertsActive || (options.isAppActive?.() ?? true));
     const catalog = options.registry.get(options.catalogAtom);
-    const next = tracker.reconcile(history, {
-      alertsActive: options.registry.get(options.alertsStatusAtom) === "running",
+    const next = tracker.reconcile(committedHistory, {
+      alertsActive,
       alertsTurnedOff: preferences.value.backgroundAlertsEnabled === false,
       catalogReady: catalog.catalogReady,
       servers: catalog.servers,
       nowMs: now(),
       stop,
     });
-    if (next !== history) {
-      const previous = history;
-      history = next;
-      const ackingStop = stop !== null;
-      if (ackingStop) stopAckInFlight = true;
-      void Promise.resolve(options.saveHistory(next)).then((saved) => {
-        if (!ackingStop) return;
-        stopAckInFlight = false;
-        if (saved) options.clearStop();
-        else if (history === next) history = previous;
-      });
-    } else if (stop !== null) {
-      options.clearStop();
+    if (next !== committedHistory) {
+      saveInFlight = true;
+      rerunAfterSave = false;
+      const stopSaved = stop !== null && hasStop(next, stop);
+      const onDone = (saved: boolean) => {
+        saveInFlight = false;
+        if (saved) {
+          committedHistory = next;
+          if (stopSaved) options.clearStop(stop.startedAt);
+        }
+        if (rerunAfterSave && !detached) {
+          rerunAfterSave = false;
+          sync();
+        }
+      };
+      try {
+        void Promise.resolve(options.saveHistory(next)).then(onDone, () => onDone(false));
+      } catch {
+        onDone(false);
+      }
+    } else if (stop !== null && hasStop(committedHistory, stop)) {
+      options.clearStop(stop.startedAt);
     }
   };
   const unsubs = [
@@ -88,7 +111,10 @@ export function attachBackgroundLossHistoryBridge(options: BackgroundLossHistory
   ];
   return {
     recordAlarmRetry: tracker.recordAlarmRetry,
-    detach: () => unsubs.forEach((unsub) => unsub()),
+    detach: () => {
+      detached = true;
+      unsubs.forEach((unsub) => unsub());
+    },
   };
 }
 

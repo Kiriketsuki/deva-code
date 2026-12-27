@@ -206,7 +206,9 @@ export function createBackgroundReconnectCoordinator(deps: BackgroundReconnectDe
     }
     pendingById = tracked;
     attemptStartedAtMs = now();
-    deps.onRetryStarted?.(Array.from(tracked.keys()));
+    if (waiters.size > 0) {
+      deps.onRetryStarted?.(Array.from(waiters.keys()));
+    }
     deps.emitRetry();
   };
 

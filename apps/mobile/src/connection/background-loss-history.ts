@@ -204,21 +204,22 @@ export function reconcileBackgroundLossHistory(
 
 export function createBackgroundLossTracker() {
   const ignored = new Map<EnvironmentId, number>();
-  const retries = new Map<EnvironmentId, number>();
+  const retries = new Map<EnvironmentId, { readonly startedAt: number; count: number }>();
   return {
     recordAlarmRetry(environmentIds: ReadonlyArray<EnvironmentId>) {
       for (const id of environmentIds) {
-        const count = retries.get(id);
-        if (count !== undefined) retries.set(id, count + 1);
+        const entry = retries.get(id);
+        if (entry !== undefined) entry.count += 1;
       }
     },
     reconcile(
       entries: ReadonlyArray<BackgroundLossEntry>,
       input: Omit<ReconcileLossHistoryInput, "ignoredDisconnectedSince" | "alarmRetriesById">,
     ) {
-      const hadOpen = new Set<EnvironmentId>();
+      const hadOpen = new Map<EnvironmentId, number>();
       for (const e of entries)
-        if (e.kind === "server-loss" && e.endedAt === null) hadOpen.add(e.environmentId);
+        if (e.kind === "server-loss" && e.endedAt === null)
+          hadOpen.set(e.environmentId, e.startedAt);
       if (input.catalogReady) {
         const savedIds = new Set(input.servers.map((s) => s.environmentId));
         for (const s of input.servers) {
@@ -229,21 +230,31 @@ export function createBackgroundLossTracker() {
         }
         for (const id of ignored.keys()) if (!savedIds.has(id)) ignored.delete(id);
       }
+      const retriesForOpen = new Map<EnvironmentId, number>();
+      for (const [id, startedAt] of hadOpen) {
+        const entry = retries.get(id);
+        if (entry && entry.startedAt === startedAt) retriesForOpen.set(id, entry.count);
+      }
       const next = reconcileBackgroundLossHistory(entries, {
         ...input,
         ignoredDisconnectedSince: ignored,
-        alarmRetriesById: retries,
+        alarmRetriesById: retriesForOpen,
       });
       const stillOpen = new Set<EnvironmentId>();
       for (const e of next) {
         if (e.kind === "server-loss" && e.endedAt === null) {
           stillOpen.add(e.environmentId);
-          if (!hadOpen.has(e.environmentId) && !retries.has(e.environmentId)) {
-            retries.set(e.environmentId, 0);
+          if (
+            !hadOpen.has(e.environmentId) &&
+            retries.get(e.environmentId)?.startedAt !== e.startedAt
+          ) {
+            retries.set(e.environmentId, { startedAt: e.startedAt, count: 0 });
           }
         }
       }
-      for (const id of retries.keys()) if (!stillOpen.has(id)) retries.delete(id);
+      for (const id of retries.keys()) {
+        if (!hadOpen.has(id) && !stillOpen.has(id)) retries.delete(id);
+      }
       return next;
     },
   };

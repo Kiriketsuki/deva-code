@@ -12,8 +12,8 @@ interface AndroidAgentNotifications {
   backgroundAlertsRunning?(): boolean;
   syncBackgroundReconnectAlarm?(alertsActive: boolean, missingIds: ReadonlyArray<string>): boolean;
   finishBackgroundReconnectAttempt?(): void;
-  readBackgroundStop?(): AndroidBackgroundStop | null;
-  clearBackgroundStop?(): void;
+  readBackgroundStop?(allowFinalize: boolean): AndroidBackgroundStop | null;
+  clearBackgroundStop?(startedAt: number): void;
   getBatterySettingsState?(): AndroidBatterySettingsState | null;
   openBatterySettings?(preferAppInfo: boolean): boolean;
   addListener?(
@@ -56,12 +56,12 @@ export function finishAndroidBackgroundReconnectAttempt(): void {
   native?.finishBackgroundReconnectAttempt?.();
 }
 
-export function readAndroidBackgroundStop(): AndroidBackgroundStop | null {
-  return native?.readBackgroundStop?.() ?? null;
+export function readAndroidBackgroundStop(allowFinalize = true): AndroidBackgroundStop | null {
+  return native?.readBackgroundStop?.(allowFinalize) ?? null;
 }
 
-export function clearAndroidBackgroundStop(): void {
-  native?.clearBackgroundStop?.();
+export function clearAndroidBackgroundStop(startedAt: number): void {
+  native?.clearBackgroundStop?.(startedAt);
 }
 
 export function getAndroidBatterySettingsState(): AndroidBatterySettingsState | null {

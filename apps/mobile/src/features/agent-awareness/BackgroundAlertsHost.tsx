@@ -11,7 +11,7 @@ import {
   type BackgroundServerSnapshot,
 } from "../../connection/background-reconnect";
 import { environmentCatalog } from "../../connection/catalog";
-import { useAppActive } from "../../lib/appState";
+import { isAppActive, useAppActive } from "../../lib/appState";
 import { appAtomRegistry } from "../../state/atom-registry";
 import {
   mobilePreferencesAtom,
@@ -109,6 +109,7 @@ export function BackgroundAlertsHost() {
       loadFailedAtom: mobilePreferencesLoadFailedAtom,
       readStop: readAndroidBackgroundStop,
       clearStop: clearAndroidBackgroundStop,
+      isAppActive,
       subscribeAppActive: (listener) => {
         const sub = AppState.addEventListener("change", (next) => {
           if (next === "active") listener();

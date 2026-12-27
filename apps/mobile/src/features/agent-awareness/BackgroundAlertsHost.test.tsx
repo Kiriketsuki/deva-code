@@ -423,6 +423,7 @@ it("records same-process swipe stop once on reopen and saves alarm retries only 
     ],
   });
   expect(saveHistory).toHaveBeenCalledTimes(1);
+  await Promise.resolve();
 
   // Two alarm retries increment in memory with zero extra writes.
   bridge.recordAlarmRetry([envA]);
@@ -450,6 +451,7 @@ it("records same-process swipe stop once on reopen and saves alarm retries only 
     ],
   });
   expect(saveHistory).toHaveBeenCalledTimes(2);
+  await Promise.resolve();
   expect(saveHistory.mock.calls[1]?.[0]?.[0]).toMatchObject({
     kind: "server-loss",
     alarmRetries: 2,
@@ -475,6 +477,322 @@ it("records same-process swipe stop once on reopen and saves alarm retries only 
   fireAppActive();
   await Promise.resolve();
   expect(saveHistory).toHaveBeenCalledTimes(3);
+
+  bridge.detach();
+});
+
+it("F13: leaves an open swipe alone during background syncs at 30s and 90s until the app opens again", async () => {
+  const registry = AtomRegistry.make();
+  const alertsStatusAtom = Atom.make<BackgroundAlertsStatus>("refused");
+  const envA = EnvironmentId.make("env-a");
+  const swipeAt = Date.UTC(2026, 11, 25, 8, 0, 0);
+  let now = swipeAt;
+  let appActive = false;
+  let openSwipeAt: number | null = swipeAt;
+  let finalizedStop: {
+    readonly startedAt: number;
+    readonly endedAt: number;
+    readonly cause: "user";
+    readonly mayBeBattery: false;
+  } | null = null;
+  const readStop = vi.fn((allowCloseOpenStop = true) => {
+    if (allowCloseOpenStop && openSwipeAt !== null) {
+      const startedAt = openSwipeAt;
+      openSwipeAt = null;
+      if (now - startedAt >= 60_000) {
+        finalizedStop = { startedAt, endedAt: now, cause: "user", mayBeBattery: false };
+      }
+    }
+    return finalizedStop;
+  });
+  const clearStop = vi.fn((startedAt?: number) => {
+    if (finalizedStop && (startedAt === undefined || finalizedStop.startedAt === startedAt)) {
+      finalizedStop = null;
+    }
+  });
+  const catalogAtom = Atom.make<{
+    readonly catalogReady: boolean;
+    readonly servers: ReadonlyArray<BackgroundServerSnapshot>;
+  }>({
+    catalogReady: true,
+    servers: [
+      {
+        environmentId: envA,
+        label: "Sample Alpha",
+        enabled: true,
+        supported: true,
+        state: {
+          ...AVAILABLE_CONNECTION_STATE,
+          desired: true,
+          network: "online",
+          phase: "connected",
+          connectedSince: swipeAt - 60_000,
+        },
+      },
+    ],
+  });
+  const preferencesAtom = Atom.make<AsyncResult.AsyncResult<Preferences, unknown>>(
+    AsyncResult.success({ backgroundAlertsEnabled: true }),
+  );
+  const saveHistory = vi.fn(async (_history: ReadonlyArray<BackgroundLossEntry>) => true);
+  let fireAppActive = () => {};
+
+  const bridge = attachBackgroundLossHistoryBridge({
+    registry,
+    alertsStatusAtom,
+    catalogAtom,
+    preferencesAtom,
+    readStop,
+    clearStop,
+    isAppActive: () => appActive,
+    saveHistory,
+    subscribeAppActive: (listener) => {
+      fireAppActive = listener;
+      return () => {
+        fireAppActive = () => {};
+      };
+    },
+    now: () => now,
+  });
+
+  // 30s after swipe, still in background: server change must NOT delete the open swipe.
+  now = swipeAt + 30_000;
+  registry.set(catalogAtom, {
+    catalogReady: true,
+    servers: [
+      {
+        environmentId: envA,
+        label: "Sample Alpha",
+        enabled: true,
+        supported: true,
+        state: {
+          ...AVAILABLE_CONNECTION_STATE,
+          desired: true,
+          network: "online",
+          phase: "backoff",
+          attempt: 1,
+          disconnectedSince: now,
+        },
+      },
+    ],
+  });
+  expect(openSwipeAt).toBe(swipeAt);
+  expect(saveHistory).not.toHaveBeenCalled();
+
+  // 90s after swipe, still in background: preference change must NOT close the open swipe early.
+  now = swipeAt + 90_000;
+  registry.set(preferencesAtom, AsyncResult.success({ backgroundAlertsEnabled: true }));
+  expect(openSwipeAt).toBe(swipeAt);
+  expect(finalizedStop).toBeNull();
+  expect(saveHistory).not.toHaveBeenCalled();
+
+  // 180s after swipe: user opens the app -> now the swipe closes with endedAt = swipeAt + 180s.
+  now = swipeAt + 180_000;
+  appActive = true;
+  fireAppActive();
+  await Promise.resolve();
+  expect(saveHistory).toHaveBeenCalledTimes(1);
+  expect(saveHistory.mock.calls[0]?.[0]).toEqual([
+    {
+      kind: "app-stopped",
+      startedAt: swipeAt,
+      endedAt: swipeAt + 180_000,
+      cause: "user",
+      mayBeBattery: false,
+    },
+  ]);
+  expect(clearStop).toHaveBeenCalledWith(swipeAt);
+
+  bridge.detach();
+});
+
+it("F6: serializes saves, keeps pending stop after two failed saves, and ignores late ack for an older stop", async () => {
+  const registry = AtomRegistry.make();
+  const alertsStatusAtom = Atom.make<BackgroundAlertsStatus>("running");
+  const envA = EnvironmentId.make("env-a");
+  let now = Date.UTC(2026, 11, 25, 9, 0, 0);
+  const stop1 = {
+    startedAt: Date.UTC(2026, 11, 25, 8, 0, 0),
+    endedAt: now,
+    cause: "background" as const,
+    mayBeBattery: true as const,
+  };
+  let pendingStop: {
+    readonly startedAt: number;
+    readonly endedAt: number;
+    readonly cause: "background" | "user";
+    readonly mayBeBattery: boolean;
+  } | null = stop1;
+  const readStop = vi.fn(() => pendingStop);
+  const clearStop = vi.fn((startedAt: number) => {
+    if (pendingStop?.startedAt === startedAt) pendingStop = null;
+  });
+  const catalogAtom = Atom.make<{
+    readonly catalogReady: boolean;
+    readonly servers: ReadonlyArray<BackgroundServerSnapshot>;
+  }>({
+    catalogReady: true,
+    servers: [
+      {
+        environmentId: envA,
+        label: "Sample Alpha",
+        enabled: true,
+        supported: true,
+        state: {
+          ...AVAILABLE_CONNECTION_STATE,
+          desired: true,
+          network: "online",
+          phase: "connected",
+          connectedSince: now - 60_000,
+        },
+      },
+    ],
+  });
+  const preferencesAtom = Atom.make<AsyncResult.AsyncResult<Preferences, unknown>>(
+    AsyncResult.success({ backgroundAlertsEnabled: true }),
+  );
+  const savePromises = [
+    Promise.withResolvers<boolean>(),
+    Promise.withResolvers<boolean>(),
+    Promise.withResolvers<boolean>(),
+    Promise.withResolvers<boolean>(),
+    Promise.withResolvers<boolean>(),
+  ];
+  let saveIndex = 0;
+  const saveHistory = vi.fn(
+    (_history: ReadonlyArray<BackgroundLossEntry>) => savePromises[saveIndex++]!.promise,
+  );
+
+  const bridge = attachBackgroundLossHistoryBridge({
+    registry,
+    alertsStatusAtom,
+    catalogAtom,
+    preferencesAtom,
+    readStop,
+    clearStop,
+    saveHistory,
+    now: () => now,
+  });
+
+  // Save #1 starts with stop1.
+  expect(saveHistory).toHaveBeenCalledTimes(1);
+
+  // While Save #1 is in flight, a server drop arrives: must wait (no concurrent Save #2 yet).
+  now += 10_000;
+  registry.set(catalogAtom, {
+    catalogReady: true,
+    servers: [
+      {
+        environmentId: envA,
+        label: "Sample Alpha",
+        enabled: true,
+        supported: true,
+        state: {
+          ...AVAILABLE_CONNECTION_STATE,
+          desired: true,
+          network: "online",
+          phase: "backoff",
+          attempt: 1,
+          disconnectedSince: now,
+        },
+      },
+    ],
+  });
+  expect(saveHistory).toHaveBeenCalledTimes(1);
+
+  // Save #1 fails -> queued Save #2 runs next and still includes stop1.
+  savePromises[0]!.resolve(false);
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(clearStop).not.toHaveBeenCalled();
+  expect(saveHistory).toHaveBeenCalledTimes(2);
+  expect(
+    saveHistory.mock.calls[1]?.[0]?.some(
+      (e) => e.kind === "app-stopped" && e.startedAt === stop1.startedAt,
+    ),
+  ).toBe(true);
+
+  // Save #2 also fails -> stop1 stays pending and committedHistory stays empty.
+  savePromises[1]!.resolve(false);
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(clearStop).not.toHaveBeenCalled();
+  expect(pendingStop).toEqual(stop1);
+
+  // Save #3 succeeds (triggered by reconnect) -> stop1 is saved and cleared by its exact startedAt.
+  now += 120_000;
+  registry.set(catalogAtom, {
+    catalogReady: true,
+    servers: [
+      {
+        environmentId: envA,
+        label: "Sample Alpha",
+        enabled: true,
+        supported: true,
+        state: {
+          ...AVAILABLE_CONNECTION_STATE,
+          desired: true,
+          network: "online",
+          phase: "connected",
+          connectedSince: now,
+        },
+      },
+    ],
+  });
+  expect(saveHistory).toHaveBeenCalledTimes(3);
+  expect(
+    saveHistory.mock.calls[2]?.[0]?.some(
+      (e) => e.kind === "app-stopped" && e.startedAt === stop1.startedAt,
+    ),
+  ).toBe(true);
+  savePromises[2]!.resolve(true);
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(clearStop).toHaveBeenCalledWith(stop1.startedAt);
+  expect(pendingStop).toBeNull();
+
+  // Newer stop arrives while a save for an older stop is in flight -> late ack for older stop does not clear newer stop.
+  const stop2 = {
+    startedAt: now + 60_000,
+    endedAt: now + 180_000,
+    cause: "background" as const,
+    mayBeBattery: true as const,
+  };
+  const stop3 = {
+    startedAt: now + 240_000,
+    endedAt: now + 360_000,
+    cause: "user" as const,
+    mayBeBattery: false as const,
+  };
+  now += 180_000;
+  pendingStop = stop2;
+  registry.set(preferencesAtom, AsyncResult.success({ backgroundAlertsEnabled: true }));
+  expect(saveHistory).toHaveBeenCalledTimes(4);
+
+  // Before Save #4 completes, stop3 replaces pendingStop and triggers a change.
+  now = stop3.endedAt;
+  pendingStop = stop3;
+  registry.set(preferencesAtom, AsyncResult.success({ backgroundAlertsEnabled: true }));
+  expect(saveHistory).toHaveBeenCalledTimes(4);
+
+  // Save #4 succeeds -> clears only stop2.startedAt (does NOT delete stop3), then Save #5 saves and clears stop3.
+  savePromises[3]!.resolve(true);
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(clearStop).toHaveBeenCalledWith(stop2.startedAt);
+  expect(pendingStop).toEqual(stop3);
+  expect(saveHistory).toHaveBeenCalledTimes(5);
+  expect(
+    saveHistory.mock.calls[4]?.[0]?.some(
+      (e) => e.kind === "app-stopped" && e.startedAt === stop3.startedAt,
+    ),
+  ).toBe(true);
+
+  savePromises[4]!.resolve(true);
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(clearStop).toHaveBeenCalledWith(stop3.startedAt);
+  expect(pendingStop).toBeNull();
 
   bridge.detach();
 });
