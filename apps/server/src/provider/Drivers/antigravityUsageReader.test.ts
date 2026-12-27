@@ -385,7 +385,7 @@ describe("readAntigravityUsage", () => {
           const next = makeAntigravityUsageCache();
           for (const [canonical, entry] of decodeAntigravityUsageCache(
             JSON.parse(encodeAntigravityUsageCache(source)),
-          )) {
+          ) ?? []) {
             next.databases.set(canonical, entry);
           }
           return next;
@@ -430,7 +430,7 @@ describe("readAntigravityUsage", () => {
             [corruptedKey]: { ...encodedPayload.databases[corruptedKey], c: [corruptedRow] },
           },
         });
-        assert.isFalse(corruptedDecoded.has(corruptedKey));
+        assert.strictEqual(corruptedDecoded?.has(corruptedKey), false);
 
         const { result: fromMemoryWindowed, resolutions: provisionalSecond } =
           yield* countResolutions(
@@ -480,24 +480,19 @@ describe("readAntigravityUsage", () => {
         );
         assert.deepStrictEqual([...cachedWithExtra.existingDirs], [dir, emptyRoot]);
 
-        // Corrupting a previously cached database evicts its stale entry from cache.databases.
+        // A database that cannot be read reports its error and counts from its last good entry.
         yield* fs.writeFileString(path.join(dir, "cached-session.db"), "corrupted");
         const afterCorrupt = yield* readAntigravityUsage([dir, emptyRoot], 0, reloadedCache);
         assert.include(afterCorrupt.errors, path.join(dir, "cached-session.db"));
-        assert.isFalse(reloadedCache.databases.has(path.join(dir, "cached-session.db")));
+        assert.isTrue(reloadedCache.databases.has(path.join(dir, "cached-session.db")));
+        assert.deepStrictEqual(afterCorrupt.files, first.files);
 
-        // A database removed between the provisional and exact reads forces a fresh resolution.
+        // A database removed between the provisional and exact reads still counts from its entry.
         const removedCache = reloadCache(reloadedCache);
         yield* readAntigravityUsageFromCache([dir, emptyRoot], 0, removedCache);
         yield* fs.remove(path.join(nestedDir, "nested.db"));
-        const afterRemoval = yield* countResolutions(
-          readAntigravityUsage([dir, emptyRoot], 1780400000000, removedCache),
-        );
-        assert.strictEqual(afterRemoval.resolutions, 1);
-        assert.deepStrictEqual(
-          afterRemoval.result.files,
-          (yield* readAntigravityUsage([dir, emptyRoot], 1780400000000)).files,
-        );
+        const afterRemoval = yield* readAntigravityUsage([dir, emptyRoot], 0, removedCache);
+        assert.deepStrictEqual(afterRemoval.files, first.files);
       }).pipe(Effect.provide(NodeServices.layer)),
   );
 
@@ -585,6 +580,90 @@ describe("readAntigravityUsage", () => {
         assert.isAtLeast(turns, 22);
         assert.isBelow(turns, 32);
       }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  // One step per database: `response` names it, so a copy of the same response counts one time.
+  const seedStep = (file: string, response: string, tokens: number, seconds: number) =>
+    seedDatabase(file, (db) =>
+      createTables(db).pipe(
+        Effect.andThen(
+          db.run("INSERT INTO steps VALUES (?, ?)", [
+            0,
+            new Uint8Array([
+              ...protoBytes(9, [...protoNumber(2, tokens), ...protoText(11, response)]),
+              ...protoBytes(8, protoNumber(1, seconds)),
+            ]),
+          ]),
+        ),
+      ),
+    );
+
+  it.effect("counts a removed database in its place until the retention limit", () =>
+    Effect.gen(function* () {
+      const path = yield* Path.Path;
+      const fs = yield* FileSystem.FileSystem;
+      const parent = yield* fs.realPath(yield* tempDir);
+      const [dir, otherDir] = [path.join(parent, "on"), path.join(parent, "off")];
+      yield* fs.makeDirectory(path.join(dir, "b"), { recursive: true });
+      yield* fs.makeDirectory(otherDir);
+      yield* seedStep(path.join(dir, "a.db"), "r-a", 10, 1780500000);
+      // Both hold the same response, so the first one in the walk owns the record.
+      yield* seedStep(path.join(dir, "b", "removed.db"), "r-shared", 20, 1780000000);
+      yield* seedStep(path.join(dir, "c.db"), "r-shared", 20, 1780000000);
+      yield* seedStep(path.join(otherDir, "old.db"), "r-off", 30, 1);
+      const cache = makeAntigravityUsageCache();
+      const before = yield* readAntigravityUsage(dir, 0, cache);
+      yield* readAntigravityUsage(otherDir, 0, cache);
+      yield* fs.remove(path.join(dir, "b"), { recursive: true });
+      yield* fs.remove(path.join(otherDir, "old.db"));
+
+      const kept = yield* readAntigravityUsage(dir, 0, cache, 1780000000000);
+      assert.deepStrictEqual(kept.files, before.files);
+      assert.deepStrictEqual(kept.errors, []);
+      assert.strictEqual(records(kept)[1]?.sessionId, "removed");
+
+      const expired = yield* readAntigravityUsage(dir, 0, cache, 1780000000001);
+      assert.deepStrictEqual(expired.files, (yield* readAntigravityUsage(dir, 0)).files);
+      // The other folder was not scanned, as with an instance that is off. Its entry waits.
+      assert.deepStrictEqual(
+        [...cache.databases.keys()].toSorted(),
+        [path.join(otherDir, "old.db"), path.join(dir, "a.db"), path.join(dir, "c.db")].toSorted(),
+      );
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("keeps the usage of a database that goes away during the scan or moves", () =>
+    Effect.gen(function* () {
+      const path = yield* Path.Path;
+      const fs = yield* FileSystem.FileSystem;
+      const parent = yield* fs.realPath(yield* tempDir);
+      const roots = [path.join(parent, "first"), path.join(parent, "second")] as const;
+      for (const root of roots) yield* fs.makeDirectory(root);
+      const file = path.join(roots[0], "session.db");
+      yield* seedStep(file, "r-1", 10, 1780000000);
+      const cache = makeAntigravityUsageCache();
+      const before = yield* readAntigravityUsage(roots, 0, cache);
+
+      // The scan lists the first root, resolves the second one, and only then stats the files.
+      const moved = path.join(roots[1], "session.db");
+      const during = yield* readAntigravityUsage(roots, 0, cache).pipe(
+        Effect.provideService(FileSystem.FileSystem, {
+          ...fs,
+          realPath: (target) =>
+            (target === roots[1]
+              ? fs.rename(file, path.join(parent, "session.db"))
+              : Effect.void
+            ).pipe(Effect.andThen(fs.realPath(target))),
+        }),
+      );
+      assert.deepStrictEqual(during.errors, [file]);
+      assert.deepStrictEqual(records(during), records(before));
+
+      yield* fs.rename(path.join(parent, "session.db"), moved);
+      const after = yield* readAntigravityUsage(roots, 0, cache);
+      assert.deepStrictEqual(after.errors, []);
+      assert.deepStrictEqual(records(after), records(before));
+    }).pipe(Effect.provide(NodeServices.layer)),
   );
 
   it.effect("an empty WAL left by the reader's own read-only open keeps the cache valid", () =>

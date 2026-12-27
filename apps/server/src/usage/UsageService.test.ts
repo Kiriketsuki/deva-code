@@ -1075,6 +1075,96 @@ describe("UsageService", () => {
     }),
   );
 
+  it.effect("counts a saved Antigravity database after its removal and a restart", () =>
+    Effect.gen(function* () {
+      const { settings, home } = yield* setup;
+      const prefix = "usage-service-antigravity-saved-test";
+      const stateDir = NodePath.join(home, prefix, "userdata");
+      const conversations = NodePath.join(
+        stateDir,
+        "providers",
+        "antigravity",
+        // sha256("antigravity"), the default instance's profile key.
+        "ac0a3dfd6dddb20962cecff6ee5fe65e19d3923be20e52c5ab52ff877f7e4c32",
+        "antigravity-acp",
+        "conversations",
+      );
+      const database = NodePath.join(conversations, "profile.db");
+      const broken = NodePath.join(conversations, "broken.db");
+      const cacheFile = NodePath.join(stateDir, "usage-antigravity-cache-v1.json");
+      yield* Effect.promise(() => writeAntigravityStep(conversations));
+      yield* Effect.promise(() => NodeFSP.writeFile(broken, "not a database"));
+      const withServer = <A, E, R>(
+        effect: Effect.Effect<A, E, R>,
+        overrides: Parameters<typeof ServerSettings.layerTest>[0] = {},
+      ) =>
+        effect.pipe(
+          Effect.provide(
+            layerService({
+              prefix,
+              home,
+              settings: { ...withDefaultInstances(settings, "antigravity"), ...overrides },
+            }),
+          ),
+        );
+      const save = Effect.gen(function* () {
+        const usage = yield* AntigravityUsage.AntigravityUsage;
+        const saved = yield* usage.saveDatabases([
+          database,
+          broken,
+          NodePath.join(conversations, "missing.db"),
+        ]);
+        return [...saved];
+      });
+      const outputTokens = Effect.gen(function* () {
+        const summary = yield* (yield* UsageService.make).readSummary(WINDOW);
+        return totalOutputTokens({
+          buckets: summary.buckets.filter((bucket) => bucket.provider === "antigravity"),
+        });
+      });
+
+      // A file that the server cannot read moves aside, so no write replaces the only copy.
+      const aside = `${cacheFile}.unreadable`;
+      const readText = (file: string) => Effect.promise(() => NodeFSP.readFile(file, "utf8"));
+      for (const content of ["{damaged", '{"version":3,"strings":[],"databases":{"a":1}}']) {
+        yield* Effect.promise(() => NodeFSP.writeFile(cacheFile, content));
+        assert.deepStrictEqual(yield* withServer(outputTokens.pipe(Effect.andThen(save))), [
+          database,
+        ]);
+        assert.strictEqual(yield* readText(aside), content);
+      }
+
+      // If it cannot move aside either, the server does not write in this run.
+      yield* Effect.promise(async () => {
+        await NodeFSP.rm(aside);
+        await NodeFSP.mkdir(NodePath.join(aside, "full"), { recursive: true });
+        await NodeFSP.writeFile(cacheFile, "{damaged");
+      });
+      assert.deepStrictEqual(yield* withServer(outputTokens.pipe(Effect.andThen(save))), []);
+      assert.strictEqual(yield* readText(cacheFile), "{damaged");
+      yield* Effect.promise(() => NodeFSP.rm(cacheFile));
+
+      // A folder that takes the place of the cache file after the load makes the write fail.
+      const blocked = Effect.promise(() =>
+        NodeFSP.mkdir(NodePath.join(cacheFile, "full"), { recursive: true }),
+      );
+      assert.deepStrictEqual(
+        yield* withServer(outputTokens.pipe(Effect.andThen(blocked), Effect.andThen(save))),
+        [],
+      );
+      yield* Effect.promise(() => NodeFSP.rm(cacheFile, { recursive: true }));
+
+      const before = yield* withServer(outputTokens);
+      yield* Effect.promise(() => NodeFSP.rm(cacheFile, { force: true }));
+      assert.deepStrictEqual(yield* withServer(save), [database]);
+      yield* Effect.promise(() => NodeFSP.rm(database));
+      assert.strictEqual(before, 7);
+      yield* TestClock.setTime(Date.parse("2026-08-04T10:00:00Z"));
+      assert.strictEqual(yield* withServer(outputTokens), before);
+      assert.strictEqual(yield* withServer(outputTokens, { usageHistoryRetentionDays: 1 }), 0);
+    }),
+  );
+
   it.effect(
     "does not count a denied Antigravity instance's T3-managed profile beside an allowed one",
     () =>

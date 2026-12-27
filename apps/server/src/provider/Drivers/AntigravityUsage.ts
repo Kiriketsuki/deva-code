@@ -17,6 +17,7 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
@@ -25,11 +26,13 @@ import { resolveAntigravityInstanceDirectories } from "../antigravityAuthSupport
 import {
   ANTIGRAVITY_CACHE_FILE_NAME,
   antigravityRateModel,
+  cacheAntigravityDatabases,
   decodeAntigravityUsageCache,
   encodeAntigravityUsageCache,
   makeAntigravityUsageCache,
   readAntigravityUsage,
   readAntigravityUsageFromCache,
+  statDatabases,
 } from "./antigravityUsageReader.ts";
 
 const PERSIST_DEBOUNCE_MS = 2_000;
@@ -45,9 +48,13 @@ export class AntigravityUsage extends Context.Service<
       /** Configured instances that are off or not allowed; their T3-managed profiles stay unread. */
       readonly unreadInstanceIds: ReadonlyArray<ProviderInstanceId>;
       readonly windowStartMs: number;
+      /** The usage of a removed database counts while its newest record is not older. */
+      readonly retentionCutoffMs: number;
       readonly fromMemory?: boolean;
       readonly maxStaleMs?: number;
     }) => Effect.Effect<ReadonlyArray<ProviderUsageScan>, UsageReadError>;
+    /** Saves the usage of these databases. Returns those whose present state is in the cache file on the disk. */
+    readonly saveDatabases: (paths: ReadonlyArray<string>) => Effect.Effect<ReadonlySet<string>>;
     readonly awaitPersisted: Effect.Effect<void>;
   }
 >()("deva/provider/Drivers/AntigravityUsage") {}
@@ -62,20 +69,31 @@ const make = Effect.gen(function* () {
   const scanLock = yield* Semaphore.make(1);
   const persistLock = yield* Semaphore.make(1);
 
+  // The file can hold the only copy of a removed database's usage, so never write over an unread one.
+  let cacheWritable = true;
   const ensureLoaded = yield* Effect.cached(
     fileSystem.readFileString(cachePath).pipe(
       Effect.flatMap((raw) => decodeCacheFile(raw)),
-      Effect.catchCause(() => Effect.succeed(null)),
-      Effect.map((document) => {
-        for (const [canonical, entry] of decodeAntigravityUsageCache(document)) {
-          cache.databases.set(canonical, entry);
-        }
+      Effect.flatMap((document) => Effect.fromNullishOr(decodeAntigravityUsageCache(document))),
+      Effect.map((databases) => {
+        for (const [canonical, entry] of databases) cache.databases.set(canonical, entry);
       }),
+      Effect.catch(() =>
+        fileSystem.rename(cachePath, `${cachePath}.unreadable`).pipe(
+          Effect.andThen(Effect.logWarning("Moved the unreadable Antigravity usage cache aside.")),
+          Effect.catch((error) => {
+            if (error.reason._tag === "NotFound") return Effect.void;
+            cacheWritable = false;
+            return Effect.logWarning("Could not read or move the Antigravity usage cache.");
+          }),
+        ),
+      ),
+      Effect.uninterruptible,
     ),
   );
 
   const persistNow = Effect.gen(function* () {
-    if (!cache.dirty) return;
+    if (!cache.dirty || !cacheWritable) return;
     cache.dirty = false;
     yield* Effect.sync(() => encodeAntigravityUsageCache(cache)).pipe(
       Effect.flatMap((contents) => writeFileStringAtomically({ filePath: cachePath, contents })),
@@ -212,6 +230,7 @@ const make = Effect.gen(function* () {
     instances,
     unreadInstanceIds,
     windowStartMs,
+    retentionCutoffMs,
     fromMemory = false,
     maxStaleMs,
   }) {
@@ -290,7 +309,12 @@ const make = Effect.gen(function* () {
           ).pipe(Effect.provideService(Path.Path, path));
           return buildScanned(dirs, cachedResult, false);
         }
-        const result = yield* readAntigravityUsage(dirs, windowStartMs, cache).pipe(
+        const result = yield* readAntigravityUsage(
+          dirs,
+          windowStartMs,
+          cache,
+          retentionCutoffMs,
+        ).pipe(
           Effect.provideService(FileSystem.FileSystem, fileSystem),
           Effect.provideService(Path.Path, path),
         );
@@ -302,7 +326,39 @@ const make = Effect.gen(function* () {
     );
   });
 
-  return AntigravityUsage.of({ scan, awaitPersisted });
+  const saveDatabases: AntigravityUsage["Service"]["saveDatabases"] = Effect.fn(
+    "AntigravityUsage.saveDatabases",
+  )(function* (paths) {
+    yield* ensureLoaded;
+    return yield* scanLock.withPermit(
+      Effect.gen(function* () {
+        const databases: Array<Parameters<typeof cacheAntigravityDatabases>[0][number]> = [];
+        for (const file of paths) {
+          const canonical = yield* Effect.option(fileSystem.realPath(file));
+          if (Option.isSome(canonical))
+            databases.push({ root: "", path: file, canonical: canonical.value });
+        }
+        yield* cacheAntigravityDatabases(databases, cache).pipe(
+          Effect.provideService(Path.Path, path),
+        );
+        yield* awaitPersisted;
+        // A failed write sets `dirty` again, so nothing of this list is safe on the disk.
+        if (cache.dirty) return new Set<string>();
+        // A process can write during the save, so compare the state again.
+        const now = yield* Effect.promise(() => statDatabases(databases));
+        return new Set(
+          now
+            .filter(
+              ({ canonical, fingerprint }) =>
+                fingerprint !== null && cache.databases.get(canonical)?.fingerprint === fingerprint,
+            )
+            .map((item) => item.path),
+        );
+      }),
+    );
+  });
+
+  return AntigravityUsage.of({ scan, saveDatabases, awaitPersisted });
 });
 
 export const layer = Layer.effect(AntigravityUsage, make);
@@ -312,7 +368,7 @@ export const antigravityUsageReader: ProviderUsageReader<AntigravitySettings, An
   provider: "antigravity",
   rateModel: antigravityRateModel,
   awaitPersisted: () => AntigravityUsage.pipe(Effect.flatMap((usage) => usage.awaitPersisted)),
-  scan: ({ instances, settings, windowStartMs, fromMemory, maxStaleMs }) => {
+  scan: ({ instances, settings, windowStartMs, retentionCutoffMs, fromMemory, maxStaleMs }) => {
     const read = new Set(instances.map(({ instanceId }) => instanceId));
     const unreadInstanceIds = Object.entries(settings.providerInstances)
       .filter(
@@ -326,6 +382,7 @@ export const antigravityUsageReader: ProviderUsageReader<AntigravitySettings, An
           instances,
           unreadInstanceIds,
           windowStartMs,
+          retentionCutoffMs,
           ...(fromMemory === undefined ? {} : { fromMemory }),
           ...(maxStaleMs === undefined ? {} : { maxStaleMs }),
         }),
