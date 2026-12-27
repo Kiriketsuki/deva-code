@@ -18,6 +18,7 @@ import { runExclusive } from "./queueItemsInFlight";
 
 interface TrackedCommand extends QueueItemCommand {
   readonly id: number;
+  readonly hidden?: boolean;
   readonly itemKeys: readonly string[];
   /** Ends the check of a lost reply when later taps took over all of its items. */
   readonly check: AbortController;
@@ -74,7 +75,7 @@ export type QueueItemRunResult<A, E> =
  * Runs one command of an item and keeps its state for every card. When the reply is lost, the
  * server state decides the result. It never sends again. A later tap takes over only its own
  * items, and the check of the other ones goes on. Returns null when other work holds an item, or
- * when later taps took over all of them or a retry stayed pending until another tap was safe.
+ * when later taps took over all of them.
  */
 export async function runQueueItemCommand<A, E>(
   registry: AtomRegistry.AtomRegistry,
@@ -116,13 +117,13 @@ export async function runQueueItemCommand<A, E>(
     check: new AbortController(),
   };
   /** Changes only the entries that no later command took over. */
-  const show = (phase: TrackedCommand["phase"] | null) =>
+  const show = (phase: TrackedCommand["phase"] | null, hidden = false) =>
     registry.set(
       queueItemCommandsAtom,
       new Map(
         [...commands()].flatMap(([key, entry]) => {
           if (entry.id !== command.id) return [[key, entry] as const];
-          return phase === null ? [] : [[key, { ...entry, phase }] as const];
+          return phase === null ? [] : [[key, { ...entry, phase, hidden }] as const];
         }),
       ),
     );
@@ -172,13 +173,13 @@ export async function runQueueItemCommand<A, E>(
         }
         const own = ownIds();
         if (own.size === 0) return true;
-        const outcome = queueItemOutcome(command.attempts, snapshot, own);
+        const outcome = queueItemOutcome(command.attempts, snapshot, own, shown === "delivering");
         if (outcome.kind === "delivering") {
-          retryTimer ??= setTimeout(() => command.check.abort(), RETRY_PENDING_MS);
+          // Hide the sign but keep ownership until delivery ends or another tap takes over.
+          retryTimer ??= setTimeout(() => show("delivering", true), RETRY_PENDING_MS);
           return wait("delivering");
         }
         if (outcome.kind === "open") {
-          if (shown === "delivering") return true;
           if (shown === "checking") run.onUnconfirmed?.(result);
           return wait("unconfirmed");
         }

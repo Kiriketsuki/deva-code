@@ -569,6 +569,33 @@ describe("the sign of a running command", () => {
     expect(screen.text()).toBe("Answers sent. Agent kept working.");
   });
 
+  it.each(["sent", "failed"] as const)(
+    "reports a lost Retry that becomes %s after the sign expires",
+    async (status) => {
+      using screen = live(legacy.id);
+      await tapSend(screen);
+      await act(async () => screen.publish([]));
+      const failed = { ...saved(), steerStatus: "failed", steerDelivery: null };
+      await screen.reply(Effect.succeed({ items: [failed], decisions: [] }));
+      await screen.press("Retry");
+      await screen.reply(Effect.interrupt);
+      const pending = { ...failed, steerStatus: "pending" };
+      await screen.read(pending);
+      expect(screen.text()).toContain("The server has your retry.");
+      await screen.wait(121_000);
+      await screen.read(pending);
+      expect(screen.text()).not.toContain("The server has your retry.");
+      const before = screen.spoken().length;
+      await screen.read(status === "sent" ? saved() : failed);
+      const message =
+        status === "sent" ? "Answers sent. Agent kept working." : "Answers saved. Delivery failed.";
+      expect(screen.text()).toContain(message);
+      expect(screen.spoken().slice(before)).toEqual([message]);
+      expect(screen.button("Retry")?.disabled).toBe(status === "sent" ? undefined : false);
+      expect(commands.retry).toHaveBeenCalledOnce();
+    },
+  );
+
   it("reads the save from the server after a lost reply", async () => {
     using screen = live(legacy.id);
     await tapSend(screen);

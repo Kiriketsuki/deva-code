@@ -69,6 +69,7 @@ function QuestionBody({
   visual,
   pageKey,
   scrolls,
+  maxHeight,
   onInputFocusChange,
   editable,
   value,
@@ -80,6 +81,7 @@ function QuestionBody({
   pageKey: string;
   /** A nested scroll view would hide the input from the list that keeps it above the keyboard. */
   scrolls: boolean;
+  maxHeight: number | undefined;
   onInputFocusChange: (focused: boolean) => void;
   editable: boolean;
   value: string | undefined;
@@ -120,6 +122,7 @@ function QuestionBody({
     <ScrollView
       ref={scroll}
       className="min-h-0 shrink"
+      style={{ maxHeight }}
       contentContainerClassName="gap-2 py-2"
       keyboardShouldPersistTaps="handled"
       nestedScrollEnabled
@@ -240,6 +243,8 @@ export function ThreadQuestionsCard(
       ? receipt?.steerStatus === "failed"
       : pageOpen && (sign?.action === "send" ? lastPage : signOnPage);
   const commandSign = sign ? <QueueCommandSign sign={sign} showBusy={!buttonShowsSign} /> : null;
+  // With the controls back, cap the questions alone so the warning and buttons fit together.
+  const pinSign = pageOpen && sign && !sign.locked;
   // A delivery receipt and an earlier answer can share the card. Allow one more action row.
   const maxHeight =
     props.maxHeight !== undefined && !page && receipt && notice
@@ -254,12 +259,16 @@ export function ThreadQuestionsCard(
   return (
     <View
       className="mx-3 mb-1 overflow-hidden rounded-[20px] border border-border bg-card-alt px-3"
-      style={{ maxHeight: sheetSummary && !pageOpen ? undefined : maxHeight }}
+      style={{ maxHeight: (sheetSummary && !pageOpen) || pinSign ? undefined : maxHeight }}
     >
       {!pageOpen ? sheetSummary : null}
       {!pageOpen && (receipt || notice || sign) ? (
         maxHeight !== undefined && !sheetSummary ? (
-          <ScrollView className="min-h-0 shrink" nestedScrollEnabled>
+          <ScrollView
+            className="min-h-0 shrink"
+            keyboardShouldPersistTaps="handled"
+            nestedScrollEnabled
+          >
             {result}
           </ScrollView>
         ) : (
@@ -306,6 +315,7 @@ export function ThreadQuestionsCard(
               ) : null
             }
             scrolls={props.maxHeight !== undefined}
+            maxHeight={pinSign && maxHeight !== undefined ? maxHeight / 2 : undefined}
             onInputFocusChange={props.onInputFocusChange}
             editable={editable}
             value={
@@ -313,7 +323,6 @@ export function ThreadQuestionsCard(
             }
             onChange={(text) => change(customAnswer(page.question, page.answer, text))}
           >
-            {sign && !sign.locked ? commandSign : null}
             {feedback}
             <View className="flex-row flex-wrap items-center gap-1.5">
               <Text className="font-t3-semibold">{page.question.prompt}</Text>
@@ -389,7 +398,7 @@ export function ThreadQuestionsCard(
               })}
             </View>
           </QuestionBody>
-          {sign?.locked ? commandSign : null}
+          {commandSign}
           <View className="flex-row flex-wrap items-center justify-between gap-1.5 pb-2">
             <PillAction
               label={gt`Dismiss`}

@@ -48,9 +48,7 @@ export function QueueNoticeProvider(props: { readonly children: ReactNode }) {
     const result = { ...notice, itemKey, id: ++nextId.current };
     setNotices((all) => [
       result,
-      ...(notice.tone === "danger"
-        ? all
-        : all.filter((entry) => entry.itemKey !== itemKey || entry.tone !== "danger")),
+      ...all.filter((entry) => entry.itemKey !== itemKey || entry.tone !== "danger"),
     ]);
   }, []);
   const dismiss = useCallback((id: number) => {

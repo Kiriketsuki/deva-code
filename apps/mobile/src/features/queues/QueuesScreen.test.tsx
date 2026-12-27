@@ -803,6 +803,13 @@ it("runs one command of a card at a time and keeps its failure", async () => {
     expect(notice()?.querySelector("button")).toBeNull();
     await act(async () => vi.advanceTimersByTimeAsync(5000));
     expect(notice()?.textContent).toBe(`${UNDELIVERED}Storage`);
+    mocks.retry.mockReturnValue(
+      Effect.succeed({ targetKind: "decision", decision: overridden({ steerStatus: "failed" }) }),
+    );
+    await screen.press("Retry steer");
+    expect(mocks.retry).toHaveBeenCalledTimes(2);
+    expect(screen.container.querySelectorAll("output")).toHaveLength(1);
+    expect(notice()?.textContent).toBe(`${UNDELIVERED}Storage`);
   } finally {
     vi.useRealTimers();
   }
