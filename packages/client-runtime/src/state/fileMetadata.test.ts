@@ -216,7 +216,14 @@ describe("file metadata", () => {
 
       h.registry.set(screenPollingPausedAtom, false);
       yield* wait(2_000);
+      expect(h.batches).toHaveLength(2);
+      yield* SubscriptionRef.update(h.supervisor.state, (state) => ({
+        ...state,
+        confirmedResumes: 1,
+      }));
+      yield* wait(0);
       expect(yield* h.read("/workspace/later")).toEqual({ kind: "directory" });
+      yield* wait(20_000);
       expect(h.batches).toHaveLength(3);
     }),
   );
