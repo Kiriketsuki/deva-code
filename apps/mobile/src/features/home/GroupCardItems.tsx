@@ -209,16 +209,24 @@ function GroupCardFrame(props: {
 export function GroupCardRowShell(props: {
   readonly rail: GroupCardRail;
   readonly indentStep: number;
+  readonly isCardTop?: boolean;
   readonly children: ReactNode;
 }) {
   return (
     <GroupCardFrame
       rail={props.rail}
       indentStep={props.indentStep}
-      cardContinuesAbove
+      cardContinuesAbove={!props.isCardTop}
       cardContinuesBelow
     >
-      <View className="border-x border-border bg-card">{props.children}</View>
+      <View
+        className={cn(
+          "border-x border-border bg-card",
+          props.isCardTop && "rounded-t-xl border-t pt-2",
+        )}
+      >
+        {props.children}
+      </View>
     </GroupCardFrame>
   );
 }

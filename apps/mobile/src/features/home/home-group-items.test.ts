@@ -171,7 +171,7 @@ const describeItems = (items: ReadonlyArray<GroupCardItem>) =>
       case "group-card-part-header":
         return `(${item.part}:${item.count}${item.isCardTop ? " top" : ""})`;
       case "group-card-thread":
-        return `${item.row.item.thread.title}@${item.part}${item.hideMachine ? "" : "+m"}`;
+        return `${item.row.item.thread.title}@${item.part}${item.hideMachine ? "" : "+m"}${item.isCardTop ? " top" : ""}`;
       case "group-card-delegated-task":
         return `  task:${item.row.item.thread.title}`;
       case "group-card-quiet-toggle":
@@ -192,6 +192,69 @@ const threads = [
 ];
 
 describe("groupScreenItems", () => {
+  it("keeps a quiet Owner above Done and counts only non-leads under each heading", () => {
+    const { screen, rollup } = build(
+      [
+        shell("Owner: Sample", FARM),
+        shell("Build: Owner page", FARM, done),
+        shell("Owner: Later", FARM, snoozed),
+        shell("past", FARM, { hierarchyRole: "owner", settledOverride: "settled", settledAt: NOW }),
+        shell("ask", BARN, { hierarchyRole: "owner" }),
+        shell("Owner: Worker", BARN, { hierarchyRole: "test", ...failed }),
+        shell("pin", BARN, { groupPinnedAt: NOW }),
+      ],
+      { openQuestionPaths: [["desk:ask"]] },
+    );
+    expect(describeItems(screen("farm"))).toEqual([
+      "Owner: Sample@lead top",
+      "(done:1)",
+      "Build: Owner page@done",
+      "[/card:root d=0]",
+      "[card:Barn d=1 n=3]",
+      "ask@lead",
+      "pin@lead",
+      "(needs-a-look:1)",
+      "Owner: Worker@needs-a-look",
+      "[/card:barn d=1]",
+    ]);
+    expect(screen("farm")[5]).toMatchObject({ state: "needs-you" });
+    expect(rollup.tiles[0]).toMatchObject({ count: 5, needsYou: 1 });
+    expect(rollup.needsYou.map((thread) => thread.id)).toEqual(["ask"]);
+    expect(threadGroupContent(rollup, "farm")).toMatchObject({ settled: 1, snoozed: 1 });
+    expect(screen("farm", ["barn"]).at(-1)).toMatchObject({
+      type: "group-card-header",
+      closesCard: true,
+      stateCounts: { needsYou: 1 },
+    });
+  });
+
+  it("keeps lead order through changes to all four states without adding headings", () => {
+    const leads = [
+      shell("Orch: B", FARM, { createdAt: NOW }),
+      shell("z", FARM, { hierarchyRole: "owner", groupPinnedAt: NOW, createdAt: NOW }),
+      shell("a", FARM, { hierarchyRole: "owner", createdAt: NOW }),
+      shell("b", FARM, { hierarchyRole: "owner", createdAt: "2026-01-01T00:00:00.000Z" }),
+      shell("Orch: A", FARM, { hierarchyRole: "orch", createdAt: NOW }),
+    ];
+    const states = [{}, running, approval, done];
+    for (const shift of [0, 1]) {
+      const items = build(
+        leads.map((lead, index) => ({
+          ...lead,
+          ...states[(index + shift) % states.length],
+        })),
+      ).screen("farm");
+      expect(describeItems(items)).toEqual([
+        "z@lead top",
+        "b@lead",
+        "a@lead",
+        "Orch: A@lead",
+        "Orch: B@lead",
+        "[/card:root d=0]",
+      ]);
+    }
+  });
+
   it("builds three levels of cards with states, quiet folds, and connector rails", () => {
     const pinnedBarn: ThreadGroup = { ...BARN, pinned: true };
     const sample = [
