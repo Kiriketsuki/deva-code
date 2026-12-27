@@ -1756,7 +1756,10 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
   );
   const rowAccessibilityLabel = [
     baseAccessibilityLabel,
-    props.groupCardPart === "lead" && statePart === "quiet" && rowState === null
+    props.groupCardPart === "lead" &&
+    statePart === "quiet" &&
+    rowState === null &&
+    ownStatus !== "waiting"
       ? gt({ context: "thread state" })`Quiet`
       : null,
     questionLabel,

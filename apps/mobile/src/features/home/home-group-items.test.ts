@@ -171,7 +171,7 @@ const describeItems = (items: ReadonlyArray<GroupCardItem>) =>
       case "group-card-part-header":
         return `(${item.part}:${item.count}${item.isCardTop ? " top" : ""})`;
       case "group-card-thread":
-        return `${item.row.item.thread.title}@${item.part}${item.hideMachine ? "" : "+m"}`;
+        return `${item.row.item.thread.title}@${item.part}${item.hideMachine ? "" : "+m"}${item.isCardTop ? " top" : ""}`;
       case "group-card-delegated-task":
         return `  task:${item.row.item.thread.title}`;
       case "group-card-quiet-toggle":
@@ -206,7 +206,7 @@ describe("groupScreenItems", () => {
       { openQuestionPaths: [["desk:ask"]] },
     );
     expect(describeItems(screen("farm"))).toEqual([
-      "Owner: Sample@lead",
+      "Owner: Sample@lead top",
       "(done:1)",
       "Build: Owner page@done",
       "[/card:root d=0]",
@@ -232,7 +232,8 @@ describe("groupScreenItems", () => {
     const leads = [
       shell("Orch: B", FARM, { createdAt: NOW }),
       shell("z", FARM, { hierarchyRole: "owner", groupPinnedAt: NOW, createdAt: NOW }),
-      shell("a", FARM, { hierarchyRole: "owner", createdAt: "2026-01-01T00:00:00.000Z" }),
+      shell("a", FARM, { hierarchyRole: "owner", createdAt: NOW }),
+      shell("b", FARM, { hierarchyRole: "owner", createdAt: "2026-01-01T00:00:00.000Z" }),
       shell("Orch: A", FARM, { hierarchyRole: "orch", createdAt: NOW }),
     ];
     const states = [{}, running, approval, done];
@@ -244,7 +245,8 @@ describe("groupScreenItems", () => {
         })),
       ).screen("farm");
       expect(describeItems(items)).toEqual([
-        "z@lead",
+        "z@lead top",
+        "b@lead",
         "a@lead",
         "Orch: A@lead",
         "Orch: B@lead",

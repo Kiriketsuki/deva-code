@@ -824,6 +824,22 @@ describe("the group card row", () => {
     expect(waiting).toMatchObject({ text: ask.text, name: ask.name });
   });
 
+  it("announces Waiting without Quiet when a lead still awaits background work", async () => {
+    const { name } = await row(
+      {
+        ...doneSample,
+        thread: {
+          ...doneSample.thread,
+          runtime: { ...workingSample.thread.runtime!, status: "idle", activeRunId: null },
+          pendingBackgroundTasks: [{ taskId: "build", kind: "command", awaited: true }],
+        },
+      },
+      { ...phone, groupCardPart: "lead", groupCardState: "quiet" },
+    );
+    expect(name).toContain("Waiting");
+    expect(name).not.toContain("Quiet");
+  });
+
   it("keeps Working titles at full foreground contrast and mutes only quiet titles", async () => {
     const titleClassOf = async (
       sample: (typeof samples)[number],
