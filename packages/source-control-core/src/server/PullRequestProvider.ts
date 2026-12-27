@@ -69,6 +69,7 @@ export class PullRequestProviderError extends Schema.TaggedError<PullRequestProv
     /** The logins the server tried on the repository, by name. None of them can read it. */
     triedAccounts: Schema.optional(Schema.Array(Schema.String)),
     signOnRequired: Schema.optional(Schema.Boolean),
+    usesToken: Schema.optional(Schema.Boolean),
     cause: Schema.optional(Schema.Defect()),
   },
 ) {
@@ -94,6 +95,7 @@ export interface PullRequestProviderFailure {
   readonly rateLimitResource?: string | undefined;
   readonly accessHint?: string | undefined;
   readonly signOnRequired?: boolean | undefined;
+  readonly usesToken?: boolean | undefined;
 }
 
 export interface ProviderChangeRequest {

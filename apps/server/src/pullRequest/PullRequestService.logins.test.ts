@@ -165,3 +165,26 @@ it.effect("starts a repository from the top when its cursor belongs to another l
       }),
   ),
 );
+
+it.effect("asks no other login for a comment, also not in the permission check before it", () =>
+  withService({ "sample-org/app": { readers: ["work"], pullRequests: [2] } }, (service, github) =>
+    Effect.gen(function* () {
+      const comment = service.comment({
+        projectId: ProjectId.make("sample-org-app"),
+        repository: "sample-org/app",
+        number: 2,
+        body: "Looks good.",
+      });
+      yield* Effect.flip(comment);
+      expect(github.questions()).toEqual([]);
+      expect(github.requests.every(({ login }) => login === "personal")).toBe(true);
+      // A read finds the login. The next comment uses it from the first request.
+      const { accounts } = yield* service.list({ state: "open" });
+      expect(accounts).toEqual({ "github.com sample-org/app": "work" });
+      github.requests.length = 0;
+      yield* Effect.exit(comment);
+      expect(github.requests.length).toBeGreaterThan(0);
+      expect(github.requests.every(({ login }) => login === "work")).toBe(true);
+    }),
+  ),
+);

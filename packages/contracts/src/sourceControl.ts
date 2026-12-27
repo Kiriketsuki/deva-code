@@ -206,6 +206,8 @@ export const RepositoryReadErrorFields = {
   triedAccounts: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
   /** The organization wants a login to sign in through its single sign-on first. */
   signOnRequired: Schema.optional(Schema.Boolean),
+  /** A saved token or one from the environment was refused. It outranks every account rule. */
+  usesToken: Schema.optional(Schema.Boolean),
 };
 
 /**

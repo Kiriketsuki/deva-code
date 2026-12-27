@@ -594,6 +594,7 @@ const make = Effect.gen(function* () {
                 : {}),
               ...(page.failure.reason === "failed" ? {} : { reason: page.failure.reason }),
               ...page.failure.unreadable,
+              ...(page.failure.usesToken === true ? { usesToken: true } : {}),
             });
             return;
           }
@@ -690,24 +691,28 @@ const make = Effect.gen(function* () {
       Effect.tap((project) =>
         input.refresh === true ? invalidateDetail(project, input.key) : Effect.void,
       ),
-      Effect.flatMap((project) =>
-        Effect.map(credentialScopeOf(project), (credential) => ({ project, credential })),
-      ),
-      Effect.flatMap(({ project, credential }) =>
-        Cache.get(
-          details,
-          new DetailRead(
-            detailCacheKey(project, credential, input.key),
-            project.api
-              .getIssue({
-                cwd: project.project.workspaceRoot,
-                host: project.host,
-                scope: project.scope,
-                key: input.key,
-              })
-              .pipe(Effect.mapError(toIssueError("detail"))),
-          ),
-        ).pipe(Effect.map((issue) => toDetail(project, issue))),
+      Effect.flatMap(
+        Effect.fnUntraced(function* (project) {
+          const readOf = (credential: string) =>
+            new DetailRead(
+              detailCacheKey(project, credential, input.key),
+              project.api
+                .getIssue({
+                  cwd: project.project.workspaceRoot,
+                  host: project.host,
+                  scope: project.scope,
+                  key: input.key,
+                })
+                .pipe(Effect.mapError(toIssueError("detail"))),
+            );
+          const credential = yield* credentialScopeOf(project);
+          const issue = yield* Cache.get(details, readOf(credential));
+          // The read can find another login. Its answer must not stand under the first one.
+          const serving = yield* credentialScopeOf(project);
+          if (serving === credential) return toDetail(project, issue);
+          yield* Cache.invalidate(details, readOf(credential));
+          return toDetail(project, yield* Cache.get(details, readOf(serving)));
+        }),
       ),
     );
 

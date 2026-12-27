@@ -622,7 +622,6 @@ export class GitHubPullRequestApi extends Context.Service<
     readonly getViewerLogin: (input: {
       readonly cwd: string;
       readonly host: string;
-      readonly repository?: string;
     }) => Effect.Effect<string, GitHubPullRequestApiError>;
 
     readonly listPullRequests: (input: {

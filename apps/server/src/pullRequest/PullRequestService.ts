@@ -92,6 +92,7 @@ import * as PullRequestFilesViewed from "../persistence/PullRequestFilesViewed.t
 import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
 import * as SourceControlProviderRegistry from "../sourceControl/SourceControlProviderRegistry.ts";
 import type { SourceControlProviderContext } from "@deva/source-control-core/server/SourceControlProvider";
+import { InRepositoryWrite } from "@deva/source-control-core/server/RepositoryWrite";
 import * as SourceControlRateLimit from "@deva/source-control-core/server/SourceControlRateLimit";
 import {
   type ProviderArtifacts,
@@ -436,6 +437,7 @@ const sharedProjectReads = Context.Reference<{
 
 interface RepositoryBatch {
   readonly key: string;
+  readonly host: string;
   readonly entries: ReadonlyArray<PullRequestListEntry>;
   readonly errors: ReadonlyArray<PullRequestListProjectError>;
   readonly truncated: boolean;
@@ -555,6 +557,7 @@ function listProjectError(
     ...(error == null || error.reason === "failed" ? {} : { reason: error.reason }),
     ...(error?.triedAccounts === undefined ? {} : { triedAccounts: error.triedAccounts }),
     ...(error?.signOnRequired === true ? { signOnRequired: true } : {}),
+    ...(error?.usesToken === true ? { usesToken: true } : {}),
   };
 }
 
@@ -1616,6 +1619,8 @@ const make = Effect.gen(function* () {
     readonly kind: SourceControlProviderKind;
     readonly viewer: string | null;
     readonly error: PullRequestProviderError | null;
+    /** The repository left the scope during the read, so this viewer is not the scope's. */
+    readonly moved?: true;
   };
   // Every grouping of repositories goes through this key: a group is read with one credential, so
   // it can share a viewer, a batched search and a line-count read without mixing two accounts.
@@ -1675,7 +1680,9 @@ const make = Effect.gen(function* () {
                   )
                 : Effect.void,
             ),
-            Effect.map(({ kept: _kept, ...result }) => result),
+            Effect.map(({ kept, ...result }): ResolvedViewer =>
+              kept ? result : { ...result, moved: true },
+            ),
             Effect.catch((error) =>
               Effect.succeed({
                 host,
@@ -1693,7 +1700,9 @@ const make = Effect.gen(function* () {
       capacity: VIEWER_CACHE_CAPACITY,
       // Share cold-page lookups briefly; keep failures retryable.
       timeToLive: (exit) =>
-        Exit.isSuccess(exit) && exit.value.error === null ? Duration.seconds(1) : Duration.zero,
+        Exit.isSuccess(exit) && exit.value.error === null && exit.value.moved !== true
+          ? Duration.seconds(1)
+          : Duration.zero,
     },
   );
 
@@ -1994,6 +2003,7 @@ const make = Effect.gen(function* () {
                     );
               return {
                 key,
+                host: project.host,
                 entries: items
                   .filter((item) => matchesRowFilters(item, input.filters, viewer))
                   .map((item) => toEntry({ project, item, viewer, observedAt })),
@@ -2019,6 +2029,7 @@ const make = Effect.gen(function* () {
             Effect.catch((error): Effect.Effect<RepositoryBatch> =>
               Effect.succeed({
                 key,
+                host: project.host,
                 entries: [],
                 errors: [listProjectError(project, error)],
                 // A continuation keeps its cursor so the next load retries the slice that failed.
@@ -2139,6 +2150,7 @@ const make = Effect.gen(function* () {
                     );
               return Effect.succeed({
                 key: project.cursorKey,
+                host: project.host,
                 entries: items
                   .filter((item) => matchesRowFilters(item, input.filters, viewer))
                   .map((item) => toEntry({ project, item, viewer, observedAt })),
@@ -2233,6 +2245,13 @@ const make = Effect.gen(function* () {
 
     return {
       viewers: viewers as PullRequestListResult["viewers"],
+      accounts: Object.fromEntries(
+        batches.flatMap((batch) =>
+          batch.errors.length > 0 || batch.viewer === viewers[batch.host]
+            ? []
+            : [[batch.key, batch.viewer]],
+        ),
+      ),
       providers,
       entries,
       errors: [...unreadable, ...batches.flatMap((batch) => batch.errors)],
@@ -5124,7 +5143,11 @@ const make = Effect.gen(function* () {
         // The read can teach the provider another login. Its parts then belong to two of them, so
         // read again, whole and under the cache key of the login that serves the repository now.
         const { credentialScope } = yield* withCredentialScope(project);
-        return credentialScope === project.credentialScope ? value : yield* readAs(credentialScope);
+        if (credentialScope === project.credentialScope) return value;
+        // The caches hold the mixed answer under the first login, which can serve again later.
+        yield* invalidateRefCache(ref);
+        bumpRefEpoch(ref);
+        return yield* readAs(credentialScope);
       });
 
   // Cache small filename lists even when patches exceed limits, avoiding diff refetches on file expansion.
@@ -5252,6 +5275,11 @@ const make = Effect.gen(function* () {
     Effect.forkIn(scope),
   );
 
+  const asWrite =
+    <I, A, E>(method: (input: I) => Effect.Effect<A, E>) =>
+    (input: I) =>
+      method(input).pipe(Effect.provideService(InRepositoryWrite, true));
+
   return PullRequestService.of({
     withSharedProjectReads,
     routing,
@@ -5270,7 +5298,7 @@ const make = Effect.gen(function* () {
     batchesReads,
     mergeLandsStack,
     stack: credentialCached(stack),
-    linkStack: credentialCached(linkStack, "write"),
+    linkStack: asWrite(credentialCached(linkStack, "write")),
     subscribeMerges: PubSub.subscribe(mergedPullRequests).pipe(
       Effect.map((subscription) => Stream.fromSubscription(subscription)),
     ),
@@ -5311,24 +5339,24 @@ const make = Effect.gen(function* () {
     diff: credentialCached(diff),
     diffFileContents,
     filesViewed: credentialCached(filesViewed),
-    setFilesViewed,
+    setFilesViewed: asWrite(setFilesViewed),
     changeBreakdown: credentialCached((input) =>
       Cache.get(changeBreakdownCache, refCacheKey(input)),
     ),
-    runAction: runActionAndInvalidate,
+    runAction: asWrite(runActionAndInvalidate),
     checkLogs,
-    rerunChecks,
-    update: invalidatedByMutation(update),
-    comment: invalidatedByMutation(comment),
-    updateComment: invalidatedByMutation(updateComment),
-    submitReview: invalidatedByMutation(submitReview),
-    replyToThread: invalidatedByMutation(replyToThread),
-    setThreadResolution: invalidatedByMutation(setThreadResolution),
-    setReaction: invalidatedByMutation(setReaction),
+    rerunChecks: asWrite(rerunChecks),
+    update: asWrite(invalidatedByMutation(update)),
+    comment: asWrite(invalidatedByMutation(comment)),
+    updateComment: asWrite(invalidatedByMutation(updateComment)),
+    submitReview: asWrite(invalidatedByMutation(submitReview)),
+    replyToThread: asWrite(invalidatedByMutation(replyToThread)),
+    setThreadResolution: asWrite(invalidatedByMutation(setThreadResolution)),
+    setReaction: asWrite(invalidatedByMutation(setReaction)),
     reviewerCandidates,
-    requestReviewers: invalidatedByMutation(requestReviewers),
+    requestReviewers: asWrite(invalidatedByMutation(requestReviewers)),
     labelCandidates,
-    setLabels: invalidatedByMutation(setLabels),
+    setLabels: asWrite(invalidatedByMutation(setLabels)),
     invalidate,
   });
 });

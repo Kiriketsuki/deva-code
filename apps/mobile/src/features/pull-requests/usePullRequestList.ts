@@ -14,6 +14,7 @@ import {
 import type { EnvironmentId, PullRequestDiffStat, PullRequestListInput } from "@deva/contracts";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
+import { readAsOtherLogins } from "@deva/client-runtime/pull-request-list-merge";
 import { AsyncResult, Atom, type AtomRegistry } from "effect/reactivity";
 import { type M, getMessages, msg, useMessages } from "gt-react-native";
 import { use, useMemo, useState } from "react";
@@ -111,11 +112,10 @@ async function loadNextPages(
       if (signal.aborted) return;
       if (response._tag === "Failure") throw squashAtomCommandFailure(response);
       const pagesAtom = pullRequestListPagesFamily(pullRequestListPagesKey(target));
-      const next = appendPullRequestListPage(
-        currentPages((atom) => registry.get(atom), target) ?? pages,
-        response.value,
-        input,
-      );
+      const current = currentPages((atom) => registry.get(atom), target) ?? pages;
+      // A newer first page can come from another login. This page then continues an older list.
+      if (current.head !== pages.head && readAsOtherLogins(current.head, pages.head)) return;
+      const next = appendPullRequestListPage(current, response.value, input);
       const sameAsSent =
         JSON.stringify(Object.entries(input.cursors ?? pages.nextCursors).sort()) ===
         JSON.stringify(Object.entries(next.nextCursors).sort());

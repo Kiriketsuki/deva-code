@@ -150,7 +150,11 @@ function gitHubProviderFailure(
         ...(error.signOnRequired === true ? { signOnRequired: true } : {}),
       };
     case "GitHubApiNotFoundError":
-      return { reason: "not-found", accessHint: error.accessHint };
+      return {
+        reason: "not-found",
+        accessHint: error.accessHint,
+        ...(GitHubRequestPolicy.refusedToken(error) ? { usesToken: true } : {}),
+      };
     default:
       return { reason: "failed" };
   }
@@ -978,9 +982,10 @@ export const make = Effect.gen(function* () {
     const mayDiffer =
       (yield* leftScope(input.host, input.credentialScope)) ||
       (yield* reads.learnedLogin(input.host, input.repository)) !== undefined;
+    // Without a repository the API takes the credential held here, which the list uses too.
     const viewer = mayDiffer
       ? yield* cli
-          .getViewerLogin({ cwd: input.cwd, host: input.host, repository: input.repository })
+          .getViewerLogin({ cwd: input.cwd, host: input.host })
           .pipe(Effect.mapError(fail("getViewer")))
       : input.viewer;
     const moved = viewer !== input.viewer;

@@ -103,7 +103,7 @@ export function groupRepositoryReadErrors(
     const held = groups.get(key);
     const name = repository ?? error.projectTitle;
     const names = held?.names ?? [];
-    const usesToken = TOKEN_HINT.test(detail);
+    const usesToken = error.usesToken === true || TOKEN_HINT.test(detail);
     const has = names.some((other) => other.toLowerCase() === name.toLowerCase());
     groups.set(key, {
       key,

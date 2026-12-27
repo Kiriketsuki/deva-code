@@ -467,6 +467,11 @@ export const PullRequestListResult = Schema.Struct({
   truncated: Schema.Boolean,
   nextCursors: PullRequestListCursors,
   restarted: RestartedListCursors,
+  /**
+   * The login of each repository that another one than `viewers` reads, by cursor key. Absent from
+   * servers that predate it.
+   */
+  accounts: Schema.optional(Schema.Record(TrimmedNonEmptyString, TrimmedNonEmptyString)),
 });
 export type PullRequestListResult = typeof PullRequestListResult.Type;
 

@@ -1859,8 +1859,8 @@ it.effect("names the login that completed a detail read, not the one it started 
             Effect.sync(() => {
               reads.push(login);
               // The first read finds out that another login can see the repository.
-              login = "work";
-              return hostedChangeRequest("Body");
+              if (reads.length === 1) login = "work";
+              return hostedChangeRequest(`Read ${reads.length}`);
             }),
         }),
       ],
@@ -1869,8 +1869,11 @@ it.effect("names the login that completed a detail read, not the one it started 
     expect(yield* service.detail(ref)).toMatchObject({ viewer: "work" });
     expect(reads).toEqual(["personal", "work"]);
     // The answer stands in the cache of the login that serves the repository now.
-    expect(yield* service.detail(ref)).toMatchObject({ viewer: "work" });
+    expect(yield* service.detail(ref)).toMatchObject({ viewer: "work", body: "Read 2" });
     expect(reads).toHaveLength(2);
+    // The first login serves again. The mixed first answer must not come back.
+    login = "personal";
+    expect(yield* service.detail(ref)).toMatchObject({ viewer: "personal", body: "Read 3" });
   }),
 );
 it.effect("fills in the line counts for the rows it is given", () =>

@@ -167,6 +167,9 @@ export const make = Effect.gen(function* () {
           ? `GitHub returned an unreadable ${operation} response.`
           : FAILURE_DETAIL[reasonFor(error)],
         ...("retryAt" in error && error.retryAt !== undefined ? { retryAt: error.retryAt } : {}),
+        ...(error._tag === "GitHubApiNotFoundError" && GitHubRequestPolicy.refusedToken(error)
+          ? { usesToken: true }
+          : {}),
         ...("signOnRequired" in error && error.signOnRequired === true
           ? { unreadable: { reason: "forbidden", triedAccounts: [], signOnRequired: true } }
           : {}),

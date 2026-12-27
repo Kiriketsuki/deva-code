@@ -125,6 +125,10 @@ export class GitHubApiNotFoundError extends Schema.TaggedError<GitHubApiNotFound
   }
 }
 
+/** A saved token or one from the environment was refused, which no account rule can change. */
+export const refusedToken = (error: GitHubApiNotFoundError): boolean =>
+  error.accessHint !== undefined && (error.credential === "settings" || error.credential === "env");
+
 export class GitHubApiResponseError extends Schema.TaggedError<GitHubApiResponseError>()(
   "GitHubApiResponseError",
   {
@@ -252,7 +256,9 @@ export type GitHubAnswer<A> = {
       /** GitHub left part of the answer out as not found or forbidden for this credential. */
       readonly withheld?: boolean;
     }
-  | { readonly _tag: "RateLimited" | "SecondaryRateLimited" | "Unauthorized" | "NotFound" }
+  | { readonly _tag: "RateLimited" | "SecondaryRateLimited" | "Unauthorized" }
+  /** `repositoryHidden` says that the request named the repository itself. */
+  | { readonly _tag: "NotFound"; readonly repositoryHidden?: boolean }
   | { readonly _tag: "Failed"; readonly messages?: ReadonlyArray<string> | undefined }
 );
 
@@ -527,6 +533,7 @@ export const make = Effect.gen(function* () {
         case "NotFound":
           return yield* new GitHubApiNotFoundError({
             ...context,
+            ...(answer.repositoryHidden === true ? { repositoryHidden: true } : {}),
             ...(held.source === undefined ? {} : { credential: held.source }),
             ...(held.account === undefined ? {} : { account: held.account }),
           });

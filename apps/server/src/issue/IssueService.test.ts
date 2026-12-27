@@ -572,6 +572,33 @@ describe("IssueService", () => {
   );
 });
 
+it.effect("keeps no issue under a login that did not read it", () =>
+  Effect.gen(function* () {
+    let login = "personal";
+    const reads: Array<string> = [];
+    const service = yield* makeService({
+      projects: [project({ id: "app", repository: "acme/app" })],
+      trackers: [
+        fakeTracker({
+          credentialScope: () => Effect.sync(() => login),
+          getIssue: (input) =>
+            Effect.sync(() => {
+              reads.push(login);
+              // The first read finds out that another login can see the repository.
+              if (reads.length === 1) login = "work";
+              return { ...issue(input.key), title: `Read ${reads.length}` };
+            }),
+        }),
+      ],
+    });
+    const ref = { tracker: GITHUB, scope: "acme/app", key: "12", projectId: "app" as ProjectId };
+    expect(yield* service.detail(ref)).toMatchObject({ title: "Read 2" });
+    login = "personal";
+    expect(yield* service.detail(ref)).toMatchObject({ title: "Read 3" });
+    expect(reads).toEqual(["personal", "work", "personal"]);
+  }),
+);
+
 describe("IssueService with a standalone tracker", () => {
   it.effect("reads each project's team as the account it is bound with", () =>
     Effect.gen(function* () {

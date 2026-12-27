@@ -121,6 +121,26 @@ export function mergePullRequestLists(
   };
 }
 
+type ListLogins = Pick<PullRequestListResult, "viewers" | "accounts">;
+
+/** Whether two answers read any repository as different logins. */
+export const readAsOtherLogins = (left: ListLogins, right: ListLogins): boolean => {
+  const of = ({ viewers, accounts }: ListLogins) =>
+    JSON.stringify([viewers, accounts].map((logins) => Object.entries(logins ?? {}).sort()));
+  return of(left) !== of(right);
+};
+
+/** Drops held rows of a login that no longer reads their repository, by a newer first page. */
+export function withoutEarlierLogins<
+  Row extends Pick<PullRequestListEntry, "host" | "repository" | "viewer">,
+>(rows: ReadonlyArray<Row>, { viewers, accounts }: ListLogins): ReadonlyArray<Row> {
+  if (accounts === undefined) return rows;
+  return rows.filter((row) => {
+    const login = accounts[`${row.host} ${row.repository.toLowerCase()}`] ?? viewers[row.host];
+    return row.viewer === undefined || login === undefined || row.viewer === login;
+  });
+}
+
 export interface AssignableProject {
   readonly id: ProjectId;
   readonly environmentId: EnvironmentId;

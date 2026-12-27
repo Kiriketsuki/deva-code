@@ -350,6 +350,21 @@ describe("choices of a person", () => {
   );
   it.effect("keeps an environment token", () => unread({}, { GH_TOKEN: fakeGitHubToken(DEFAULT) }));
 
+  it.effect("names a refused token, which no account rule can replace", () =>
+    run(
+      twoOwners,
+      ({ instance }) =>
+        Effect.gen(function* () {
+          expect(yield* Effect.flip(listOf(instance, "sample-org/app"))).toMatchObject({
+            usesToken: true,
+          });
+          const issues = instance.issues!.listIssues(issueInput("sample-org/app"));
+          expect(yield* Effect.flip(issues)).toMatchObject({ usesToken: true });
+        }),
+      { settings: savedToken(DEFAULT) },
+    ),
+  );
+
   it.effect("gives way to a new rule and forgets the learned login", () =>
     run(twoOwners, ({ instance, settings }) =>
       Effect.gen(function* () {
@@ -517,6 +532,26 @@ describe("the learned login", () => {
     ),
   );
 
+  it.effect("ends when a direct read of the repository is refused", () =>
+    run(
+      twoOwners,
+      ({ github, instance }) =>
+        Effect.gen(function* () {
+          yield* listOf(instance, "sample-org/app");
+          github.state.repositories = { "sample-org/app": { readers: ["third"] } };
+          github.requests.length = 0;
+          yield* Effect.exit(
+            instance.sourceControl.getRepositoryCloneUrls({
+              cwd: "/repo",
+              repository: "sample-org/app",
+            }),
+          );
+          expect(github.requests.at(-1)).toMatchObject({ login: "third" });
+        }),
+      { logins: [DEFAULT, WORK, "third"] },
+    ),
+  );
+
   it.effect("serves the artifacts of a pull request too", () =>
     run(twoOwners, ({ github, instance }) =>
       Effect.gen(function* () {
@@ -578,6 +613,12 @@ describe("a verdict that no login can read a repository", () => {
         github.state.unanswered = [WORK];
         const error = yield* Effect.flip(listOf(instance, "sample-org/app"));
         expect(error.triedAccounts).toBeUndefined();
+        const issues = instance.issues!.listIssues(issueInput("sample-org/app"));
+        const asked = github.questions().length;
+        // The search stays empty, so the refusal must not turn into an empty list.
+        expect(yield* Effect.flip(issues)).toMatchObject({ reason: "not-found" });
+        expect(yield* Effect.flip(issues)).toMatchObject({ reason: "not-found" });
+        expect(github.questions()).toHaveLength(asked);
         github.state.unanswered = [];
         yield* TestClock.adjust("61 seconds");
         expect(numbers(yield* listOf(instance, "sample-org/app"))).toEqual([2]);

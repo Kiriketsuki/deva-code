@@ -321,3 +321,28 @@ describe("mobile PR scan and filters", () => {
     ).toEqual([11]);
   });
 });
+
+it("drops the rows of the earlier login when a new first page comes from another one", () => {
+  const page = (viewer: string, numbers: ReadonlyArray<number>): PullRequestListResult => ({
+    viewers: { "github.com": "personal" } as PullRequestListResult["viewers"],
+    accounts: viewer === "personal" ? {} : { "github.com sample-org/app": viewer },
+    providers: [],
+    entries: [
+      ...numbers.map((number) => entry(number, { repository: "sample-org/app", viewer })),
+      entry(90, { repository: "sample-user/notes", viewer: "personal" }),
+    ],
+    errors: [],
+    truncated: true,
+    nextCursors: {},
+  });
+  const first = pullRequestListHead(null, page("personal", [1]));
+  const continued = appendPullRequestListPage(first, page("personal", [2]), {
+    state: "open",
+    limit: PR_LIST_PAGE_SIZE,
+  });
+  const refreshed = pullRequestListHead(continued, page("work", [3]));
+  expect(refreshed.entries.map(({ number }) => number).sort()).toEqual([3, 90]);
+  // A server without `accounts` cannot say which rows are old, so they stay.
+  const { accounts: _accounts, ...older } = page("work", [3]);
+  expect(pullRequestListHead(continued, older).entries).toHaveLength(4);
+});

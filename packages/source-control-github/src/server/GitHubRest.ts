@@ -100,13 +100,20 @@ function restErrorMessages(body: string): ReadonlyArray<string> | undefined {
 function classify(input: {
   readonly answer: GitHubRestResponse;
   readonly acceptNotModified: boolean;
+  readonly namesRepository: boolean;
 }): GitHubRequestPolicy.GitHubAnswer<GitHubRestResponse> {
   const { status, headers, body } = input.answer;
   const meta = { status, headers };
   const limit = GitHubRequestPolicy.rateLimitTag({ status, headers, body });
   if (limit) return { _tag: limit, ...meta };
   if (status === 401) return { _tag: "Unauthorized", ...meta };
-  if (status === 404) return { _tag: "NotFound", ...meta };
+  if (status === 404) {
+    return {
+      _tag: "NotFound",
+      ...(input.namesRepository ? { repositoryHidden: true } : {}),
+      ...meta,
+    };
+  }
   if ((status >= 200 && status < 300) || (status === 304 && input.acceptNotModified)) {
     return { _tag: "Ok", value: input.answer, ...meta };
   }
@@ -128,6 +135,8 @@ export const make = Effect.gen(function* () {
     readonly allowReserve: boolean;
     readonly acceptNotModified: boolean;
     readonly discardSuccessBody: boolean;
+    /** The path is a repository itself, so "not found" is about the repository. */
+    readonly namesRepository: boolean;
   }) {
     const host = normalizeHost(input.host);
     // Query strings can expose SHAs or branches in traces.
@@ -175,7 +184,11 @@ export const make = Effect.gen(function* () {
             truncated: collected.truncated,
             invalidUtf8: collected.invalidUtf8,
           };
-          return classify({ answer, acceptNotModified: input.acceptNotModified });
+          return classify({
+            answer,
+            acceptNotModified: input.acceptNotModified,
+            namesRepository: input.namesRepository,
+          });
         }).pipe(
           Effect.scoped,
           Effect.mapError(
@@ -214,6 +227,7 @@ export const make = Effect.gen(function* () {
           allowReserve: input.allowReserve ?? interactive,
           acceptNotModified: input.ifNoneMatch !== undefined,
           discardSuccessBody: input.discardSuccessBody === true,
+          namesRepository: /^\/?repos\/[^/?]+\/[^/?]+$/.test(input.path),
         }),
       ),
     );

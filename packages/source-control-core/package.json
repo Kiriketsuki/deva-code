@@ -11,6 +11,10 @@
       "types": "./src/shared/threadPullRequests.ts",
       "import": "./src/shared/threadPullRequests.ts"
     },
+    "./server/RepositoryWrite": {
+      "types": "./src/server/RepositoryWrite.ts",
+      "import": "./src/server/RepositoryWrite.ts"
+    },
     "./server/diffFileRevisions": {
       "types": "./src/server/diffFileRevisions.ts",
       "import": "./src/server/diffFileRevisions.ts"

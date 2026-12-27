@@ -1,4 +1,5 @@
 import { normalizeHost } from "@deva/source-control-core/server/pullRequestUtils";
+import { InRepositoryWrite } from "@deva/source-control-core/server/RepositoryWrite";
 import * as SourceControlRateLimit from "@deva/source-control-core/server/SourceControlRateLimit";
 import * as HostProcess from "@deva/shared/HostProcess";
 import * as Clock from "effect/Clock";
@@ -48,7 +49,8 @@ type Verdict =
       readonly fingerprints: ReadonlyArray<string>;
       readonly why: UnreadableRepository;
     }
-  | { readonly _tag: "Unclear" };
+  /** `refused` is a credential that GitHub refused, although another login gave no answer. */
+  | { readonly _tag: "Unclear"; readonly refused?: string };
 
 type Outcome = Verdict | { readonly _tag: "LoginChanged" };
 
@@ -288,7 +290,10 @@ export const make = Effect.gen(function* () {
     // GitHub hides the repository now, so an older proof that this login reads it has ended.
     if (known !== undefined && !(known._tag === "Readable" && refusal === "hidden")) return known;
     const logins = yield* loginsOf(host);
-    if (Option.isNone(logins)) return yield* record(host, repository, { _tag: "Unclear" });
+    const refused = { _tag: "Unclear", refused: current.fingerprint } as const;
+    if (Option.isNone(logins)) {
+      return yield* record(host, repository, refusal === "hidden" ? refused : { _tag: "Unclear" });
+    }
     const others = yield* otherCredentials(host, repository, logins.value, current);
     const [own, ...answers] = yield* Effect.forEach(
       [current, ...others.credentials],
@@ -324,7 +329,7 @@ export const make = Effect.gen(function* () {
       return { _tag: "LoginChanged" };
     }
     if (!others.complete || answers.some(({ access }) => access._tag === "Unknown")) {
-      return yield* record(host, repository, { _tag: "Unclear" });
+      return yield* record(host, repository, refused);
     }
     const refusals = [own, ...answers].flatMap(({ access }) =>
       access._tag === "Refused" ? [access] : [],
@@ -374,7 +379,9 @@ export const make = Effect.gen(function* () {
     const repository = input.repository?.trim() ?? "";
     const attempt = api.withRepositoryAccount(input, effect);
     const outer = yield* GitHubRequestPolicy.GitHubCredentialRepository;
-    if (!REPOSITORY.test(repository) || outer?.host === host) return yield* attempt;
+    if (!REPOSITORY.test(repository) || outer?.host === host || (yield* InRepositoryWrite)) {
+      return yield* attempt;
+    }
     const pinned = (yield* GitHubRequestPolicy.PinnedGitHubCredential) !== null;
 
     for (let changes = 0; ; changes++) {
@@ -403,7 +410,8 @@ export const make = Effect.gen(function* () {
     const held = yield* Effect.option(api.credential(host));
     if (Option.isNone(held)) return;
     const known = yield* recorded(host, repository, held.value.fingerprint);
-    if (known?._tag === "Readable" || known?._tag === "Unclear") return;
+    if (known?._tag === "Readable") return;
+    if (known?._tag === "Unclear" && known.refused !== held.value.fingerprint) return;
     const hidden = new GitHubRequestPolicy.GitHubApiNotFoundError({
       host,
       operation: "getRepositoryAccess",
@@ -411,7 +419,7 @@ export const make = Effect.gen(function* () {
       ...(held.value.source === undefined ? {} : { credential: held.value.source }),
       ...(held.value.account === undefined ? {} : { account: held.value.account }),
     });
-    if (known?._tag === "Unreadable") return yield* hidden;
+    if (known !== undefined) return yield* hidden;
     const answer = yield* Effect.result(readRepository(host, repository));
     if (Result.isSuccess(answer)) {
       yield* record(host, repository, {

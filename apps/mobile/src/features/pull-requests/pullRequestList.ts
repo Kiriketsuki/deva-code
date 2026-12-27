@@ -7,6 +7,7 @@ import {
   combinePullRequestFilters,
   parsePullRequestQuery,
 } from "@deva/client-runtime/pull-request-query";
+import { withoutEarlierLogins } from "@deva/client-runtime/pull-request-list-merge";
 import { withoutRestarted } from "@deva/client-runtime/repository-read-errors";
 import {
   ProjectId,
@@ -213,7 +214,14 @@ export function pullRequestListHead(
 ): PullRequestListPages {
   if (previous?.head === head) return previous;
   return previous?.continued
-    ? { ...previous, head, entries: mergePullRequestListEntries(previous.entries, head.entries) }
+    ? {
+        ...previous,
+        head,
+        entries: mergePullRequestListEntries(
+          withoutEarlierLogins(previous.entries, head),
+          head.entries,
+        ),
+      }
     : {
         head,
         entries: head.entries,
