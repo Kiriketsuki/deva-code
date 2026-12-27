@@ -25,6 +25,7 @@ const mocks = vi.hoisted(() => ({
   status: vi.fn(),
   refs: vi.fn(),
   readFile: vi.fn(),
+  names: vi.fn(),
   session: vi.fn(),
   presentation: vi.fn(),
   registry: vi.fn(),
@@ -106,7 +107,7 @@ vi.mock("../../state/use-composer-drafts", () => ({
     draft.text === "" && draft.attachments.length === 0,
 }));
 
-vi.mock("../../state/peerLinks", () => ({ useLinkedEnvironments: () => new Map() }));
+vi.mock("../../state/peerLinks", () => ({ useLinkedEnvironments: mocks.names }));
 vi.mock("../../state/project-has-threads", () => ({ useProjectHasThreads: () => false }));
 vi.mock("../../state/workspace", () => ({
   useConnectionsReady: () => true,
@@ -209,6 +210,7 @@ function setup() {
   mocks.session.mockReturnValue(session);
   const file = Atom.make(AsyncResult.success({ exists: true, contents: "{}" }));
   mocks.readFile.mockReturnValue(file);
+  mocks.names.mockReturnValue(new Map());
 
   const empty: ComposerDraft = { text: "", attachments: [] };
   const drafts = Atom.make<Record<string, ComposerDraft>>({}).pipe(Atom.keepAlive);
@@ -268,11 +270,21 @@ function setup() {
     get current() {
       return current;
     },
-    async render(active: boolean, pickOnMount?: EnvironmentProject, routeDraftId?: string) {
+    async render(
+      active: boolean,
+      pickOnMount?: EnvironmentProject,
+      routeDraftId?: string,
+      route: "draft" | "picker" | "none" = "draft",
+    ) {
       await act(async () =>
         root.render(
           <RegistryContext.Provider value={registry}>
-            <NewTaskFlowProvider active={active} flowKey="test-flow" routeDraftId={routeDraftId}>
+            <NewTaskFlowProvider
+              active={active}
+              flowKey={route === "draft" ? "test-flow" : undefined}
+              routeDraftId={routeDraftId}
+              projectPickerOpen={route === "picker"}
+            >
               <Probe pickOnMount={pickOnMount} />
             </NewTaskFlowProvider>
           </RegistryContext.Provider>,
@@ -296,6 +308,47 @@ function setup() {
     },
   };
 }
+
+it.each(["draft", "picker", "covered draft"] as const)(
+  "keeps project defaults at the root but reads link names only when the %s opens",
+  async (route) => {
+    using screen = setup();
+    const reads: string[] = [];
+    const files = Atom.family((path: string) =>
+      Atom.make(() => {
+        reads.push(path);
+        return AsyncResult.success({ exists: path === "t3.json", contents: "{}" });
+      }),
+    );
+    mocks.readFile.mockImplementation(({ input }) => files(input.relativePath));
+    const names = Atom.family((id: string | null) =>
+      Atom.make(() => {
+        if (id !== null) reads.push(`links:${id}`);
+        return new Map();
+      }),
+    );
+    mocks.names.mockImplementation(function useNames(id: string | null) {
+      return useAtomValue(names(id));
+    });
+
+    await screen.render(false, undefined, undefined, "none");
+    expect(reads).toEqual(["deva.json", "t3.json"]);
+    await screen.render(
+      route === "draft",
+      undefined,
+      undefined,
+      route === "picker" ? "picker" : "draft",
+    );
+    expect(reads).toEqual(["deva.json", "t3.json", "links:one"]);
+    await screen.render(true);
+    // A picker can cover the draft while its route stays on the stack.
+    await screen.render(false);
+    expect(mocks.names).toHaveBeenLastCalledWith("one");
+    expect(reads).toEqual(["deva.json", "t3.json", "links:one"]);
+    await screen.render(false, undefined, undefined, "none");
+    expect(mocks.names).toHaveBeenLastCalledWith(null);
+  },
+);
 
 it("keeps the draft on a project the screen picks as it mounts", async () => {
   using screen = setup();
