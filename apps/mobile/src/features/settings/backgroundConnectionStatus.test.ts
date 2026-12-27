@@ -410,8 +410,10 @@ describe("batterySettingsHintText", () => {
       { ignoringBatteryOptimizations: false, backgroundRestricted: false, isXiaomi: true },
       mSource,
     );
-    expect(xiaomi).toContain("Battery saver: No restrictions");
-    expect(xiaomi).toContain("Autostart");
+    expect(xiaomi).toContain("Battery saver or Power");
+    expect(xiaomi).toContain("No restrictions");
+    expect(xiaomi).toContain("Autostart or Background autostart");
     expect(xiaomi).toContain("less likely");
+    expect(xiaomi).not.toContain("stay on");
   });
 });

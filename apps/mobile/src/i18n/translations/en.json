@@ -2136,10 +2136,10 @@
   "c1d48e4d48a37643": ["Lost ", ["start"], " to ", ["end"]],
   "a25d32c22322008d": [["server"], ": lost ", ["start"], " to ", ["end"]],
   "8b0f4fd2fc72dc41": [["start"], " to ", ["end"]],
-  "c6a39257b063e56e": [
+  "2a742fa75a6e3835": [
     "Battery settings can stop ",
     ["product"],
-    " in the background. In App info, set Battery saver: No restrictions and turn on Autostart to make this less likely."
+    " in the background. Set Battery saver or Power to No restrictions and turn on Autostart or Background autostart to make this less likely."
   ],
   "84f66c9c87b2a73a": [
     "Android restricted background activity for ",

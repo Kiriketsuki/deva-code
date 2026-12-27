@@ -171,7 +171,7 @@ export function batterySettingsHintText(
 ): string {
   if (battery.isXiaomi) {
     return resolve(
-      msg`Battery settings can stop ${{ product: "Deva Code" }} in the background. In App info, set Battery saver: No restrictions and turn on Autostart to make this less likely.`,
+      msg`Battery settings can stop ${{ product: "Deva Code" }} in the background. Set Battery saver or Power to No restrictions and turn on Autostart or Background autostart to make this less likely.`,
     );
   }
   if (battery.backgroundRestricted) {
