@@ -41,13 +41,26 @@ it("turns view preallocation off directly after React Native loads its flags", a
   expect(contents).toContain(
     "    loadReactNative(this)\n    disableViewPreallocation()\n    ApplicationLifecycleDispatcher",
   );
-  expect(contents).toContain("override fun disableViewPreallocationAndroid(): Boolean = true");
+  expect(contents).toContain(
+    `ReactNativeFeatureFlags.dangerouslyForceOverride(
+      object : ReactNativeFeatureFlagsProvider by releaseFlags {
+        override fun disableViewPreallocationAndroid(): Boolean = true`,
+  );
 });
 
 it("changes MainApplication only once", async () => {
   const contents = await apply(TEMPLATE);
 
   expect(await apply(contents)).toBe(contents);
+});
+
+it.each([
+  ["call", "\n    disableViewPreallocation()"],
+  ["helper", "private fun disableViewPreallocation()"],
+])("refuses a MainApplication without the %s", async (_part, code) => {
+  const contents = (await apply(TEMPLATE)).replace(code, "");
+
+  await expect(apply(contents)).rejects.toThrow("only a part of this plugin's code");
 });
 
 it.each([

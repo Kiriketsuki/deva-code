@@ -35,6 +35,9 @@ const FLAG_METHOD = `
   }
 `;
 
+const LOAD_ANCHOR = "\n    loadReactNative(this)";
+const FLAG_CALL = "\n    disableViewPreallocation()";
+
 function insertAfter(contents, anchor, insertion) {
   const index = contents.indexOf(anchor);
   if (index === -1) {
@@ -52,8 +55,13 @@ module.exports = function withAndroidViewPreallocationDisabled(config) {
       throw new Error("withAndroidViewPreallocationDisabled: MainApplication must be Kotlin.");
     }
     let contents = nextConfig.modResults.contents;
-    if (contents.includes("disableViewPreallocation()")) {
+    if (contents.includes(FLAG_METHOD) && contents.includes(LOAD_ANCHOR + FLAG_CALL)) {
       return nextConfig;
+    }
+    if (contents.includes("disableViewPreallocation()")) {
+      throw new Error(
+        "withAndroidViewPreallocationDisabled: MainApplication has only a part of this plugin's code. Run expo prebuild with --clean.",
+      );
     }
     contents = insertAfter(contents, "import android.app.Application", "\nimport android.util.Log");
     contents = insertAfter(
@@ -66,11 +74,7 @@ module.exports = function withAndroidViewPreallocationDisabled(config) {
       "class MainApplication : Application(), ReactApplication {\n",
       FLAG_METHOD,
     );
-    contents = insertAfter(
-      contents,
-      "\n    loadReactNative(this)",
-      "\n    disableViewPreallocation()",
-    );
+    contents = insertAfter(contents, LOAD_ANCHOR, FLAG_CALL);
     nextConfig.modResults.contents = contents;
     return nextConfig;
   });
