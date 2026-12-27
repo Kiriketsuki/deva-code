@@ -403,6 +403,7 @@ import {
   THREAD_FEED_MAINTAIN_SCROLL_AT_END,
   THREAD_FEED_MAINTAIN_SCROLL_AT_END_THRESHOLD,
 } from "./threadFeedEndFollow";
+import { freshMessageEntrance } from "./threadFeedEntering";
 import { useMessageTimeFormatter } from "./useMessageTimeFormatter";
 import { perfProbe, type PerfProbe } from "../development/perf-probe-hooks";
 
@@ -428,11 +429,13 @@ const FEED_PADDING_TOP = 12;
 const VIEWED_IMAGE_GAP = 8;
 const USER_BUBBLE_HORIZONTAL_PADDING = 3.5 * 3.5;
 const ASSISTANT_ROW_HORIZONTAL_PADDING = 3.5;
-// Virtualization remounts old rows; only newly created content should replay an entrance.
-const FRESH_ENTRY_WINDOW_MS = 3_000;
-function isFreshTimestamp(input: string): boolean {
-  const timestamp = Date.parse(input);
-  return Number.isFinite(timestamp) && Date.now() - timestamp < FRESH_ENTRY_WINDOW_MS;
+const MESSAGE_ENTERING = {
+  "fade-in": { entering: FadeIn.duration(220) },
+  "fade-in-down": { entering: FadeInDown.duration(220) },
+};
+function messageEntering(role: "user" | "assistant", createdAt: string) {
+  const entrance = freshMessageEntrance(Platform.OS, role, createdAt);
+  return entrance === null ? {} : MESSAGE_ENTERING[entrance];
 }
 
 function nowTimestampMs(): number {
@@ -2091,14 +2094,14 @@ const AssistantMessageRow = memo(function AssistantMessageRow(props: AssistantMe
 
   // Android does not reposition children after maxWidth clamps bubbles; definite width prevents wide-block overlap.
   const hasWideBlock = hasWideMarkdownBlock(renderedText, WIDE_MARKDOWN_BLOCK_OPTIONS);
-  const enterAnimated = isFreshTimestamp(message.createdAt);
+  const entering = messageEntering("assistant", message.createdAt);
   const content = (
     <Animated.View
       className={cn(
         showAssistantMeta && !failedRun ? "mb-5 px-1" : "mb-1 px-1",
         hasWideBlock && "w-full",
       )}
-      {...(enterAnimated ? { entering: FadeIn.duration(220) } : {})}
+      {...entering}
     >
       {renderedText.trim().length > 0 ? (
         <MarkdownImageAvailableWidthContext value={props.markdownContentWidth}>
@@ -2592,7 +2595,7 @@ function renderFeedEntry(
       );
     }
     if (isUser) {
-      const enterAnimated = isFreshTimestamp(message.createdAt);
+      const entering = messageEntering("user", message.createdAt);
       const bubbleContentMaxWidth = props.userBubbleMaxWidth - USER_BUBBLE_HORIZONTAL_PADDING * 2;
       const isSystemEvent = presentation.attribution === "t3code";
       const foldRowId =
@@ -2664,7 +2667,7 @@ function renderFeedEntry(
             foldRowId !== null ? "items-start" : "items-end",
             props.userMessageGrouping.groupedWithNext ? "mb-1" : "mb-2",
           )}
-          {...(enterAnimated ? { entering: FadeInDown.duration(220) } : {})}
+          {...entering}
         >
           {mediaAttachments.length + pendingMedia.length > 0 ? (
             <View
