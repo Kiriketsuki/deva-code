@@ -1,3 +1,4 @@
+import { isReasoningControl } from "@deva/client-runtime/model-traits";
 import type {
   ModelCapabilities,
   ModelSelection,
@@ -11,6 +12,14 @@ import {
   getProviderOptionDescriptors,
   withImplicitFastModeDefault,
 } from "@deva/shared/model";
+
+export function modelOptionRows(descriptors: ReadonlyArray<ProviderOptionDescriptor>) {
+  return [
+    ...descriptors.filter(isReasoningControl),
+    "permissions" as const,
+    ...descriptors.filter((item) => !isReasoningControl(item)),
+  ];
+}
 
 export function resolveProviderOptionDescriptors(input: {
   readonly capabilities: ModelCapabilities | null | undefined;

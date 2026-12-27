@@ -2,7 +2,7 @@ import {
   buildConstitutionPatch,
   isRoleSelectionChanged,
   type ConstitutionDraft,
-} from "@deva/client-runtime/state/thread-constitution";
+} from "./threadConstitution.ts";
 
 /**
  * An edited field keeps its draft value. The patch builder decides what counts as edited, so this

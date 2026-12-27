@@ -113,7 +113,7 @@ import { composerFileLinksToPlainText } from "@deva/shared/composerInlineTokens"
 import { ComposerContextSheet } from "../../components/ComposerContextSheet";
 import { writeComposerContextClipboard } from "../../lib/composerContextClipboard";
 import type { CodexArtifactTemplate } from "@deva/shared/codexArtifactTemplates";
-import { codexArtifactTemplatePresentationLabel } from "@deva/shared/codexArtifactTemplatesCopy";
+
 import { resolveAssetUrl } from "@deva/client-runtime/state/assets";
 import { formatAttachmentSize } from "@deva/client-runtime/state/attachments";
 import { useFormattingLocale } from "../../i18n/formattingLocale";
@@ -1337,6 +1337,19 @@ const ARTIFACT_TEMPLATE_SYMBOL_BY_KIND: Record<
   slack: "text.bubble",
 };
 
+const artifactLabels = {
+  document: msg("Document starter"),
+  presentation: msg("Presentation starter"),
+  spreadsheet: msg("Spreadsheet starter"),
+  site: msg("Site starter"),
+  "google-docs": msg("Google Doc starter"),
+  "google-slides": msg("Google Slides starter"),
+  "google-sheets": msg("Google Sheet starter"),
+  image: msg("Image starter"),
+  email: msg("Email starter"),
+  slack: msg("Slack starter"),
+};
+
 function ArtifactTemplateCard(props: {
   readonly template: CodexArtifactTemplate;
   readonly onUse?: ((template: CodexArtifactTemplate) => void) | undefined;
@@ -1362,14 +1375,14 @@ function ArtifactTemplateCard(props: {
           {props.template.displayName}
         </Text>
         <Text className="text-xs text-foreground-muted">
-          {codexArtifactTemplatePresentationLabel(props.template.artifactKind, messages)}
+          {messages(artifactLabels[props.template.artifactKind])}
         </Text>
       </View>
       {props.onUse ? (
         <Button
-          label={gt`Use template`}
+          label={gt`Use starter`}
           tone="secondary"
-          accessibilityLabel={gt`Use ${{ name: props.template.displayName }} template`}
+          accessibilityLabel={gt`Use ${{ name: props.template.displayName }} starter`}
           onPress={() => props.onUse?.(props.template)}
         />
       ) : null}

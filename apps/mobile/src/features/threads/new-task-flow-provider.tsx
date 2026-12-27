@@ -1,3 +1,4 @@
+import { draftConstitution, draftTemplateId } from "../../lib/draftConstitution";
 import { ActiveNewTaskContext, ActiveNewTaskEnvironmentContext } from "../../state/active-new-task";
 import { orderPinnedEnvironmentsFirst } from "@deva/client-runtime/state/presentation";
 import { errorDisplayMessage } from "@deva/client-runtime/errors";
@@ -488,7 +489,10 @@ export function NewTaskFlowProvider(
     defaultRuntimeMode,
     managedPolicy,
   );
-  const selectedTemplateId = selectedProjectDraft.templateId;
+  const selectedTemplateId = draftTemplateId(
+    selectedProjectDraft.templateId,
+    selectedEnvironmentServerConfig?.settings,
+  );
   const selectedToolOverrides = buildDraftToolOverrides({
     templateId: selectedTemplateId,
     skillOverrides: selectedProjectDraft.skillOverrides,
@@ -639,7 +643,11 @@ export function NewTaskFlowProvider(
     const target = { environmentId: project.environmentId, projectId: project.id };
     const current = readFlow().draftKey;
     if (current !== null && isNewTaskDraftKey(current)) {
-      retargetNewTaskDraft(current, target, options);
+      retargetNewTaskDraft(
+        current,
+        { ...target, settings: serverConfigs.get(project.environmentId)?.settings },
+        options,
+      );
       return current;
     }
     return createNewTaskDraft(target);
@@ -904,8 +912,9 @@ export function NewTaskFlowProvider(
     }
     const workspaceSelection = resolveWorkspaceSelection(draft.workspaceSelection);
     const mode = workspaceSelection.mode;
+    const settings = selectedEnvironmentServerConfig?.settings;
     const toolOverrides = buildDraftToolOverrides({
-      templateId: draft.templateId,
+      templateId: draftTemplateId(draft.templateId, settings),
       skillOverrides: draft.skillOverrides,
     });
     const template = resolveEffectiveEnvironmentTemplate(
@@ -913,6 +922,10 @@ export function NewTaskFlowProvider(
       selectedProject.id,
       toolOverrides,
     );
+    const constitution =
+      settings || draft.templateId === template.id
+        ? draftConstitution(draft.constitution, template, settings ?? null)
+        : draft.constitution;
     const titlePrefix = resolveTemplateTitlePrefix({ template });
     const hierarchyRole = resolveTemplateHierarchyRole({ template });
     return {
@@ -932,6 +945,13 @@ export function NewTaskFlowProvider(
       interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
       ...(toolOverrides === undefined ? {} : { toolOverrides }),
       creation: {
+        ...(constitution &&
+        (draft.constitution ||
+          template.hierarchyRole ||
+          constitution.threadRole !== "none" ||
+          constitution.customRoleId)
+          ? { constitution }
+          : {}),
         ...(titlePrefix ? { titlePrefix } : {}),
         ...(hierarchyRole ? { hierarchyRole } : {}),
         projectId: selectedProject.id,

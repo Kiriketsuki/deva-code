@@ -282,7 +282,11 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
         ? false
         : await retargetSavedNewTaskDraft(
             routeDraftId,
-            { environmentId: project.environmentId, projectId: project.id },
+            {
+              environmentId: project.environmentId,
+              projectId: project.id,
+              settings: serverConfigs.get(project.environmentId)?.settings,
+            },
             signal,
           ).then(
             (found) => found,

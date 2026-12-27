@@ -103,6 +103,7 @@ export function quotaSections(
   settings: ServerSettings,
   providers: readonly string[],
   newId: () => string,
+  profileLabel: string = msg("Constitution"),
 ): Section[] {
   const update = (patch: Partial<QuotaDraft>) => change({ ...draft, ...patch });
   const sections: Section[] = [
@@ -173,7 +174,7 @@ export function quotaSections(
         change: (label) => replace({ label }),
       },
       choice(
-        msg("Template"),
+        profileLabel,
         Array.from(new Set(["", ...templates.map((template) => template.id), chain.templateId])),
         chain.templateId,
         (templateId) => replace({ templateId }),

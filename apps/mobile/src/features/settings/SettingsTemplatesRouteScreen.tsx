@@ -1,5 +1,14 @@
+import { templatePickerDescription } from "@deva/shared/environmentTemplatesCopy";
+import type { StaticScreenProps } from "@react-navigation/native";
+import { constitutionRole } from "@deva/client-runtime/state/constitution-role";
+import { ROLE_LABELS } from "../../lib/threadRoleLabels";
+import * as Schema from "effect/Schema";
 import {
   AuthSettingsWriteScope,
+  GOVERNANCE_ROLE_IDS,
+  RoleDefinition,
+  type EnvironmentId,
+  type GovernanceRoleId,
   isLegacyOverridableBuiltInEnvironmentTemplateId,
   DEVA_TOOLKIT_IDS,
   THREAD_HIERARCHY_ROLES,
@@ -196,7 +205,7 @@ function TemplateListRow(props: {
         </Text>
         {props.template.description.length > 0 ? (
           <Text textRole="footnote" className="text-foreground-muted" numberOfLines={2}>
-            {props.template.description}
+            {templatePickerDescription(props.template, m)}
           </Text>
         ) : null}
         {titlePreview ? (
@@ -263,14 +272,33 @@ function FormInputRow(props: {
   );
 }
 
-export function SettingsTemplatesRouteScreen() {
+const validDefinition = Schema.is(RoleDefinition);
+
+type Seed = {
+  environmentId: EnvironmentId;
+  template: EnvironmentTemplate;
+  threadRole: GovernanceRoleId;
+  prompt: string;
+  deny: RoleDefinition["deny"];
+};
+export function SettingsConstitutionsScreen({
+  route,
+}: StaticScreenProps<{ seed: Seed } | undefined>) {
+  return <SettingsTemplatesRouteScreen seed={route.params?.seed} />;
+}
+
+export function SettingsTemplatesRouteScreen({ seed }: { seed?: Seed | undefined }) {
   const gt = useGT();
   const m = useMessages();
   const insets = useSafeAreaInsets();
   const environmentMenu = useSettingsEnvironmentMenu();
-  const { selectedTargets, projectGroups, selectedProjectKey } = useSettingsEnvironmentFilter();
+  const filter = useSettingsEnvironmentFilter();
+  const { projectGroups, selectedProjectKey } = filter;
+  const selectedTargets = seed
+    ? filter.availableTargets.filter((target) => target.environmentId === seed.environmentId)
+    : filter.selectedTargets;
   const selectedProject = projectGroups.find((group) => group.key === selectedProjectKey);
-  const projectSelected = selectedProjectKey !== null;
+  const projectSelected = !seed && selectedProjectKey !== null;
   const targets = resolveMobileSettingsTargets(
     selectedTargets,
     projectSelected ? (selectedProject?.members.map((member) => member.project) ?? []) : null,
@@ -278,7 +306,6 @@ export function SettingsTemplatesRouteScreen() {
   const writableEnvironments = useEnvironmentsWithScope(selectedTargets, AuthSettingsWriteScope);
   const writeSettings = useSettingsWriter();
   const [pendingWrites, setPendingWrites] = useState(0);
-  const [view, setView] = useState<TemplatesView>({ kind: "list" });
 
   const hasConnectedSelection = targets.length > 0;
   const reference = targets[0] ?? null;
@@ -309,6 +336,22 @@ export function SettingsTemplatesRouteScreen() {
         .map(([name]) => name)
         .sort((left, right) => left.localeCompare(right))
     : [];
+
+  const roles = reference?.settings.threadCustomRoles ?? [];
+  const [view, setView] = useState<TemplatesView>(() =>
+    seed
+      ? {
+          kind: "edit",
+          mode: "clone",
+          error: null,
+          draft: {
+            ...createCloneTemplateDraft(seed.template, existingIds, configuredMcpServerNames),
+            description: templatePickerDescription(seed.template, m),
+            role: { baseRole: seed.threadRole, prompt: seed.prompt, deny: seed.deny },
+          },
+        }
+      : { kind: "list" },
+  );
 
   const runScopedWrite = async (patch: ServerSettingsPatch): Promise<boolean> => {
     if (
@@ -386,7 +429,11 @@ export function SettingsTemplatesRouteScreen() {
     setView({
       kind: "edit",
       mode: "clone",
-      draft: createCloneTemplateDraft(template, existingIds, configuredMcpServerNames),
+      draft: {
+        ...createCloneTemplateDraft(template, existingIds, configuredMcpServerNames),
+        description: templatePickerDescription(template, m),
+        role: roles.find((item) => item.id === template.id),
+      },
       error: null,
     });
   };
@@ -396,7 +443,10 @@ export function SettingsTemplatesRouteScreen() {
     setView({
       kind: "edit",
       mode: "edit",
-      draft: createEditTemplateDraft(template, configuredMcpServerNames),
+      draft: {
+        ...createEditTemplateDraft(template, configuredMcpServerNames),
+        role: roles.find((role) => role.id === template.id),
+      },
       error: null,
     });
   };
@@ -404,9 +454,9 @@ export function SettingsTemplatesRouteScreen() {
   const confirmDeleteTemplate = (template: EnvironmentTemplate) => {
     if (!canWriteCustomTemplates || template.builtIn === true) return;
     void Dialog.confirm({
-      title: gt`Delete template?`,
+      title: gt`Delete role?`,
       message: isLegacyOverridableBuiltInEnvironmentTemplateId(template.id)
-        ? gt`Threads pinned to ${{ id: template.id }} will use the built-in template with the same ID. This may change which tools they can use.`
+        ? gt`Threads pinned to ${{ id: template.id }} will use the built-in role with the same ID. This may change which tools they can use.`
         : gt`Remove “${{ name: template.name }}”? Threads referencing it will fall back to Default.`,
       confirmText: gt({ context: "verb, confirm delete" })`Delete`,
       destructive: true,
@@ -432,13 +482,13 @@ export function SettingsTemplatesRouteScreen() {
   const screenTitle =
     view.kind === "edit"
       ? view.mode === "edit"
-        ? gt`Edit template`
+        ? gt`Edit role`
         : view.mode === "clone"
-          ? gt`Clone template`
-          : gt`New template`
+          ? gt`Clone role`
+          : gt`New role`
       : inspectedTemplate !== null
         ? inspectedTemplate.name
-        : gt`Templates`;
+        : gt`Constitutions`;
 
   const updateDraft = (updater: (draft: CustomTemplateDraft) => CustomTemplateDraft) => {
     setView((current) =>
@@ -456,7 +506,29 @@ export function SettingsTemplatesRouteScreen() {
       return;
     }
     const { template } = validation;
-    void runEnvironmentWrite(planCustomTemplateSavePatch(template)).then((ok) => {
+    const role = view.draft.role;
+    const patch = planCustomTemplateSavePatch(template);
+    const definition = role ? { ...role, id: template.id, name: template.name } : null;
+    if (
+      definition &&
+      (targets.length !== 1 ||
+        !validDefinition(definition) ||
+        (view.mode !== "edit" && roles.some((item) => item.id === template.id)))
+    ) {
+      setView({
+        ...view,
+        error: gt`Select one machine. Use a unique role ID with letters, digits and hyphens, and a prompt of up to 8,000 characters.`,
+      });
+      return;
+    }
+    void runEnvironmentWrite(
+      definition
+        ? {
+            ...patch,
+            threadCustomRoles: [...roles.filter((item) => item.id !== template.id), definition],
+          }
+        : patch,
+    ).then((ok) => {
       if (ok) {
         setView({ kind: "inspect", templateId: template.id });
       }
@@ -467,7 +539,7 @@ export function SettingsTemplatesRouteScreen() {
     view.kind === "list"
       ? [
           {
-            accessibilityLabel: gt`New template`,
+            accessibilityLabel: gt`New role`,
             icon: "plus" as const,
             disabled: !canWriteCustomTemplates,
             onPress: openCreateEditor,
@@ -475,7 +547,7 @@ export function SettingsTemplatesRouteScreen() {
         ]
       : [
           {
-            accessibilityLabel: gt`Back to templates`,
+            accessibilityLabel: gt`Back to Constitutions`,
             icon: "chevron.left" as const,
             onPress: () => setView({ kind: "list" }),
           },
@@ -489,18 +561,14 @@ export function SettingsTemplatesRouteScreen() {
   if (view.kind === "picker") {
     const back = () => setView({ kind: "list" });
     return (
-      <SettingsScreen
-        title={gt({ context: "environment template picker label" })`Template`}
-        onBack={back}
-        guardBack
-      >
+      <SettingsScreen title={gt`Choose a role`} onBack={back} guardBack>
         <TemplatePicker
           templates={allTemplates}
           selectedId={uniformDefaultTemplateId}
           disabledReason={
             canWriteDefaultTemplate
               ? undefined
-              : (managedDefault ?? gt`You cannot change the default template now.`)
+              : (managedDefault ?? gt`You cannot change the default role now.`)
           }
           onSelect={(id) => {
             if (canWriteDefaultTemplate) void runScopedWrite({ defaultEnvironmentTemplateId: id });
@@ -585,14 +653,14 @@ export function SettingsTemplatesRouteScreen() {
             ) : null}
 
             <SettingsSection
-              title={gt`Default template`}
+              title={gt`Default role`}
               footer={
                 managedDefault ??
                 gt`Applied to new threads unless overridden by a project or thread.`
               }
             >
               <TemplatePickerRow
-                label={gt`Default template`}
+                label={gt`Default role`}
                 value={defaultTemplate?.name ?? gt`Mixed`}
                 onPress={() => setView({ kind: "picker" })}
               />
@@ -600,7 +668,7 @@ export function SettingsTemplatesRouteScreen() {
 
             <SettingsSection
               title={gt`Built-in presets`}
-              footer={gt`Built-in presets are immutable. Tap a preset to inspect its capabilities or clone it into a custom template.`}
+              footer={gt`Built-in presets are immutable. Tap a preset to inspect its capabilities or clone it into a custom role.`}
             >
               {builtInTemplates.map((template, index) => (
                 <TemplateListRow
@@ -615,11 +683,11 @@ export function SettingsTemplatesRouteScreen() {
             </SettingsSection>
 
             <SettingsSection
-              title={gt`Custom templates`}
+              title={gt`Custom roles`}
               footer={
                 managedTemplates ??
                 (projectSelected
-                  ? gt`Custom templates are environment-wide. Select All projects to create, edit, or delete them.`
+                  ? gt`Custom roles are environment-wide. Select All projects to create, edit, or delete them.`
                   : undefined)
               }
             >
@@ -637,13 +705,13 @@ export function SettingsTemplatesRouteScreen() {
               ) : (
                 <View className="px-4 py-4">
                   <Text textRole="footnote" className="text-foreground-muted">
-                    <T>No custom templates yet. Create one or clone a built-in preset.</T>
+                    <T>No custom roles yet. Create one or clone a built-in preset.</T>
                   </Text>
                 </View>
               )}
               <View className="border-t border-border-subtle px-4 py-3">
                 <Button
-                  label={gt`New custom template`}
+                  label={gt`New custom role`}
                   icon="plus"
                   tone="secondary"
                   size="compact"
@@ -680,7 +748,7 @@ function TemplateInspectorBody(props: {
   const visibility = resolveTemplateToolkitVisibility(template);
   const childPolicyLabel =
     template.allowChildTemplates === "all"
-      ? gt`All templates`
+      ? gt`All roles`
       : template.allowChildTemplates === "attenuated"
         ? gt`Attenuated only (same or narrower)`
         : template.allowChildTemplates.length === 0
@@ -710,7 +778,7 @@ function TemplateInspectorBody(props: {
           </Text>
           {template.description.length > 0 ? (
             <Text textRole="footnote" className="text-foreground-muted">
-              {template.description}
+              {templatePickerDescription(template, m)}
             </Text>
           ) : null}
           <View className="mt-1 rounded-xl bg-subtle px-3 py-2">
@@ -862,7 +930,7 @@ function TemplateInspectorBody(props: {
         </View>
         <View className="gap-1 border-t border-border-subtle px-4 py-3">
           <Text textRole="footnote" className="font-t3-medium text-foreground-muted">
-            <T>Child template spawning</T>
+            <T>Child roles</T>
           </Text>
           <Text textRole="body" className="text-foreground">
             {childPolicyLabel}
@@ -873,7 +941,12 @@ function TemplateInspectorBody(props: {
       {templateUsesNativeSuppression(template) ? <ProviderSuppressionMatrixSection /> : null}
 
       <View className="px-1">
-        <Button label={gt`Back to templates`} tone="text" size="compact" onPress={props.onBack} />
+        <Button
+          label={gt`Back to Constitutions`}
+          tone="text"
+          size="compact"
+          onPress={props.onBack}
+        />
       </View>
     </>
   );
@@ -993,7 +1066,7 @@ function TemplateEditorBody(props: {
           onChangeText={handleNameChange}
         />
         <FormInputRow
-          label={gt`Template ID`}
+          label={gt`Role ID`}
           value={draft.id}
           placeholder="frontend-reviewer"
           autoCapitalize="none"
@@ -1006,7 +1079,7 @@ function TemplateEditorBody(props: {
         <FormInputRow
           label={gt`Description`}
           value={draft.description}
-          placeholder={gt`What this template is designed for`}
+          placeholder={gt`What this role is designed for`}
           multiline
           disabled={props.disabled}
           separated
@@ -1016,68 +1089,56 @@ function TemplateEditorBody(props: {
         />
       </SettingsSection>
 
-      <SettingsSection
-        title={gt`Thread naming`}
-        footer={naming.preview ? gt`Title preview: ${{ title: naming.preview }}` : undefined}
-      >
-        <View className="gap-2 px-4 py-3">
-          <Text textRole="footnote">
-            <T>Default hierarchy role</T>
-          </Text>
-          <View className="flex-row flex-wrap gap-2">
-            {[undefined, ...THREAD_HIERARCHY_ROLES].map((hierarchyRole) => (
-              <Chip
-                key={hierarchyRole ?? "none"}
-                label={hierarchyRole ? m(HIERARCHY_ROLE_LABELS[hierarchyRole]) : gt`None`}
-                selected={draft.hierarchyRole === hierarchyRole}
-                disabled={props.disabled}
-                onPress={() => props.onChangeDraft((current) => ({ ...current, hierarchyRole }))}
-              />
-            ))}
-          </View>
+      <SettingsSection title={gt`Role`}>
+        <View className="flex-row flex-wrap gap-2 px-4 py-3">
+          {GOVERNANCE_ROLE_IDS.map((baseRole) => (
+            <Chip
+              key={baseRole}
+              label={m(ROLE_LABELS[baseRole])}
+              selected={
+                baseRole ===
+                (draft.role?.baseRole ?? constitutionRole(previewTemplate, null).threadRole)
+              }
+              disabled={props.disabled}
+              onPress={() =>
+                props.onChangeDraft((current) => ({
+                  ...current,
+                  role: {
+                    baseRole,
+                    prompt: current.role?.prompt ?? "",
+                    deny: current.role?.deny ?? [],
+                  },
+                }))
+              }
+            />
+          ))}
         </View>
         <FormInputRow
-          label={gt`Title prefix`}
-          value={draft.titlePrefix}
-          placeholder={roleDefaults?.titlePrefix ?? ""}
+          label={gt`Role prompt`}
+          value={draft.role?.prompt ?? ""}
+          placeholder={gt`Use the role default`}
+          multiline
           disabled={props.disabled}
-          separated
-          onChangeText={(titlePrefix) =>
-            props.onChangeDraft((current) => ({ ...current, titlePrefix }))
-          }
-        />
-        <FormInputRow
-          label={gt`Title pattern`}
-          value={draft.titlePattern}
-          placeholder={
-            roleDefaults?.titlePattern ??
-            CANONICAL_HIERARCHY_ROLE_TITLE_DEFAULTS.build?.titlePattern ??
-            ""
-          }
-          disabled={props.disabled}
-          separated
-          onChangeText={(titlePattern) =>
-            props.onChangeDraft((current) => ({ ...current, titlePattern }))
+          onChangeText={(prompt) =>
+            props.onChangeDraft((current) => ({
+              ...current,
+              role: {
+                prompt,
+                baseRole:
+                  current.role?.baseRole ?? constitutionRole(previewTemplate, null).threadRole,
+                deny: current.role?.deny ?? [],
+              },
+            }))
           }
         />
       </SettingsSection>
       <SettingsSection
-        title={gt`Starter prompt`}
-        footer={gt`Advisory only. Deva prepends this text on the first turn of a thread. It never grants tools, skills, or permissions.`}
+        title={gt`Rules for this thread`}
+        footer={gt`Each thread keeps its own instructions and merge rules.`}
       >
-        <FormInputRow
-          label={gt`Starter prompt (optional)`}
-          value={draft.starterPrompt}
-          counter={gt`${{ count: draft.starterPrompt.trim().length.toLocaleString("en-US") }} / ${{ max: ENVIRONMENT_TEMPLATE_STARTER_PROMPT_MAX_CHARS.toLocaleString("en-US") }}`}
-          placeholder={gt`Guidance for the agent at the start of each thread`}
-          multiline
-          disabled={props.disabled}
-          onChangeText={(starterPrompt) =>
-            props.onChangeDraft((current) => ({ ...current, starterPrompt }))
-          }
-        />
+        <Text className="px-4 py-3">{gt`Merge rules`}</Text>
       </SettingsSection>
-
+      <Text className="font-t3-semibold">{gt`Tools and skills`}</Text>
       <SettingsSection
         title={gt`Capability mode`}
         footer={
@@ -1109,7 +1170,7 @@ function TemplateEditorBody(props: {
             </Text>
             {toolkitId === "routing" && (
               <Text className="text-sm text-foreground-muted">
-                <T>Suggest a thread or template for a prompt.</T>
+                <T>Suggest a thread or role for a prompt.</T>
               </Text>
             )}
             <SegmentedControl<DevaToolkitVisibility>
@@ -1214,14 +1275,14 @@ function TemplateEditorBody(props: {
         />
       </SettingsSection>
 
-      <SettingsSection title={gt`Child template spawning`}>
+      <SettingsSection title={gt`Child roles`}>
         <View className="gap-3 px-4 py-3">
           <SegmentedControl<ChildTemplatePolicyMode>
             selected={draft.childPolicyMode}
             options={[
               { value: "attenuated", label: gt`Attenuated only` },
-              { value: "all", label: gt`All templates` },
-              { value: "specific", label: gt`Explicit template list` },
+              { value: "all", label: gt`All roles` },
+              { value: "specific", label: gt`Specific roles` },
             ]}
             onSelect={(childPolicyMode) =>
               props.onChangeDraft((current) => ({ ...current, childPolicyMode }))
@@ -1242,6 +1303,67 @@ function TemplateEditorBody(props: {
           ) : null}
         </View>
       </SettingsSection>
+      <SettingsSection
+        title={gt`Thread naming`}
+        footer={naming.preview ? gt`Title preview: ${{ title: naming.preview }}` : undefined}
+      >
+        <View className="gap-2 px-4 py-3">
+          <Text textRole="footnote">
+            <T>Default hierarchy role</T>
+          </Text>
+          <View className="flex-row flex-wrap gap-2">
+            {[undefined, ...THREAD_HIERARCHY_ROLES].map((hierarchyRole) => (
+              <Chip
+                key={hierarchyRole ?? "none"}
+                label={hierarchyRole ? m(HIERARCHY_ROLE_LABELS[hierarchyRole]) : gt`None`}
+                selected={draft.hierarchyRole === hierarchyRole}
+                disabled={props.disabled}
+                onPress={() => props.onChangeDraft((current) => ({ ...current, hierarchyRole }))}
+              />
+            ))}
+          </View>
+        </View>
+        <FormInputRow
+          label={gt`Title prefix`}
+          value={draft.titlePrefix}
+          placeholder={roleDefaults?.titlePrefix ?? ""}
+          disabled={props.disabled}
+          separated
+          onChangeText={(titlePrefix) =>
+            props.onChangeDraft((current) => ({ ...current, titlePrefix }))
+          }
+        />
+        <FormInputRow
+          label={gt`Title pattern`}
+          value={draft.titlePattern}
+          placeholder={
+            roleDefaults?.titlePattern ??
+            CANONICAL_HIERARCHY_ROLE_TITLE_DEFAULTS.build?.titlePattern ??
+            ""
+          }
+          disabled={props.disabled}
+          separated
+          onChangeText={(titlePattern) =>
+            props.onChangeDraft((current) => ({ ...current, titlePattern }))
+          }
+        />
+      </SettingsSection>
+      <SettingsSection
+        title={gt`Starter prompt`}
+        footer={gt`Advisory only. Deva prepends this text on the first turn of a thread. It never grants tools, skills, or permissions.`}
+      >
+        <FormInputRow
+          label={gt`Starter prompt (optional)`}
+          value={draft.starterPrompt}
+          counter={gt`${{ count: draft.starterPrompt.trim().length.toLocaleString("en-US") }} / ${{ max: ENVIRONMENT_TEMPLATE_STARTER_PROMPT_MAX_CHARS.toLocaleString("en-US") }}`}
+          placeholder={gt`Guidance for the agent at the start of each thread`}
+          multiline
+          disabled={props.disabled}
+          onChangeText={(starterPrompt) =>
+            props.onChangeDraft((current) => ({ ...current, starterPrompt }))
+          }
+        />
+      </SettingsSection>
 
       {draft.suppressNativeMcps || !draft.includeNativeSkills ? (
         <ProviderSuppressionMatrixSection />
@@ -1249,7 +1371,7 @@ function TemplateEditorBody(props: {
 
       <View className="gap-2.5">
         <Button
-          label={props.mode === "edit" ? gt`Save changes` : gt`Create template`}
+          label={props.mode === "edit" ? gt`Save changes` : gt`Create role`}
           tone="primary"
           fullWidth
           disabled={props.disabled}
@@ -1258,7 +1380,7 @@ function TemplateEditorBody(props: {
         <Button label={gt`Cancel`} tone="secondary" fullWidth onPress={props.onCancel} />
         {props.onDelete ? (
           <Button
-            label={gt`Delete template`}
+            label={gt`Delete role`}
             icon="trash"
             tone="danger"
             fullWidth

@@ -24,7 +24,7 @@ import {
   takeWaitingEdits,
   type RefusedConstitutionEdit,
   type SaveFailure,
-} from "./keptConstitutionEdits";
+} from "@deva/client-runtime/state/kept-constitution-edits";
 
 const base: ConstitutionDraft = {
   standingAuthority: "ask-first",

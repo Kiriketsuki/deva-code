@@ -8,6 +8,7 @@ import {
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  modelOptionRows,
   applyProviderOptionSelection,
   resolveProviderOptionDescriptors,
   withImplicitFastModeSelection,
@@ -19,6 +20,17 @@ import {
   runtimeModeChoicesForSupportedModes,
   withManagedRuntimeModeLimits,
 } from "./thread-settings-options";
+
+it("puts Fast Mode after Permissions and lets a thread turn it off", () => {
+  const descriptors = [
+    { id: "fastMode", type: "boolean", label: "Fast Mode", currentValue: true },
+  ] as const;
+  const rows = modelOptionRows(descriptors);
+  expect(rows).toEqual(["permissions", ...descriptors]);
+  expect(
+    applyProviderOptionSelection(descriptors, { id: "fastMode", value: false }),
+  ).toContainEqual({ id: "fastMode", value: false });
+});
 
 const policy = (organization: string, maxRuntimeMode?: RuntimeMode): ManagedPolicySummary => ({
   organization,

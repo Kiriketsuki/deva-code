@@ -1,3 +1,4 @@
+import catalogue from "../../i18n/translations/en.json";
 import {
   buildMainMergeGrant,
   BUILTIN_ENVIRONMENT_TEMPLATES,
@@ -22,10 +23,17 @@ import { describe, expect, it, vi } from "vite-plus/test";
 const commands = vi.hoisted(() => ({
   get: vi.fn(),
   update: vi.fn(),
+  tools: vi.fn(),
+  alert: vi.fn(),
+  choose: vi.fn(),
+  draft: vi.fn(),
+  local: vi.fn(),
   navigate: vi.fn(),
   selectEnvironment: vi.fn(),
   shell: vi.fn(),
   scrollTo: vi.fn(),
+  denied: false,
+  scope: true,
   barOverlap: 0,
   onLayout: null as ((event: { nativeEvent: { layout: { y: number } } }) => void) | null,
 }));
@@ -69,7 +77,8 @@ function Button({
 
 /* oxlint-disable deva/no-mock-soup-in-tests -- jsdom cannot load native views, navigation or the device connection. Keep the real registry and command runner. */
 vi.mock("react-native", () => ({
-  Platform: { OS: "ios" },
+  Platform: { OS: process.env.T3_MOBILE_TEST_PLATFORM === "android" ? "android" : "ios" },
+  useWindowDimensions: () => ({ width: 411, fontScale: 1 }),
   View: ({
     children,
     accessibilityLabel,
@@ -109,10 +118,55 @@ vi.mock("@react-navigation/native", () => ({
   useNavigation: () => ({ navigate: commands.navigate }),
 }));
 vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ bottom: 0 }) }));
-vi.mock("../../components/ui/AppBar", () => ({ AppBar: () => null }));
-vi.mock("../../components/ui/NavigationRow", () => ({ NavigationRow: () => null }));
+vi.mock("../../components/ui/AppBar", () => ({
+  AppBar: ({
+    confirm,
+    onBack,
+    sheet,
+  }: {
+    confirm?: ButtonProps;
+    onBack: () => void;
+    sheet?: boolean;
+  }) => (
+    <div data-inset={sheet ? "embedded" : "route"}>
+      <Button label="Back" onPress={onBack} />
+      {confirm ? <Button {...confirm} /> : null}
+    </div>
+  ),
+}));
+vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
+  useAppearancePreferences: () => ({ themeVariables: {} }),
+}));
+vi.mock("../../components/ui/useAndroidControlSizing", () => ({
+  useAndroidControlSizing: () => ({ smallIconSize: 16 }),
+}));
 vi.mock("../../components/ui/ScreenContent", () => ({ ScreenContent: "div" }));
-vi.mock("../../components/ui/SheetHeader", () => ({ SheetHeader: () => null }));
+vi.mock("../../components/ui/SheetHeader", () => ({
+  SheetHeader: ({ confirm, onClose }: { confirm?: ButtonProps; onClose: () => void }) => (
+    <>
+      <Button label="Back" onPress={onClose} />
+      {confirm ? <Button {...confirm} /> : null}
+    </>
+  ),
+}));
+vi.mock("../../components/ui/ScreenScrollView", () => ({ ScreenScrollView: "div" }));
+vi.mock("expo-haptics", () => ({ selectionAsync: vi.fn() }));
+vi.mock("../../components/ui/Dialog", () => ({ alert: commands.alert, choose: commands.choose }));
+vi.mock("../../state/use-composer-drafts", () => ({
+  useComposerDraftSettings: commands.local,
+  updateComposerDraftSettings: commands.draft,
+}));
+vi.mock("../../state/session", () => ({
+  useEnvironmentScope: () => commands.scope,
+  readEnvironmentScope: () => commands.scope,
+  useEnvironmentScopeDenied: () => commands.denied,
+}));
+vi.mock("../../state/threads", () => ({
+  threadEnvironment: {
+    setToolOverrides: { run: commands.tools },
+  },
+}));
+vi.mock("../../state/use-thread-detail", () => ({ useQuietThreadStructure: () => null }));
 vi.mock("../../components/ui/useBarInset", () => ({ useBarOverlap: () => commands.barOverlap }));
 vi.mock("../../components/ui/AppSymbol", () => ({
   SymbolView: ({ name, tintColorClassName }: { name: string; tintColorClassName?: string }) => (
@@ -177,7 +231,7 @@ const serverConfigAtom = Atom.make<{
   readonly environment: { readonly databaseMigration?: number | null };
 } | null>(null);
 const cached = Atom.make<ThreadConstitution | null>(null);
-const permission = Atom.make(true);
+const permission = Atom.make(true).pipe(Atom.keepAlive);
 const params = { environmentId: EnvironmentId.make("env"), threadId: ThreadId.make("thread") };
 const original: ThreadConstitution = {
   threadId: params.threadId,
@@ -214,10 +268,17 @@ function setup(
     });
   commands.get.mockReset().mockReturnValue(respond(initial ?? original));
   commands.update.mockReset().mockReturnValue(respond(latest));
+  commands.alert.mockReset();
+  commands.choose.mockReset();
+  commands.tools.mockReset().mockReturnValue(Effect.void);
+  commands.local.mockReset().mockReturnValue({});
+  commands.draft.mockReset();
   commands.navigate.mockReset();
   commands.selectEnvironment.mockReset();
   commands.shell.mockReset();
   commands.scrollTo.mockReset();
+  commands.scope = true;
+  commands.denied = false;
   commands.barOverlap = 0;
   commands.onLayout = null;
   const container = document.createElement("div");
@@ -237,14 +298,15 @@ function setup(
     button,
     named,
     respond,
-    card: (summary?: ThreadConstitutionSummary) =>
-      render(
-        <ThreadPersistentPromptCard
-          {...params}
-          summary={summary}
-          template={BUILTIN_ENVIRONMENT_TEMPLATES.default}
-        />,
-      ),
+    leave: () => render(null),
+    render,
+    newSheet: () =>
+      render(<ThreadConstitutionSheet route={{ params: { ...params, draftKey: "draft" } }} />),
+    tap: (label: string) => act(async () => (named(label) as HTMLButtonElement).click()),
+    card: (
+      summary?: ThreadConstitutionSummary,
+      template: import("@deva/contracts").EnvironmentTemplate = BUILTIN_ENVIRONMENT_TEMPLATES.default,
+    ) => render(<ThreadPersistentPromptCard {...params} summary={summary} template={template} />),
     sheet: (focusSection?: "main-merges") =>
       render(<ThreadConstitutionSheet route={{ params: { ...params, focusSection } }} />),
     press: (label: string) => act(async () => button(label)!.click()),
@@ -263,86 +325,62 @@ function setup(
 }
 
 describe("ThreadPersistentPromptCard", () => {
-  it.each([true, false])(
-    "gates an empty Constitution without fetching it (canEdit=%s)",
-    async (canEdit) => {
-      using screen = setup(null, canEdit);
-      await screen.card();
-      const label = canEdit ? "Add Constitution" : "No Constitution";
-      expect(screen.button(label)?.disabled).toBe(!canEdit);
-      await screen.press(label);
-      if (canEdit) expect(commands.navigate).toHaveBeenCalledWith("ThreadConstitution", params);
-      else expect(commands.navigate).not.toHaveBeenCalled();
-      expect(commands.get).not.toHaveBeenCalled();
-    },
-  );
-
-  it("tints the empty Constitution icon with an accent utility", async () => {
-    using screen = setup(null);
-    await screen.card();
-    const icon = screen.container.querySelector('[data-symbol="doc.text"]');
-    expect(icon?.getAttribute("data-tint-color-class")).toBe("accent-icon-muted");
+  it("uses one name throughout the phone catalogue", () => {
+    expect(JSON.stringify(catalogue)).not.toMatch(/\btemplates?\b/i);
   });
-
-  it("shows short text without an expansion action", async () => {
+  it("names Owner once and describes the job", async () => {
+    using screen = setup({ ...original, threadRole: "owner" });
+    await screen.card(undefined, BUILTIN_ENVIRONMENT_TEMPLATES.owner);
+    expect(screen.container.textContent?.match(/Owner/g)).toHaveLength(1);
+    expect(screen.container.textContent).toContain("Leads a project and starts other threads");
+  });
+  it("distinguishes a saved role from another role's tools", async () => {
     using screen = setup(original);
-    await screen.card();
-    expect(screen.container.textContent).toContain("Constitution");
-    expect(screen.container.textContent).toContain(original.threadDoc);
-    expect(screen.container.textContent).not.toContain("Role prompt");
-    expect(screen.button("Show more")).toBeUndefined();
-    expect(screen.container.querySelectorAll("button")).toHaveLength(1);
-    expect(screen.named("Edit Constitution")?.textContent).toBe("Edit");
-  });
-
-  it("names the saved role text Role prompt only when it replaces an empty document", async () => {
-    using screen = setup({ ...original, threadDoc: "", promptSnapshot: "Review every change." });
-    await screen.card();
-    expect(screen.container.textContent).toContain("Role prompt");
-    expect(screen.container.textContent).toContain("Review every change.");
-  });
-
-  it("does not infer a Role prompt from the presence of a role", async () => {
-    using screen = setup({ ...original, threadDoc: "", promptSnapshot: "" });
-    await screen.card();
+    await screen.card(undefined, BUILTIN_ENVIRONMENT_TEMPLATES.owner);
     expect(screen.container.textContent).toContain("Worker");
-    expect(screen.container.textContent).not.toContain("Role prompt");
+    expect(screen.container.textContent).toContain("Tools and skills from Owner");
+    expect(screen.named("View Constitution, Worker")).toBeDefined();
   });
 
-  it("keeps the document unlabeled when a role prompt also exists", async () => {
-    using screen = setup({ ...original, promptSnapshot: "Review every change." });
+  it("opens an empty read-only Constitution without fetching body text for the card", async () => {
+    using screen = setup(null, false);
     await screen.card();
-    expect(screen.container.textContent).toContain(original.threadDoc);
-    expect(screen.container.textContent).not.toContain("Role prompt");
-    expect(screen.container.textContent).not.toContain("Review every change.");
-  });
-
-  it("expands and collapses a truncated document", async () => {
-    using screen = setup({ ...original, threadDoc: "One\nTwo\nThree\nFour" });
-    await screen.card();
-    expect(screen.container.textContent).not.toContain("Four");
-    await screen.press("Show more");
-    expect(screen.container.textContent).toContain("Four");
-    await screen.press("Show less");
-    expect(screen.container.textContent).not.toContain("Four");
-  });
-
-  it("hides an older revision until Retry fetches the advertised prompt", async () => {
-    using screen = setup(null);
-    commands.get
-      .mockReturnValueOnce(screen.respond(original))
-      .mockReturnValue(screen.respond(latest));
-    await screen.card(summarizeThreadConstitution(latest));
-    expect(screen.container.textContent).toContain("Could not load the Constitution.");
-    expect(screen.container.textContent).not.toContain(original.threadDoc);
-    await screen.press("Retry");
-    expect(screen.container.textContent).toContain(latest.threadDoc);
-    expect(screen.button("Retry")).toBeUndefined();
-    expect(commands.get).toHaveBeenCalledTimes(2);
+    await screen.tap("View Constitution, Default");
+    expect(commands.navigate).toHaveBeenCalledWith("ThreadSettingsConstitution", params);
+    expect(commands.get).not.toHaveBeenCalled();
   });
 });
 
 describe("ThreadConstitutionSheet", () => {
+  it.runIf(process.env.T3_MOBILE_TEST_PLATFORM === "android")(
+    "lets the Android route supply the status bar inset",
+    async () => {
+      using screen = setup(original);
+      await screen.sheet();
+      expect(screen.container.querySelector('[data-inset="route"]')).not.toBeNull();
+    },
+  );
+
+  it("reports both totals for a role with an explicit skill list", async () => {
+    const sample = {
+      ...BUILTIN_ENVIRONMENT_TEMPLATES.owner,
+      id: "sample",
+      builtIn: false,
+      skills: {
+        allowlist: Array.from({ length: 12 }, (_, index) => `skill-${index}`),
+        tags: [],
+        includeNativeSkills: false,
+      },
+    };
+    using screen = setup({ ...original, threadRole: "owner" }, true, {
+      ...DEFAULT_SERVER_SETTINGS,
+      environmentTemplates: { sample },
+    });
+    commands.shell.mockReturnValue({ toolOverrides: { templateId: sample.id } });
+    await screen.sheet();
+    expect(screen.named("Tools and skills, 63 tools, 12 skills")).toBeDefined();
+  });
+
   it("keeps the shell role name on both read-only surfaces without a local role definition", async () => {
     const doc = { ...original, customRoleId: "missing" };
     const longName = "Planner of very long translated role names ".repeat(3).trim();
@@ -351,21 +389,54 @@ describe("ThreadConstitutionSheet", () => {
     commands.shell.mockReturnValue({ constitutionSummary: summary });
     await screen.card(summary);
     expect(screen.container.textContent).toContain(longName);
-    expect(screen.named("View Constitution")?.textContent).toBe("View");
-    await screen.press("View");
-    expect(commands.navigate).toHaveBeenCalledWith("ThreadConstitution", params);
+    await screen.tap(`View Constitution, ${longName}`);
+    expect(commands.navigate).toHaveBeenCalledWith("ThreadSettingsConstitution", params);
     await screen.sheet();
     expect(screen.container.textContent).toContain(longName);
-    expect(screen.named(`Role: ${longName}`)).toBeDefined();
+    expect(screen.button("Change")).toBeUndefined();
+    expect(screen.named("Write, not allowed")).toBeDefined();
+    expect(screen.named("Merge, not allowed")).toBeDefined();
+    expect(screen.named("Start threads, not allowed")).toBeDefined();
     expect(screen.container.textContent).toContain("This Constitution is read-only.");
-    expect(screen.container.querySelector("textarea")?.readOnly).toBe(true);
+    expect(screen.button("Edit")).toBeUndefined();
+    expect(screen.button("Save as my own role")).toBeUndefined();
     expect(screen.button("Save")).toBeUndefined();
     expect(commands.update).not.toHaveBeenCalled();
   });
 
+  it("counts explicit tools and skill pins and explains a denied merge", async () => {
+    using screen = setup({ ...original, threadRole: "reviewer" });
+    commands.shell.mockReturnValue({
+      toolOverrides: { templateId: "minimal", skills: { sample: true, other: false } },
+    });
+    await screen.sheet();
+    expect(screen.named("Tools and skills, 1 tool, 1 skill")).toBeDefined();
+    expect(screen.named("Merge rules, No merges")).toBeDefined();
+  });
+
+  it("shows only known counts and applies the stakeholder rule to the merge mark", async () => {
+    using screen = setup({ ...original, threadRole: "orch" });
+    commands.shell.mockReturnValue({ toolOverrides: { templateId: "orchestrator" } });
+    await screen.sheet();
+    expect(screen.named("Write, allowed")).toBeDefined();
+    expect(screen.named("Merge, not allowed")).toBeDefined();
+    expect(screen.container.textContent).toMatch(/\d+ tools/);
+    expect(screen.container.textContent).not.toMatch(/\d+ skills/);
+  });
+
+  it("keeps text when returning to the model list and reopening the page", async () => {
+    using screen = setup(original);
+    await screen.sheet();
+    await screen.tap("Edit Rules for this thread");
+    screen.edit("Keep this text");
+    await screen.leave();
+    await screen.sheet();
+    expect(screen.container.textContent).toContain("Keep this text");
+  });
+
   it("uses SelectionRows for Main merges presets, updates Effective permissions heading on draft, and links to Merge rules", async () => {
     using screen = setup({ ...original, threadRole: "owner" });
-    await screen.sheet();
+    await screen.sheet("main-merges");
     expect(screen.container.textContent).toContain("Main merges");
     expect(screen.container.textContent).toContain("Main merges preset");
     expect(screen.container.textContent).toContain("Effective permissions");
@@ -383,7 +454,9 @@ describe("ThreadConstitutionSheet", () => {
     const humanRow = radioByTitle("Human only")!;
     expect(humanRow.getAttribute("aria-checked")).toBe("true");
     expect(humanRow.disabled).toBe(false);
-    expect(humanRow.className).toContain("min-h-14");
+    expect(humanRow.className).toContain(
+      process.env.T3_MOBILE_TEST_PLATFORM === "android" ? "min-h-18" : "min-h-14",
+    );
     expect(humanRow.querySelector('[data-symbol="checkmark"]')).not.toBeNull();
     expect(radioByTitle("Standard")?.getAttribute("aria-checked")).toBe("false");
     expect(radioByTitle("Standard")?.querySelector('[data-symbol="checkmark"]')).toBeNull();
@@ -454,7 +527,7 @@ describe("ThreadConstitutionSheet", () => {
       }),
     };
     using screen = setup(standardOwner, false);
-    await screen.sheet();
+    await screen.sheet("main-merges");
     const radios = [...screen.container.querySelectorAll<HTMLButtonElement>('[role="radio"]')];
     expect(radios).toHaveLength(4);
     for (const row of radios) {
@@ -491,7 +564,7 @@ describe("ThreadConstitutionSheet", () => {
         mainMergePreset: "standard",
       },
     });
-    await screen.sheet();
+    await screen.sheet("main-merges");
     expect(
       screen.named(
         "Applies now. Standard. At most 400 changed lines and 3 automatic merges a day. CI, coverage, and independent review must pass. Set in: this thread.",
@@ -519,7 +592,7 @@ describe("ThreadConstitutionSheet", () => {
         hasThreadDoc: false,
       },
     });
-    await screen.sheet();
+    await screen.sheet("main-merges");
     expect(
       screen.named(
         "Applies now. Rule not reported. This server does not report the merge rule here. Open this thread to check it. Older server.",
@@ -547,7 +620,7 @@ describe("ThreadConstitutionSheet", () => {
         hasThreadDoc: false,
       },
     });
-    await screen.sheet();
+    await screen.sheet("main-merges");
     expect(screen.container.textContent).toContain("Loading merge rule…");
     expect(
       screen.named("Applies now. Human only. You approve each merge into main. Default."),
@@ -556,7 +629,7 @@ describe("ThreadConstitutionSheet", () => {
 
   it("holds the Applies now row in loading state until server settings arrive", async () => {
     using screen = setup({ ...original, threadRole: "owner" }, true, null);
-    await screen.sheet();
+    await screen.sheet("main-merges");
     expect(screen.container.textContent).toContain("Loading merge rule…");
     expect(
       screen.named("Applies now. Human only. You approve each merge into main. Default."),
@@ -568,7 +641,7 @@ describe("ThreadConstitutionSheet", () => {
       ...DEFAULT_SERVER_SETTINGS,
       governanceMainAutoMergePaused: true,
     });
-    await screen.sheet();
+    await screen.sheet("main-merges");
     expect(
       screen.named(
         "Applies now. Paused. Main merges are paused on this machine. Saved rule: Human only.",
@@ -638,9 +711,8 @@ describe("ThreadConstitutionSheet", () => {
   it("names the editor, its document field and the separate Role prompt", async () => {
     using screen = setup({ ...original, promptSnapshot: "Review every change." });
     await screen.sheet();
-    expect(screen.named("Role: Worker")).toBeDefined();
-    expect(screen.container.textContent).toContain("Instructions (THREAD.md)");
-    expect(screen.named("Instructions (THREAD.md)")?.tagName).toBe("TEXTAREA");
+    expect(screen.container.textContent).toContain("Worker");
+    expect(screen.container.textContent).toContain("Rules for this thread");
     expect(screen.container.textContent).toContain("Role prompt");
     expect(screen.container.textContent).toContain("Review every change.");
   });
@@ -657,6 +729,7 @@ describe("ThreadConstitutionSheet", () => {
     using screen = setup(original);
     commands.update.mockReturnValue(Effect.fail({ reason: "offline" }));
     await screen.sheet();
+    await screen.tap("Edit Rules for this thread");
     screen.edit("Unsent changes");
     await screen.press("Save");
     expect(screen.container.textContent).toContain("Could not save the Constitution.");
@@ -667,6 +740,7 @@ describe("ThreadConstitutionSheet", () => {
     using screen = setup(original);
     await screen.sheet();
     expect(screen.button("Save")?.disabled).toBe(true);
+    await screen.tap("Edit Rules for this thread");
     screen.edit(latest.threadDoc);
     await screen.press("Save");
     expect(commands.update).toHaveBeenCalledWith(expect.anything(), {
@@ -681,9 +755,13 @@ describe("ThreadConstitutionSheet", () => {
     expect(screen.container.querySelector("textarea")?.value).toBe(latest.threadDoc);
   });
 
-  it("preserves conflicting edits until Reload replaces them with the latest revision", async () => {
+  it("rebases after a conflict, preserves edits on reload and clears the conflict on Revert", async () => {
     using screen = setup(original);
-    commands.update.mockReturnValue(
+    await screen.sheet();
+    await screen.tap("Edit Rules for this thread");
+    screen.edit("Unsent changes");
+    commands.get.mockReturnValue(screen.respond(latest));
+    commands.update.mockReturnValueOnce(
       Effect.fail(
         new ThreadConstitutionRevisionConflictError({
           threadId: params.threadId,
@@ -692,16 +770,388 @@ describe("ThreadConstitutionSheet", () => {
         }),
       ),
     );
-    await screen.sheet();
-    screen.edit("Unsent changes");
     await screen.press("Save");
     expect(screen.container.textContent).toContain("The server has a newer revision");
-    expect(screen.container.querySelector("textarea")?.value).toBe("Unsent changes");
-    expect(screen.button("Save")?.disabled).toBe(true);
-    commands.get.mockReturnValue(screen.respond(latest));
+    expect(screen.button("Save")?.disabled).toBe(false);
     await screen.press("Reload");
+    expect(screen.container.querySelector("textarea")?.value).toBe("Unsent changes");
+    await screen.press("Revert");
     expect(screen.container.textContent).not.toContain("The server has a newer revision");
     expect(screen.container.querySelector("textarea")?.value).toBe(latest.threadDoc);
-    expect(screen.button("Revert")?.disabled).toBe(true);
+    screen.edit("New edit");
+    await screen.press("Save");
+    expect(commands.update.mock.lastCall?.[1].input).toEqual({
+      threadId: params.threadId,
+      expectedRevision: 2,
+      threadDoc: "New edit",
+    });
+  });
+
+  it("keeps the old prompt available to copy when the server changes roles", async () => {
+    using screen = setup(original);
+    await screen.sheet();
+    await screen.tap("Edit Role prompt");
+    screen.edit("For the worker");
+    commands.get.mockReturnValue(
+      screen.respond({ ...latest, threadRole: "owner", promptSnapshot: "For the lead" }),
+    );
+    await screen.press("Reload");
+    expect(screen.container.querySelector("textarea")?.value).toBe("For the lead");
+    expect(screen.container.textContent).toContain("For the worker");
+    expect(screen.button("Save")?.disabled).toBe(true);
+    screen.edit("Lead again");
+    expect(screen.container.textContent).toContain("For the worker");
+    await screen.press("Save");
+    expect(screen.container.textContent).toContain("For the worker");
+    await screen.press("Dismiss");
+    expect(screen.container.textContent).not.toContain("For the worker");
+  });
+  it("alerts after leaving during Save and restores the refused text", async () => {
+    using screen = setup(original);
+    const pending = Promise.withResolvers<void>();
+    commands.update.mockReturnValue(
+      Effect.promise(() => pending.promise).pipe(Effect.andThen(Effect.fail("offline"))),
+    );
+    await screen.sheet();
+    await screen.tap("Edit Rules for this thread");
+    screen.edit("Keep me");
+    await screen.press("Save");
+    await screen.leave();
+    pending.resolve();
+    await vi.waitFor(() => expect(commands.alert).toHaveBeenCalledOnce());
+    await screen.sheet();
+    expect(screen.container.textContent).toContain("Keep me");
+    expect(screen.button("Try again")).toBeDefined();
+  });
+
+  it("keeps an edited prompt and retries tools without writing the role twice", async () => {
+    using screen = setup({ ...original, promptSnapshot: "Keep me" });
+    commands.update.mockReturnValue(
+      screen.respond({ ...latest, threadRole: "owner", promptSnapshot: "Keep me" }),
+    );
+    commands.tools.mockReturnValueOnce(Effect.fail("offline"));
+    await screen.sheet();
+    await screen.press("Change");
+    await screen.tap("Owner");
+    expect(commands.update).not.toHaveBeenCalled();
+    const options = commands.choose.mock.calls[0]![1] as Array<{
+      text: string;
+      onPress: () => void;
+    }>;
+    await act(async () => options.find((item) => item.text === "Keep my text")!.onPress());
+    expect(commands.update.mock.lastCall?.[1].input).toEqual({
+      threadId: params.threadId,
+      expectedRevision: 1,
+      threadRole: "owner",
+      customRoleId: null,
+      promptSnapshot: "Keep me",
+    });
+    expect(screen.container.textContent).toContain("Could not save tools and skills.");
+    await screen.press("Try again");
+    expect(commands.update).toHaveBeenCalledOnce();
+    expect(commands.tools).toHaveBeenCalledTimes(2);
+    expect(commands.tools.mock.lastCall?.[1].input.toolOverrides).toEqual({ templateId: "owner" });
+  });
+
+  it("reads the queued message on the card and page without touching draft settings", async () => {
+    using screen = setup(null);
+    const queued = {
+      constitution: {
+        threadRole: "reviewer",
+        promptSnapshot: "Queued prompt",
+        threadDoc: "Queued rules",
+      },
+      toolOverrides: { templateId: "review" },
+    } as const;
+    commands.local.mockReturnValue({ templateId: "owner", constitution: { threadRole: "owner" } });
+    await screen.render(
+      <ThreadPersistentPromptCard
+        {...params}
+        queued={queued}
+        template={BUILTIN_ENVIRONMENT_TEMPLATES.review}
+        summary={undefined}
+      />,
+    );
+    await screen.tap("View Constitution, Review");
+    await screen.render(
+      <ThreadConstitutionSheet route={{ params: commands.navigate.mock.lastCall![1] }} />,
+    );
+    expect(screen.container.textContent).toContain("Queued prompt");
+    expect(screen.container.textContent).toContain("Queued rules");
+    expect(screen.container.textContent).toContain("queued");
+    expect(screen.button("Change")).toBeUndefined();
+    expect(screen.button("Save")).toBeUndefined();
+    expect(commands.draft).not.toHaveBeenCalled();
+    expect(commands.get).not.toHaveBeenCalled();
+  });
+
+  it("keeps Plan without asking to replace its prompt on a repeat tap", async () => {
+    using screen = setup(null);
+    commands.local.mockReturnValue({
+      templateId: "plan",
+      constitution: { threadRole: "none", promptSnapshot: "" },
+    });
+    await screen.newSheet();
+    expect(screen.container.textContent).toContain("Plan");
+    expect(screen.container.textContent).not.toContain("Tools and skills from Plan");
+    await screen.press("Change");
+    await screen.tap("Plan");
+    expect(commands.draft).not.toHaveBeenCalled();
+    expect(commands.choose).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["retry", "reopen"],
+    ["same", "reopen"],
+    ["another", "reopen"],
+    ["keep again", "retry"],
+    ["blocked edit", "blocked save"],
+    ["revert", "edit"],
+    ["revert", "reopen"],
+    ["reload", "another"],
+    ["reopen", "same"],
+    ["writer", "retry"],
+    ["writer", "another"],
+    ["tools", "retry"],
+  ] as const)("retains kept text through %s then %s", async (first, second) => {
+    let server: ThreadConstitution = { ...original, threadRole: "none" };
+    using screen = setup(server);
+    const mine = "My unsaved prompt";
+    const toolsOnly = first === "tools";
+    commands.get.mockImplementation(() => screen.respond(server));
+    commands.update.mockImplementation((_, { input }) => {
+      server = {
+        ...server,
+        threadRole: input.threadRole ?? server.threadRole,
+        promptSnapshot: input.promptSnapshot ?? server.promptSnapshot,
+      };
+      return screen.respond(server);
+    });
+    if (toolsOnly) commands.tools.mockReturnValueOnce(Effect.fail("offline"));
+    else commands.update.mockReturnValueOnce(Effect.fail("offline"));
+    const answer = async (label: string) => {
+      const options = commands.choose.mock.lastCall![1] as Array<{
+        text: string;
+        onPress: () => void;
+      }>;
+      await act(async () => options.find((item) => item.text === label)!.onPress());
+      commands.choose.mockClear();
+    };
+    const check = () => {
+      if (server.promptSnapshot !== mine) expect(screen.container.textContent).toContain(mine);
+    };
+    await screen.sheet();
+    await screen.tap("Edit Role prompt");
+    screen.edit(mine);
+    await screen.press("Back");
+    await screen.press("Change");
+    await screen.tap("Owner");
+    await answer("Keep my text");
+    expect(screen.button("Try again")).toBeDefined();
+    expect(server.promptSnapshot === mine).toBe(toolsOnly);
+    check();
+    for (const step of [first, second]) {
+      if (step === "same" || step === "another" || step === "keep again") {
+        await screen.press("Change");
+        await screen.tap(step === "another" ? "Review" : "Owner");
+        expect(commands.choose).toHaveBeenCalledOnce();
+        if (step === "keep again") commands.update.mockReturnValueOnce(Effect.fail("offline"));
+        await answer(step === "keep again" ? "Keep my text" : "Use new prompt");
+        if (step !== "keep again") expect(server.promptSnapshot).not.toBe(mine);
+      } else if (step === "retry") {
+        await screen.press("Try again");
+        if (first === "writer") await answer("Keep my text");
+        expect(server.promptSnapshot).toBe(mine);
+      } else if (step === "reopen") {
+        await screen.leave();
+        await screen.sheet();
+      } else if (step === "revert") {
+        await screen.press("Revert");
+      } else if (step === "edit") {
+        await screen.tap("Edit Role prompt");
+        screen.edit("New text");
+        check();
+        await screen.press("Save");
+        expect(server.promptSnapshot).toBe("New text");
+      } else if (step === "blocked edit" || step === "blocked save") {
+        const label = step === "blocked edit" ? "Edit Role prompt" : "Save";
+        expect(screen.named(label)).toHaveProperty("disabled", true);
+        await screen.tap(label);
+      } else if (step === "writer" || step === "reload") {
+        if (step === "writer") server = { ...latest, promptSnapshot: "Other writer" };
+        await screen.press("Reload");
+      }
+      check();
+    }
+    if (toolsOnly) expect(commands.update).toHaveBeenCalledOnce();
+    if (server.promptSnapshot === mine) {
+      expect(screen.container.textContent?.split(mine)).toHaveLength(2);
+      if (first === "writer") expect(screen.container.textContent).toContain("Other writer");
+      else expect(screen.button("Dismiss")).toBeUndefined();
+    } else if (first !== "blocked edit") {
+      expect(screen.container.textContent).toContain("Previous role prompt");
+      await screen.press("Dismiss");
+      expect(screen.container.textContent).not.toContain(mine);
+    }
+  });
+
+  it.each([
+    ["default", "", "", "conflict", ""],
+    ["kept", "Mine", "", "conflict", ""],
+    ["same edited server text", "Mine", "Original", "conflict", ""],
+    ["concurrent edit", "Mine", "Other", "conflict", "Keep my text"],
+    ["default and concurrent edit", "", "Other", "conflict", "Use server prompt"],
+    ["offline then reload", "Mine", "Other", "reload", "Use server prompt"],
+    ["offline then reopen", "Mine", "Other", "reopen", "Keep my text"],
+  ])("retries the exact role choice after %s", async (_, mine, server, retry, answer) => {
+    using screen = setup({
+      ...original,
+      threadRole: "none",
+      promptSnapshot: server === "Original" ? server : "",
+    });
+    await screen.sheet();
+    commands.get.mockReturnValue(
+      screen.respond({ ...latest, threadRole: "none", promptSnapshot: server }),
+    );
+    commands.update.mockReturnValueOnce(
+      Effect.fail(
+        retry === "conflict"
+          ? new ThreadConstitutionRevisionConflictError({
+              threadId: params.threadId,
+              expectedRevision: original.revision,
+              actualRevision: latest.revision,
+            })
+          : "offline",
+      ),
+    );
+    const respond = async (label: string) => {
+      const options = commands.choose.mock.lastCall![1] as Array<{
+        text: string;
+        onPress: () => void;
+      }>;
+      await act(async () => options.find((item) => item.text === label)!.onPress());
+    };
+    if (mine) {
+      await screen.tap("Edit Role prompt");
+      screen.edit(mine);
+      await screen.press("Back");
+    }
+    await screen.press("Change");
+    await screen.tap("Owner");
+    if (mine) await respond("Keep my text");
+    const chosen = commands.update.mock.lastCall![1].input.promptSnapshot;
+    if (mine) expect(chosen).toBe(mine);
+    else expect(chosen).toBeTruthy();
+    commands.choose.mockClear();
+    if (retry === "reload") await screen.press("Reload");
+    if (retry === "reopen") {
+      await screen.leave();
+      await screen.sheet();
+    }
+    const keepServer = answer === "Use server prompt";
+    const expected = keepServer ? server : chosen;
+    commands.update.mockReturnValue(
+      screen.respond({ ...latest, threadRole: "owner", promptSnapshot: expected }),
+    );
+    await screen.press("Try again");
+    if (answer) {
+      expect(commands.choose).toHaveBeenCalledOnce();
+      expect(commands.update).toHaveBeenCalledOnce();
+      await respond(answer);
+    } else expect(commands.choose).not.toHaveBeenCalled();
+    expect(commands.update).toHaveBeenCalledTimes(2);
+    expect(commands.update.mock.lastCall?.[1].input).toMatchObject({
+      threadRole: "owner",
+      promptSnapshot: expected,
+      expectedRevision: 2,
+    });
+    if (answer) {
+      const lost = keepServer ? chosen : server;
+      expect(screen.container.textContent).toContain(lost);
+      await screen.press("Dismiss");
+      expect(screen.container.textContent).not.toContain(lost);
+    }
+  });
+
+  it("leaves the project role open when writing rules before settings load", async () => {
+    using screen = setup(null, true, null);
+    await screen.newSheet();
+    await screen.tap("Edit Rules for this thread");
+    screen.edit("Rules");
+    expect(commands.draft).toHaveBeenCalledWith("draft", { constitution: { threadDoc: "Rules" } });
+  });
+
+  it("shows the project role on a rules-only draft", async () => {
+    using screen = setup(null);
+    commands.local.mockReturnValue({ constitution: { threadDoc: "Rules" } });
+    await screen.render(
+      <ThreadPersistentPromptCard
+        {...params}
+        draftKey="draft"
+        template={BUILTIN_ENVIRONMENT_TEMPLATES.review}
+        summary={undefined}
+      />,
+    );
+    expect(screen.named("View Constitution, Review")).toBeDefined();
+  });
+
+  it.each([true, false])(
+    "checks a missing custom role only with settings loaded (%s)",
+    async (loaded) => {
+      using screen = setup(null, true, loaded ? DEFAULT_SERVER_SETTINGS : null);
+      commands.local.mockReturnValue({ constitution: { customRoleId: "unavailable" } });
+      await screen.render(
+        <ThreadPersistentPromptCard
+          {...params}
+          draftKey="draft"
+          template={BUILTIN_ENVIRONMENT_TEMPLATES.default}
+          summary={undefined}
+        />,
+      );
+      expect(screen.container.textContent?.includes("Role unavailable")).toBe(loaded);
+    },
+  );
+
+  it("allows a local choice with unknown permission but blocks a denial", async () => {
+    using screen = setup(null, false);
+    commands.scope = false;
+    await screen.newSheet();
+    await screen.press("Change");
+    await screen.tap("Owner");
+    expect(commands.draft).toHaveBeenCalledOnce();
+    commands.denied = true;
+    await screen.newSheet();
+    expect(screen.button("Change")).toBeUndefined();
+  });
+  it.each([
+    ["Role prompt", "promptSnapshot"],
+    ["Rules for this thread", "threadDoc"],
+  ])("persists %s in the composer before Back", async (name, field) => {
+    using screen = setup(null);
+    await screen.newSheet();
+    await screen.tap(`Edit ${name}`);
+    screen.edit("For the first message");
+    await screen.press("Back");
+    expect(commands.draft).toHaveBeenCalledWith(
+      "draft",
+      expect.objectContaining({
+        constitution: expect.objectContaining({ [field]: "For the first message" }),
+      }),
+    );
+  });
+  it("sets a new draft without a server write", async () => {
+    using screen = setup(null);
+    await screen.newSheet();
+    await screen.press("Change");
+    await screen.tap("Owner");
+    expect(commands.draft).toHaveBeenCalledWith("draft", {
+      templateId: "owner",
+      constitution: expect.objectContaining({
+        threadRole: "owner",
+        promptSnapshot: expect.stringContaining("Owner"),
+      }),
+    });
+    expect(commands.update).not.toHaveBeenCalled();
+    expect(commands.get).not.toHaveBeenCalled();
   });
 });

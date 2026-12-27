@@ -2267,6 +2267,7 @@ function ThreadDetailBody(
                       ) : null}
                       <ThreadComposer
                         isDraft={Boolean(props.draftMode)}
+                        queuedConstitution={props.pendingCreationMessage?.creation?.constitution}
                         canOperateThread={props.canOperateThread}
                         reportedModelSelection={reportedModelSelection}
                         editorRef={composerEditorRef}
@@ -2291,7 +2292,9 @@ function ThreadDetailBody(
                         connectionState={props.connectionStateLabel}
                         environmentLabel={props.environmentLabel}
                         selectedThread={props.selectedThread}
-                        threadToolOverrides={props.threadToolOverrides}
+                        threadToolOverrides={
+                          props.pendingCreationMessage?.toolOverrides ?? props.threadToolOverrides
+                        }
                         onPinDraftSkill={props.draftMode?.onPinSkill}
                         disableKeepJitSkill={!props.draftMode && props.creationState !== null}
                         compactionProximity={props.compactionProximity}

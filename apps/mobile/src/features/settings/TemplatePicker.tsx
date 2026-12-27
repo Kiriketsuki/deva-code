@@ -14,7 +14,7 @@ import { ScreenScrollView } from "../../components/ui/ScreenScrollView";
 import { cn } from "../../lib/cn";
 import { groupTemplateTiles } from "./environment-template-helpers";
 
-const icons = {
+export const roleIcons = {
   default: "line.3.horizontal",
   minimal: "bubble.left",
   owner: "crown",
@@ -125,7 +125,7 @@ export function TemplatePicker(props: {
                   )}
                 >
                   <SymbolView
-                    name={preset ? icons[preset] : "square.grid.2x2"}
+                    name={preset ? roleIcons[preset] : "square.grid.2x2"}
                     size={owner ? 25 : 21}
                     tintColorClassName={checked ? "accent-primary-text" : "accent-icon-muted"}
                   />

@@ -10,6 +10,8 @@ import {
   type ProviderInteractionMode,
   type RuntimeMode,
   type ThreadHierarchyRole,
+  type ThreadConstitution,
+  type ThreadConstitutionInput,
   type ThreadToolOverrides,
 } from "@deva/contracts";
 import { deriveThreadTitleSeed, threadTitleTextFromPrompt } from "@deva/client-runtime/operations";
@@ -29,6 +31,7 @@ export interface ProjectThreadStartTurnSpec {
   readonly createdAt: string;
   readonly text: string;
   readonly titlePrefix?: string | undefined;
+  readonly constitution?: ThreadConstitutionInput | undefined;
   readonly hierarchyRole?: ThreadHierarchyRole | undefined;
   readonly titleText?: string;
   readonly context?: OrchestrationMessageContext;
@@ -43,6 +46,26 @@ export interface ProjectThreadStartTurnSpec {
   readonly startFromOrigin: boolean;
   /** Tracked repositories a new worktree takes, by path; absent leaves the choice to the server. */
   readonly worktreeRepositories?: ReadonlyArray<string>;
+}
+
+export async function prepareLocalRestart(
+  read: () => Promise<ThreadConstitution | null>,
+  cancel: () => Promise<boolean>,
+): Promise<ThreadConstitutionInput | null> {
+  const saved = await read();
+  if (!saved || !(await cancel())) return null;
+  const {
+    threadId: _threadId,
+    revision: _revision,
+    updatedAt: _updatedAt,
+    promptSourceHash: _promptSourceHash,
+    promptRevision: _promptRevision,
+    mainMergeGrant,
+    ...fields
+  } = saved;
+  if (!mainMergeGrant) return fields;
+  const { updatedAt: _stamp, updatedBy: _updatedBy, ...rules } = mainMergeGrant;
+  return { ...fields, mainMergeGrant: rules };
 }
 
 export function buildProjectThreadStartTurnInput(
@@ -74,6 +97,7 @@ export function buildProjectThreadStartTurnInput(
     interactionMode: spec.interactionMode,
     bootstrap: {
       createThread: {
+        ...(spec.constitution ? { constitution: spec.constitution } : {}),
         ...(spec.hierarchyRole ? { hierarchyRole: spec.hierarchyRole } : {}),
         projectId: spec.projectId,
         title,
