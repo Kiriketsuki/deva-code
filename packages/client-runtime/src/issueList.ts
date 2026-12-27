@@ -249,7 +249,7 @@ export function groupIssues(
     {
       tracker: IssueTrackerSummary;
       rows: EnvironmentIssueEntry[];
-      errors: Array<{ projectTitle: string; message: string; environmentId: EnvironmentId }>;
+      errors: Array<IssueListProjectError & { environmentId: EnvironmentId }>;
       more: EnvironmentId[];
     }
   >();
@@ -294,7 +294,7 @@ export function groupIssues(
         (host ? byTracker.get(`${kind} ${host.toLowerCase()}`) : undefined) ??
         [...byTracker.values()][0];
       const repository = project?.repositoryIdentity?.canonicalKey ?? error.projectTitle;
-      const reportedKey = `${repository}\n${error.message}`;
+      const reportedKey = `${repository}\n${error.repository ?? ""}\n${error.message}`;
       const reportedBy = reported.get(reportedKey) ?? environmentId;
       // One environment can fail a repository's scopes separately (a fork and its upstream).
       if (!group || reportedBy !== environmentId) continue;

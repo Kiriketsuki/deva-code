@@ -1,4 +1,5 @@
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import { GraphQLClient, GraphQLClientError, GraphQLGroup } from "effect/graphql";
@@ -13,11 +14,13 @@ import {
 import {
   IssueTrackerError,
   type IssueInvolvementFilter,
+  type IssueScopeTarget,
   type IssueTrackerApi,
 } from "@deva/source-control-core/server/IssueTracker";
 
 import * as GitHubRest from "./GitHubRest.ts";
 import { readIssueTemplates } from "./gitHubIssueTemplates.ts";
+import * as GitHubRepositoryReads from "./GitHubRepositoryReads.ts";
 import * as GitHubRequestPolicy from "./GitHubRequestPolicy.ts";
 import * as GitHubGraphQlClient from "./gitHubGraphQlClient.ts";
 import { IssuesGraphQLGroup } from "./issues.graphql.ts";
@@ -74,6 +77,15 @@ function searchTerms(query: string): ReadonlyArray<string> {
     .split(/\s+/)
     .filter((word) => word.length > 0)
     .map(quotedTerm);
+}
+
+/** A cursor of another login than the host's own carries its name. GitHub's own are base64. */
+function splitCursor(cursor: string | undefined): {
+  readonly login: string | undefined;
+  readonly cursor: string | undefined;
+} {
+  const named = cursor === undefined ? null : /^login:([^;]+);(.*)$/s.exec(cursor);
+  return named === null ? { login: undefined, cursor } : { login: named[1], cursor: named[2] };
 }
 
 const INVOLVEMENT_QUALIFIER: Record<Exclude<IssueInvolvement, "all">, string> = {
@@ -141,6 +153,7 @@ const group = GraphQLGroup.merge(
 
 export const make = Effect.gen(function* () {
   const api = yield* GitHubRest.GitHubRest;
+  const reads = yield* GitHubRepositoryReads.GitHubRepositoryReads;
   const client = yield* GraphQLClient.make(group).pipe(Effect.provide(GitHubGraphQlClient.layer));
 
   const fail =
@@ -232,7 +245,7 @@ export const make = Effect.gen(function* () {
     );
   };
 
-  return {
+  const tracker = {
     kind: KIND,
     capabilities: CAPABILITIES,
 
@@ -597,5 +610,67 @@ export const make = Effect.gen(function* () {
             : Effect.succeed(toIssueCandidates(repository)),
         ),
       ),
+  } satisfies IssueTrackerApi;
+
+  const inRepository =
+    <I extends IssueScopeTarget, A>(call: (input: I) => Effect.Effect<A, IssueTrackerError>) =>
+    (input: I) =>
+      api.withRepositoryAccount({ host: input.host, repository: input.scope }, call(input));
+
+  /** Like `inRepository`, for a read: it may run again as a login that can see the repository. */
+  const readRepository =
+    <I extends IssueScopeTarget, A>(call: (input: I) => Effect.Effect<A, IssueTrackerError>) =>
+    (input: I) =>
+      reads.read(
+        { host: input.host, repository: input.scope },
+        call(input),
+        (error, why) => new IssueTrackerError({ ...error, cause: error.cause, unreadable: why }),
+      );
+
+  type ListInput = Parameters<IssueTrackerApi["listIssues"]>[0];
+
+  /**
+   * The caller names the viewer of the host. A repository that another login reads compares
+   * against that login, and its cursor names it: a page never carries on from another login's.
+   */
+  const listAsReader = (hostFingerprint: string | undefined) =>
+    Effect.fnUntraced(function* (input: ListInput) {
+      const held = yield* api.credential(input.host).pipe(Effect.mapError(fail("listIssues")));
+      const reader = held.fingerprint === hostFingerprint ? undefined : held.account;
+      const asked = splitCursor(input.cursor);
+      const cursor = asked.login === reader ? asked.cursor : undefined;
+      const page = yield* tracker.listIssues(
+        reader === undefined || input.involvement === "all"
+          ? { ...input, cursor }
+          : { ...input, cursor, viewer: "@me" },
+      );
+      // GitHub's search says nothing about a repository the login cannot see.
+      if (page.items.length === 0 && cursor === undefined) {
+        yield* reads
+          .requireVisible(input.host, input.scope)
+          .pipe(Effect.mapError(fail("listIssues")));
+      }
+      return reader === undefined || page.nextCursor === null
+        ? page
+        : { ...page, nextCursor: `login:${reader};${page.nextCursor}` };
+    });
+
+  return {
+    ...tracker,
+    listIssues: Effect.fn("GitHubIssueTracker.listIssues")(function* (input) {
+      const host = yield* Effect.option(api.credential(input.host));
+      const fingerprint = Option.getOrUndefined(host)?.fingerprint;
+      return yield* readRepository(listAsReader(fingerprint))(input);
+    }),
+    getIssue: readRepository(tracker.getIssue),
+    getIssueLink: readRepository(tracker.getIssueLink),
+    getComments: readRepository(tracker.getComments),
+    listTemplates: readRepository(tracker.listTemplates),
+    listCandidates: readRepository(tracker.listCandidates),
+    create: inRepository(tracker.create),
+    comment: inRepository(tracker.comment),
+    update: inRepository(tracker.update),
+    setState: inRepository(tracker.setState),
+    setReaction: inRepository(tracker.setReaction),
   } satisfies IssueTrackerApi;
 });

@@ -7,6 +7,10 @@
       "types": "./src/fakeSourceControlDriver.ts",
       "import": "./src/fakeSourceControlDriver.ts"
     },
+    "./fakeGitHub": {
+      "types": "./src/fakeGitHub.ts",
+      "import": "./src/fakeGitHub.ts"
+    },
     "./TestSourceControlHost": {
       "types": "./src/TestSourceControlHost.ts",
       "import": "./src/TestSourceControlHost.ts"

@@ -35,6 +35,7 @@ import { isSshRemoteUrl } from "@deva/shared/sourceControl";
 
 import { ACCESS_HINT_STAKES, GH_PROCESS_CONCURRENCY } from "./GitHubCredentials.ts";
 import * as GitHubAppSignIn from "./GitHubAppSignIn.ts";
+import * as GitHubRepositoryReads from "./GitHubRepositoryReads.ts";
 import * as GitHubRest from "./GitHubRest.ts";
 import * as GitHubRequestPolicy from "./GitHubRequestPolicy.ts";
 import * as GitHubChangeRequestTemplate from "./gitHubChangeRequestTemplate.ts";
@@ -55,6 +56,7 @@ import * as SourceControlRateLimit from "@deva/source-control-core/server/Source
 import {
   effectiveGitHubAccount,
   findAuthenticatedGitHubAccount,
+  GH_AUTH_STATUS_ARGS,
   parseGitHubAuthStatus,
   type GitHubAuthStatusAccount,
 } from "./gitHubAuthStatus.ts";
@@ -206,7 +208,7 @@ export const discovery = {
   label: "GitHub",
   executable: "gh",
   versionArgs: ["--version"],
-  authArgs: ["auth", "status", "--json", "hosts"],
+  authArgs: GH_AUTH_STATUS_ARGS,
   parseAuth: parseGitHubAuth,
   installHint:
     "Install the GitHub command-line tool (`gh`) via https://cli.github.com/ or your package manager (for example `brew install gh`).",
@@ -604,6 +606,7 @@ const contextHost = (context: SourceControlProvider.SourceControlProviderContext
 
 export const make = Effect.gen(function* () {
   const api = yield* GitHubRest.GitHubRest;
+  const reads = yield* GitHubRepositoryReads.GitHubRepositoryReads;
   const sourceControlHost = yield* SourceControlHost.SourceControlHost;
   const process = sourceControlHost.process;
   const environment = yield* HostProcess.Environment;
@@ -689,15 +692,17 @@ export const make = Effect.gen(function* () {
   const rest = (input: GitHubRest.GitHubRestInput, notFoundDetail?: string) =>
     api.rest(input).pipe(Effect.mapError((error) => fromGitHubApiError(error, notFoundDetail)));
 
-  /** Runs `effect` as the account Settings choose for the repository. */
-  const asAccountOf = <A, E, R>(
-    locator: Pick<GitHubRepositoryLocator, "host" | "owner" | "name">,
-    effect: Effect.Effect<A, E, R>,
-  ) =>
-    api.withRepositoryAccount(
-      { host: locator.host, repository: `${locator.owner}/${locator.name}` },
-      effect,
-    );
+  type AccountLocator = Pick<GitHubRepositoryLocator, "host" | "owner" | "name">;
+  const accountOf = (locator: AccountLocator) => ({
+    host: locator.host,
+    repository: `${locator.owner}/${locator.name}`,
+  });
+  /** Runs `effect` as the account chosen for the repository. */
+  const asAccountOf = <A, E, R>(locator: AccountLocator, effect: Effect.Effect<A, E, R>) =>
+    api.withRepositoryAccount(accountOf(locator), effect);
+  /** The same for a read, which may run again as a login that can see the repository. */
+  const readAsAccountOf = <A, E, R>(locator: AccountLocator, effect: Effect.Effect<A, E, R>) =>
+    reads.read(accountOf(locator), effect);
 
   // Batch by host/credential; isolate missing repositories and interactive/background reserves.
   const headResolver = GraphQLResolver.aliased(client.PullRequestsByHead, {
@@ -739,7 +744,7 @@ export const make = Effect.gen(function* () {
         direction: "desc",
         per_page: String(OWNER_HEAD_SCAN_LIMIT),
       });
-      const response = yield* asAccountOf(
+      const response = yield* readAsAccountOf(
         locator,
         rest(
           {
@@ -764,7 +769,7 @@ export const make = Effect.gen(function* () {
         .filter((row) => input.state === "all" || row.state === input.state)
         .slice(0, limit);
     }
-    const result = yield* asAccountOf(
+    const result = yield* readAsAccountOf(
       locator,
       graphqlRead(
         {
@@ -831,7 +836,7 @@ export const make = Effect.gen(function* () {
       }
       const locator = parsed.kind === "url" ? parsed.locator : yield* resolveRepository(input);
       const decodeDetail = "GitHub returned an invalid pull request.";
-      const result = yield* asAccountOf(
+      const result = yield* readAsAccountOf(
         locator,
         graphqlRead(
           { host: locator.host, operation: "getPullRequest", allowReserve: true },
@@ -855,7 +860,7 @@ export const make = Effect.gen(function* () {
   const readRepository = Effect.fn("GitHubSourceControlProvider.readRepository")(function* (
     locator: GitHubRepositoryLocator,
   ) {
-    const response = yield* asAccountOf(
+    const response = yield* readAsAccountOf(
       locator,
       rest(
         {
@@ -987,7 +992,7 @@ export const make = Effect.gen(function* () {
         if (known !== null) return known;
         const [owner, name] = headNameWithOwner.split("/");
         // A private fork is visible to whoever can see the repository it was opened against.
-        const fork = yield* asAccountOf(
+        const fork = yield* readAsAccountOf(
           base,
           readRepository({ host: base.host, owner: owner!, name: name! }),
         );
@@ -1102,8 +1107,8 @@ export const make = Effect.gen(function* () {
     endpoint: string,
   ) {
     // The deadline covers choosing the account too, which can ask `gh` for a token.
-    const result = yield* api
-      .withRepositoryAccount(
+    const result = yield* reads
+      .read(
         { host: input.url.host, repository },
         api.rest({
           host: input.url.host,

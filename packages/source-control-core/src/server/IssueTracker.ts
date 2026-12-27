@@ -48,6 +48,14 @@ export class IssueTrackerError extends Schema.TaggedError<IssueTrackerError>()(
     ]),
     detail: Schema.String,
     retryAt: Schema.optional(Schema.Number),
+    /** Set when the server tried each login it holds on the repository and none can read it. */
+    unreadable: Schema.optional(
+      Schema.Struct({
+        reason: Schema.Literals(["not-found", "forbidden"]),
+        triedAccounts: Schema.Array(Schema.String),
+        signOnRequired: Schema.Boolean,
+      }),
+    ),
     cause: Schema.optional(Schema.Defect()),
   },
 ) {

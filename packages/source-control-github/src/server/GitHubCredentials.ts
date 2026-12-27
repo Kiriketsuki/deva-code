@@ -27,6 +27,7 @@ import {
 
 import * as GitHubClient from "../shared/definition.ts";
 import { makeGhProcess } from "./gitHubCliProcess.ts";
+import * as GitHubLearnedLogins from "./GitHubLearnedLogins.ts";
 
 /**
  * Every gh run on the server shares this. A burst of them (a status poll across many checkouts)
@@ -49,6 +50,13 @@ export interface GitHubCredential {
   readonly fingerprint: string;
   /** An owner or repository rule in Settings picked this login, not the host's own choice. */
   readonly ruled?: boolean;
+  /**
+   * No token and no rule names who reads this repository, so a refused read may ask the other
+   * logins gh holds.
+   */
+  readonly open?: boolean;
+  /** An earlier read proved this login for the owner or the repository. */
+  readonly learned?: boolean;
 }
 
 const SETTINGS = "Settings → Source control & issues";
@@ -206,6 +214,7 @@ export const make = Effect.gen(function* () {
   const crypto = yield* Digest.Digest;
   const environment = yield* HostProcess.Environment;
   const workingDirectory = yield* HostProcess.WorkingDirectory;
+  const learnedLogins = yield* GitHubLearnedLogins.GitHubLearnedLogins;
 
   const fingerprintOf = (host: string, token: string) =>
     crypto.digest(Digest.sha256, new TextEncoder().encode(token)).pipe(
@@ -402,18 +411,33 @@ export const make = Effect.gen(function* () {
     get: Effect.fn("GitHubCredentials.get")(function* (rawHost, repository, chosenAccounts) {
       const host = normalizeHost(rawHost);
       const fromSettings = yield* saved(host);
-      if (Option.isSome(fromSettings)) return fromSettings.value;
+      if (Option.isSome(fromSettings)) {
+        yield* learnedLogins.forgetHost(host);
+        return fromSettings.value;
+      }
       const choice = chosenAccounts === undefined ? yield* readStrictHostChoice(host) : undefined;
-      const credential = yield* Cache.get(
-        cache,
-        cacheKey(host, chosenAccounts ?? hostAccountsFor(choice, repository)),
-      );
-      const { account: _hostAccount, ...rules } = choice ?? {};
-      return credential.source === "gh" &&
-        credential.account !== undefined &&
-        hostAccountsFor({ enabled: true, ...rules }, repository).includes(credential.account)
-        ? { ...credential, ruled: true }
-        : credential;
+      const { account: hostAccount, ...rules } = choice ?? {};
+      const ruledAccounts = hostAccountsFor({ enabled: true, ...rules }, repository);
+      const learned =
+        chosenAccounts === undefined && repository
+          ? yield* learnedLogins.get(host, repository, JSON.stringify(choice ?? null))
+          : undefined;
+      // A login a read proved ranks below every rule and above the host's own login.
+      const accounts = chosenAccounts ?? [
+        ...new Set(
+          [...ruledAccounts, learned, hostAccount].filter((account) => account !== undefined),
+        ),
+      ];
+      const credential = yield* Cache.get(cache, cacheKey(host, accounts));
+      if (credential.source !== "gh") return credential;
+      if (credential.account !== undefined && ruledAccounts.includes(credential.account)) {
+        return { ...credential, ruled: true };
+      }
+      if (ruledAccounts.length > 0 || chosenAccounts !== undefined) return credential;
+      if (learned === undefined) return { ...credential, open: true };
+      if (credential.account === learned) return { ...credential, open: true, learned: true };
+      yield* learnedLogins.forgetLogin(host, learned);
+      return { ...credential, open: true };
     }),
     saved,
     fingerprint: fingerprintOf,
@@ -432,4 +456,6 @@ export const make = Effect.gen(function* () {
   });
 });
 
-export const layer = Layer.effect(GitHubCredentials, make);
+export const layer = Layer.effect(GitHubCredentials, make).pipe(
+  Layer.provideMerge(GitHubLearnedLogins.layer),
+);

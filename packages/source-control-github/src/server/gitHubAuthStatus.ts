@@ -2,6 +2,9 @@ import type { GitHubSettings } from "../shared/definition.ts";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
+/** The one question Settings and the login choice ask gh for the logins it holds. */
+export const GH_AUTH_STATUS_ARGS = ["auth", "status", "--json", "hosts"] as const;
+
 const GitHubAuthStatusAccountSchema = Schema.Struct({
   state: Schema.String,
   error: Schema.optional(Schema.String),
@@ -26,6 +29,8 @@ export interface GitHubAuthStatusAccount {
   readonly active: boolean;
   readonly error: string | null;
   readonly environmentVariable: string | null;
+  /** gh could not reach the host to check this login, so its state is unknown. */
+  readonly timedOut?: boolean;
 }
 
 export interface GitHubAuthStatus {
@@ -58,6 +63,7 @@ export function parseGitHubAuthStatus(text: string): GitHubAuthStatus {
                 account: login,
                 authenticated: account.state === "success",
                 active: account.active,
+                ...(account.state === "timeout" ? { timedOut: true } : {}),
                 error: account.error?.trim() || null,
                 environmentVariable: ENVIRONMENT_TOKEN_SOURCE.test(account.tokenSource ?? "")
                   ? (account.tokenSource ?? null)

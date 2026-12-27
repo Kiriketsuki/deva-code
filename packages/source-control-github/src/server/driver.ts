@@ -18,6 +18,7 @@ import * as GitHubCredentials from "./GitHubCredentials.ts";
 import * as GitHubMediaFetch from "./gitHubMediaFetch.ts";
 import * as GitHubPullRequestApi from "./GitHubPullRequestApi.ts";
 import * as GitHubPullRequestProvider from "./GitHubPullRequestProvider.ts";
+import * as GitHubRepositoryReads from "./GitHubRepositoryReads.ts";
 import * as GitHubRest from "./GitHubRest.ts";
 import * as GitHubHttpClient from "./GitHubHttpClient.ts";
 import * as GitHubIssueTracker from "./GitHubIssueTracker.ts";
@@ -27,6 +28,7 @@ import * as GitHubSourceControlProvider from "./GitHubSourceControlProvider.ts";
 // must be built once; the driver is.
 const services = GitHubPullRequestApi.layer.pipe(
   Layer.provideMerge(GitHubAppAccess.layer),
+  Layer.provideMerge(GitHubRepositoryReads.layer),
   Layer.provideMerge(GitHubRest.layerWithDependencies),
   Layer.provideMerge(GitHubHttpClient.layer),
 );

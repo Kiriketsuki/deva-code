@@ -17,6 +17,7 @@ import * as SourceControlRateLimit from "@deva/source-control-core/server/Source
 
 import type * as SourceControlHost from "@deva/source-control-core/server/SourceControlHost";
 import * as TestSourceControlHost from "@deva/source-control-testing/TestSourceControlHost";
+import * as GitHubRepositoryReads from "./GitHubRepositoryReads.ts";
 import * as GitHubRest from "./GitHubRest.ts";
 import * as GitHubRequestPolicy from "./GitHubRequestPolicy.ts";
 import * as GitHubCredentials from "./GitHubCredentials.ts";
@@ -246,6 +247,11 @@ function harness(input: {
     Layer.mock(GitHubRest.GitHubRest)({
       withRepositoryAccount: (_input, effect) => effect,
       ...input.api,
+    }),
+    Layer.mock(GitHubRepositoryReads.GitHubRepositoryReads)({
+      read: (_input, effect) => effect,
+      requireVisible: () => Effect.void,
+      learnedLogin: () => Effect.succeed(undefined),
     }),
     policy,
     Layer.succeed(HttpClient.HttpClient, graphQlHttp(graphql, graphqlCalls)),

@@ -10,7 +10,9 @@ import * as TestSourceControlHost from "@deva/source-control-testing/TestSourceC
 import * as GitHubCredentials from "./GitHubCredentials.ts";
 import * as GitHubPullRequestApi from "./GitHubPullRequestApi.ts";
 import * as GitHubPullRequestProvider from "./GitHubPullRequestProvider.ts";
+import * as GitHubLearnedLogins from "./GitHubLearnedLogins.ts";
 import * as GitHubQuota from "./GitHubQuota.ts";
+import * as GitHubRepositoryReads from "./GitHubRepositoryReads.ts";
 import * as GitHubRest from "./GitHubRest.ts";
 import * as GitHubAppAccess from "./GitHubAppAccess.ts";
 import * as GitHubAppSignIn from "./GitHubAppSignIn.ts";
@@ -112,6 +114,9 @@ it.effect("keeps branch deletion on the credential that passed source repository
       Effect.provide(
         GitHubPullRequestApi.layer.pipe(
           Layer.provideMerge(GitHubAppAccess.layer),
+          Layer.provideMerge(
+            GitHubRepositoryReads.layer.pipe(Layer.provide(GitHubLearnedLogins.layer)),
+          ),
           // GraphQL reads go over `http` too, through the same credential and quota as REST.
           Layer.provideMerge(
             GitHubRest.layer.pipe(

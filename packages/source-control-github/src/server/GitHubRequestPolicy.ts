@@ -131,6 +131,8 @@ export class GitHubApiResponseError extends Schema.TaggedError<GitHubApiResponse
     status: Schema.Int,
     githubErrors: Schema.optionalKey(Schema.Array(Schema.String)),
     githubErrorTypes: Schema.optionalKey(Schema.Array(Schema.NullOr(Schema.String))),
+    /** The organization wants this login to sign in through its single sign-on first. */
+    signOnRequired: Schema.optionalKey(Schema.Boolean),
   },
 ) {
   override get message(): string {
@@ -292,7 +294,8 @@ export class GitHubRequestPolicy extends Context.Service<
       host: string,
     ) => Effect.Effect<Option.Option<GitHubHeldCredential>, GitHubAppSignIn.GitHubAppSessionError>;
     /**
-     * Runs `effect` as the account Settings choose for `repository` (`owner/name`, or an owner).
+     * Runs `effect` as the account chosen for `repository` (`owner/name`, or an owner): a rule
+     * in Settings, a login a read proved, or the host's own.
      * A pinned credential still wins, and so does a repository set further out: a fork read
      * while checking out its pull request uses the account of the repository it targets.
      */
@@ -530,6 +533,9 @@ export const make = Effect.gen(function* () {
             ...context,
             status: answer.status ?? 200,
             ...(answer.messages === undefined ? {} : { githubErrors: answer.messages }),
+            ...(/^\s*required\b/i.test(answer.headers["x-github-sso"] ?? "")
+              ? { signOnRequired: true }
+              : {}),
           });
       }
     });

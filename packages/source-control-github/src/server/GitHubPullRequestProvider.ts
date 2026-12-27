@@ -16,6 +16,7 @@ import type {
 
 import * as SourceControlRateLimit from "@deva/source-control-core/server/SourceControlRateLimit";
 import * as GitHubPullRequestApi from "./GitHubPullRequestApi.ts";
+import * as GitHubRepositoryReads from "./GitHubRepositoryReads.ts";
 import * as GitHubRequestPolicy from "./GitHubRequestPolicy.ts";
 import {
   PullRequestProviderError,
@@ -286,6 +287,7 @@ class SearchCoverage {
 export const make = Effect.gen(function* () {
   const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
   const policy = yield* GitHubRequestPolicy.GitHubRequestPolicy;
+  const reads = yield* GitHubRepositoryReads.GitHubRepositoryReads;
 
   // A cold list can start GitHub's calculation. Recheck just unresolved IDs once,
   // without fetching reviews, checks and diff stats or forking a fiber per row.
@@ -913,6 +915,18 @@ export const make = Effect.gen(function* () {
         .pipe(Effect.mapError(fail("setThreadResolution"))),
   } satisfies PullRequestProviderApi;
 
+  const whyUnreadable = (
+    error: PullRequestProviderError,
+    why: GitHubRepositoryReads.UnreadableRepository,
+  ) =>
+    new PullRequestProviderError({
+      ...error,
+      cause: error.cause,
+      reason: why.reason,
+      triedAccounts: why.triedAccounts,
+      ...(why.signOnRequired ? { signOnRequired: true } : {}),
+    });
+
   // Batched callers group by credentialScope, so every repository shares the first one's account.
   const owned =
     <I extends { readonly host: string }, A>(
@@ -920,9 +934,10 @@ export const make = Effect.gen(function* () {
       repositoryOf: (input: I) => string | undefined,
     ) =>
     (input: I) =>
-      policy.withRepositoryAccount(
+      reads.read(
         asRepository({ host: input.host, repository: repositoryOf(input) }),
         call(input),
+        whyUnreadable,
       );
   const inRepository =
     <I extends ProviderRepositoryRef, Args extends ReadonlyArray<unknown>, A>(
@@ -931,41 +946,108 @@ export const make = Effect.gen(function* () {
     (input: I, ...args: Args) =>
       policy.withRepositoryAccount(asRepository(input), call(input, ...args));
 
+  /** Like `inRepository`, for a read: it may run again as a login that can see the repository. */
+  const readRepository =
+    <I extends ProviderRepositoryRef, Args extends ReadonlyArray<unknown>, A>(
+      call: (input: I, ...args: Args) => Effect.Effect<A, PullRequestProviderError>,
+    ) =>
+    (input: I, ...args: Args) =>
+      reads.read(asRepository(input), call(input, ...args), whyUnreadable);
+
+  type ListInput = Parameters<PullRequestProviderApi["listChangeRequests"]>[0];
+  type AcrossInput = Parameters<typeof provider.listChangeRequestsAcross>[0];
+
+  const viewerNow = (input: ProviderRepositoryRef) =>
+    cli
+      .getViewerLogin({ cwd: input.cwd, host: input.host, repository: input.repository })
+      .pipe(Effect.mapError(fail("getViewer")));
+
+  /**
+   * The caller chose the viewer and the cursor before this read. If the server has learned
+   * another login since then, both belong to the login that was refused.
+   */
+  const listAsReader = Effect.fnUntraced(function* (input: ListInput) {
+    const learned = yield* reads.learnedLogin(input.host, input.repository);
+    const viewer = learned === undefined ? input.viewer : yield* viewerNow(input);
+    const moved = viewer !== input.viewer;
+    const page = yield* provider.listChangeRequests(
+      moved ? { ...input, viewer, cursor: undefined } : input,
+    );
+    // The listing that names a missing repository cannot serve a text query, and search is silent.
+    if (page.items.length === 0 && input.cursor === undefined && input.query?.trim()) {
+      yield* reads
+        .requireVisible(input.host, input.repository)
+        .pipe(Effect.mapError(fail("listChangeRequests")));
+    }
+    return moved ? { ...page, viewer } : page;
+  });
+
+  const searchAcross = owned(
+    provider.listChangeRequestsAcross,
+    (input) => input.repositories[0],
+  );
+  /**
+   * One search carries one login. A repository whose login has moved since the caller grouped it
+   * is read on its own, which also names the right viewer.
+   */
+  const listAcross = Effect.fnUntraced(function* (input: AcrossInput) {
+    const held = yield* Effect.forEach(input.repositories, (repository) =>
+      Effect.map(reads.learnedLogin(input.host, repository), (login) => ({ repository, login })),
+    );
+    const first = held.find(({ login }) => login === undefined) ?? held[0];
+    const together = held.filter(({ login }) => login === first?.login);
+    const sameViewer =
+      first?.login === undefined ||
+      (yield* reads.read(
+        asRepository({ host: input.host, repository: first.repository }),
+        viewerNow({ cwd: input.cwd, host: input.host, repository: first.repository }),
+        whyUnreadable,
+      )) === input.viewer;
+    if (!sameViewer) return { items: [], truncated: false, unresolved: input.repositories };
+    if (together.length === held.length) return yield* searchAcross(input);
+    const page = yield* searchAcross({
+      ...input,
+      repositories: together.map(({ repository }) => repository),
+    });
+    const moved = held.filter(({ login }) => login !== first?.login);
+    return {
+      ...page,
+      unresolved: [...(page.unresolved ?? []), ...moved.map(({ repository }) => repository)],
+    };
+  });
+
   const scoped: PullRequestProviderApi = {
     ...provider,
-    listChangeRequests: inRepository(provider.listChangeRequests),
-    listChangeRequestsAcross: owned(
-      provider.listChangeRequestsAcross,
-      (input) => input.repositories[0],
-    ),
+    listChangeRequests: readRepository(listAsReader),
+    listChangeRequestsAcross: listAcross,
     listChangeRequestStats: owned(
       provider.listChangeRequestStats,
       (input) => input.changeRequests[0]?.repository,
     ),
-    getChangeRequestSummary: inRepository(provider.getChangeRequestSummary),
-    getChangeRequestStack: inRepository(provider.getChangeRequestStack),
+    getChangeRequestSummary: readRepository(provider.getChangeRequestSummary),
+    getChangeRequestStack: readRepository(provider.getChangeRequestStack),
     linkChangeRequestStack: inRepository(provider.linkChangeRequestStack),
-    getChangeRequestWatchFingerprint: inRepository(provider.getChangeRequestWatchFingerprint),
-    getChangeRequestPreview: inRepository(provider.getChangeRequestPreview),
-    getChangeRequestChecks: inRepository(provider.getChangeRequestChecks),
-    getChangeRequest: inRepository(provider.getChangeRequest),
-    getChangeRequestActivity: inRepository(provider.getChangeRequestActivity),
-    getReviewThreadComments: inRepository(provider.getReviewThreadComments),
-    getViewerPermissions: inRepository(provider.getViewerPermissions),
-    getDiff: inRepository(provider.getDiff),
-    getDiffFileContents: inRepository(provider.getDiffFileContents),
-    getFilesViewed: inRepository(provider.getFilesViewed),
-    getFileStats: inRepository(provider.getFileStats),
+    getChangeRequestWatchFingerprint: readRepository(provider.getChangeRequestWatchFingerprint),
+    getChangeRequestPreview: readRepository(provider.getChangeRequestPreview),
+    getChangeRequestChecks: readRepository(provider.getChangeRequestChecks),
+    getChangeRequest: readRepository(provider.getChangeRequest),
+    getChangeRequestActivity: readRepository(provider.getChangeRequestActivity),
+    getReviewThreadComments: readRepository(provider.getReviewThreadComments),
+    getViewerPermissions: readRepository(provider.getViewerPermissions),
+    getDiff: readRepository(provider.getDiff),
+    getDiffFileContents: readRepository(provider.getDiffFileContents),
+    getFilesViewed: readRepository(provider.getFilesViewed),
+    getFileStats: readRepository(provider.getFileStats),
     setFilesViewed: inRepository(provider.setFilesViewed),
-    listReviewerCandidates: inRepository(provider.listReviewerCandidates),
+    listReviewerCandidates: readRepository(provider.listReviewerCandidates),
     setReviewerRequest: inRepository(provider.setReviewerRequest),
-    listLabelCandidates: inRepository(provider.listLabelCandidates),
-    listRepositoryLabels: inRepository(provider.listRepositoryLabels),
-    searchRepositoryAuthors: inRepository(provider.searchRepositoryAuthors),
-    searchRepositoryReferences: inRepository(provider.searchRepositoryReferences),
+    listLabelCandidates: readRepository(provider.listLabelCandidates),
+    listRepositoryLabels: readRepository(provider.listRepositoryLabels),
+    searchRepositoryAuthors: readRepository(provider.searchRepositoryAuthors),
+    searchRepositoryReferences: readRepository(provider.searchRepositoryReferences),
     setLabels: inRepository(provider.setLabels),
     runAction: inRepository(provider.runAction),
-    getCheckLogs: inRepository(provider.getCheckLogs),
+    getCheckLogs: readRepository(provider.getCheckLogs),
     rerunChecks: inRepository(provider.rerunChecks),
     updateChangeRequest: inRepository(provider.updateChangeRequest),
     comment: inRepository(provider.comment),

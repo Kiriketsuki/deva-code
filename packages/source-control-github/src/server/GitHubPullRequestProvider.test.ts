@@ -6,6 +6,7 @@ import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
 import { SourceControlProviderKind, type PullRequestReaction } from "@deva/contracts";
 
+import * as GitHubRepositoryReads from "./GitHubRepositoryReads.ts";
 import * as GitHubRequestPolicy from "./GitHubRequestPolicy.ts";
 import * as SourceControlRateLimit from "@deva/source-control-core/server/SourceControlRateLimit";
 import * as GitHubPullRequestApi from "./GitHubPullRequestApi.ts";
@@ -19,8 +20,13 @@ import type { GitHubReviewThreadComments } from "./gitHubPullRequestJson.ts";
 const mockGitHubPullRequestApi = Layer.mock(GitHubPullRequestApi.GitHubPullRequestApi);
 /** The API with a policy that runs every call as it is: these tests map answers, not accounts. */
 const mockApi = (api: Parameters<typeof mockGitHubPullRequestApi>[0]) =>
-  Layer.merge(
+  Layer.mergeAll(
     mockGitHubPullRequestApi(api),
+    Layer.mock(GitHubRepositoryReads.GitHubRepositoryReads)({
+      read: (_input, effect) => effect,
+      requireVisible: () => Effect.void,
+      learnedLogin: () => Effect.succeed(undefined),
+    }),
     Layer.mock(GitHubRequestPolicy.GitHubRequestPolicy)({
       withRepositoryAccount: (_input, effect) => effect,
     }),

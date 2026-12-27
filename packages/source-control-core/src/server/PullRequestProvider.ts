@@ -66,6 +66,9 @@ export class PullRequestProviderError extends Schema.TaggedError<PullRequestProv
      * Shown beside that repository in the list; `detail` is about the failed call instead.
      */
     accessHint: Schema.optional(Schema.String),
+    /** The logins the server tried on the repository, by name. None of them can read it. */
+    triedAccounts: Schema.optional(Schema.Array(Schema.String)),
+    signOnRequired: Schema.optional(Schema.Boolean),
     cause: Schema.optional(Schema.Defect()),
   },
 ) {
@@ -176,6 +179,11 @@ export interface ProviderChangeRequestPage {
    */
   readonly resumeAfter?: string;
   readonly continues: boolean;
+  /**
+   * Set when the page was read as another login than the `viewer` asked for, which could not see
+   * the repository. The page then starts from the top, because a cursor belongs to one login.
+   */
+  readonly viewer?: string;
 }
 
 export interface ProviderListCursor {

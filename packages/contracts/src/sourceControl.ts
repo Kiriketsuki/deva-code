@@ -192,6 +192,22 @@ export const SourceControlFailureReason = Schema.Literals([
 ]);
 export type SourceControlFailureReason = typeof SourceControlFailureReason.Type;
 
+/**
+ * Which repository a list could not read and why, so a client can group the errors. Absent from
+ * servers that predate them, which send only a text. The logins are names, never tokens.
+ */
+export const RepositoryReadErrorFields = {
+  provider: Schema.optional(SourceControlProviderKind),
+  host: Schema.optional(TrimmedNonEmptyString),
+  /** `owner/name` as the forge names it. Absent for a tracker scope that is not a repository. */
+  repository: Schema.optional(TrimmedNonEmptyString),
+  reason: Schema.optional(SourceControlFailureReason),
+  /** Every login the server tried on the repository. None of them can read it. */
+  triedAccounts: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
+  /** The organization wants a login to sign in through its single sign-on first. */
+  signOnRequired: Schema.optional(Schema.Boolean),
+};
+
 export class SourceControlProviderError extends Schema.TaggedError<SourceControlProviderError>()(
   "SourceControlProviderError",
   {

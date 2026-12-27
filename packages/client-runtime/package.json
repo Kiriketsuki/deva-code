@@ -840,6 +840,10 @@
       "types": "./src/issuePresentation.ts",
       "default": "./src/issuePresentation.ts"
     },
+    "./repository-read-errors": {
+      "types": "./src/repositoryReadErrors.ts",
+      "default": "./src/repositoryReadErrors.ts"
+    },
     "./issue-list": {
       "types": "./src/issueList.ts",
       "default": "./src/issueList.ts"

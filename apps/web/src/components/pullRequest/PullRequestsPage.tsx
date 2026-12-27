@@ -71,6 +71,7 @@ import {
   type PullRequestListPreferencePatch,
   writePullRequestListPreferences,
 } from "./pullRequestListPreferences";
+import { RepositoryReadErrors } from "../RepositoryReadErrors";
 import { SavedViewsMenu } from "../SavedViewsMenu";
 import { PULL_REQUEST_SAVED_VIEWS, pullRequestSavedViewPatch } from "./pullRequestSavedViews";
 import { environmentMachineIcon } from "../EnvironmentMachineIcon";
@@ -1465,6 +1466,13 @@ export function PullRequestsPage() {
           )}
         </div>
       ) : null}
+      {firstLoad || !pullRequestsSupported ? null : (
+        <RepositoryReadErrors
+          key={filterKey}
+          errors={listErrors}
+          environmentLabels={environmentLabels}
+        />
+      )}
     </>
   );
   const hostMenuOptions: ReadonlyArray<PullRequestFilterOption<string>> = [

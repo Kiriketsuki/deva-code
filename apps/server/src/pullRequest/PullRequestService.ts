@@ -440,14 +440,19 @@ interface RepositoryBatch {
   readonly errors: ReadonlyArray<PullRequestListProjectError>;
   readonly truncated: boolean;
   readonly nextCursor: string | null;
+  /** The login the rows were read as. */
+  readonly viewer: string;
 }
 
 interface ListCursor extends ProviderListCursor {
   readonly seenAt: ReadonlyArray<number>;
+  /** The login whose rows the cursor counts, for a host where repositories have different ones. */
+  readonly viewer?: string | undefined;
 }
 
 const LIST_CURSOR_PATTERN =
-  /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2}))\|(\d{1,9})\|(\d{1,9}(?:,\d{1,9})*)?(?:\|([\w.:~+-]{1,128}))?$/;
+  /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2}))\|(\d{1,9})\|(\d{1,9}(?:,\d{1,9})*)?(?:\|([\w.:~+-]{1,128}))?(?:\|@([\w-]{1,64}))?$/;
+const CURSOR_VIEWER = /^[\w-]{1,64}$/;
 
 function parseListCursor(raw: string): ListCursor | null {
   const match = LIST_CURSOR_PATTERN.exec(raw);
@@ -458,6 +463,7 @@ function parseListCursor(raw: string): ListCursor | null {
     delivered: Number(match[2]),
     seenAt: seenAt === undefined ? [] : seenAt.split(",").map(Number),
     ...(match[4] === undefined ? {} : { resumeAfter: match[4] }),
+    ...(match[5] === undefined ? {} : { viewer: match[5] }),
   };
 }
 
@@ -497,6 +503,9 @@ function nextListCursor(
   return listCursorAt(previous, oldest.updatedAt, fetched, cursorAdvance, resumeAfter);
 }
 
+const withCursorViewer = (cursor: string | null, viewer: string | undefined): string | null =>
+  cursor === null || viewer === undefined ? cursor : `${cursor}|@${viewer}`;
+
 function listCursorAt(
   previous: ListCursor | undefined,
   boundary: string,
@@ -528,6 +537,23 @@ function unavailableRequirement(
   if (requirement === undefined) return undefined;
   if (error.reason === "missing-tool") return requirement.missing;
   return requirement.unauthenticated ?? error.detail;
+}
+
+function listProjectError(
+  project: SupportedProject,
+  error: PullRequestProviderError | null | undefined,
+): PullRequestListProjectError {
+  return {
+    projectId: project.project.id,
+    projectTitle: project.project.title,
+    message: repositoryReadError(project.repository, error),
+    provider: project.api.kind,
+    host: project.host,
+    repository: project.repository,
+    ...(error == null || error.reason === "failed" ? {} : { reason: error.reason }),
+    ...(error?.triedAccounts === undefined ? {} : { triedAccounts: error.triedAccounts }),
+    ...(error?.signOnRequired === true ? { signOnRequired: true } : {}),
+  };
 }
 
 function repositoryReadError(
@@ -1595,11 +1621,11 @@ const make = Effect.gen(function* () {
   const viewersByHost = new Map<string, { readonly at: number; readonly result: ResolvedViewer }>();
   const viewerFlights = yield* Cache.makeWith(
     (key: string): Effect.Effect<ResolvedViewer> => {
-      const [host, kind, scope, repository, roots, allowPaused] = JSON.parse(key) as [
+      const [host, kind, scope, repositories, roots, allowPaused] = JSON.parse(key) as [
         string,
         SourceControlProviderKind,
         string,
-        string | null,
+        ReadonlyArray<string>,
         ReadonlyArray<string>,
         boolean,
       ];
@@ -1611,23 +1637,40 @@ const make = Effect.gen(function* () {
           const api = withRateLimitBackoff(registered, host, rateLimits, {
             viewerAllowsPause: allowPaused,
           });
-          return Effect.firstSuccessOf(
-            roots.map((cwd) =>
-              api.getViewer({ cwd, host, ...(repository === null ? {} : { repository }) }),
-            ),
-          ).pipe(
-            Effect.map((viewer) => ({
+          // A read can teach the provider another login for a repository after the caller grouped
+          // it. Ask about one that is still in the group, and keep no answer of a moved one.
+          const inScope = (repository: string) =>
+            (registered.credentialScope?.({ host, repository }) ?? Effect.succeed(scope)).pipe(
+              Effect.map((now) => now === scope),
+            );
+          const viewerOfScope = Effect.gen(function* () {
+            const held = yield* Effect.filter(repositories, inScope);
+            const repository = held[0] ?? repositories[0];
+            const viewer = yield* Effect.firstSuccessOf(
+              roots.map((cwd) =>
+                api.getViewer({ cwd, host, ...(repository === undefined ? {} : { repository }) }),
+              ),
+            );
+            return { viewer, kept: repository === undefined || (yield* inScope(repository)) };
+          });
+          return viewerOfScope.pipe(
+            Effect.flatMap((answer) => (answer.kept ? Effect.succeed(answer) : viewerOfScope)),
+            Effect.map(({ viewer, kept }) => ({
+              kept,
               host,
               scope,
               kind,
               viewer: viewer as string | null,
               error: null as PullRequestProviderError | null,
             })),
-            Effect.tap((result) =>
-              Effect.map(Clock.currentTimeMillis, (at) =>
-                viewersByHost.set(credentialKey(host, scope), { at, result }),
-              ),
+            Effect.tap(({ kept, ...result }) =>
+              kept
+                ? Effect.map(Clock.currentTimeMillis, (at) =>
+                    viewersByHost.set(credentialKey(host, scope), { at, result }),
+                  )
+                : Effect.void,
             ),
+            Effect.map(({ kept: _kept, ...result }) => result),
             Effect.catch((error) =>
               Effect.succeed({
                 host,
@@ -1670,14 +1713,14 @@ const make = Effect.gen(function* () {
           const roots =
             viewerRoots.get(host) ?? forAccount.map(({ project }) => project.workspaceRoot);
           // A scoped provider names the account of the repository it is asked about.
-          const repository =
-            scope === "" ? null : forAccount.map((project) => project.repository).toSorted()[0]!;
+          const repositories =
+            scope === "" ? [] : forAccount.map((project) => project.repository).toSorted();
           const allowPaused = options?.allowPaused === true;
           const key = JSON.stringify([
             host,
             api.kind,
             scope,
-            repository,
+            repositories,
             [...new Set(roots)].sort(),
             allowPaused,
           ]);
@@ -1852,11 +1895,7 @@ const make = Effect.gen(function* () {
     const readable = selected.filter((project) => viewerFor(project) !== undefined);
     const unreadable = selected
       .filter((project) => viewerFor(project) === undefined)
-      .map((project) => ({
-        projectId: project.project.id,
-        projectTitle: project.project.title,
-        message: repositoryReadError(project.repository, viewerErrorFor(project)),
-      }));
+      .map((project) => listProjectError(project, viewerErrorFor(project)));
     if (readable.length === 0) {
       const listResult: PullRequestListResult = {
         viewers: viewers as PullRequestListResult["viewers"],
@@ -1888,15 +1927,23 @@ const make = Effect.gen(function* () {
     }
 
     const limit = input.limit ?? DEFAULT_REPOSITORY_LIST_LIMIT;
-    const cursorOf = (project: SupportedProject): ListCursor | undefined =>
-      continuation?.get(project.cursorKey);
+    // The login of a repository can change while a list is open. Rows of two logins never share
+    // a cursor, so that repository starts again from the top.
+    const cursorOf = (project: SupportedProject): ListCursor | undefined => {
+      const cursor = continuation?.get(project.cursorKey);
+      return cursor?.viewer === undefined || cursor.viewer === viewerFor(project)
+        ? cursor
+        : undefined;
+    };
+    const cursorViewer = (project: SupportedProject, viewer: string) =>
+      project.credentialScope !== "" && CURSOR_VIEWER.test(viewer) ? viewer : undefined;
 
     const readSlice = (
       project: SupportedProject,
-      cursor: ListCursor | undefined,
+      asked: ListCursor | undefined,
+      askedViewer = viewerFor(project)!,
     ): Effect.Effect<RepositoryBatch> => {
       {
-        const viewer = viewerFor(project)!;
         const key = project.cursorKey;
         return project.api
           .listChangeRequests({
@@ -1905,24 +1952,27 @@ const make = Effect.gen(function* () {
             host: project.host,
             state: input.state,
             involvement,
-            viewer,
+            viewer: askedViewer,
             limit,
             query: input.query,
             filters: input.filters,
-            ...(cursor === undefined
+            ...(asked === undefined
               ? {}
               : {
                   cursor: {
-                    updatedBefore: cursor.updatedBefore,
-                    delivered: cursor.delivered,
-                    seenAt: cursor.seenAt,
-                    resumeAfter: cursor.resumeAfter,
+                    updatedBefore: asked.updatedBefore,
+                    delivered: asked.delivered,
+                    seenAt: asked.seenAt,
+                    resumeAfter: asked.resumeAfter,
                   },
                 }),
           })
           .pipe(
             observeRead,
             Effect.map(({ value: page, observedAt }): RepositoryBatch => {
+              // Another login read this page, from the top.
+              const viewer = page.viewer ?? askedViewer;
+              const cursor = page.viewer === undefined ? asked : undefined;
               // The boundary instant was asked for inclusively, so the rows already sent at it
               // come back with the slice. Dropping them here rather than asking for strictly
               // older is what keeps their neighbours at the same instant from being skipped.
@@ -1943,31 +1993,29 @@ const make = Effect.gen(function* () {
                 truncated: page.truncated,
                 nextCursor:
                   page.continues && page.truncated
-                    ? nextListCursor(
-                        cursor,
-                        page.items,
-                        items,
-                        page.cursorAdvance,
-                        page.resumeAfter,
+                    ? withCursorViewer(
+                        nextListCursor(
+                          cursor,
+                          page.items,
+                          items,
+                          page.cursorAdvance,
+                          page.resumeAfter,
+                        ),
+                        cursorViewer(project, viewer),
                       )
                     : null,
+                viewer,
               };
             }),
             Effect.catch((error): Effect.Effect<RepositoryBatch> =>
               Effect.succeed({
                 key,
                 entries: [],
-                errors: [
-                  {
-                    projectId: project.project.id,
-                    projectTitle: project.project.title,
-                    message: repositoryReadError(project.repository, error),
-                    ...(error.reason === "failed" ? {} : { reason: error.reason }),
-                  },
-                ],
+                errors: [listProjectError(project, error)],
                 // A continuation keeps its cursor so the next load retries the slice that failed.
-                truncated: cursor !== undefined,
-                nextCursor: cursor === undefined ? null : (input.cursors?.[key] ?? null),
+                truncated: asked !== undefined || input.cursors?.[key] !== undefined,
+                nextCursor: input.cursors?.[key] ?? null,
+                viewer: askedViewer,
               }),
             ),
           );
@@ -1989,7 +2037,7 @@ const make = Effect.gen(function* () {
         ) {
           return Effect.succeed(batch);
         }
-        return readSlice(project, cursor).pipe(
+        return readSlice(project, cursor, batch.viewer).pipe(
           Effect.flatMap((next) =>
             // A slice that failed keeps the cursor before it, so the reader can try again.
             next.errors.length > 0
@@ -2077,7 +2125,10 @@ const make = Effect.gen(function* () {
                 truncated: page.truncated,
                 nextCursor:
                   page.truncated && boundary !== null
-                    ? listCursorAt(cursorHere, boundary, fetched, items.length)
+                    ? withCursorViewer(
+                        listCursorAt(cursorHere, boundary, fetched, items.length),
+                        cursorViewer(project, viewer),
+                      )
                     : null,
               });
             },
@@ -2127,17 +2178,23 @@ const make = Effect.gen(function* () {
     // Hover cards on listed rows read from here. A pinned account or a mid-read refresh is another
     // scope; half the cache stays free for previews read directly.
     if ((yield* routingCredential) === null && epochCounter === epochAtStart) {
+      const projectOf = (entry: PullRequestListEntry) =>
+        projects.find(
+          (project) =>
+            project.project.id === entry.projectId &&
+            project.host === entry.host.toLowerCase() &&
+            project.repository.toLowerCase() === entry.repository.toLowerCase(),
+        );
       const seeds = entries
+        // A row that another login read does not belong in the cache of the login asked first.
+        .filter((entry) => {
+          const project = projectOf(entry);
+          return project === undefined || viewerFor(project) === entry.viewer;
+        })
         .slice(0, DETAIL_CACHE_CAPACITY / 2)
         .map((entry) => {
           // Reads of a repository with its own account are cached under that account.
-          const scope =
-            projects.find(
-              (project) =>
-                project.project.id === entry.projectId &&
-                project.host === entry.host.toLowerCase() &&
-                project.repository.toLowerCase() === entry.repository.toLowerCase(),
-            )?.credentialScope ?? "";
+          const scope = projectOf(entry)?.credentialScope ?? "";
           return [
             refCacheKey(scope === "" ? entry : { ...entry, [credentialNamespace]: scope }),
             previewFields(entry),

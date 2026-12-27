@@ -575,6 +575,15 @@ const make = Effect.gen(function* () {
                 ? `${project.project.title} (${project.scope})`
                 : project.project.title,
               message: trackerDetail(page.failure),
+              host: project.host,
+              ...(project.scope.includes("/")
+                ? {
+                    provider: SourceControlProviderKind.make(project.tracker),
+                    repository: project.scope,
+                  }
+                : {}),
+              ...(page.failure.reason === "failed" ? {} : { reason: page.failure.reason }),
+              ...page.failure.unreadable,
             });
             return;
           }

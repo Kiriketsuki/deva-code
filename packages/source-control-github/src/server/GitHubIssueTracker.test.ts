@@ -8,6 +8,7 @@ import { HttpClient, HttpClientResponse } from "effect/http";
 import { IssueTemplateList } from "@deva/contracts";
 import * as GitHubAppSignIn from "./GitHubAppSignIn.ts";
 import * as GitHubCredentials from "./GitHubCredentials.ts";
+import * as GitHubRepositoryReads from "./GitHubRepositoryReads.ts";
 import * as GitHubRest from "./GitHubRest.ts";
 import * as GitHubQuota from "./GitHubQuota.ts";
 import * as SourceControlRateLimit from "@deva/source-control-core/server/SourceControlRateLimit";
@@ -171,6 +172,12 @@ function transport(httpClient: HttpClient.HttpClient) {
           invalidate: () => Effect.void,
         }),
         Layer.succeed(HttpClient.HttpClient, httpClient),
+        // These tests map answers. GitHubRepositoryReads.test.ts covers the choice of a login.
+        Layer.mock(GitHubRepositoryReads.GitHubRepositoryReads)({
+          read: (_input, effect) => effect,
+          requireVisible: () => Effect.void,
+          learnedLogin: () => Effect.succeed(undefined),
+        }),
       ),
     ),
   );
