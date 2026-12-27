@@ -7,6 +7,7 @@ import {
   threadGroupContent,
 } from "@deva/client-runtime/state/thread-group-rollup";
 import { presentThreadShell, type EnvironmentThreadShell } from "@deva/client-runtime/state/shell";
+import { resolveDelegatedTasksByParent } from "@deva/client-runtime/state/thread-topology";
 import * as DateTime from "effect/DateTime";
 import {
   EnvironmentId,
@@ -807,7 +808,12 @@ it("anchors a scrolled group screen on steady items across data changes and refu
   };
   const buildCards = (
     threads: ReadonlyArray<EnvironmentThreadShell>,
-    options: { collapsed?: ReadonlyArray<string>; expandedQuiet?: ReadonlyArray<string> } = {},
+    options: {
+      collapsed?: ReadonlyArray<string>;
+      expandedQuiet?: ReadonlyArray<string>;
+      tasks?: ReadonlyArray<EnvironmentThreadShell>;
+      expandedTasks?: ReadonlyArray<string>;
+    } = {},
   ) => {
     const layout = buildThreadListItems({
       threads,
@@ -824,6 +830,11 @@ it("anchors a scrolled group screen on steady items across data changes and refu
       pendingTasks: [],
       snoozeLabelNow: NOW,
       snoozeEnvironmentIds: new Set(),
+      delegatedTasksByParentKey: resolveDelegatedTasksByParent([
+        ...threads,
+        ...(options.tasks ?? []),
+      ]),
+      expandedDelegatedTaskKeys: new Set(options.expandedTasks),
       ...(layout.groupHeadings ? { groupHeadings: layout.groupHeadings } : {}),
     });
     const rollup = rollUpThreadGroups({
@@ -899,6 +910,42 @@ it("anchors a scrolled group screen on steady items across data changes and refu
   checkAnchor([a, finish], [finish, a], [a, finish], [a], a);
   checkAnchor(before, [b, c, finish, below], [finish, below], [b, c, finish, below], finish);
   checkAnchor(before, [doneRow("new"), ...before], [finish, below], before, finish);
+
+  const parent = shell("finish", null, done);
+  const task = (id: string, parentThreadId: ThreadId) =>
+    shell(id, null, {
+      lineage: { parentThreadId, rootThreadId: parent.id, relationshipToParent: "subagent" },
+    });
+  const child = task("child", parent.id);
+  const withTasks = (expandedTasks: string[]) =>
+    buildCards([parent], { tasks: [child, task("nested", child.id)], expandedTasks }).filter(
+      (item) => item.type === "group-card-thread" || item.type === "group-card-delegated-task",
+    );
+  const expanded = withTasks(["environment-1:finish", "environment-1:child"]);
+  expect(expanded.map((item) => item.key)).toEqual([
+    finish.key,
+    "list-delegated-task:environment-1:child",
+    "list-delegated-task:environment-1:nested",
+  ]);
+  const oldRows = [a, b, c, ...expanded, below];
+  const newRows = [...expanded, a, b, c, below];
+  checkAnchor(oldRows, newRows, [...expanded, below], steady, below);
+  checkAnchor(oldRows, newRows, [c, ...expanded, below], steady, c);
+  checkAnchor(oldRows, newRows, [...expanded.slice(1), below], steady, below);
+  checkAnchor(
+    oldRows,
+    [a, c, ...expanded, below],
+    expanded.slice(1),
+    [a, c, ...expanded, below],
+    expanded[1]!,
+  );
+
+  // A tap still takes precedence over a simultaneous move, at either task level.
+  for (const folded of [withTasks([]), withTasks(["environment-1:finish"])]) {
+    const foldedRows = [a, b, c, ...folded, below];
+    expect(shouldRestoreScrollAnchorItem(foldedRows, newRows, below)).toBe(false);
+    expect(shouldRestoreScrollAnchorItem(newRows, foldedRows, below)).toBe(false);
+  }
 
   // 1. New thread arrives in upper card (with a new Working part heading): lower visible row anchors.
   const withNewWork = buildCards([shell("f-work", FARM, working), ...baseThreads]);
