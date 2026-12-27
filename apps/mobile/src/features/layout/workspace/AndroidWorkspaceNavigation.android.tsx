@@ -4,6 +4,7 @@ import {
   selectedNavigationTab,
   visibleNavigationTabs,
 } from "./navigation-tab-order";
+import { useAtomValue } from "@effect/atom-react";
 import { requireNativeView } from "expo";
 import { msg, useGT, useMessages } from "gt-react-native";
 import { CommonActions, useNavigation } from "@react-navigation/native";
@@ -32,6 +33,7 @@ import { useAdaptiveWorkspaceLayout } from "../adaptive-workspace-context";
 import { useAndroidWorkspaceRoot } from "./AndroidWorkspaceTabsProvider";
 import { useNavigationTabOrder, useHiddenNavigationTabs } from "./navigation-tabs";
 import { useUsageBadge } from "./useUsageBadge";
+import { releaseUpdateAtom } from "../../updates/releaseUpdates";
 import { useWorkspaceTabs } from "./WorkspaceTabsContext";
 import {
   FLOATING_TABS,
@@ -52,6 +54,8 @@ interface NativeNavigationProps extends ViewProps {
   readonly selectedTab: AndroidWorkspaceNavigationTab;
   /** Empty for no badge; otherwise the tab, the text in the badge and its spoken label. */
   readonly badge: Readonly<Record<string, string>>;
+  /** The spoken label of a dot on Settings. Empty for no dot. */
+  readonly settingsDot: string;
   readonly dark: boolean;
   readonly textScale: number;
   readonly newEnabled: boolean;
@@ -115,6 +119,7 @@ export function AndroidWorkspaceNavigation(props: {
   const floating = !rail && Boolean(props.floating);
   const tabs = [...visibleNavigationTabs(order, hidden, rail ? 5 : 4), "settings" as const];
   const badge = useUsageBadge();
+  const updateFound = useAtomValue(releaseUpdateAtom, ({ release }) => release !== null);
   const { containerColor, indicatorColor, selectedColor, unselectedColor } =
     androidWorkspaceNavigationColors(colors, rail, floating);
   const selectedTab = selectedNavigationTab(
@@ -150,6 +155,7 @@ export function AndroidWorkspaceNavigation(props: {
         newThreadTitle={gt`New thread`}
         selectedTab={selectedTab}
         badge={badge ? { tab: quotaBadgeTab(tabs), text: badge.text, label: badge.label } : {}}
+        settingsDot={updateFound ? gt`Update available` : ""}
         dark={themeAppearance === "dark"}
         textScale={scale}
         newEnabled={connectionState.hasConnections}

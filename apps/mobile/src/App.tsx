@@ -128,6 +128,7 @@ import {
 import { pruneNewTaskFlowStates } from "./features/threads/new-task-flow-state";
 import { pruneNewTaskBranchCheckouts } from "./features/threads/NewTaskDraftRouteScreen";
 import { installAppUpdateChecks } from "./features/updates/app-updates";
+import { installReleaseUpdates } from "./features/updates/releaseUpdates";
 import { markLaunchSettled } from "./lib/launchSettled";
 import { perfProbe } from "./features/development/perf-probe-hooks";
 
@@ -255,6 +256,7 @@ const appServiceDisposers = [
   installAgentNotificationNavigation(linkToAppPath, openAwayCard),
   installAppShortcuts(linkToAppPath),
   installAppUpdateChecks(),
+  installReleaseUpdates(),
   installShowcaseCapture(rootPathnameFromState),
 ];
 disposeOnFoundationReplace(typeof module === "undefined" ? undefined : module.hot, () => {

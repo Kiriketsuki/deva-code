@@ -4,16 +4,26 @@ const { withAndroidManifest, withDangerousMod } = require("expo/config-plugins")
 
 // Environments behind a private CA installed in the user store must work like they do in Chrome.
 // Android ignores usesCleartextTraffic once a network security config exists, so permit it here.
-const NETWORK_SECURITY_CONFIG = `<?xml version="1.0" encoding="utf-8"?>
+const networkSecurityConfig = (systemTrustHosts) => `<?xml version="1.0" encoding="utf-8"?>
 <network-security-config>
   <base-config cleartextTrafficPermitted="true">
     <trust-anchors>
       <certificates src="system" />
       <certificates src="user" />
     </trust-anchors>
-  </base-config>
+  </base-config>${systemTrustHosts.length > 0 ? systemTrustConfig(systemTrustHosts) : ""}
 </network-security-config>
 `;
+
+function systemTrustConfig(hosts) {
+  return `
+  <domain-config cleartextTrafficPermitted="false">
+${hosts.map((host) => `    <domain includeSubdomains="false">${host}</domain>`).join("\n")}
+    <trust-anchors>
+      <certificates src="system" />
+    </trust-anchors>
+  </domain-config>`;
+}
 
 function withNetworkSecurityConfigManifest(config) {
   return withAndroidManifest(config, (nextConfig) => {
@@ -32,7 +42,7 @@ function withNetworkSecurityConfigManifest(config) {
   });
 }
 
-function withNetworkSecurityConfigResource(config) {
+function withNetworkSecurityConfigResource(config, systemTrustHosts) {
   return withDangerousMod(config, [
     "android",
     async (config) => {
@@ -45,12 +55,18 @@ function withNetworkSecurityConfigResource(config) {
         "xml",
       );
       fs.mkdirSync(xmlDir, { recursive: true });
-      fs.writeFileSync(path.join(xmlDir, "network_security_config.xml"), NETWORK_SECURITY_CONFIG);
+      fs.writeFileSync(
+        path.join(xmlDir, "network_security_config.xml"),
+        networkSecurityConfig(systemTrustHosts),
+      );
       return config;
     },
   ]);
 }
 
-module.exports = function withAndroidNetworkSecurityConfig(config) {
-  return withNetworkSecurityConfigResource(withNetworkSecurityConfigManifest(config));
+module.exports = function withAndroidNetworkSecurityConfig(config, { systemTrustHosts }) {
+  return withNetworkSecurityConfigResource(
+    withNetworkSecurityConfigManifest(config),
+    systemTrustHosts,
+  );
 };
