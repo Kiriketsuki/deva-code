@@ -2383,6 +2383,8 @@ describe("paused screen polling", () => {
     options: {
       readonly execute?: (count: number) => Effect.Effect<number, TestQueryError>;
       readonly isFinal?: (value: number) => boolean;
+      readonly interval?: boolean;
+      readonly refreshTrigger?: Atom.Atom<unknown>;
     } = {},
   ) {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"], now: 1_000_000 });
@@ -2392,7 +2394,8 @@ describe("paused screen polling", () => {
     const harness = yield* makeEnvironmentQueryHarness(
       Effect.suspend(() => execute((executions += 1))),
       {
-        refreshIntervalMs: INTERVAL_MS,
+        ...(options.interval === false ? {} : { refreshIntervalMs: INTERVAL_MS }),
+        ...(options.refreshTrigger === undefined ? {} : { refreshTrigger: options.refreshTrigger }),
         staleTimeMs: Infinity,
         ...(options.isFinal === undefined ? {} : { isFinal: options.isFinal }),
       },
@@ -2411,6 +2414,7 @@ describe("paused screen polling", () => {
     yield* Effect.addFinalizer(() => Effect.sync(() => registry.dispose()));
     return {
       registry,
+      runtime: harness.runtime,
       supervisorState: harness.supervisorState,
       replaceSession: SubscriptionRef.set(
         harness.supervisorSession,
@@ -2610,6 +2614,37 @@ describe("paused screen polling", () => {
       yield* poll.confirm;
       yield* poll.advance(2 * INTERVAL_MS);
       expect(poll.executions()).toBe(1);
+    }),
+  );
+
+  it.effect.each([
+    { name: "plain", interval: false },
+    { name: "polling", interval: true },
+    { name: "triggered", interval: true, refreshTrigger: Atom.make(0) },
+  ])("defers a new session's read of an idle $name query until its next mount", (options) =>
+    Effect.gen(function* () {
+      const poll = yield* makePollHarness(options);
+      // Another screen still reads the same connection after the row unmounts.
+      const sibling = createEnvironmentQueryAtomFamily(poll.runtime, {
+        label: "test.sibling",
+        execute: () => Effect.void,
+      });
+      poll.registry.mount(
+        sibling({ environmentId: QUERY_ENVIRONMENT.environmentId, input: undefined }),
+      );
+      const unmount = poll.registry.mount(poll.atom);
+      poll.registry.get(Atom.make((get) => get(poll.atom)).pipe(Atom.keepAlive));
+      yield* poll.advance(0);
+      unmount();
+      yield* poll.replaceSession;
+      yield* poll.advance(0);
+      expect(poll.executions()).toBe(1);
+      const remount = poll.registry.mount(poll.atom);
+      yield* poll.advance(0);
+      expect(poll.executions()).toBe(2);
+      remount();
+      yield* poll.advance(2 * INTERVAL_MS);
+      expect(poll.executions()).toBe(2);
     }),
   );
 

@@ -605,14 +605,14 @@ const refreshOnSignalWhileRead =
         const current = get(signal);
         const cacheAtom = self.initialValueTarget ?? self;
         const wasLive = get.registry.getNodes().has(cacheAtom);
-        get.subscribe(self, (value) => get.setSelf(value));
         const changed =
           wasLive &&
           readUnder.has(get.registry) &&
           !signal.equals(readUnder.get(get.registry), current);
         readUnder.set(get.registry, current);
         if (changed && !skipRefresh(get.once(self))) get.refresh(self);
-        return get.once(self);
+        // A subscription would keep the cache active after its last reader leaves.
+        return get(self);
       },
       { initialValueTarget: self },
     );
@@ -991,8 +991,7 @@ export function createEnvironmentQueryAtomFamily<R, ER, Input, A, E>(
     if (entry === undefined) {
       const isFinal = (result: AsyncResult.AsyncResult<A, unknown>) =>
         options.isFinal !== undefined && Option.exists(AsyncResult.value(result), options.isFinal);
-      // Interval and trigger wrappers stay outside the cache TTL so unmounted queries stop
-      // polling and drop their subscription to `cache` immediately while `cache` stays warm.
+      // Keep the wrappers outside the cache TTL so polling can stop while the cache stays warm.
       const limitMs = options.refreshIntervalMs ?? Math.max(options.staleTimeMs ?? 0, 30_000);
       const { resumes } = querySignals(connectionAtom(target.environmentId));
       const resumed = cache.pipe(
