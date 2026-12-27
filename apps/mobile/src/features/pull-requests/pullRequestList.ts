@@ -7,6 +7,7 @@ import {
   combinePullRequestFilters,
   parsePullRequestQuery,
 } from "@deva/client-runtime/pull-request-query";
+import { withoutRestarted } from "@deva/client-runtime/repository-read-errors";
 import {
   ProjectId,
   type EnvironmentId,
@@ -169,7 +170,9 @@ export function mergeEnvironmentPullRequestPages(
       viewers[`${environmentId} ${host}`] = viewer;
     for (const provider of pages.head.providers)
       if (!provider.searchesOnHost) localSearchHosts.add(`${environmentId} ${provider.host}`);
-    errors.push(...pages.head.errors.map((error) => ({ ...error, environmentId })));
+    errors.push(
+      ...[...pages.head.errors, ...pages.moreErrors].map((error) => ({ ...error, environmentId })),
+    );
   }
   return {
     entries,
@@ -200,6 +203,8 @@ export interface PullRequestListPages {
   readonly truncated: boolean;
   readonly limit: number;
   readonly continued: boolean;
+  /** What the last "Load more" could not read. The next one that answers replaces it. */
+  readonly moreErrors: PullRequestListResult["errors"];
 }
 
 export function pullRequestListHead(
@@ -216,6 +221,7 @@ export function pullRequestListHead(
         truncated: head.truncated,
         limit: PR_LIST_PAGE_SIZE,
         continued: false,
+        moreErrors: [],
       };
 }
 
@@ -280,7 +286,15 @@ export function appendPullRequestListPage(
 ): PullRequestListPages {
   return {
     ...previous,
-    entries: mergePullRequestListEntries(previous.entries, page.entries),
+    entries: mergePullRequestListEntries(
+      withoutRestarted(
+        previous.entries,
+        page.restarted,
+        (entry) => `${entry.host} ${entry.repository}`,
+      ),
+      page.entries,
+    ),
+    moreErrors: page.errors,
     nextCursors: page.nextCursors,
     truncated: page.truncated,
     limit: input.limit ?? PR_LIST_PAGE_SIZE,

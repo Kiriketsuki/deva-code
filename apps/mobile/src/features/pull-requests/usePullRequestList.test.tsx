@@ -1,6 +1,7 @@
 import { RegistryContext } from "@effect/atom-react";
 import {
   EnvironmentId,
+  ProjectId,
   type PullRequestListInput,
   type PullRequestListResult,
 } from "@deva/contracts";
@@ -129,6 +130,24 @@ it("keeps a refresh failure in the source errors and allows healthy pagination",
   expect(probe.latest.continued).toBe(true);
   expect(probe.latest.hasMore).toBe(false);
   expect(probe.latest.loadMoreError).toBeNull();
+});
+
+it("keeps the repositories a later page could not read apart from the retry text", async () => {
+  using probe = setup(["healthy"]);
+  await act(async () => probe.latest.onRefresh());
+  const errors = Array.from({ length: 13 }, (_, index) => ({
+    projectId: ProjectId.make(`app-${index}`),
+    projectTitle: `app-${index}`,
+    message: `sample-org/app-${index} could not be read.`,
+  }));
+  mocks.onList = (input) => (input.cursors ? { errors, nextCursors: input.cursors } : {});
+  try {
+    await act(async () => probe.latest.loadMore());
+    expect(probe.latest.data.errors).toHaveLength(13);
+    expect(probe.latest.loadMoreError).toBe("Couldn't load everything. Try again.");
+  } finally {
+    mocks.onList = null;
+  }
 });
 
 it("keeps load-more failures retryable", async () => {

@@ -155,11 +155,13 @@ it.effect("starts a repository from the top when its cursor belongs to another l
         });
         // A cursor of its own login hides row 2, because the reader has it.
         expect(next.entries.map(({ number }) => number)).toEqual([2]);
+        expect(next.restarted).toEqual(["github.com sample-org/app"]);
         const own = yield* service.list({
           state: "open",
           cursors: { "github.com sample-org/app": `2026-07-02T00:00:02Z|1|2|@work` },
         });
         expect(own.entries).toEqual([]);
+        expect(own.restarted).toBeUndefined();
       }),
   ),
 );

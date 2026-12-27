@@ -88,6 +88,8 @@ export interface TrackerIssuePage {
   readonly items: ReadonlyArray<TrackerIssueSummary>;
   /** Where the next slice starts, or null once the tracker has nothing more. Opaque. */
   readonly nextCursor: string | null;
+  /** The cursor belonged to another login, so this page starts from the top. */
+  readonly restarted?: boolean;
 }
 
 export interface TrackerIssueDetail extends TrackerIssueSummary {
@@ -118,6 +120,12 @@ export type IssueInvolvementFilter =
 export interface IssueTrackerApi {
   readonly kind: IssueTrackerKind;
   readonly capabilities: IssueCapabilities;
+
+  /** Which credential reads a scope, for a tracker where scopes of one host have different ones. */
+  readonly credentialScope?: (input: {
+    readonly host: string;
+    readonly scope: string;
+  }) => Effect.Effect<string>;
 
   /** The signed-in account, which is what involvement filtering compares against. */
   readonly getViewer: (input: {

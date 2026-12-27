@@ -93,6 +93,7 @@ export interface PullRequestProviderFailure {
   readonly retryAt?: number | undefined;
   readonly rateLimitResource?: string | undefined;
   readonly accessHint?: string | undefined;
+  readonly signOnRequired?: boolean | undefined;
 }
 
 export interface ProviderChangeRequest {
@@ -460,6 +461,8 @@ export interface PullRequestProviderApi {
       readonly cursor?: ProviderListCursor | undefined;
       /** The caller applies any filters the host ignores. */
       readonly filters?: PullRequestListFilters | undefined;
+      /** The `credentialScope` that `viewer` and `cursor` belong to. */
+      readonly credentialScope?: string | undefined;
     },
   ) => Effect.Effect<ProviderChangeRequestPage, PullRequestProviderError>;
 
@@ -478,6 +481,8 @@ export interface PullRequestProviderApi {
     readonly query?: string | undefined;
     readonly cursor?: ProviderAcrossListCursor | undefined;
     readonly filters?: PullRequestListFilters | undefined;
+    /** The `credentialScope` of the group. A repository that left it comes back `unresolved`. */
+    readonly credentialScope?: string | undefined;
   }) => Effect.Effect<ProviderBatchedChangeRequestPage, PullRequestProviderError>;
 
   /** One call reads as one account, like `listChangeRequestsAcross`. */

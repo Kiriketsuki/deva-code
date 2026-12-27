@@ -4872,6 +4872,11 @@
   "3b46f94130716af7": ["The computer has no working account for ", ["host"], "."],
   "f554b101abce7b15": [["host"], " limits the requests for now. The list reads them again later."],
   "5ee4c9d2b1ee773e": "The server gave no reason.",
+  "0d8af1d270365a9b": [
+    "A token on ",
+    ["environment"],
+    " answers before any account. Replace that token with one that can see them, or remove it."
+  ],
   "84207cfdd492fd97": "Context, no code",
   "ea21c65daf87e2cb": "Enter a name for this view.",
   "e904762129dd1de6": ["Use ", ["max"], " characters or fewer."],
@@ -12100,6 +12105,7 @@
   "f3174755b76d201b": ["Settled: ", ["title"]],
   "bffbde386696893e": "Could not save the description",
   "f8b4193df470d2e8": "Could not update viewed files.",
+  "70ee7202916e0510": "Couldn't load everything. Try again.",
   "67f3bf55b1e3c2b9": "Could not restore review drafts. Reopen this screen to retry.",
   "c0b63ef11f7acaf9": ["Ask about #", ["number"]],
   "875071cd22e01c61": "Could not paste image",

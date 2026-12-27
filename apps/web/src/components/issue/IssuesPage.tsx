@@ -681,7 +681,7 @@ export function IssuesPage() {
                   : issueTrackerDetailText(group.tracker.detail, resolve)}
               </p>
             ) : null}
-            {group.tracker.configured && group.rows.length === 0 && group.errors.length === 0 ? (
+            {group.tracker.configured && group.rows.length === 0 ? (
               <p className="px-3 text-sm text-muted-foreground">
                 {debouncedQuery ? (
                   <T>Nothing matches that.</T>
@@ -734,10 +734,13 @@ export function IssuesPage() {
                 </Fragment>
               );
             })}
-            <RepositoryReadErrors errors={group.errors} environmentLabels={environmentLabels} />
           </section>
         );
       })}
+      <RepositoryReadErrors
+        errors={groups.flatMap((group) => group.errors)}
+        environmentLabels={environmentLabels}
+      />
     </div>
   );
 

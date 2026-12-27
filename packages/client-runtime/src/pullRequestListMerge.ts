@@ -49,6 +49,8 @@ export interface MergedPullRequestList {
   readonly truncated: boolean;
   readonly nextCursors: Readonly<Record<string, PullRequestListCursors>>;
   readonly truncatedEnvironments: ReadonlyArray<string>;
+  /** `restarted` of every environment, as `${environmentId} ${cursor key}`. */
+  readonly restarted: ReadonlyArray<string>;
 }
 
 /**
@@ -113,6 +115,9 @@ export function mergePullRequestLists(
     truncated,
     nextCursors,
     truncatedEnvironments: [...truncatedEnvironments],
+    restarted: answers.flatMap(([environmentId, answer]) =>
+      (answer.restarted ?? []).map((key) => `${environmentId} ${key}`),
+    ),
   };
 }
 

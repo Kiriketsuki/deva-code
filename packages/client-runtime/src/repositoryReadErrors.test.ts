@@ -5,6 +5,8 @@ import {
   groupRepositoryReadErrors,
   repositoryReadErrorReason,
   repositoryReadErrorTitle,
+  tokenStep,
+  withoutRestarted,
   type RepositoryReadError,
 } from "./repositoryReadErrors.ts";
 
@@ -121,4 +123,25 @@ it("says that a whole computer gave no list", () => {
   ]);
   expect(repositoryReadErrorTitle(group!, "Office")).toBe("Office could not load the list");
   expect(repositoryReadErrorReason(group!)).toBe("Environment is not connected.");
+});
+
+it("offers no account rule while a token answers", () => {
+  const [group] = groupRepositoryReadErrors([
+    unreadable("sample-org/app", {
+      message:
+        "sample-org/app could not be read. The app used the token saved in Settings for github.com. If another account can see it, replace the token in Settings.",
+      triedAccounts: undefined,
+    }),
+  ]);
+  expect(group).toMatchObject({ choosesAccount: false, usesToken: true, reason: "no-access" });
+  expect(tokenStep("Office")).toContain("A token on Office answers before any account.");
+});
+
+it("drops the earlier rows of a repository that started again", () => {
+  const rows = ["sample-org/app", "sample-user/notes"];
+  const keyOf = (repository: string) => `github.com ${repository}`;
+  expect(withoutRestarted(rows, undefined, keyOf)).toBe(rows);
+  expect(withoutRestarted(rows, ["github.com sample-org/app"], keyOf)).toEqual([
+    "sample-user/notes",
+  ]);
 });

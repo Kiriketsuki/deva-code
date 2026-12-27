@@ -7,6 +7,7 @@ import {
   resetPullRequestHosts,
   type PullRequestHostRead,
 } from "@deva/client-runtime/pull-request-list-merge";
+import { withoutRestarted } from "@deva/client-runtime/repository-read-errors";
 import { AsyncResult, Atom } from "effect/reactivity";
 import {
   pullRequestAuthenticationSettingsProvider,
@@ -666,13 +667,18 @@ export function PullRequestsPage() {
         entries: rankPullRequestMatches(answered.entries, sentParsed.text),
       });
     } else if (sentCursors !== null) {
-      const held = new Set(ordered.entries.map(pullRequestEntryKey));
+      const kept = withoutRestarted(
+        ordered.entries,
+        answered.restarted,
+        (entry) => `${entry.environmentId} ${entry.host} ${entry.repository}`,
+      );
+      const held = new Set(kept.map(pullRequestEntryKey));
       const arrived = answered.entries.filter((entry) => !held.has(pullRequestEntryKey(entry)));
       const appended = rankPullRequestMatches(
         arrived.toSorted(comparePullRequestsByRecency),
         sentParsed.text,
       );
-      setOrdered({ key: filterKey, source: answered, entries: [...ordered.entries, ...appended] });
+      setOrdered({ key: filterKey, source: answered, entries: [...kept, ...appended] });
     } else {
       setOrdered({
         key: filterKey,

@@ -87,12 +87,43 @@ const listOf = (instance: Instance, repository: string, viewer = DEFAULT) =>
     viewer,
     limit: 20,
   });
+const listInput = (repository: string) => ({
+  cwd: "/repo",
+  host: HOST,
+  repository,
+  state: "open" as const,
+  involvement: "all" as const,
+  viewer: DEFAULT,
+  limit: 20,
+});
+const issueInput = (scope: string) => ({
+  cwd: "/repo",
+  host: HOST,
+  scope,
+  involvement: "all" as const,
+  state: "open" as const,
+  sort: "updated" as const,
+  limit: 20,
+});
+/** One batch of a repository that stays with the default login and one that can leave it. */
+const acrossOf = (instance: Instance, credentialScope: string) =>
+  instance.pullRequests!.listChangeRequestsAcross!({
+    cwd: "/repo",
+    host: HOST,
+    repositories: ["sample-user/notes", "sample-org/app"],
+    state: "open",
+    involvement: "all",
+    viewer: DEFAULT,
+    limit: 20,
+    credentialScope,
+  });
 const numbers = (page: { readonly items: ReadonlyArray<{ readonly number: number }> }) =>
   page.items.map(({ number }) => number);
 const scopeOf = (instance: Instance, repository: string) =>
   instance.pullRequests!.credentialScope!({ host: HOST, repository });
 const github = (hosts: Record<string, unknown>, tokens: Record<string, string> = {}) =>
   ({ sourceControlHosts: { github: { hosts, tokens } } }) as ServerSettingsPatch;
+const savedToken = (login: string) => github({}, { [HOST]: fakeGitHubToken(login) });
 
 describe("the login that can read a repository", () => {
   it.effect("reads private repositories of two owners without any rule", () =>
@@ -414,20 +445,106 @@ describe("the learned login", () => {
   it.effect("reads a repository on its own when its login moved out of a batch", () =>
     run(twoOwners, ({ github, instance }) =>
       Effect.gen(function* () {
+        const credentialScope = yield* scopeOf(instance, "sample-org/app");
         yield* listOf(instance, "sample-org/app");
         github.requests.length = 0;
-        const page = yield* instance.pullRequests!.listChangeRequestsAcross!({
-          cwd: "/repo",
-          host: HOST,
-          repositories: ["sample-user/notes", "sample-org/app"],
-          state: "open",
-          involvement: "all",
-          viewer: DEFAULT,
-          limit: 20,
-        });
+        const page = yield* acrossOf(instance, credentialScope);
         expect(numbers(page)).toEqual([1]);
         expect(page.unresolved).toEqual(["sample-org/app"]);
         expect(github.requests.every(({ login }) => login === DEFAULT)).toBe(true);
+      }),
+    ),
+  );
+
+  it.effect("follows a rule that a person adds between the grouping and the read", () =>
+    run(twoOwners, ({ instance, settings }) =>
+      Effect.gen(function* () {
+        const credentialScope = yield* scopeOf(instance, "sample-org/app");
+        yield* settings.update(
+          github({ [HOST]: { enabled: true, owners: { "sample-org": WORK } } }),
+        );
+        expect((yield* acrossOf(instance, credentialScope)).unresolved).toEqual(["sample-org/app"]);
+        const page = yield* instance.pullRequests!.listChangeRequests({
+          ...listInput("sample-org/app"),
+          credentialScope,
+          cursor: { updatedBefore: "2020-01-01T00:00:00Z", delivered: 20 },
+        });
+        expect(page).toMatchObject({ viewer: WORK });
+        expect(numbers(page)).toEqual([2]);
+      }),
+    ),
+  );
+
+  it.effect("does not trust the search of another login about a repository", () =>
+    run(twoOwners, ({ instance, settings }) =>
+      Effect.gen(function* () {
+        const across = (viewer: string) =>
+          Effect.flatMap(scopeOf(instance, "sample-user/notes"), (credentialScope) =>
+            instance.pullRequests!.listChangeRequestsAcross!({
+              cwd: "/repo",
+              host: HOST,
+              repositories: ["sample-user/notes"],
+              state: "open",
+              involvement: "all",
+              viewer,
+              limit: 20,
+              credentialScope,
+            }),
+          );
+        expect(numbers(yield* across(DEFAULT))).toEqual([1]);
+        yield* settings.update(
+          github({ [HOST]: { enabled: true, owners: { "sample-user": WORK } } }),
+        );
+        // An empty search of a login that cannot see the repository is not an empty repository.
+        expect((yield* across(WORK)).unresolved).toEqual(["sample-user/notes"]);
+      }),
+    ),
+  );
+
+  it.effect("ends at once when GitHub hides the repository from it", () =>
+    run(
+      twoOwners,
+      ({ github, instance }) =>
+        Effect.gen(function* () {
+          yield* listOf(instance, "sample-org/app");
+          github.state.repositories = {
+            "sample-org/app": { readers: ["third"], pullRequests: [2] },
+          };
+          yield* TestClock.adjust("1 minute");
+          expect(yield* listOf(instance, "sample-org/app")).toMatchObject({ viewer: "third" });
+        }),
+      { logins: [DEFAULT, WORK, "third"] },
+    ),
+  );
+
+  it.effect("serves the artifacts of a pull request too", () =>
+    run(twoOwners, ({ github, instance }) =>
+      Effect.gen(function* () {
+        yield* listOf(instance, "sample-org/app");
+        github.requests.length = 0;
+        yield* Effect.exit(
+          instance.pullRequests!.getChangeRequestArtifacts!({
+            cwd: "/repo",
+            host: HOST,
+            repository: "sample-org/app",
+            number: 2,
+            page: 1,
+            headSha: "a".repeat(40),
+          }),
+        );
+        expect(github.requests.length).toBeGreaterThan(0);
+        expect(github.requests.every(({ login }) => login === WORK)).toBe(true);
+      }),
+    ),
+  );
+
+  it.effect("starts the issues of a repository from the top after its login changed", () =>
+    run(twoOwners, ({ instance }) =>
+      Effect.gen(function* () {
+        const list = (cursor: string) =>
+          instance.issues!.listIssues({ ...issueInput("sample-org/app"), cursor });
+        expect(yield* list(`login:${DEFAULT};next`)).toMatchObject({ restarted: true });
+        expect(yield* list(`login:${WORK};next`)).not.toHaveProperty("restarted");
       }),
     ),
   );
@@ -437,12 +554,64 @@ describe("the learned login", () => {
       twoOwners,
       ({ instance }) =>
         Effect.gen(function* () {
-          const before = yield* instance.agentEnvironment!("/repo");
-          expect(before).toEqual({});
-          yield* listOf(instance, "sample-org/app");
-          expect(yield* instance.agentEnvironment!("/repo")).toEqual(before);
+          const login = Effect.map(instance.agentEnvironment!("/repo"), (environment) =>
+            typeof environment === "string" || environment.GH_TOKEN === undefined
+              ? environment
+              : Redacted.value(environment.GH_TOKEN),
+          );
+          expect(yield* login).toBe(fakeGitHubToken(DEFAULT));
+          expect(yield* listOf(instance, "sample-org/app")).toMatchObject({ viewer: WORK });
+          expect(yield* login).toBe(fakeGitHubToken(DEFAULT));
         }),
-      { environment: { GH_REPO: "sample-org/app" } },
+      {
+        environment: { GH_REPO: "sample-org/app" },
+        settings: github({ [HOST]: { enabled: true, account: DEFAULT } }),
+      },
+    ),
+  );
+});
+
+describe("a verdict that no login can read a repository", () => {
+  it.effect("does not stand while gh withholds the token of a login", () =>
+    run(twoOwners, ({ github, instance }) =>
+      Effect.gen(function* () {
+        github.state.unanswered = [WORK];
+        const error = yield* Effect.flip(listOf(instance, "sample-org/app"));
+        expect(error.triedAccounts).toBeUndefined();
+        github.state.unanswered = [];
+        yield* TestClock.adjust("61 seconds");
+        expect(numbers(yield* listOf(instance, "sample-org/app"))).toEqual([2]);
+      }),
+    ),
+  );
+
+  it.effect("says nothing about a token that a person saves later", () =>
+    run({ "sample-org/empty": { readers: ["owner"] } }, ({ github, instance, settings }) =>
+      Effect.gen(function* () {
+        const list = instance.issues!.listIssues(issueInput("sample-org/empty"));
+        expect(yield* Effect.flip(list)).toMatchObject({ reason: "not-found" });
+        // The fake GitHub knows the token now. gh still does not list its login.
+        github.state.logins = [DEFAULT, WORK, "owner"];
+        yield* settings.update(savedToken("owner"));
+        expect((yield* list).items).toEqual([]);
+      }),
+    ),
+  );
+
+  it.effect("keeps the reason of single sign-on under a rule", () =>
+    run(
+      { "sample-org/app": { readers: [], refusals: { [WORK]: "single-sign-on" } } },
+      ({ github, instance }) =>
+        Effect.gen(function* () {
+          expect(yield* Effect.flip(listOf(instance, "sample-org/app"))).toMatchObject({
+            reason: "forbidden",
+            signOnRequired: true,
+          });
+          const issues = instance.issues!.listIssues(issueInput("sample-org/app"));
+          expect((yield* Effect.flip(issues)).unreadable).toMatchObject({ signOnRequired: true });
+          expect(github.requests.every(({ login }) => login === WORK)).toBe(true);
+        }),
+      { settings: github({ [HOST]: { enabled: true, owners: { "sample-org": WORK } } }) },
     ),
   );
 });

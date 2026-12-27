@@ -13,7 +13,11 @@ import {
   ThreadId,
   TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
-import { RepositoryReadErrorFields, SourceControlProviderKind } from "./sourceControl.ts";
+import {
+  RepositoryReadErrorFields,
+  RestartedListCursors,
+  SourceControlProviderKind,
+} from "./sourceControl.ts";
 
 export const PullRequestInvolvement = Schema.Literals(["all", "reviewing", "authored"]);
 export type PullRequestInvolvement = typeof PullRequestInvolvement.Type;
@@ -462,6 +466,7 @@ export const PullRequestListResult = Schema.Struct({
   errors: Schema.Array(PullRequestListProjectError),
   truncated: Schema.Boolean,
   nextCursors: PullRequestListCursors,
+  restarted: RestartedListCursors,
 });
 export type PullRequestListResult = typeof PullRequestListResult.Type;
 

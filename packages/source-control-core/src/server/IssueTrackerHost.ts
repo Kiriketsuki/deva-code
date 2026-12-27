@@ -31,12 +31,14 @@ export function asIssueTrackerAccount(
     setReaction,
     listTemplates,
     listCandidates,
+    credentialScope,
   } = api;
   // Every key is required here, so a method added to IssueTrackerApi fails to compile until it
   // is wrapped instead of silently running as the first account.
   const wrapped: { readonly [K in keyof IssueTrackerApi]-?: IssueTrackerApi[K] | undefined } = {
     kind: api.kind,
     capabilities: api.capabilities,
+    credentialScope: credentialScope && ((input) => as(credentialScope(input))),
     getViewer: (input) => as(api.getViewer(input)),
     listIssues: (input) => as(api.listIssues(input)),
     getIssueSummaries: getIssueSummaries && ((input) => as(getIssueSummaries(input))),

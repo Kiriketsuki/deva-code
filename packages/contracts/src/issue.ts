@@ -17,7 +17,7 @@ import {
   PullRequestReactionContent,
   PullRequestState,
 } from "./pullRequest.ts";
-import { RepositoryReadErrorFields } from "./sourceControl.ts";
+import { RepositoryReadErrorFields, RestartedListCursors } from "./sourceControl.ts";
 
 /**
  * Which tracker an issue lives in. Git hosts reuse their `SourceControlProviderKind` spelling
@@ -380,6 +380,7 @@ export const IssueListResult = Schema.Struct({
   errors: Schema.Array(IssueListProjectError),
   /** Where each scope carries on, sent straight back as `cursors`. Absent once a scope is done. */
   nextCursors: IssueListCursors,
+  restarted: RestartedListCursors,
   /**
    * Every scope the listing covers, matched or not, with one project that reads it. A Linear team
    * bound in settings is named nowhere else. Absent from servers that predate it.

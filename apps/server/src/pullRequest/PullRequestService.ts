@@ -442,6 +442,8 @@ interface RepositoryBatch {
   readonly nextCursor: string | null;
   /** The login the rows were read as. */
   readonly viewer: string;
+  /** The request carried a cursor, but the rows start from the top, as another login's. */
+  readonly restarted: boolean;
 }
 
 interface ListCursor extends ProviderListCursor {
@@ -1938,6 +1940,8 @@ const make = Effect.gen(function* () {
         ? cursor
         : undefined;
     };
+    const scopeOf = ({ credentialScope }: SupportedProject) =>
+      credentialScope === "" ? {} : { credentialScope };
     const cursorViewer = (project: SupportedProject, viewer: string) =>
       project.credentialScope !== "" && CURSOR_VIEWER.test(viewer) ? viewer : undefined;
 
@@ -1956,6 +1960,7 @@ const make = Effect.gen(function* () {
             state: input.state,
             involvement,
             viewer: askedViewer,
+            ...scopeOf(project),
             limit,
             query: input.query,
             filters: input.filters,
@@ -2008,6 +2013,7 @@ const make = Effect.gen(function* () {
                       )
                     : null,
                 viewer,
+                restarted: cursor === undefined && continuation?.has(key) === true,
               };
             }),
             Effect.catch((error): Effect.Effect<RepositoryBatch> =>
@@ -2019,6 +2025,7 @@ const make = Effect.gen(function* () {
                 truncated: asked !== undefined || input.cursors?.[key] !== undefined,
                 nextCursor: input.cursors?.[key] ?? null,
                 viewer: askedViewer,
+                restarted: false,
               }),
             ),
           );
@@ -2045,7 +2052,17 @@ const make = Effect.gen(function* () {
             // A slice that failed keeps the cursor before it, so the reader can try again.
             next.errors.length > 0
               ? Effect.succeed(batch)
-              : fill({ ...next, entries: [...batch.entries, ...next.entries] }, reads + 1),
+              : next.viewer === batch.viewer
+                ? fill(
+                    {
+                      ...next,
+                      entries: [...batch.entries, ...next.entries],
+                      restarted: batch.restarted,
+                    },
+                    reads + 1,
+                  )
+                : // The slices before belong to the login that lost the repository.
+                  fill({ ...next, restarted: continuation?.has(next.key) === true }, reads + 1),
           ),
         );
       };
@@ -2069,6 +2086,7 @@ const make = Effect.gen(function* () {
         state: input.state,
         involvement,
         viewer,
+        ...scopeOf(first),
         limit,
         query: input.query,
         filters: input.filters,
@@ -2134,6 +2152,8 @@ const make = Effect.gen(function* () {
                       )
                     : null,
                 viewer,
+                restarted:
+                  cursorHere === undefined && continuation?.has(project.cursorKey) === true,
               });
             },
             { concurrency: REPOSITORY_CONCURRENCY },
@@ -2176,6 +2196,7 @@ const make = Effect.gen(function* () {
     for (const batch of batches) {
       if (batch.nextCursor !== null) nextCursors[batch.key] = batch.nextCursor;
     }
+    const restarted = batches.flatMap((batch) => (batch.restarted ? [batch.key] : []));
     const entries = batches
       .flatMap((batch) => batch.entries)
       .toSorted((left, right) => right.updatedAt.localeCompare(left.updatedAt));
@@ -2217,6 +2238,7 @@ const make = Effect.gen(function* () {
       errors: [...unreadable, ...batches.flatMap((batch) => batch.errors)],
       truncated: batches.some((batch) => batch.truncated) || Object.keys(nextCursors).length > 0,
       nextCursors,
+      ...(restarted.length === 0 ? {} : { restarted }),
     };
   });
 
@@ -5087,17 +5109,22 @@ const make = Effect.gen(function* () {
   const credentialCached =
     <I extends PullRequestRef, Args extends ReadonlyArray<unknown>, A, E>(
       read: (input: I, ...args: Args) => Effect.Effect<A, E>,
+      kind: "read" | "write" = "read",
     ) =>
     (input: I, ...args: Args) =>
       Effect.gen(function* () {
         const ref = yield* canonicalRef(input);
         const credential = yield* routingCredential;
-        const fingerprint =
-          credential?.credentialFingerprint ?? (yield* requireProject(ref)).credentialScope;
-        return yield* read(
-          fingerprint === "" ? ref : { ...ref, [credentialNamespace]: fingerprint },
-          ...args,
-        );
+        const readAs = (fingerprint: string) =>
+          read(fingerprint === "" ? ref : { ...ref, [credentialNamespace]: fingerprint }, ...args);
+        if (credential !== null) return yield* readAs(credential.credentialFingerprint);
+        const project = yield* requireProject(ref);
+        const value = yield* readAs(project.credentialScope);
+        if (kind === "write" || project.credentialScope === "") return value;
+        // The read can teach the provider another login. Its parts then belong to two of them, so
+        // read again, whole and under the cache key of the login that serves the repository now.
+        const { credentialScope } = yield* withCredentialScope(project);
+        return credentialScope === project.credentialScope ? value : yield* readAs(credentialScope);
       });
 
   // Cache small filename lists even when patches exceed limits, avoiding diff refetches on file expansion.
@@ -5243,7 +5270,7 @@ const make = Effect.gen(function* () {
     batchesReads,
     mergeLandsStack,
     stack: credentialCached(stack),
-    linkStack: credentialCached(linkStack),
+    linkStack: credentialCached(linkStack, "write"),
     subscribeMerges: PubSub.subscribe(mergedPullRequests).pipe(
       Effect.map((subscription) => Stream.fromSubscription(subscription)),
     ),

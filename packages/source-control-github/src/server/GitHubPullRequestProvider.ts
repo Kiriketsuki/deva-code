@@ -147,6 +147,7 @@ function gitHubProviderFailure(
     case "GitHubApiResponseError":
       return {
         reason: GitHubRequestPolicy.isForbiddenResponse(error) ? "forbidden" : "failed",
+        ...(error.signOnRequired === true ? { signOnRequired: true } : {}),
       };
     case "GitHubApiNotFoundError":
       return { reason: "not-found", accessHint: error.accessHint };
@@ -270,9 +271,11 @@ class SearchCoverage {
   constructor(
     host: string,
     repository: string,
+    viewer: string,
     lookup: Effect.Effect<boolean, GitHubPullRequestApi.GitHubPullRequestApiError>,
   ) {
-    this.key = `${host.toLowerCase()}\n${repository.trim().toLowerCase()}`;
+    // Search covers a repository for the login that can see it, not for another one.
+    this.key = [host, repository.trim(), viewer].join("\n").toLowerCase();
     this.lookup = lookup;
   }
 
@@ -338,6 +341,7 @@ export const make = Effect.gen(function* () {
     new SearchCoverage(
       input.host,
       repository,
+      input.viewer,
       Effect.suspend(() =>
         cli.searchPullRequests({
           cwd: input.cwd,
@@ -957,18 +961,28 @@ export const make = Effect.gen(function* () {
   type ListInput = Parameters<PullRequestProviderApi["listChangeRequests"]>[0];
   type AcrossInput = Parameters<typeof provider.listChangeRequestsAcross>[0];
 
-  const viewerNow = (input: ProviderRepositoryRef) =>
-    cli
-      .getViewerLogin({ cwd: input.cwd, host: input.host, repository: input.repository })
-      .pipe(Effect.mapError(fail("getViewer")));
-
   /**
-   * The caller chose the viewer and the cursor before this read. If the server has learned
-   * another login since then, both belong to the login that was refused.
+   * The caller chose the viewer and the cursor before this read. A rule, a refused read or a
+   * sign-in can give the repository another login since then. The credential held for this read
+   * decides, so no page mixes the rows of one login with the name or the cursor of another.
    */
+  const leftScope = (host: string, credentialScope: string | undefined) =>
+    credentialScope === undefined
+      ? Effect.succeed(false)
+      : policy.credential(host).pipe(
+          Effect.map(({ fingerprint }) => fingerprint !== credentialScope),
+          Effect.orElseSucceed(() => false),
+        );
+
   const listAsReader = Effect.fnUntraced(function* (input: ListInput) {
-    const learned = yield* reads.learnedLogin(input.host, input.repository);
-    const viewer = learned === undefined ? input.viewer : yield* viewerNow(input);
+    const mayDiffer =
+      (yield* leftScope(input.host, input.credentialScope)) ||
+      (yield* reads.learnedLogin(input.host, input.repository)) !== undefined;
+    const viewer = mayDiffer
+      ? yield* cli
+          .getViewerLogin({ cwd: input.cwd, host: input.host, repository: input.repository })
+          .pipe(Effect.mapError(fail("getViewer")))
+      : input.viewer;
     const moved = viewer !== input.viewer;
     const page = yield* provider.listChangeRequests(
       moved ? { ...input, viewer, cursor: undefined } : input,
@@ -986,35 +1000,34 @@ export const make = Effect.gen(function* () {
     return moved ? { ...page, viewer } : page;
   });
 
-  const searchAcross = owned(provider.listChangeRequestsAcross, (input) => input.repositories[0]);
-  /**
-   * One search carries one login. A repository whose login has moved since the caller grouped it
-   * is read on its own, which also names the right viewer.
-   */
+  const searchAcross = owned(
+    Effect.fnUntraced(function* (input: AcrossInput) {
+      return (yield* leftScope(input.host, input.credentialScope))
+        ? { items: [], truncated: false, unresolved: input.repositories }
+        : yield* provider.listChangeRequestsAcross(input);
+    }),
+    (input) => input.repositories[0],
+  );
+  /** One search carries one login. A repository that left the group is read on its own. */
   const listAcross = Effect.fnUntraced(function* (input: AcrossInput) {
+    const { credentialScope } = input;
+    if (credentialScope === undefined) return yield* searchAcross(input);
     const held = yield* Effect.forEach(input.repositories, (repository) =>
-      Effect.map(reads.learnedLogin(input.host, repository), (login) => ({ repository, login })),
+      Effect.map(policy.credentialScope(input.host, repository), (scope) => ({
+        repository,
+        scope,
+      })),
     );
-    const first = held.find(({ login }) => login === undefined) ?? held[0];
-    const together = held.filter(({ login }) => login === first?.login);
-    const sameViewer =
-      first?.login === undefined ||
-      (yield* reads.read(
-        asRepository({ host: input.host, repository: first.repository }),
-        viewerNow({ cwd: input.cwd, host: input.host, repository: first.repository }),
-        whyUnreadable,
-      )) === input.viewer;
-    if (!sameViewer) return { items: [], truncated: false, unresolved: input.repositories };
-    if (together.length === held.length) return yield* searchAcross(input);
-    const page = yield* searchAcross({
-      ...input,
-      repositories: together.map(({ repository }) => repository),
-    });
-    const moved = held.filter(({ login }) => login !== first?.login);
-    return {
-      ...page,
-      unresolved: [...(page.unresolved ?? []), ...moved.map(({ repository }) => repository)],
-    };
+    const namesOf = (inGroup: boolean) =>
+      held.flatMap(({ repository, scope }) =>
+        (scope === credentialScope) === inGroup ? [repository] : [],
+      );
+    const together = namesOf(true);
+    const moved = namesOf(false);
+    if (moved.length === 0) return yield* searchAcross(input);
+    if (together.length === 0) return { items: [], truncated: false, unresolved: moved };
+    const page = yield* searchAcross({ ...input, repositories: together });
+    return { ...page, unresolved: [...(page.unresolved ?? []), ...moved] };
   });
 
   const scoped: PullRequestProviderApi = {
@@ -1032,6 +1045,7 @@ export const make = Effect.gen(function* () {
     getChangeRequestPreview: readRepository(provider.getChangeRequestPreview),
     getChangeRequestChecks: readRepository(provider.getChangeRequestChecks),
     getChangeRequest: readRepository(provider.getChangeRequest),
+    getChangeRequestArtifacts: readRepository(provider.getChangeRequestArtifacts),
     getChangeRequestActivity: readRepository(provider.getChangeRequestActivity),
     getReviewThreadComments: readRepository(provider.getReviewThreadComments),
     getViewerPermissions: readRepository(provider.getViewerPermissions),

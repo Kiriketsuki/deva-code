@@ -1845,6 +1845,34 @@ it.effect("asks on its own for a repository a search could not vouch for", () =>
     );
   }),
 );
+it.effect("names the login that completed a detail read, not the one it started with", () =>
+  Effect.gen(function* () {
+    let login = "personal";
+    const reads: Array<string> = [];
+    const service = yield* makeService({
+      projects: [project({ id: "p1", title: "app", workspaceRoot: "/a", repository: "acme/app" })],
+      providers: [
+        fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+          credentialScope: () => Effect.sync(() => login),
+          getViewer: () => Effect.sync(() => login),
+          getChangeRequest: () =>
+            Effect.sync(() => {
+              reads.push(login);
+              // The first read finds out that another login can see the repository.
+              login = "work";
+              return hostedChangeRequest("Body");
+            }),
+        }),
+      ],
+    });
+    const ref = { projectId: "p1" as ProjectId, repository: "acme/app", number: 1 };
+    expect(yield* service.detail(ref)).toMatchObject({ viewer: "work" });
+    expect(reads).toEqual(["personal", "work"]);
+    // The answer stands in the cache of the login that serves the repository now.
+    expect(yield* service.detail(ref)).toMatchObject({ viewer: "work" });
+    expect(reads).toHaveLength(2);
+  }),
+);
 it.effect("fills in the line counts for the rows it is given", () =>
   Effect.gen(function* () {
     const asked: Array<unknown> = [];

@@ -402,6 +402,11 @@
   "3b46f94130716af7": ["The computer has no working account for ", ["host"], "."],
   "f554b101abce7b15": [["host"], " limits the requests for now. The list reads them again later."],
   "5ee4c9d2b1ee773e": "The server gave no reason.",
+  "0d8af1d270365a9b": [
+    "A token on ",
+    ["environment"],
+    " answers before any account. Replace that token with one that can see them, or remove it."
+  ],
   "84207cfdd492fd97": "Context, no code",
   "79ffc779b271fe0b": [
     [

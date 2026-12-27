@@ -36,11 +36,15 @@ export const refusedCredential = (
   readonly credential?: GitHubCredentials.GitHubCredentialSource;
   readonly account?: string;
   readonly repositoryVisible?: true;
+  readonly repositoryHidden?: true;
 } => {
   const errors = error.reason._tag === "ResponseError" ? error.reason.errors : [];
   const repositoryVisible =
     errors.length > 0 &&
     errors.every(({ path }) => path !== undefined && path.length > 1 && path[0] === "repository");
+  const repositoryHidden = errors.some(
+    ({ path }) => path?.length === 1 && /^(?:_\d+_)?repository$/.test(String(path[0])),
+  );
   const headers =
     (error.reason._tag === "ResponseError" ? error.reason.headers : undefined) ?? Headers.empty;
   const credential = Option.filter(
@@ -52,6 +56,7 @@ export const refusedCredential = (
     ...(Option.isSome(credential) ? { credential: credential.value } : {}),
     ...(Option.isSome(account) ? { account: account.value } : {}),
     ...(repositoryVisible ? { repositoryVisible } : {}),
+    ...(repositoryHidden ? { repositoryHidden } : {}),
   };
 };
 
@@ -347,6 +352,9 @@ const fromClientError = (
         githubErrorTypes: reason.errors.map((graphQlError) =>
           typeof graphQlError["type"] === "string" ? graphQlError["type"] : null,
         ),
+        ...(reason.errors.some(({ message }) => /\bSAML enforcement\b/i.test(message))
+          ? { signOnRequired: true }
+          : {}),
       });
 };
 

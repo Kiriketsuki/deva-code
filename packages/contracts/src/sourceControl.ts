@@ -208,6 +208,12 @@ export const RepositoryReadErrorFields = {
   signOnRequired: Schema.optional(Schema.Boolean),
 };
 
+/**
+ * The cursor keys of repositories that a continued list read again from the top, because another
+ * login reads them now. A client drops the earlier rows of these repositories.
+ */
+export const RestartedListCursors = Schema.optional(Schema.Array(TrimmedNonEmptyString));
+
 export class SourceControlProviderError extends Schema.TaggedError<SourceControlProviderError>()(
   "SourceControlProviderError",
   {

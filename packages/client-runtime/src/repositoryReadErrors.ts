@@ -39,6 +39,8 @@ export interface RepositoryReadErrorGroup {
   readonly triedAccounts: ReadonlyArray<string>;
   /** Settings of the web app have a rule that chooses the account of this owner. */
   readonly choosesAccount: boolean;
+  /** A saved token or one from the environment answers, which outranks every account rule. */
+  readonly usesToken: boolean;
   /** The server's own text without the repository name, for a reason that has no copy here. */
   readonly detail: string;
 }
@@ -51,6 +53,7 @@ const LEGACY_UNREADABLE = /^(\S+\/\S+) could not be read\.\s*(.*)$/s;
 const LEGACY_PAUSED = /^Reads of (\S+\/\S+) are paused due to a rate limit\.\s*(.*)$/s;
 const LEGACY_ACCESS_HINT = /another (?:GitHub )?account can see it|reaches only repositories/i;
 const LEGACY_ACCOUNT_CHOICE = /pick that account in/i;
+const TOKEN_HINT = /used the (?:token saved in Settings|server's environment token)/i;
 
 const reasonOf = (error: RepositoryReadError, detail: string): RepositoryReadReason => {
   if (error.signOnRequired === true) return "single-sign-on";
@@ -100,6 +103,7 @@ export function groupRepositoryReadErrors(
     const held = groups.get(key);
     const name = repository ?? error.projectTitle;
     const names = held?.names ?? [];
+    const usesToken = TOKEN_HINT.test(detail);
     const has = names.some((other) => other.toLowerCase() === name.toLowerCase());
     groups.set(key, {
       key,
@@ -111,8 +115,10 @@ export function groupRepositoryReadErrors(
       triedAccounts: [...new Set([...(held?.triedAccounts ?? []), ...(error.triedAccounts ?? [])])],
       choosesAccount:
         held?.choosesAccount === true ||
-        LEGACY_ACCOUNT_CHOICE.test(detail) ||
-        (error.provider !== undefined && hasAccountRules(error.provider)),
+        (!usesToken &&
+          (LEGACY_ACCOUNT_CHOICE.test(detail) ||
+            (error.provider !== undefined && hasAccountRules(error.provider)))),
+      usesToken: held?.usesToken === true || usesToken,
       detail: held?.detail ?? detail,
     });
   }
@@ -177,4 +183,24 @@ export function repositoryReadErrorReason(
     case "other":
       return group.detail || resolve(msg("The server gave no reason."));
   }
+}
+
+/** The step for a token, which the web app and the phone share. */
+export const tokenStep = (environment: string, resolve: M = mSource): string =>
+  resolve(
+    msg`A token on ${{ environment }} answers before any account. Replace that token with one that can see them, or remove it.`,
+  );
+
+/**
+ * Drops the rows a restarted repository had from its earlier login. `keyOf` gives the cursor key
+ * of a row, which is the host and the repository.
+ */
+export function withoutRestarted<Row>(
+  rows: ReadonlyArray<Row>,
+  restarted: ReadonlyArray<string> | undefined,
+  keyOf: (row: Row) => string,
+): ReadonlyArray<Row> {
+  if (restarted === undefined || restarted.length === 0) return rows;
+  const keys = new Set(restarted.map((key) => key.toLowerCase()));
+  return rows.filter((row) => !keys.has(keyOf(row).toLowerCase()));
 }

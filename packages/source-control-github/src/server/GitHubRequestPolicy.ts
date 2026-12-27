@@ -91,6 +91,8 @@ export class GitHubApiNotFoundError extends Schema.TaggedError<GitHubApiNotFound
     account: Schema.optionalKey(Schema.String),
     /** GitHub read the repository and missed something in it, so the credential is not why. */
     repositoryVisible: Schema.optionalKey(Schema.Boolean),
+    /** GitHub named the repository itself as missing, not something in it. */
+    repositoryHidden: Schema.optionalKey(Schema.Boolean),
   },
 ) {
   /** Which credential was refused and where to change it; none when it read the repository. */

@@ -1,3 +1,4 @@
+import { VcsProcessTimeoutError } from "@deva/contracts";
 import * as Effect from "effect/Effect";
 import { HttpClient, HttpClientError, HttpClientResponse } from "effect/http";
 import type { HttpClientRequest } from "effect/http";
@@ -27,6 +28,8 @@ export interface FakeGitHubState {
   /** The logins gh holds, in its order. */
   logins: ReadonlyArray<string>;
   active: string;
+  /** Logins whose token gh does not hand over in time. */
+  unanswered?: ReadonlyArray<string>;
   repositories: Readonly<Record<string, FakeGitHubRepository>>;
 }
 
@@ -94,8 +97,17 @@ export function makeFakeGitHub(initial: FakeGitHubState) {
   const requests: Array<FakeGitHubRequest> = [];
   const ghRuns: Array<string> = [];
 
-  const run: SourceControlHost.SourceControlHost["Service"]["process"]["run"] = (input) =>
-    Effect.sync(() => {
+  const run: SourceControlHost.SourceControlHost["Service"]["process"]["run"] = (input) => {
+    const user = input.args[input.args.indexOf("--user") + 1];
+    if (input.args.includes("--user") && user && state.unanswered?.includes(user)) {
+      return new VcsProcessTimeoutError({
+        operation: input.operation,
+        command: "gh",
+        cwd: "/",
+        timeoutMs: 10_000,
+      });
+    }
+    return Effect.sync(() => {
       const args = input.args.join(" ");
       ghRuns.push(args);
       if (args.startsWith("config get user")) {
@@ -122,6 +134,7 @@ export function makeFakeGitHub(initial: FakeGitHubState) {
       }
       return TestSourceControlHost.processOutput("");
     });
+  };
 
   const find = (name: string) =>
     Object.entries(state.repositories).find(

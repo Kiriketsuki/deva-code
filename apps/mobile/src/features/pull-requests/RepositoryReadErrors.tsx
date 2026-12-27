@@ -2,6 +2,7 @@ import {
   groupRepositoryReadErrors,
   repositoryReadErrorReason,
   repositoryReadErrorTitle,
+  tokenStep,
   VISIBLE_REPOSITORY_READ_ERRORS,
   type RepositoryReadError,
   type RepositoryReadErrorGroup,
@@ -17,11 +18,13 @@ import { Button } from "../../components/ui/Button";
 /** The phone has no page for the account rules, so its steps are a sign-in there or the web app. */
 function useNextStep(group: RepositoryReadErrorGroup, environment: string): string | null {
   const gt = useGT();
+  const resolve = useMessages();
   const { host, owner } = group;
   if (group.reason === "single-sign-on") {
     return gt`Authorize the account on the website of the organization, then refresh the list.`;
   }
   if (group.reason !== "no-access" && group.reason !== "signed-out") return null;
+  if (group.usesToken) return tokenStep(environment, resolve);
   if (group.choosesAccount && owner !== null) {
     return gt`Sign in on ${{ environment }} with an account that can see them, or choose the account for ${{ owner }} in the web app.`;
   }

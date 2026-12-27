@@ -79,7 +79,7 @@ function searchTerms(query: string): ReadonlyArray<string> {
     .map(quotedTerm);
 }
 
-/** A cursor of another login than the host's own carries its name. GitHub's own are base64. */
+/** A cursor carries the name of its login, if gh named one. GitHub's own cursors are base64. */
 function splitCursor(cursor: string | undefined): {
   readonly login: string | undefined;
   readonly cursor: string | undefined;
@@ -167,6 +167,9 @@ export const make = Effect.gen(function* () {
           ? `GitHub returned an unreadable ${operation} response.`
           : FAILURE_DETAIL[reasonFor(error)],
         ...("retryAt" in error && error.retryAt !== undefined ? { retryAt: error.retryAt } : {}),
+        ...("signOnRequired" in error && error.signOnRequired === true
+          ? { unreadable: { reason: "forbidden", triedAccounts: [], signOnRequired: true } }
+          : {}),
         cause: error,
       });
 
@@ -636,27 +639,38 @@ export const make = Effect.gen(function* () {
   const listAsReader = (hostFingerprint: string | undefined) =>
     Effect.fnUntraced(function* (input: ListInput) {
       const held = yield* api.credential(input.host).pipe(Effect.mapError(fail("listIssues")));
-      const reader = held.fingerprint === hostFingerprint ? undefined : held.account;
+      const reader = held.account;
       const asked = splitCursor(input.cursor);
-      const cursor = asked.login === reader ? asked.cursor : undefined;
+      const restarted = input.cursor !== undefined && asked.login !== reader;
+      const cursor = restarted ? undefined : asked.cursor;
       const page = yield* tracker.listIssues(
-        reader === undefined || input.involvement === "all"
+        held.fingerprint === hostFingerprint || input.involvement === "all"
           ? { ...input, cursor }
           : { ...input, cursor, viewer: "@me" },
       );
       // GitHub's search says nothing about a repository the login cannot see.
-      if (page.items.length === 0 && cursor === undefined) {
+      if (page.items.length === 0) {
         yield* reads
           .requireVisible(input.host, input.scope)
           .pipe(Effect.mapError(fail("listIssues")));
       }
-      return reader === undefined || page.nextCursor === null
-        ? page
-        : { ...page, nextCursor: `login:${reader};${page.nextCursor}` };
+      return {
+        ...page,
+        ...(restarted ? { restarted } : {}),
+        nextCursor:
+          reader === undefined || page.nextCursor === null
+            ? page.nextCursor
+            : `login:${reader};${page.nextCursor}`,
+      };
     });
 
   return {
     ...tracker,
+    credentialScope: ({ host, scope }) =>
+      api.credential(host, { repository: scope }).pipe(
+        Effect.map((held) => held.fingerprint),
+        Effect.orElseSucceed(() => ""),
+      ),
     listIssues: Effect.fn("GitHubIssueTracker.listIssues")(function* (input) {
       const host = yield* Effect.option(api.credential(input.host));
       const fingerprint = Option.getOrUndefined(host)?.fingerprint;

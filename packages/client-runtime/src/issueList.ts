@@ -14,6 +14,7 @@ import type {
 import { splitsSurrogatePair } from "@deva/shared/assistantCitations";
 import { pullRequestFilterProjects } from "./pullRequestProjectFilter.ts";
 import { mergeIssueListPage } from "./state/issues.ts";
+import { withoutRestarted } from "./repositoryReadErrors.ts";
 import { sourceControlClients } from "./sourceControlClients.ts";
 import type { EnvironmentProject } from "./state/shell.ts";
 
@@ -210,7 +211,10 @@ export function continueIssuePage(
   return {
     list: page.list,
     answer: page.answer,
-    entries: mergeIssueListPage(page.entries, next.entries),
+    entries: mergeIssueListPage(
+      withoutRestarted(page.entries, next.restarted, (entry) => `${entry.host} ${entry.scope}`),
+      next.entries,
+    ),
     errors: [...page.answer.errors, ...moreErrors.flatMap((more) => more.errors)],
     moreErrors,
     nextCursors: {
@@ -254,7 +258,6 @@ export function groupIssues(
     }
   >();
   const listed = new Set<string>();
-  const reported = new Map<string, EnvironmentId>();
   const needle = query.toLowerCase();
   for (const [environmentId, page] of held) {
     for (const tracker of page.answer.trackers) {
@@ -293,12 +296,8 @@ export function groupIssues(
       const group =
         (host ? byTracker.get(`${kind} ${host.toLowerCase()}`) : undefined) ??
         [...byTracker.values()][0];
-      const repository = project?.repositoryIdentity?.canonicalKey ?? error.projectTitle;
-      const reportedKey = `${repository}\n${error.repository ?? ""}\n${error.message}`;
-      const reportedBy = reported.get(reportedKey) ?? environmentId;
-      // One environment can fail a repository's scopes separately (a fork and its upstream).
-      if (!group || reportedBy !== environmentId) continue;
-      reported.set(reportedKey, environmentId);
+      // Each computer reads with its own accounts, so each one reports its own failure.
+      if (!group) continue;
       group.errors.push({ ...error, environmentId });
     }
   }

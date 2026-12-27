@@ -41,7 +41,13 @@ export interface UnreadableRepository {
 type Verdict =
   /** The login in use reads the repository, so the refusal was about something in it. */
   | { readonly _tag: "Readable"; readonly fingerprint: string }
-  | { readonly _tag: "Unreadable"; readonly logins: string; readonly why: UnreadableRepository }
+  | {
+      readonly _tag: "Unreadable";
+      readonly logins: string;
+      /** The credentials that GitHub refused. The verdict says nothing about another one. */
+      readonly fingerprints: ReadonlyArray<string>;
+      readonly why: UnreadableRepository;
+    }
   | { readonly _tag: "Unclear" };
 
 type Outcome = Verdict | { readonly _tag: "LoginChanged" };
@@ -63,19 +69,22 @@ const decodeAccess = Schema.decodeUnknownOption(
 
 /**
  * GitHub answered "not found" or "no access", which can mean that the login cannot see the
- * repository. A rate limit, a timeout and a network fault never count. The readers wrap the GitHub
+ * repository. A `hidden` one names the repository itself, a `possible` one can be about something
+ * in it. A rate limit, a timeout and a network fault never count. The readers wrap the GitHub
  * error in their own, so this follows the causes.
  */
-function isRepositoryRefusal(error: unknown, depth = 0): boolean {
-  if (isNotFound(error)) return error.accessHint !== undefined;
-  if (isResponseError(error)) return GitHubRequestPolicy.isForbiddenResponse(error);
-  return (
-    depth < 4 &&
-    typeof error === "object" &&
-    error !== null &&
-    "cause" in error &&
-    isRepositoryRefusal(error.cause, depth + 1)
-  );
+function repositoryRefusal(error: unknown, depth = 0): "hidden" | "possible" | undefined {
+  if (isNotFound(error)) {
+    if (error.accessHint === undefined) return undefined;
+    return error.repositoryHidden === true ? "hidden" : "possible";
+  }
+  if (isResponseError(error)) {
+    if (error.signOnRequired === true) return "hidden";
+    return GitHubRequestPolicy.isForbiddenResponse(error) ? "possible" : undefined;
+  }
+  return depth < 4 && typeof error === "object" && error !== null && "cause" in error
+    ? repositoryRefusal(error.cause, depth + 1)
+    : undefined;
 }
 
 export class GitHubRepositoryReads extends Context.Service<
@@ -180,6 +189,7 @@ export const make = Effect.gen(function* () {
       case "Readable":
         return held.verdict.fingerprint === fingerprint ? held.verdict : undefined;
       case "Unreadable": {
+        if (!held.verdict.fingerprints.includes(fingerprint)) return undefined;
         const logins = yield* loginsOf(host);
         return Option.isNone(logins) || held.verdict.logins === logins.value.join("\n")
           ? held.verdict
@@ -230,7 +240,7 @@ export const make = Effect.gen(function* () {
       Effect.provideService(SourceControlRateLimit.CredentialScope, credential.fingerprint),
     );
 
-  /** Every login gh holds besides the one in use, with its token. */
+  /** Every login gh holds besides the one in use, or `unknown` for a token gh did not hand over. */
   const otherCredentials = Effect.fnUntraced(function* (
     host: string,
     repository: string,
@@ -241,23 +251,33 @@ export const make = Effect.gen(function* () {
       credentials.get(host, repository, [login]).pipe(
         Effect.map((credential) =>
           credential.source === "gh" && credential.account === login
-            ? Option.some({ ...credential, account: login })
-            : Option.none(),
+            ? { ...credential, account: login }
+            : undefined,
         ),
-        Effect.orElseSucceed(() => Option.none()),
+        Effect.catch((error) =>
+          Effect.succeed(
+            error._tag === "GitHubNotSignedInError" ? undefined : ("unknown" as const),
+          ),
+        ),
       ),
     );
-    return held.flatMap((credential) =>
-      Option.isSome(credential) && credential.value.fingerprint !== current.fingerprint
-        ? [credential.value]
-        : [],
-    );
+    return {
+      complete: !held.includes("unknown"),
+      credentials: held.flatMap((credential) =>
+        credential === undefined ||
+        credential === "unknown" ||
+        credential.fingerprint === current.fingerprint
+          ? []
+          : [credential],
+      ),
+    };
   });
 
   const question = Effect.fn("GitHubRepositoryReads.question")(function* (
     host: string,
     repository: string,
     refusedFingerprint: string,
+    refusal: "hidden" | "possible",
   ): Effect.fn.Return<Outcome> {
     const chosen = yield* Effect.option(credentials.get(host, repository));
     if (Option.isNone(chosen) || chosen.value.open !== true) return { _tag: "Unclear" };
@@ -265,12 +285,13 @@ export const make = Effect.gen(function* () {
     // Another repository of the owner taught the login while this read waited.
     if (current.fingerprint !== refusedFingerprint) return { _tag: "LoginChanged" };
     const known = yield* recorded(host, repository, current.fingerprint);
-    if (known !== undefined) return known;
+    // GitHub hides the repository now, so an older proof that this login reads it has ended.
+    if (known !== undefined && !(known._tag === "Readable" && refusal === "hidden")) return known;
     const logins = yield* loginsOf(host);
     if (Option.isNone(logins)) return yield* record(host, repository, { _tag: "Unclear" });
     const others = yield* otherCredentials(host, repository, logins.value, current);
     const [own, ...answers] = yield* Effect.forEach(
-      [current, ...others],
+      [current, ...others.credentials],
       (credential) =>
         Effect.map(ask(host, repository, credential), (access) => ({ credential, access })),
       { concurrency: 4 },
@@ -302,7 +323,7 @@ export const make = Effect.gen(function* () {
       });
       return { _tag: "LoginChanged" };
     }
-    if (answers.some(({ access }) => access._tag === "Unknown")) {
+    if (!others.complete || answers.some(({ access }) => access._tag === "Unknown")) {
       return yield* record(host, repository, { _tag: "Unclear" });
     }
     const refusals = [own, ...answers].flatMap(({ access }) =>
@@ -311,6 +332,7 @@ export const make = Effect.gen(function* () {
     return yield* record(host, repository, {
       _tag: "Unreadable",
       logins: logins.value.join("\n"),
+      fingerprints: [own, ...answers].map(({ credential }) => credential.fingerprint),
       why: {
         reason: refusals.some(({ forbidden }) => forbidden) ? "forbidden" : "not-found",
         triedAccounts: [own, ...answers].flatMap(({ credential }) => credential.account ?? []),
@@ -320,7 +342,12 @@ export const make = Effect.gen(function* () {
   });
 
   /** One question at a time for each owner: the first answer often serves the rest. */
-  const askOnce = (host: string, repository: string, refusedFingerprint: string) => {
+  const askOnce = (
+    host: string,
+    repository: string,
+    refusedFingerprint: string,
+    refusal: "hidden" | "possible",
+  ) => {
     const key = `${host}/${(repository.split("/")[0] ?? "").toLowerCase()}`;
     return Effect.acquireUseRelease(
       Effect.sync(() => {
@@ -329,7 +356,7 @@ export const make = Effect.gen(function* () {
         ownerLocks.set(key, lock);
         return lock;
       }),
-      (lock) => lock.gate.withPermit(question(host, repository, refusedFingerprint)),
+      (lock) => lock.gate.withPermit(question(host, repository, refusedFingerprint, refusal)),
       (lock) =>
         Effect.sync(() => {
           lock.users--;
@@ -356,10 +383,11 @@ export const make = Effect.gen(function* () {
       const answer = yield* Effect.result(attempt);
       if (Result.isSuccess(answer)) return answer.success;
       const error = answer.failure;
-      if (!isRepositoryRefusal(error) || changes >= MAX_LOGIN_CHANGES) {
+      const refusal = repositoryRefusal(error);
+      if (refusal === undefined || changes >= MAX_LOGIN_CHANGES) {
         return yield* Effect.fail(error);
       }
-      const outcome = yield* askOnce(host, repository, held.value.fingerprint);
+      const outcome = yield* askOnce(host, repository, held.value.fingerprint, refusal);
       if (outcome._tag === "Unreadable") {
         return yield* Effect.fail(onUnreadable?.(error, outcome.why) ?? error);
       }
@@ -376,14 +404,14 @@ export const make = Effect.gen(function* () {
     if (Option.isNone(held)) return;
     const known = yield* recorded(host, repository, held.value.fingerprint);
     if (known?._tag === "Readable" || known?._tag === "Unclear") return;
-    if (known?._tag === "Unreadable") {
-      return yield* new GitHubRequestPolicy.GitHubApiNotFoundError({
-        host,
-        operation: "getRepositoryAccess",
-        ...(held.value.source === undefined ? {} : { credential: held.value.source }),
-        ...(held.value.account === undefined ? {} : { account: held.value.account }),
-      });
-    }
+    const hidden = new GitHubRequestPolicy.GitHubApiNotFoundError({
+      host,
+      operation: "getRepositoryAccess",
+      repositoryHidden: true,
+      ...(held.value.source === undefined ? {} : { credential: held.value.source }),
+      ...(held.value.account === undefined ? {} : { account: held.value.account }),
+    });
+    if (known?._tag === "Unreadable") return yield* hidden;
     const answer = yield* Effect.result(readRepository(host, repository));
     if (Result.isSuccess(answer)) {
       yield* record(host, repository, {
@@ -393,10 +421,8 @@ export const make = Effect.gen(function* () {
       return;
     }
     const error = answer.failure;
-    if (
-      error._tag === "GitHubApiNotFoundError" ||
-      (error._tag === "GitHubApiResponseError" && GitHubRequestPolicy.isForbiddenResponse(error))
-    ) {
+    if (error._tag === "GitHubApiNotFoundError") return yield* hidden;
+    if (error._tag === "GitHubApiResponseError" && GitHubRequestPolicy.isForbiddenResponse(error)) {
       return yield* error;
     }
   });
