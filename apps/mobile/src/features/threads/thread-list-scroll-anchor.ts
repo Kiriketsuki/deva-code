@@ -111,8 +111,14 @@ function prepareGroupCardAnchorTransition<ItemT extends ScrollAnchorItem>(
   const previousIndex = new Map<string, number>();
   prev.forEach((item, index) => previousIndex.set(item.key, index));
   const oldItem = (key: string) => prev[previousIndex.get(key) ?? -1];
+  const taskOwners = new Map<string, GroupCardThreadItem>();
+  let owner: GroupCardThreadItem | undefined;
   // A user fold or unfold changes the tapped line's own state; refuse anchoring so it stays put.
   for (const item of next) {
+    // Both task levels follow the same thread in the flat list.
+    if (item.type === "group-card-thread") owner = item;
+    else if (item.type === "group-card-delegated-task" && owner) taskOwners.set(item.key, owner);
+    else owner = undefined;
     const old = oldItem(item.key);
     if (!old || old.type !== item.type) continue;
     if (
@@ -181,22 +187,27 @@ function prepareGroupCardAnchorTransition<ItemT extends ScrollAnchorItem>(
     tails[lo] = index;
   }
   finishPart();
+  const canAnchorThread = (thread: GroupCardThreadItem | undefined) => {
+    if (!thread || !steady.has(thread.key)) return false;
+    const old = oldItem(thread.key);
+    return (
+      old?.type === "group-card-thread" &&
+      old.row.item.pinned === thread.row.item.pinned &&
+      old.row.item.snoozed === thread.row.item.snoozed
+    );
+  };
   return (item) => {
     const old = oldItem(item.key);
     if (!old || old.type !== item.type) return false;
     switch (item.type) {
       case "group-card-thread":
-        return (
-          old.type === "group-card-thread" &&
-          steady.has(item.key) &&
-          old.row.item.pinned === item.row.item.pinned &&
-          old.row.item.snoozed === item.row.item.snoozed
-        );
+        return canAnchorThread(item);
       case "group-card-delegated-task":
         return (
           old.type === "group-card-delegated-task" &&
           old.cardId === item.cardId &&
-          old.part === item.part
+          old.part === item.part &&
+          canAnchorThread(taskOwners.get(item.key))
         );
       case "group-card-header":
         return (
