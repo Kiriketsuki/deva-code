@@ -151,7 +151,8 @@ export function withCreationProvenance(
     case "thread.hierarchy.set":
       // The session decides who moved the thread, so a forged actor never marks an edge trusted.
       return { ...command, createdBy: provenance.createdBy };
-    case "thread.settle": {
+    case "thread.settle":
+    case "thread.auto-settle": {
       // Only the server sets who asked for the settle. WebSocket callers cannot spoof it.
       const { settledByThreadId: _settledByThreadId, ...rest } = command;
       return rest;

@@ -91,6 +91,7 @@ import {
   ProviderInteractionMode,
   isRuntimeModeAbove,
   resolveMessageEnvelope,
+  resolveParentThreadId,
   resolveProviderInstanceEnabled,
   resolveProjectProviderInstanceEnabled,
   type ProviderSessionId,
@@ -18915,11 +18916,23 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             cause: `Thread ${command.threadId} changed before automatic settlement.`,
           });
         }
+        // A used result settles its child only while it is the last one, for the same parent. The
+        // candidate read skips a silent compaction, as the sweep does.
+        const [candidate] =
+          command.settledByThreadId === undefined
+            ? []
+            : yield* projectionStore
+                .getSettlementCandidates(command.threadId)
+                .pipe(mapDispatchError(command));
         // Role and group-pin changes keep updatedAt, so recheck the live settle protections.
         if (
           thread.pinnedAt != null ||
           thread.groupPinnedAt != null ||
-          effectiveThreadSettlePolicy(thread) !== "auto"
+          effectiveThreadSettlePolicy(thread) !== "auto" ||
+          (command.settledByThreadId !== undefined &&
+            (candidate?.latestRunId !== command.expectedLatestRunId ||
+              candidate?.holdsUsedResult !== false ||
+              resolveParentThreadId(thread) !== command.settledByThreadId))
         ) {
           return yield* new OrchestratorDispatchError({
             commandId: command.commandId,
@@ -18954,7 +18967,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           });
         }
         if (
-          isDelegatedAppThread(thread) &&
+          (isDelegatedAppThread(thread) || command.settledByThreadId !== undefined) &&
           latest?.status === "failed" &&
           latest.providerInstanceId === thread.providerInstanceId
         ) {
@@ -19024,6 +19037,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             commandId: command.commandId,
             threadId: command.threadId,
             ...(command.settledAt === undefined ? {} : { settledAt: command.settledAt }),
+            ...(command.settledByThreadId === undefined
+              ? {}
+              : { settledByThreadId: command.settledByThreadId }),
           },
           events,
           effects,

@@ -11,6 +11,7 @@ import {
   effectiveThreadSettlePolicy,
   isDelegatedAppThread,
   isOrchestrationV2WorkActive,
+  resolveParentThreadId,
   type RunId,
   type ThreadId,
   type ThreadPullRequestSnapshot,
@@ -47,11 +48,12 @@ import { sourceControlDefinitions } from "../sourceControl/sourceControlDefiniti
 import {
   legacyThreadPullRequestKey,
   resolveThreadPullRequestChains,
-  threadPullRequestKeysEqual,
+  threadOwnsPullRequest,
   threadPullRequestKeyOf,
 } from "../sourceControl/threadPullRequests.ts";
 import { makeNoPullRequestRechecks } from "./noPullRequestRechecks.ts";
 import * as Orchestrator from "./Orchestrator.ts";
+import * as ParentRunNotice from "./ParentRunNotice.ts";
 import * as PendingSettleScripts from "./PendingSettleScripts.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { QUIET_AFTER_MS, QUIET_SYNC_INTERVAL_MS } from "./PullRequestSyncReactor.ts";
@@ -134,17 +136,6 @@ function settlementPullRequestLinks(
     const linkedAtMs = Date.parse(link.linkedAt);
     return Number.isNaN(linkedAtMs) || linkTerminalAtMs(link) >= linkedAtMs;
   });
-}
-
-// Agents also link PRs they handle from another checkout. A branch name alone
-// can match a different repository or a fork.
-function threadOwnsPullRequest(thread: ProjectionStore.ProjectionSettlementCandidate) {
-  const branch = thread.branchPullRequest && legacyThreadPullRequestKey(thread.branchPullRequest);
-  return (link: SettlementPullRequestLink) =>
-    link.source === "created" ||
-    link.source === "manual" ||
-    link.reviewTarget === true ||
-    (branch != null && threadPullRequestKeysEqual(link, branch));
 }
 
 function latestOwnedPullRequest(
@@ -390,6 +381,7 @@ export const make = Effect.gen(function* () {
     quietOpenReadAt.clear();
   });
   const terminals = yield* TerminalManager.TerminalManager;
+  const parentRunNotice = yield* ParentRunNotice.make;
   const projectScripts = yield* ProjectSetupScriptRunner.ProjectSetupScriptRunner;
   // Repeated thread.settled retains settledAt; run the action only once per settlement.
   const settleActionRunAt = new Map<ThreadId, number>();
@@ -398,6 +390,45 @@ export const make = Effect.gen(function* () {
   // its thread then or never, so a guard lifted later or a restart does not settle it.
   const completedRunIds = new Map<ThreadId, RunId>();
 
+  /** True when a settle script could remove changed files, also after the last thread left. */
+  const settleScriptThreatensChanges = Effect.fn(
+    "ThreadSettlementServiceV2.settleScriptThreatensChanges",
+  )(function* (thread: ProjectionStore.ProjectionSettlementCandidate) {
+    const cwd = thread.worktreePath;
+    if (cwd === null) return false;
+    const project = Option.getOrUndefined(yield* projectStore.getShell(thread.projectId));
+    if (project === undefined || !(yield* fileSystem.exists(cwd))) return false;
+    const scripts = resolveProjectScripts(yield* settingsService.getSettings, project);
+    if (settleProjectScript(scripts) === null) return false;
+    yield* git.invalidateStatus(cwd);
+    return (yield* git.localStatus({ cwd }, { includeBranchChanges: false })).hasWorkingTreeChanges;
+  });
+
+  /**
+   * The launched child with the parent whose completed run used its last result, or nothing. The
+   * checks that read nothing come first. It runs per thread in a sweep, which owns the span.
+   */
+  const usedBy = Effect.fnUntraced(
+    function* (thread: ProjectionStore.ProjectionSettlementCandidate, nowMs: number) {
+      const parentId = resolveParentThreadId(thread);
+      const runId = thread.latestRunId;
+      if (parentId === null || runId === null || thread.holdsUsedResult) return [];
+      if (isDelegatedAppThread(thread) || isSnoozed(thread, nowMs)) return [];
+      const used = yield* parentRunNotice.parentUsedResult(parentId, thread.id, runId);
+      if (!used || (yield* settleScriptThreatensChanges(thread))) return [];
+      return [[thread.id, parentId] as const];
+    },
+    (effect, thread) =>
+      effect.pipe(
+        Effect.catch((cause) =>
+          Effect.logWarning("reading the use of a child result failed", {
+            threadId: thread.id,
+            cause,
+          }).pipe(Effect.as([])),
+        ),
+      ),
+  );
+
   const sweep = Effect.fn("ThreadSettlementServiceV2.sweep")(function* (
     mergedPullRequest: PullRequestService.PullRequestMergeEvent | null,
     threadId?: ThreadId,
@@ -405,9 +436,6 @@ export const make = Effect.gen(function* () {
     // Consume before any yield; a completion that arrives during this sweep queues a rerun.
     const completedRunId = threadId === undefined ? undefined : completedRunIds.get(threadId);
     if (threadId !== undefined) completedRunIds.delete(threadId);
-    const settlesWithoutTimer = (thread: ProjectionStore.ProjectionSettlementCandidate) =>
-      isDelegatedAppThread(thread) ||
-      (thread.latestRunQuiet === true && thread.latestRunId === completedRunId);
     // A thread that is not a candidate now (still running) must not keep a merged PR's quiet entry.
     if (mergedPullRequest !== null) yield* pauseQuietReads();
     const settings = yield* settingsService.getSettings;
@@ -419,11 +447,18 @@ export const make = Effect.gen(function* () {
     for (const [key, readAtMs] of quietOpenReadAt) {
       if (nowMs - readAtMs >= QUIET_SYNC_INTERVAL_MS) quietOpenReadAt.delete(key);
     }
+    const settleable = threads.filter((thread) => isAutoSettlementCandidate(thread, nowMs));
+    const used = yield* Effect.forEach(settleable, (thread) => usedBy(thread, nowMs), {
+      concurrency: 8,
+    });
+    const usedResults = new Map(used.flat());
+    const settlesWithoutTimer = (thread: ProjectionStore.ProjectionSettlementCandidate) =>
+      isDelegatedAppThread(thread) ||
+      usedResults.has(thread.id) ||
+      (thread.latestRunQuiet === true && thread.latestRunId === completedRunId);
     // Merge events resweep all candidates because unlinked threads settle through branch lookup.
-    const candidates = threads.filter(
-      (thread) =>
-        (automaticSettlementEnabled || settlesWithoutTimer(thread)) &&
-        isAutoSettlementCandidate(thread, nowMs),
+    const candidates = settleable.filter(
+      (thread) => automaticSettlementEnabled || settlesWithoutTimer(thread),
     );
 
     // Runs per candidate thread, thousands per sweep on busy servers; the sweep owns the span.
@@ -435,12 +470,17 @@ export const make = Effect.gen(function* () {
           // The store returns a subagent once its parent is done, or once its own run ended and
           // the parent holds its result. A task delegated from a linked environment has no parent
           // here, so it settles once its own work is done. Neither runs its own lookup.
+          // A launched child names the parent that used its result, so that parent gets no wake.
+          const settledByThreadId = usedResults.get(thread.id);
           const uuid = yield* random.uuidV4();
           yield* orchestrator.dispatch({
             type: "thread.auto-settle",
             commandId: CommandId.make(`server:auto-settle:${thread.id}:${uuid}`),
             threadId: thread.id,
             snapshotAt: thread.updatedAt,
+            ...(settledByThreadId === undefined || thread.latestRunId === null
+              ? {}
+              : { settledByThreadId, expectedLatestRunId: thread.latestRunId }),
           });
           return null;
         }
@@ -845,6 +885,13 @@ export const make = Effect.gen(function* () {
       return sweepThread(threadId).pipe(FiberSet.run(threadSweeps), Effect.asVoid);
     });
 
+  const enqueueWithChildren = (threadId: ThreadId) =>
+    enqueueThread(threadId).pipe(
+      Effect.andThen(parentRunNotice.openChildren(threadId)),
+      Effect.flatMap((children) => Effect.forEach(children, enqueueThread, { discard: true })),
+      Effect.ignore({ log: true }),
+    );
+
   // Settle scripts run one at a time: a script may clean up across the repository, and a burst of
   // settlements (a restart sweep, a bulk settle) would otherwise start one shell per thread at once.
   const settleScriptRuns = yield* FiberSet.make<void>();
@@ -1088,10 +1135,9 @@ export const make = Effect.gen(function* () {
       case "run.updated":
         if (event.payload.status === "completed") {
           completedRunIds.set(event.threadId, event.payload.id);
+          return enqueueWithChildren(event.threadId);
         }
-        return ["completed", "interrupted", "failed", "cancelled", "rolled_back"].includes(
-          event.payload.status,
-        )
+        return ["interrupted", "failed", "cancelled", "rolled_back"].includes(event.payload.status)
           ? enqueueThread(event.threadId)
           : Effect.void;
       default:

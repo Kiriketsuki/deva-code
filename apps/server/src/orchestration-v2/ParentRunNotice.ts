@@ -3,7 +3,7 @@ import {
   isOrchestrationV2WorkActive,
   isProviderNativeSubagentThread,
   IsoDateTime,
-  type MessageId,
+  MessageId,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2AppThread,
   type OrchestrationV2ConversationMessage,
@@ -16,6 +16,7 @@ import {
   monitorHoldsWakeCompletion,
   turnItemUpdateCanEndBackgroundWork,
 } from "@deva/shared/orchestrationV2PendingBackgroundWork";
+import * as NodeSqliteClient from "@deva/shared/nodeSqliteClient";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -60,6 +61,10 @@ const directMessageSender = (
  */
 export const threadSendCommandId = (messageId: MessageId): CommandId =>
   CommandId.make(messageId.replace(/^message:/, "command:"));
+
+/** The message that a batch command of the event bus stores. The two ids share one digest. */
+export const busWakeMessageId = (batchCommandId: string): MessageId =>
+  MessageId.make(batchCommandId.replace(/^server:/, "message:"));
 
 /**
  * A stored event after which background work on its thread can have ended. A thread wait that a
@@ -136,11 +141,11 @@ export const make = Effect.gen(function* () {
   });
 
   /**
-   * True when the child sent this parent a direct message after `askedAt` and shortly before
-   * `endedAt`, and the parent still has it. A stored message names no sender run, so the times decide. Equal
-   * times and a missing send event give false, because an extra notice loses nothing.
+   * The last direct message that the child sent this parent after `askedAt` and shortly before
+   * `endedAt`, and that the parent still has. A stored message names no sender run, so the times
+   * decide. Equal times and an unknown send time do not count, because an extra notice loses nothing.
    */
-  const reportedTo = Effect.fn("ParentRunNotice.reportedTo")(function* (input: {
+  const lastReportTo = Effect.fn("ParentRunNotice.lastReportTo")(function* (input: {
     readonly parentId: ThreadId;
     readonly childId: ThreadId;
     readonly askedAt: DateTime.Utc;
@@ -163,26 +168,66 @@ export const make = Effect.gen(function* () {
       input.parentId,
       rows.map((row) => row.messageId),
     );
+    let last: { message: OrchestrationV2ConversationMessage; at: string } | undefined;
     for (const message of messages.values()) {
       if (directMessageSender(message) !== input.childId) continue;
-      const sent = yield* sql`
-        SELECT 1 FROM orchestration_events
-        WHERE command_id = ${threadSendCommandId(message.id)}
-          AND stream_id = ${input.parentId}
-          AND event_type = 'message.updated'
-          AND occurred_at > ${askedAt}
-          AND occurred_at >= ${coversFrom}
-          AND occurred_at <= ${DateTime.formatIso(input.endedAt)}
+      // Maintenance removes the event after a day. The receipt of the same command stays.
+      const [sent] = yield* sql<{ readonly at: string }>`
+        SELECT sent_at AS "at" FROM (
+          SELECT occurred_at AS sent_at FROM orchestration_events
+          WHERE command_id = ${threadSendCommandId(message.id)}
+            AND stream_id = ${input.parentId}
+            AND event_type = 'message.updated'
+          UNION ALL
+          SELECT accepted_at FROM orchestration_command_receipts
+          WHERE command_id = ${threadSendCommandId(message.id)} AND status = 'accepted'
+        )
+        WHERE sent_at > ${askedAt}
+          AND sent_at >= ${coversFrom}
+          AND sent_at <= ${DateTime.formatIso(input.endedAt)}
         LIMIT 1
       `;
-      if (sent.length === 0) continue;
+      if (sent === undefined || (last !== undefined && last.at > sent.at)) continue;
       const carrier =
         message.runId === null ? undefined : yield* getRun(input.parentId, message.runId);
       // A run that ended before it started never gave the report to the parent.
       if (carrier?.startedAt === null && carrier.completedAt !== null) continue;
-      return true;
+      last = { message, at: sent.at };
     }
-    return false;
+    return last?.message;
+  });
+
+  /** The run and the runs that it continues, newest first, with their user messages. */
+  const requestOf = Effect.fn("ParentRunNotice.requestOf")(function* (run: OrchestrationV2Run) {
+    const runs: Array<OrchestrationV2Run> = [run];
+    let current = run;
+    for (let hops = 0; hops < MAX_CONTINUATION_HOPS; hops += 1) {
+      const previousId =
+        current.restartContinuationOfRunId ??
+        current.usageLimitContinuationOfRunId ??
+        current.manualContinuationOfRunId;
+      if (previousId === undefined) break;
+      const previous = yield* getRun(run.threadId, previousId);
+      if (previous === undefined || previous.delegatedTaskId !== undefined) break;
+      runs.push(previous);
+      current = previous;
+    }
+    const { messages } = yield* projections
+      .getThreadRecords(run.threadId, ["messages"], {
+        messageRoles: ["user"],
+        messageRunIds: runs.map((entry) => entry.id),
+      })
+      .pipe(Effect.orElseSucceed(() => ({ messages: [] })));
+    // The time from which the child can answer a message. A queued message waits for its run, and
+    // a report on the run before it is no answer.
+    const askedAt = (message: OrchestrationV2ConversationMessage) =>
+      DateTime.max(
+        message.createdAt,
+        runs.find((entry) => entry.id === message.runId)?.startedAt ??
+          run.startedAt ??
+          message.createdAt,
+      );
+    return { runs, messages, askedAt };
   });
 
   /**
@@ -197,25 +242,7 @@ export const make = Effect.gen(function* () {
     if (isProviderNativeSubagentThread(sourceThread)) return [];
     const run = yield* getRun(sourceThread.id, runId);
     if (run === undefined || run.delegatedTaskId !== undefined) return [];
-    const runs: Array<OrchestrationV2Run> = [run];
-    let current = run;
-    for (let hops = 0; hops < MAX_CONTINUATION_HOPS; hops += 1) {
-      const previousId =
-        current.restartContinuationOfRunId ??
-        current.usageLimitContinuationOfRunId ??
-        current.manualContinuationOfRunId;
-      if (previousId === undefined) break;
-      const previous = yield* getRun(sourceThread.id, previousId);
-      if (previous === undefined || previous.delegatedTaskId !== undefined) break;
-      runs.push(previous);
-      current = previous;
-    }
-    const { messages } = yield* projections
-      .getThreadRecords(sourceThread.id, ["messages"], {
-        messageRoles: ["user"],
-        messageRunIds: runs.map((entry) => entry.id),
-      })
-      .pipe(Effect.orElseSucceed(() => ({ messages: [] })));
+    const { messages, askedAt: askedAtOf } = yield* requestOf(run);
     // The message that opened the first run is the launch's. Its notice stays opt-in through
     // `notifyOnCompletion`, so only later sends and steers count.
     const firstRun = yield* sql<{ readonly userMessageId: string | null }>`
@@ -226,8 +253,7 @@ export const make = Effect.gen(function* () {
       LIMIT 1
     `;
     const launchMessageId = firstRun[0]?.userMessageId ?? null;
-    // The time from which the child can answer the last message of each parent. A queued message
-    // waits for its run, and a report on the run before it is no answer.
+    // The time from which the child can answer the last message of each parent.
     const askedAtBySender = new Map<ThreadId, DateTime.Utc>();
     for (const message of messages) {
       if (
@@ -239,11 +265,7 @@ export const make = Effect.gen(function* () {
       if (run.status === "completed" && message.envelope.notifyOnCompletion === false) continue;
       const sender = directMessageSender(message);
       if (sender === null || sender === sourceThread.id) continue;
-      const askedRun = runs.find((entry) => entry.id === message.runId);
-      const askedAt = DateTime.max(
-        message.createdAt,
-        askedRun?.startedAt ?? run.startedAt ?? message.createdAt,
-      );
+      const askedAt = askedAtOf(message);
       const earlier = askedAtBySender.get(sender);
       askedAtBySender.set(sender, earlier === undefined ? askedAt : DateTime.max(earlier, askedAt));
     }
@@ -258,15 +280,114 @@ export const make = Effect.gen(function* () {
         run.status === "completed" &&
         run.startedAt !== null &&
         run.completedAt !== null &&
-        (yield* reportedTo({
+        (yield* lastReportTo({
           parentId: sender,
           childId: sourceThread.id,
           askedAt,
           endedAt: run.completedAt,
-        }).pipe(Effect.orElseSucceed(() => false)));
+        }).pipe(Effect.orElseSucceed(() => undefined))) !== undefined;
       if (!reported) parents.push(sender);
     }
     return parents;
+  });
+
+  /** True when a run that read this message completed, or a continuation of the cut run did. */
+  const messageUsed = Effect.fn("ParentRunNotice.messageUsed")(function* (
+    { createdAt, id, runId, threadId }: OrchestrationV2ConversationMessage,
+    sentAfter: DateTime.Utc,
+  ) {
+    // A provider can hold a steered message back. The server then gives it to a later run.
+    if (runId === null || (yield* orchestrator.hasUnreadSteer(threadId, id))) return false;
+    let run = yield* projections.getRun(threadId, runId);
+    // An edit replaces the text, and a move hides that. The receipt names no message, so all count.
+    const takenAt = DateTime.max(createdAt, run?.startedAt ?? createdAt);
+    const edits = yield* sql`
+      SELECT 1 FROM orchestration_command_receipts
+      WHERE aggregate_kind = 'thread' AND aggregate_id = ${threadId}
+        AND command_type = 'queued-run.edit' AND status = 'accepted'
+        AND accepted_at BETWEEN ${DateTime.formatIso(sentAfter)} AND ${DateTime.formatIso(takenAt)}
+      LIMIT 1
+    `;
+    if (edits.length > 0) return false;
+    for (let hops = 0; hops <= MAX_CONTINUATION_HOPS; hops += 1) {
+      if (run === undefined || run.completedAt === null) return false;
+      if (run.status === "completed") return true;
+      const [next] = yield* sql<{ readonly runId: RunId }>`
+        SELECT run_id AS "runId" FROM orchestration_v2_projection_runs
+        WHERE thread_id = ${threadId} AND ${run.id} IN (
+          json_extract(payload_json, '$.restartContinuationOfRunId'),
+          json_extract(payload_json, '$.usageLimitContinuationOfRunId'),
+          json_extract(payload_json, '$.manualContinuationOfRunId')
+        )
+        ORDER BY ordinal DESC
+        LIMIT 1
+      `;
+      if (next === undefined) return false;
+      run = yield* projections.getRun(threadId, next.runId);
+    }
+    return false;
+  });
+
+  /**
+   * True when a completed run of this parent got the end notice of the child run, or the last
+   * report on it. The result of a run that a person started is for that person, so it gives false.
+   */
+  const parentUsedResult = Effect.fn("ParentRunNotice.parentUsedResult")(
+    function* (parentId: ThreadId, childId: ThreadId, runId: RunId) {
+      const run = yield* projections.getRun(childId, runId);
+      if (run === undefined || run.completedAt === null || run.status === "rolled_back")
+        return false;
+      const { runs, messages, askedAt } = yield* requestOf(run);
+      const openings = messages.filter(({ id }) =>
+        runs.some((entry) => entry.userMessageId === id),
+      );
+      const byPerson = openings.some((sent) => sent.createdBy === "user" && !sent.scheduledTaskId);
+      if (openings.length === 0 || byPerson) return false;
+      const notices = yield* sql<{ readonly batchCommandId: string }>`
+        SELECT batch_command_id AS "batchCommandId"
+        FROM orchestration_v2_event_deliveries
+        WHERE source_thread_id = ${childId}
+          AND subscriber_thread_id = ${parentId}
+          AND event_type IN ('thread.run_completed', 'thread.failed')
+          AND status = 'dispatched'
+          AND json_extract(payload_json, '$.runId') = ${run.id}
+      `;
+      const wakes = yield* projections.getMessagesById(
+        parentId,
+        notices.map((notice) => busWakeMessageId(notice.batchCommandId)),
+      );
+      const sentAfter = DateTime.subtractDuration(run.completedAt, REPORT_COVERS_RUN_END_FOR);
+      for (const wake of wakes.values()) {
+        if (yield* messageUsed(wake, sentAfter)) return true;
+      }
+      if (run.status !== "completed" || run.startedAt === null) return false;
+      const asked = messages.filter((message) => directMessageSender(message) === parentId);
+      const report = yield* lastReportTo({
+        parentId,
+        childId,
+        askedAt: asked
+          .map(askedAt)
+          .reduce((a, b) => DateTime.max(a, b), runs.at(-1)?.startedAt ?? run.startedAt),
+        endedAt: run.completedAt,
+      });
+      return report !== undefined && (yield* messageUsed(report, sentAfter));
+    },
+    // One snapshot for all reads. The server can move an unread message between two of them.
+    (effect) => sql.withTransaction(effect).pipe(NodeSqliteClient.readOnly),
+  );
+
+  /** The children of this parent that can still settle. */
+  const openChildren = Effect.fn("ParentRunNotice.openChildren")(function* (parentId: ThreadId) {
+    // The parent expression matches the index of migration 168.
+    const parent = sql`(CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.hierarchyParentThreadId') END)`;
+    const rows = yield* sql<{ readonly threadId: ThreadId }>`
+      SELECT thread_id AS "threadId"
+      FROM orchestration_v2_projection_threads
+      WHERE deleted_at IS NULL AND archived_at IS NULL
+        AND ${parent} IS NOT NULL AND ${parent} = ${parentId}
+        AND json_extract(payload_json, '$.settledOverride') IS NOT 'settled'
+    `;
+    return rows.map((row) => row.threadId);
   });
 
   const refusedSend = Effect.fn("ParentRunNotice.refusedSend")(function* (
@@ -395,5 +516,12 @@ export const make = Effect.gen(function* () {
     });
   });
 
-  return { noticeParents, refusedSend, drainedThreadWaits, openWaitTargets } as const;
+  return {
+    noticeParents,
+    parentUsedResult,
+    openChildren,
+    refusedSend,
+    drainedThreadWaits,
+    openWaitTargets,
+  } as const;
 });

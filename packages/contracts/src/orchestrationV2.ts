@@ -3661,6 +3661,9 @@ export const OrchestrationV2Command = Schema.Union([
     threadId: ThreadId,
     snapshotAt: Schema.DateTimeUtc,
     settledAt: Schema.optional(Schema.DateTimeUtc),
+    /** Only the server sets this: the parent that used the result of `expectedLatestRunId`. */
+    settledByThreadId: Schema.optional(ThreadId),
+    expectedLatestRunId: Schema.optional(RunId),
   }),
   Schema.Struct({
     type: Schema.Literal("thread.unsettle"),
