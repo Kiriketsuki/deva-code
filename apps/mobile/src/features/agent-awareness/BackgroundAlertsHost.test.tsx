@@ -663,6 +663,7 @@ it("F6: serializes saves, keeps pending stop after two failed saves, and ignores
     (_history: ReadonlyArray<BackgroundLossEntry>) => savePromises[saveIndex++]!.promise,
   );
 
+  let fireAppActive = () => {};
   const bridge = attachBackgroundLossHistoryBridge({
     registry,
     alertsStatusAtom,
@@ -670,6 +671,12 @@ it("F6: serializes saves, keeps pending stop after two failed saves, and ignores
     preferencesAtom,
     readStop,
     clearStop,
+    subscribeAppActive: (listener) => {
+      fireAppActive = listener;
+      return () => {
+        fireAppActive = () => {};
+      };
+    },
     saveHistory,
     now: () => now,
   });
@@ -677,7 +684,7 @@ it("F6: serializes saves, keeps pending stop after two failed saves, and ignores
   // Save #1 starts with stop1.
   expect(saveHistory).toHaveBeenCalledTimes(1);
 
-  // While Save #1 is in flight, a server drop arrives: must wait (no concurrent Save #2 yet).
+  // While Save #1 is in flight, a server drop updates in-memory history without starting a concurrent save.
   now += 10_000;
   registry.set(catalogAtom, {
     catalogReady: true,
@@ -700,26 +707,46 @@ it("F6: serializes saves, keeps pending stop after two failed saves, and ignores
   });
   expect(saveHistory).toHaveBeenCalledTimes(1);
 
-  // Save #1 fails -> queued Save #2 runs next and still includes stop1.
+  // Save #1 fails -> starts no automatic retry; history keeps stop1 and open loss until the next real event.
   savePromises[0]!.resolve(false);
   await Promise.resolve();
   await Promise.resolve();
   expect(clearStop).not.toHaveBeenCalled();
+  expect(saveHistory).toHaveBeenCalledTimes(1);
+
+  // Next real event starts Save #2 with stop1 and the open loss; Save #2 also fails.
+  registry.set(catalogAtom, {
+    catalogReady: true,
+    servers: [
+      {
+        environmentId: envA,
+        label: "Sample Alpha",
+        enabled: true,
+        supported: true,
+        state: {
+          ...AVAILABLE_CONNECTION_STATE,
+          desired: true,
+          network: "online",
+          phase: "connecting",
+          attempt: 2,
+          disconnectedSince: now,
+        },
+      },
+    ],
+  });
   expect(saveHistory).toHaveBeenCalledTimes(2);
   expect(
     saveHistory.mock.calls[1]?.[0]?.some(
       (e) => e.kind === "app-stopped" && e.startedAt === stop1.startedAt,
     ),
   ).toBe(true);
-
-  // Save #2 also fails -> stop1 stays pending and committedHistory stays empty.
   savePromises[1]!.resolve(false);
   await Promise.resolve();
   await Promise.resolve();
   expect(clearStop).not.toHaveBeenCalled();
   expect(pendingStop).toEqual(stop1);
 
-  // Save #3 succeeds (triggered by reconnect) -> stop1 is saved and cleared by its exact startedAt.
+  // Save #3 succeeds (triggered by reconnect) -> saves BOTH the closed loss and stop1, then clears stop1.
   now += 120_000;
   registry.set(catalogAtom, {
     catalogReady: true,
@@ -745,6 +772,9 @@ it("F6: serializes saves, keeps pending stop after two failed saves, and ignores
       (e) => e.kind === "app-stopped" && e.startedAt === stop1.startedAt,
     ),
   ).toBe(true);
+  expect(
+    saveHistory.mock.calls[2]?.[0]?.some((e) => e.kind === "server-loss" && e.endedAt === now),
+  ).toBe(true);
   savePromises[2]!.resolve(true);
   await Promise.resolve();
   await Promise.resolve();
@@ -766,13 +796,13 @@ it("F6: serializes saves, keeps pending stop after two failed saves, and ignores
   };
   now += 180_000;
   pendingStop = stop2;
-  registry.set(preferencesAtom, AsyncResult.success({ backgroundAlertsEnabled: true }));
+  fireAppActive();
   expect(saveHistory).toHaveBeenCalledTimes(4);
 
-  // Before Save #4 completes, stop3 replaces pendingStop and triggers a change.
+  // Before Save #4 completes, stop3 replaces pendingStop and a real foreground event arrives.
   now = stop3.endedAt;
   pendingStop = stop3;
-  registry.set(preferencesAtom, AsyncResult.success({ backgroundAlertsEnabled: true }));
+  fireAppActive();
   expect(saveHistory).toHaveBeenCalledTimes(4);
 
   // Save #4 succeeds -> clears only stop2.startedAt (does NOT delete stop3), then Save #5 saves and clears stop3.

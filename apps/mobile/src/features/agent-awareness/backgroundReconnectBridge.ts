@@ -52,62 +52,77 @@ export function attachBackgroundLossHistoryBridge(options: BackgroundLossHistory
   let hydrated = false;
   let detached = false;
   let saveInFlight = false;
-  let rerunAfterSave = false;
-  let committedHistory: ReadonlyArray<BackgroundLossEntry> = [];
-  const sync = () => {
-    if (detached) return;
-    if (saveInFlight) {
-      rerunAfterSave = true;
+  let history: ReadonlyArray<BackgroundLossEntry> = [];
+  let saved = history;
+  let lastAlertsEnabled: boolean | undefined;
+  let pendingStop: AndroidBackgroundStop | null = null;
+  const clearAcked = (
+    entries: ReadonlyArray<BackgroundLossEntry>,
+    stop: AndroidBackgroundStop | null,
+  ) => {
+    if (stop === null || !hasStop(entries, stop)) return;
+    if (pendingStop === stop) pendingStop = null;
+    options.clearStop(stop.startedAt);
+  };
+  const update = () => {
+    if (detached || (options.loadFailedAtom && options.registry.get(options.loadFailedAtom)))
       return;
-    }
-    if (options.loadFailedAtom && options.registry.get(options.loadFailedAtom)) return;
     const preferences = options.registry.get(options.preferencesAtom);
     if (!AsyncResult.isSuccess(preferences)) return;
     if (!hydrated) {
       hydrated = true;
-      committedHistory = preferences.value.backgroundLossHistory ?? [];
+      history = saved = preferences.value.backgroundLossHistory ?? [];
     }
-    const alertsActive = options.registry.get(options.alertsStatusAtom) === "running";
-    const stop = options.readStop(alertsActive || (options.isAppActive?.() ?? true));
+    lastAlertsEnabled = preferences.value.backgroundAlertsEnabled;
+    const stop = options.readStop(options.isAppActive?.() ?? true);
+    if (stop !== null) pendingStop = stop;
     const catalog = options.registry.get(options.catalogAtom);
-    const next = tracker.reconcile(committedHistory, {
-      alertsActive,
-      alertsTurnedOff: preferences.value.backgroundAlertsEnabled === false,
+    history = tracker.reconcile(history, {
+      alertsActive: options.registry.get(options.alertsStatusAtom) === "running",
+      alertsTurnedOff: lastAlertsEnabled === false,
       catalogReady: catalog.catalogReady,
       servers: catalog.servers,
       nowMs: now(),
       stop,
     });
-    if (next !== committedHistory) {
-      saveInFlight = true;
-      rerunAfterSave = false;
-      const stopSaved = stop !== null && hasStop(next, stop);
-      const onDone = (saved: boolean) => {
-        saveInFlight = false;
-        if (saved) {
-          committedHistory = next;
-          if (stopSaved) options.clearStop(stop.startedAt);
-        }
-        if (rerunAfterSave && !detached) {
-          rerunAfterSave = false;
-          sync();
-        }
-      };
-      try {
-        void Promise.resolve(options.saveHistory(next)).then(onDone, () => onDone(false));
-      } catch {
-        onDone(false);
-      }
-    } else if (stop !== null && hasStop(committedHistory, stop)) {
-      options.clearStop(stop.startedAt);
+    if (history === saved) clearAcked(saved, pendingStop);
+  };
+  const flush = () => {
+    if (detached || !hydrated || saveInFlight || history === saved) return;
+    const snapshot = history;
+    const stopInSnapshot = pendingStop;
+    saveInFlight = true;
+    const onDone = (ok: boolean) => {
+      saveInFlight = false;
+      if (!ok) return;
+      saved = snapshot;
+      clearAcked(snapshot, stopInSnapshot);
+      if (!detached && history !== saved) flush();
+    };
+    try {
+      void Promise.resolve(options.saveHistory(snapshot)).then(onDone, () => onDone(false));
+    } catch {
+      onDone(false);
     }
   };
+  const onEvent = () => {
+    update();
+    flush();
+  };
   const unsubs = [
-    ...(options.loadFailedAtom ? [options.registry.subscribe(options.loadFailedAtom, sync)] : []),
-    ...(options.subscribeAppActive ? [options.subscribeAppActive(sync)] : []),
-    options.registry.subscribe(options.preferencesAtom, sync),
-    options.registry.subscribe(options.alertsStatusAtom, sync),
-    options.registry.subscribe(options.catalogAtom, sync, { immediate: true }),
+    ...(options.loadFailedAtom
+      ? [options.registry.subscribe(options.loadFailedAtom, onEvent)]
+      : []),
+    ...(options.subscribeAppActive ? [options.subscribeAppActive(onEvent)] : []),
+    options.registry.subscribe(options.preferencesAtom, (p) => {
+      if (
+        AsyncResult.isSuccess(p) &&
+        (!hydrated || p.value.backgroundAlertsEnabled !== lastAlertsEnabled)
+      )
+        onEvent();
+    }),
+    options.registry.subscribe(options.alertsStatusAtom, onEvent),
+    options.registry.subscribe(options.catalogAtom, onEvent, { immediate: true }),
   ];
   return {
     recordAlarmRetry: tracker.recordAlarmRetry,
