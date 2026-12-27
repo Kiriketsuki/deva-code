@@ -1,5 +1,6 @@
 import { AVAILABLE_CONNECTION_STATE } from "@deva/client-runtime/connection";
 import { managedRelaySessionAtom } from "@deva/client-runtime/relay";
+import { runAtomCommand } from "@deva/client-runtime/state/runtime";
 import { useAtomSet, useAtomValue } from "@effect/atom-react";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { useGT } from "gt-react-native";
@@ -112,7 +113,7 @@ export function BackgroundAlertsHost() {
       preferencesAtom: mobilePreferencesAtom,
       consumeStop: consumeAndroidBackgroundStop,
       saveHistory: (backgroundLossHistory) => {
-        void saveMobilePreferences.run(appAtomRegistry, { backgroundLossHistory });
+        void runAtomCommand(appAtomRegistry, saveMobilePreferences, { backgroundLossHistory });
       },
     });
     return () => {

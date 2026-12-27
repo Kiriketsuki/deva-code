@@ -3,7 +3,8 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import { Atom, AtomRegistry } from "effect/reactivity";
 import { vi } from "vite-plus/test";
-import { ProviderInstanceId } from "@deva/contracts";
+import { EnvironmentId, ProviderInstanceId } from "@deva/contracts";
+import { runAtomCommand } from "@deva/client-runtime/state/runtime";
 import { RegistryContext } from "@effect/atom-react";
 import { createElement } from "react";
 import { renderToString } from "react-dom/server";
@@ -119,6 +120,51 @@ describe("mobile preferences state", () => {
       expect(persisted.streamingHapticsEnabled).toBe(true);
       yield* Effect.promise(() => savePreferences({ streamingHapticsEnabled: false }));
       expect(persisted.streamingHapticsEnabled).toBe(false);
+
+      unmountPreferences();
+      registry.dispose();
+    }),
+  );
+
+  it.effect("persists and clears background loss history via runAtomCommand", () =>
+    Effect.gen(function* () {
+      const envA = EnvironmentId.make("env-a");
+      const entry = {
+        kind: "server-loss" as const,
+        environmentId: envA,
+        serverLabel: "Sample Alpha",
+        startedAt: 1_000,
+        endedAt: 70_000,
+      };
+      let persisted: MobilePreferences.Preferences = { backgroundLossHistory: [entry] };
+      const state = makePreferencesState({
+        load: Effect.sync(() => persisted),
+        savePatch: (patch) =>
+          Effect.sync(() => {
+            persisted = { ...persisted, ...patch };
+            return persisted;
+          }),
+      });
+      const registry = AtomRegistry.make();
+      const unmountPreferences = registry.mount(state.preferencesAtom);
+      const initial = yield* AtomRegistry.getResult(registry, state.preferencesAtom, {
+        suspendOnWaiting: true,
+      });
+      expect(initial.backgroundLossHistory).toEqual([entry]);
+
+      yield* Effect.promise(() =>
+        runAtomCommand(registry, state.savePreferences, { backgroundLossHistory: [] }),
+      );
+      expect(persisted.backgroundLossHistory).toEqual([]);
+
+      // Saving an unrelated preference after clearing keeps the history empty.
+      yield* Effect.promise(() =>
+        runAtomCommand(registry, state.savePreferences, { streamingHapticsEnabled: true }),
+      );
+      const after = yield* AtomRegistry.getResult(registry, state.preferencesAtom, {
+        suspendOnWaiting: true,
+      });
+      expect(after.backgroundLossHistory).toEqual([]);
 
       unmountPreferences();
       registry.dispose();

@@ -379,8 +379,7 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     preferences.backgroundAlertsEnabled = parsed.backgroundAlertsEnabled;
   }
   if (parsed.backgroundLossHistory !== undefined) {
-    const history = decodeBackgroundLossHistory(parsed.backgroundLossHistory);
-    if (history.length > 0) preferences.backgroundLossHistory = history;
+    preferences.backgroundLossHistory = decodeBackgroundLossHistory(parsed.backgroundLossHistory);
   }
   if (typeof parsed.notificationsOnlyWhenNeeded === "boolean") {
     preferences.notificationsOnlyWhenNeeded = parsed.notificationsOnlyWhenNeeded;
