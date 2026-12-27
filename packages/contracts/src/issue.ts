@@ -372,7 +372,11 @@ export const IssueListProjectError = Schema.Struct({
 export type IssueListProjectError = typeof IssueListProjectError.Type;
 
 export const IssueListResult = Schema.Struct({
-  /** The signed-in account per host that involvement compared against. Empty for `all`. */
+  /**
+   * The signed-in account per host that involvement compared against. Empty for `all`. When
+   * account rules give a host two logins, it is the login of the first scope whose viewer this
+   * answer read.
+   */
   viewers: Schema.Record(TrimmedNonEmptyString, TrimmedNonEmptyString),
   trackers: Schema.Array(IssueTrackerSummary),
   /** Newest first by the requested `sort` (`updated` when absent), across every scope this answer covers. */

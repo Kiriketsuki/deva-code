@@ -1,4 +1,7 @@
+import * as Cache from "effect/Cache";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import { GraphQLClient, GraphQLClientError, GraphQLGroup } from "effect/graphql";
@@ -15,6 +18,7 @@ import {
   type IssueInvolvementFilter,
   type IssueTrackerApi,
 } from "@deva/source-control-core/server/IssueTracker";
+import { wrapIssueTracker } from "@deva/source-control-core/server/IssueTrackerHost";
 
 import * as GitHubRest from "./GitHubRest.ts";
 import { readIssueTemplates } from "./gitHubIssueTemplates.ts";
@@ -36,6 +40,7 @@ import {
 } from "./gitHubIssueJson.ts";
 
 const KIND = IssueTrackerKind.make("github");
+const VISIBILITY_TTL = Duration.minutes(10);
 
 const CAPABILITIES: IssueCapabilities = {
   create: true,
@@ -121,6 +126,8 @@ function reasonFor(
       return "rate-limited";
     case "GitHubApiNotFoundError":
       return "not-found";
+    case "GitHubApiResponseError":
+      return GitHubRequestPolicy.isForbiddenResponse(error) ? "forbidden" : "failed";
     default:
       return "failed";
   }
@@ -131,8 +138,10 @@ const FAILURE_DETAIL: Record<IssueTrackerError["reason"], string> = {
   unauthenticated: "GitHub authentication is unavailable. Sign in and retry.",
   "rate-limited": "GitHub API rate limit exceeded.",
   "not-found": "GitHub could not find the requested issue.",
+  forbidden: "The GitHub issue request failed.",
   failed: "The GitHub issue request failed.",
 };
+const REPOSITORY_REFUSED = "The GitHub login cannot read this repository.";
 
 const group = GraphQLGroup.merge(
   IssuesGraphQLGroup,
@@ -141,10 +150,11 @@ const group = GraphQLGroup.merge(
 
 export const make = Effect.gen(function* () {
   const api = yield* GitHubRest.GitHubRest;
+  const policy = yield* GitHubRequestPolicy.GitHubRequestPolicy;
   const client = yield* GraphQLClient.make(group).pipe(Effect.provide(GitHubGraphQlClient.layer));
 
   const fail =
-    (operation: string) =>
+    (operation: string, detail?: string) =>
     (error: GitHubRequestPolicy.GitHubApiError | GraphQLClientError.GraphQLClientError) =>
       new IssueTrackerError({
         tracker: KIND,
@@ -152,7 +162,7 @@ export const make = Effect.gen(function* () {
         reason: reasonFor(error),
         detail: GraphQLClientError.isGraphQLClientError(error)
           ? `GitHub returned an unreadable ${operation} response.`
-          : FAILURE_DETAIL[reasonFor(error)],
+          : (detail ?? FAILURE_DETAIL[reasonFor(error)]),
         ...("retryAt" in error && error.retryAt !== undefined ? { retryAt: error.retryAt } : {}),
         ...GitHubRequestPolicy.refusedLogin(error),
         cause: error,
@@ -194,6 +204,50 @@ export const make = Effect.gen(function* () {
     ) =>
       effect.pipe(GitHubGraphQlClient.call({ host, operation }), Effect.mapError(fail(operation)));
 
+  // The key names the credential and the repository. The read takes both from the call around it.
+  const refusals = yield* Cache.makeWith(
+    Effect.fn("GitHubIssueTracker.readRepository")(function* (_key: string) {
+      const selected = yield* GitHubRequestPolicy.GitHubCredentialRepository;
+      if (selected === null) return null;
+      return yield* api
+        .rest({
+          host: selected.host,
+          operation: "listIssues",
+          path: `repos/${selected.repository}`,
+          discardSuccessBody: true,
+        })
+        .pipe(
+          Effect.as(null),
+          // Only a refusal proves something. After another failure, the empty list stands.
+          Effect.catch((error) =>
+            Effect.succeed(
+              error._tag === "GitHubApiNotFoundError" ||
+                (isResponseError(error) &&
+                  (error.signOnRequired === true || GitHubRequestPolicy.isForbiddenResponse(error)))
+                ? error
+                : null,
+            ),
+          ),
+        );
+    }),
+    // A limit would drop an answer too early. `requireVisible` drops the old ones.
+    { capacity: Number.POSITIVE_INFINITY, timeToLive: () => VISIBILITY_TTL },
+  );
+
+  /**
+   * A search answers with no rows, and no error, for a repository that the login cannot see. The
+   * app is left out: its requests can go on to the personal login, so its answer proves less.
+   */
+  const requireVisible = Effect.fnUntraced(function* () {
+    const selected = yield* GitHubRequestPolicy.GitHubCredentialRepository;
+    if (selected?.held === undefined || selected.held.source === "app") return;
+    const key = `${selected.held.fingerprint} ${selected.repository.toLowerCase()}`;
+    // `keys` is lazy and removes each expired answer that it passes, so read it to the end.
+    if (!(yield* Cache.has(refusals, key))) Array.from(yield* Cache.keys(refusals));
+    const refusal = yield* Cache.get(refusals, key);
+    if (refusal !== null) return yield* fail("listIssues", REPOSITORY_REFUSED)(refusal);
+  });
+
   const verifiedIssue = Effect.fn("GitHubIssueTracker.verifiedIssue")(function* (
     input: { readonly host: string; readonly scope: string; readonly key: string },
     operation: string,
@@ -233,7 +287,7 @@ export const make = Effect.gen(function* () {
     );
   };
 
-  return {
+  const tracker = {
     kind: KIND,
     capabilities: CAPABILITIES,
 
@@ -262,6 +316,11 @@ export const make = Effect.gen(function* () {
               )
             : legacy;
         }),
+        Effect.tap((page) =>
+          input.cursor === undefined && page.items.length === 0 && page.nextCursor === null
+            ? requireVisible()
+            : Effect.void,
+        ),
       ),
 
     getIssue: Effect.fn("GitHubIssueTracker.getIssue")(function* (input) {
@@ -599,4 +658,28 @@ export const make = Effect.gen(function* () {
         ),
       ),
   } satisfies IssueTrackerApi;
+
+  const withCredential: NonNullable<IssueTrackerApi["withCredential"]> = (input, use) =>
+    policy.withRepositoryAccount(
+      { host: input.host, repository: input.scope },
+      Effect.flatMap(GitHubRequestPolicy.GitHubCredentialRepository, (selected) => {
+        const personal = Option.getOrUndefined(selected?.personal ?? Option.none());
+        return use([selected?.held?.fingerprint, personal?.fingerprint].join(" "));
+      }),
+    );
+
+  return {
+    ...wrapIssueTracker(tracker, (input, effect) =>
+      policy.withRepositoryAccount(
+        { host: input.host, repository: input.scope ?? null },
+        // A second choice in the same call could pick a login that the cache key does not name.
+        Effect.flatMap(GitHubRequestPolicy.GitHubCredentialRepository, (selected) =>
+          selected?.failure === undefined
+            ? effect
+            : Effect.fail(fail("credential")(selected.failure)),
+        ),
+      ),
+    ),
+    withCredential,
+  };
 });

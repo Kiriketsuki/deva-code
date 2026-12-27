@@ -86,12 +86,22 @@ class DetailRead implements Equal.Equal {
   }
 }
 
-/** One issue as one tracker account sees it; the host's credential is the server's own. */
+/** One issue of one tracker account. The credential that reads it on a git host comes after it. */
 function detailCacheKey(project: ProjectTrackerBinding, key: string): string {
   return [project.tracker, project.host, project.accountId ?? "", project.scope, key]
     .map((part) => part.toLowerCase())
     .join(" ");
 }
+
+/**
+ * Runs `use` as the one login that reads the project's scope. The credential identifies that
+ * login. It is "" for a tracker with one login for each host.
+ */
+const asCredential = <A, E>(
+  project: SupportedProject,
+  use: (credential: string) => Effect.Effect<A, E>,
+): Effect.Effect<A, E> =>
+  project.api.withCredential?.({ host: project.host, scope: project.scope }, use) ?? use("");
 
 const interactive =
   <I, A>(call: (input: I) => Effect.Effect<A, IssueError>) =>
@@ -254,9 +264,17 @@ const make = Effect.gen(function* () {
     capacity: DETAIL_CACHE_CAPACITY,
     timeToLive: (exit) => (Exit.isSuccess(exit) ? DETAIL_CACHE_TTL : Duration.zero),
   });
-  /** After a write, the next read must see it. */
+  /** After a write, the next read must see it, whichever login makes it. */
   const invalidateDetail = (project: ProjectTrackerBinding, key: string) =>
-    Cache.invalidate(details, new DetailRead(detailCacheKey(project, key), Effect.never));
+    Cache.keys(details).pipe(
+      Effect.flatMap((reads) =>
+        Effect.forEach(
+          [...reads].filter((read) => read.key.startsWith(`${detailCacheKey(project, key)}\n`)),
+          (read) => Cache.invalidate(details, read),
+          { discard: true },
+        ),
+      ),
+    );
 
   const resolveStandaloneBindings = Effect.fn("IssueService.resolveStandaloneBindings")(function* (
     binding: IssueTrackerProjectBinding | undefined,
@@ -474,7 +492,7 @@ const make = Effect.gen(function* () {
       if (!scopes.has(key)) scopes.set(key, project);
     }
     const continuing = input.cursors;
-    const viewers = new Map<string, string>();
+    const viewersByScope = new Map<string, string>();
     const trackers = new Map<string, IssueTrackerSummary>();
     const entries: IssueListEntry[] = [];
     const errors: IssueListProjectError[] = [];
@@ -484,16 +502,22 @@ const make = Effect.gen(function* () {
     const sort = input.sort ?? "updated";
     // Only a narrowed listing compares against the signed-in account; `all` never reads it.
     const viewerRequests = new Map<string, Effect.Effect<string, IssueTrackerError>>();
-    for (const project of involvement === "all" ? [] : scopes.values()) {
-      const key = viewerKey(project);
-      if (viewerRequests.has(key)) continue;
-      const request = yield* Effect.cached(
-        project.api
-          .getViewer({ cwd: project.project.workspaceRoot, host: project.host })
-          .pipe(Effect.tap((viewer) => Effect.sync(() => viewers.set(key, viewer)))),
+    /** One request for each login. */
+    const readViewer = Effect.fnUntraced(function* (project: SupportedProject, credential: string) {
+      const own = yield* Effect.cached(
+        project.api.getViewer({
+          cwd: project.project.workspaceRoot,
+          host: project.host,
+          scope: project.scope,
+        }),
       );
-      viewerRequests.set(key, request);
-    }
+      const login = `${viewerKey(project)}\n${credential}`;
+      const request = viewerRequests.get(login) ?? own;
+      viewerRequests.set(login, request);
+      const viewer = yield* request;
+      viewersByScope.set(listCursorKey(project), viewer);
+      return viewer;
+    });
 
     // Every project counts once, including worktrees of a scope read once below and forks.
     const counted = new Set<string>();
@@ -538,14 +562,16 @@ const make = Effect.gen(function* () {
           // A continuation names the scopes it wants; one not named has nothing to add.
           if (continuing !== undefined && continuing[key] === undefined) return;
           const cursor = continuing?.[key];
-          const filter: Effect.Effect<IssueInvolvementFilter, IssueTrackerError> =
+          const filterAs = (
+            credential: string,
+          ): Effect.Effect<IssueInvolvementFilter, IssueTrackerError> =>
             involvement === "all"
               ? Effect.succeed({ involvement })
-              : viewerRequests
-                  .get(viewerKey(project))!
-                  .pipe(Effect.map((viewer) => ({ involvement, viewer })));
-          const page = yield* filter.pipe(
-            Effect.flatMap((filter) =>
+              : readViewer(project, credential).pipe(
+                  Effect.map((viewer) => ({ involvement, viewer })),
+                );
+          const page = yield* asCredential(project, (credential) =>
+            Effect.flatMap(filterAs(credential), (filter) =>
               project.api.listIssues({
                 ...filter,
                 cwd: project.project.workspaceRoot,
@@ -561,8 +587,7 @@ const make = Effect.gen(function* () {
                 refresh: input.refresh,
               }),
             ),
-            Effect.result,
-          );
+          ).pipe(Effect.result);
           if (page._tag === "Failure") {
             if (cursor !== undefined) nextCursors[key] = cursor;
             recordFailure(project, page.failure);
@@ -631,8 +656,13 @@ const make = Effect.gen(function* () {
       if (aTime !== bTime) return bTime > aTime ? 1 : -1;
       return b[sortField].localeCompare(a[sortField]);
     });
+    // Two logins can read one host. The first scope with a viewer names the one of the host.
+    const viewers = [...scopes].flatMap(([key, project]) => {
+      const viewer = viewersByScope.get(key);
+      return viewer === undefined ? [] : [[viewerKey(project), viewer] as const];
+    });
     return {
-      viewers: Object.fromEntries(viewers),
+      viewers: Object.fromEntries(viewers.toReversed()),
       trackers: [...trackers.values()],
       entries,
       errors,
@@ -680,20 +710,18 @@ const make = Effect.gen(function* () {
         input.refresh === true ? invalidateDetail(project, input.key) : Effect.void,
       ),
       Effect.flatMap((project) =>
-        Cache.get(
-          details,
-          new DetailRead(
-            detailCacheKey(project, input.key),
-            project.api
-              .getIssue({
-                cwd: project.project.workspaceRoot,
-                host: project.host,
-                scope: project.scope,
-                key: input.key,
-              })
-              .pipe(Effect.mapError(toIssueError("detail"))),
-          ),
-        ).pipe(Effect.map((issue) => toDetail(project, issue))),
+        asCredential(project, (credential) => {
+          const read = project.api
+            .getIssue({
+              cwd: project.project.workspaceRoot,
+              host: project.host,
+              scope: project.scope,
+              key: input.key,
+            })
+            .pipe(Effect.mapError(toIssueError("detail")));
+          const key = `${detailCacheKey(project, input.key)}\n${credential}`;
+          return Cache.get(details, new DetailRead(key, read));
+        }).pipe(Effect.map((issue) => toDetail(project, issue))),
       ),
     );
 

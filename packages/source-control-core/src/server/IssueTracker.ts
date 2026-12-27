@@ -44,6 +44,7 @@ export class IssueTrackerError extends Schema.TaggedError<IssueTrackerError>()(
       "unauthenticated",
       "rate-limited",
       "not-found",
+      "forbidden",
       "failed",
     ]),
     detail: Schema.String,
@@ -116,10 +117,25 @@ export interface IssueTrackerApi {
   readonly kind: IssueTrackerKind;
   readonly capabilities: IssueCapabilities;
 
-  /** The signed-in account, which is what involvement filtering compares against. */
+  /**
+   * Runs `use` with every call inside made as the one login that reads the scope, so a cache key
+   * and its read cannot belong to two logins. `credential` identifies that login and is never the
+   * token. When no login can be chosen, each call inside fails. Absent means one login for the
+   * whole host.
+   */
+  readonly withCredential?: <A, E>(
+    input: { readonly host: string; readonly scope: string },
+    use: (credential: string) => Effect.Effect<A, E>,
+  ) => Effect.Effect<A, E>;
+
+  /**
+   * The signed-in account, which is what involvement filtering compares against. `scope` picks it
+   * for a tracker with a `withCredential`.
+   */
   readonly getViewer: (input: {
     readonly cwd: string;
     readonly host: string;
+    readonly scope?: string;
   }) => Effect.Effect<string, IssueTrackerError>;
 
   readonly listIssues: (

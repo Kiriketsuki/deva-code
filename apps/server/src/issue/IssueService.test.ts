@@ -1,10 +1,16 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
+import * as FeatureFlags from "@deva/shared/FeatureFlags";
+import * as HostProcess from "@deva/shared/HostProcess";
 import * as NodeSqliteClient from "@deva/shared/nodeSqliteClient";
 import * as Context from "effect/Context";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import { HttpClient } from "effect/http";
 import * as Layer from "effect/Layer";
+import * as TestClock from "effect/testing/TestClock";
+import * as Tracer from "effect/Tracer";
 import {
   EventId,
   IssueTrackerAccountId,
@@ -22,6 +28,10 @@ import {
   type TrackerIssueDetail,
 } from "@deva/source-control-core/server/IssueTracker";
 import { IssueTrackerAccount } from "@deva/source-control-core/server/IssueTrackerHost";
+import * as SourceControlRateLimit from "@deva/source-control-core/server/SourceControlRateLimit";
+import * as GitHubDriver from "@deva/source-control-github/server/driver";
+import { makeFakeGitHub, type FakeGitHubRepository } from "@deva/source-control-testing/fakeGitHub";
+import * as TestSourceControlHost from "@deva/source-control-testing/TestSourceControlHost";
 
 import * as ServerConfig from "../config.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
@@ -296,6 +306,242 @@ function makeService(input: {
     return Context.get(services, IssueService.IssueService);
   });
 }
+
+/**
+ * The service over the real GitHub driver. The fake gh holds the logins `personal`, which is
+ * active, and `work`. `rule` sets which login reads the owner `sample-org`.
+ */
+const withGitHubLogins = <A, E>(
+  repositories: Readonly<Record<string, FakeGitHubRepository>>,
+  test: (input: {
+    readonly service: IssueService.IssueService["Service"];
+    readonly requests: ReturnType<typeof makeFakeGitHub>["requests"];
+    readonly rule: (login: string) => Effect.Effect<void>;
+  }) => Effect.Effect<A, E>,
+) => {
+  const github = makeFakeGitHub({ logins: ["personal", "work"], active: "personal", repositories });
+  const spans: Tracer.NativeSpan[] = [];
+  return Effect.gen(function* () {
+    const { issues } = yield* GitHubDriver.driver.make;
+    const settings = yield* TestSourceControlHost.TestSourceControlHostSettings;
+    const service = yield* makeService({
+      projects: Object.keys(repositories).map((repository) =>
+        project({ id: repository.replace("/", "-"), repository }),
+      ),
+      trackers: [issues!],
+    });
+    yield* test({
+      service,
+      requests: github.requests,
+      rule: (login) =>
+        settings.update({
+          sourceControlHosts: {
+            github: { hosts: { "github.com": { owners: { "sample-org": login } } } },
+          },
+        }),
+    });
+    expect(spans.length).toBeGreaterThan(0);
+    for (const { name, attributes, status } of spans) {
+      const failure = status._tag === "Ended" ? String(status.exit) : "";
+      expect(`${name} ${JSON.stringify([...attributes])} ${failure}`).not.toContain("secret-token");
+    }
+  }).pipe(
+    Effect.provide(
+      Layer.mergeAll(
+        NodeServices.layer,
+        NodeCrypto.layer,
+        Layer.succeed(HttpClient.HttpClient, github.httpClient),
+        FeatureFlags.layerTest(),
+        SourceControlRateLimit.layer,
+        TestSourceControlHost.layer({ process: github.process }),
+      ),
+    ),
+    Effect.provideService(HostProcess.Environment, {}),
+    Effect.withTracer(
+      Tracer.make({
+        span: (options) => {
+          const span = new Tracer.NativeSpan(options);
+          spans.push(span);
+          return span;
+        },
+      }),
+    ),
+    Effect.scoped,
+  );
+};
+
+const rowsOf = (listed: { readonly entries: ReadonlyArray<{ scope: string; key: string }> }) =>
+  listed.entries.map(({ scope, key }) => `${scope}#${key}`).toSorted();
+
+const APP = { projectId: "sample-org-app" as ProjectId, tracker: GITHUB, scope: "sample-org/app" };
+
+describe("IssueService with two GitHub logins", () => {
+  it.effect("reads and writes each repository with the login of its account rule", () =>
+    withGitHubLogins(
+      {
+        "sample-user/notes": { readers: ["personal"], issues: { 1: "personal", 2: "work" } },
+        "sample-org/app": { readers: ["work"], issues: { 3: "personal", 4: "work" } },
+        "sample-org/site": { readers: ["work"], issues: { 5: "work" } },
+      },
+      ({ service, requests, rule }) =>
+        Effect.gen(function* () {
+          yield* rule("work");
+          const all = yield* service.list({ state: "open" });
+          expect(all.errors).toEqual([]);
+          expect(rowsOf(all)).toEqual([
+            "sample-org/app#3",
+            "sample-org/app#4",
+            "sample-org/site#5",
+            "sample-user/notes#1",
+            "sample-user/notes#2",
+          ]);
+
+          requests.length = 0;
+          const mine = yield* service.list({ state: "open", involvement: "assigned" });
+          expect(rowsOf(mine)).toEqual([
+            "sample-org/app#4",
+            "sample-org/site#5",
+            "sample-user/notes#1",
+          ]);
+          // The projects are in the order of their names, so `sample-org/app` is the first scope.
+          expect(mine.viewers).toEqual({ "github.com": "work" });
+          const viewers = requests.filter(({ what }) => what === "IssueViewer");
+          expect(viewers.map(({ login }) => login).toSorted()).toEqual(["personal", "work"]);
+
+          const detail = yield* service.detail({ ...APP, key: "4" });
+          expect(detail.viewer).toBe("work");
+          yield* service.comment({ ...APP, key: "4", body: "Looks good." });
+          expect(requests).toContainEqual({
+            login: "work",
+            what: "POST repos/sample-org/app/issues/4/comments",
+          });
+          expect(
+            requests.filter(
+              ({ login, what }) =>
+                what.includes("sample-org") !== (login === "work") && what !== "IssueViewer",
+            ),
+          ).toEqual([]);
+        }),
+    ),
+  );
+
+  it.effect("shows no cached issue of the old login after a change of the rule", () =>
+    withGitHubLogins(
+      { "sample-org/app": { readers: ["personal", "work"], issues: { 4: "work" } } },
+      ({ service, requests, rule }) =>
+        Effect.gen(function* () {
+          const ref = { ...APP, key: "4" };
+          const assigned = { state: "open", involvement: "assigned" } as const;
+          yield* rule("work");
+          expect((yield* service.detail(ref)).viewer).toBe("work");
+          expect(rowsOf(yield* service.list(assigned))).toEqual(["sample-org/app#4"]);
+
+          yield* rule("personal");
+          expect((yield* service.detail(ref)).viewer).toBe("personal");
+          expect(rowsOf(yield* service.list(assigned))).toEqual([]);
+
+          // A write as one login ends what the cache holds of the other one too.
+          yield* service.comment({ ...ref, body: "Looks good." });
+          yield* rule("work");
+          requests.length = 0;
+          expect((yield* service.detail(ref)).viewer).toBe("work");
+          expect(requests.map(({ login }) => login)).toEqual(["work"]);
+        }),
+    ),
+  );
+
+  it.effect("names a repository that the login cannot read, with one question in ten minutes", () =>
+    withGitHubLogins(
+      {
+        "sample-user/notes": { readers: ["personal"], issues: { 1: "personal" } },
+        "sample-user/empty": { readers: ["personal"] },
+        "sample-org/app": { readers: ["work"], issues: { 4: "work" } },
+        "sample-org/empty": { readers: ["work"] },
+        "sample-plain/app": { readers: [], refusal: "forbidden" },
+        "sample-sso/app": { readers: [], refusal: "single-sign-on" },
+      },
+      ({ service, requests, rule }) =>
+        Effect.gen(function* () {
+          const listed = yield* service.list({ state: "open" });
+          expect(rowsOf(listed)).toEqual(["sample-user/notes#1"]);
+          const known = {
+            provider: "github",
+            host: "github.com",
+            account: "personal",
+            message: "The GitHub login cannot read this repository.",
+          };
+          expect(listed.errors.toSorted((a, b) => a.projectId.localeCompare(b.projectId))).toEqual([
+            {
+              ...known,
+              projectId: "sample-org-app",
+              projectTitle: "sample-org-app",
+              repository: "sample-org/app",
+              reason: "not-found",
+            },
+            {
+              ...known,
+              projectId: "sample-org-empty",
+              projectTitle: "sample-org-empty",
+              repository: "sample-org/empty",
+              reason: "not-found",
+            },
+            {
+              ...known,
+              projectId: "sample-plain-app",
+              projectTitle: "sample-plain-app",
+              repository: "sample-plain/app",
+              reason: "forbidden",
+            },
+            {
+              ...known,
+              projectId: "sample-sso-app",
+              projectTitle: "sample-sso-app",
+              repository: "sample-sso/app",
+              reason: "forbidden",
+              signOnRequired: true,
+            },
+          ]);
+          const questions = () =>
+            requests.filter(({ what }) => what.startsWith("GET ")).map(({ what }) => what);
+          const asked = [
+            "GET repos/sample-org/app",
+            "GET repos/sample-org/empty",
+            "GET repos/sample-plain/app",
+            "GET repos/sample-sso/app",
+            "GET repos/sample-user/empty",
+          ];
+          expect(questions().toSorted()).toEqual(asked);
+
+          requests.length = 0;
+          const again = yield* service.list({ state: "open" });
+          expect(again.errors).toHaveLength(4);
+          expect(requests.map(({ what }) => what).toSorted()).toEqual([
+            "IssueSearchWithStatus sample-org/app",
+            "IssueSearchWithStatus sample-org/empty",
+            "IssueSearchWithStatus sample-plain/app",
+            "IssueSearchWithStatus sample-sso/app",
+            "IssueSearchWithStatus sample-user/empty",
+            "IssueSearchWithStatus sample-user/notes",
+          ]);
+
+          yield* TestClock.adjust(Duration.minutes(10));
+          yield* service.list({ state: "open" });
+          expect(questions().toSorted()).toEqual(asked);
+
+          // The answer that `personal` got does not count for `work`, which asks for itself.
+          yield* rule("work");
+          requests.length = 0;
+          const ruled = yield* service.list({ state: "open" });
+          expect(rowsOf(ruled)).toContain("sample-org/app#4");
+          expect(ruled.errors.map(({ projectId }) => projectId).toSorted()).toEqual([
+            "sample-plain-app",
+            "sample-sso-app",
+          ]);
+          expect(questions()).toEqual(["GET repos/sample-org/empty"]);
+        }),
+    ),
+  );
+});
 
 describe("IssueService", () => {
   it.effect("reads another repository on the same host but refuses to write to it", () =>

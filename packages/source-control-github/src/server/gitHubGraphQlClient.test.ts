@@ -26,20 +26,26 @@ const NOW = Date.parse("2026-10-05T12:00:00.000Z");
 
 function harness(
   respond: (request: HttpClientRequest.HttpClientRequest) => Response,
-  options?: { readonly appToken?: string; readonly account?: string },
+  options?: {
+    readonly appToken?: string;
+    readonly account?: string;
+    readonly personalToken?: (repository: string | null | undefined) => string;
+  },
 ) {
   const requests: Array<HttpClientRequest.HttpClientRequest> = [];
   let invalidations = 0;
   const services = Layer.mergeAll(
     Layer.succeed(GitHubCredentials.GitHubCredentials, {
-      get: (host) =>
-        Effect.succeed({
+      get: (host, repository) => {
+        const token = options?.personalToken?.(repository) ?? "secret";
+        return Effect.succeed({
           host,
-          token: Redacted.make("secret"),
+          token: Redacted.make(token),
           source: "gh" as const,
           ...(options?.account === undefined ? {} : { account: options.account }),
-          fingerprint: `${host}:secret`,
-        }),
+          fingerprint: `${host}:${token}`,
+        });
+      },
       saved: () => Effect.succeedNone,
       fingerprint: (host, token) => Effect.succeed(`${host}:${token}`),
       invalidate: () =>
@@ -228,6 +234,32 @@ describe("GitHubGraphQlAuth", () => {
       }).pipe(Effect.provide(layer));
     },
   );
+
+  it.effect("keeps two personal logins behind one app token in two batches", () => {
+    const { layer, requests } = harness(
+      (request) =>
+        request.headers["authorization"] === "Bearer app-token"
+          ? json({
+              data: { _0_repository: null },
+              errors: [{ type: "NOT_FOUND", message: "Could not resolve to a Repository" }],
+            })
+          : json({ data: { _0_repository: { pullRequest: stats } } }),
+      { appToken: "app-token", personalToken: (repository) => `token-of-${repository}` },
+    );
+    return Effect.gen(function* () {
+      const policy = yield* GitHubRequestPolicy.GitHubRequestPolicy;
+      const lookup = yield* makeStatsLookup;
+      const read = (repository: string) =>
+        policy.withRepositoryAccount({ host: "github.com", repository }, lookup("github.com"));
+      yield* Effect.all([read("first/web"), read("second/web")], { concurrency: "unbounded" });
+      expect(requests.map((request) => request.headers["authorization"]).toSorted()).toEqual([
+        "Bearer app-token",
+        "Bearer app-token",
+        "Bearer token-of-first/web",
+        "Bearer token-of-second/web",
+      ]);
+    }).pipe(Effect.provide(layer));
+  });
 
   it.effect("keeps a shared pause when a RATE_LIMITED answer omits the quota resource", () => {
     const reset = Math.floor(NOW / 1000) + 600;
