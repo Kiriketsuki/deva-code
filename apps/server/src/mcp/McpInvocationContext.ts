@@ -266,11 +266,12 @@ export const hiddenWithoutBackgroundWait = (): boolean => {
 /** Request header that names the opt-in tool groups a thread sees, comma separated. */
 export const TOOL_GROUPS_HEADER = "deva-tool-groups";
 /** Settings, theme, widget, attachment and project admin tools. Few threads need them. */
-const EXTENDED_TOOL_GROUP = "extended";
+export const EXTENDED_TOOL_GROUP = "extended";
 
 /**
  * `McpSchema.EnabledWhen` for tools that most threads never use. A thread sees them only
- * when its request opts in to the extended group. Outside clients and links see them always.
+ * when its request header or its environment template opts in to the extended group.
+ * Outside clients and links see them always.
  */
 export const hiddenFromThreadsUnlessOptedIn = (): boolean => {
   const fiber = Fiber.getCurrent();

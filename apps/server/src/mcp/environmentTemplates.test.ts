@@ -227,6 +227,7 @@ const customAllowlistTemplate: EnvironmentTemplate = {
     includeNativeSkills: false,
   },
   suppressNativeMcps: true,
+  extendedTools: false,
   allowChildTemplates: ["minimal", "research"],
   defaultRole: "review",
   defaultProviderModel: {
@@ -245,6 +246,7 @@ const allHiddenTemplate: EnvironmentTemplate = {
   devaToolkits: {},
   skills: { allowlist: [], tags: [], includeNativeSkills: false },
   suppressNativeMcps: true,
+  extendedTools: false,
   allowChildTemplates: [],
 };
 
@@ -693,6 +695,7 @@ describe("resolveAgentTools and listAgentTools with environment templates", () =
       devaToolkits: { issues: "hidden" },
       skills: { allowlist: [], tags: [], includeNativeSkills: true },
       suppressNativeMcps: false,
+      extendedTools: false,
       allowChildTemplates: "all",
     };
     const settings: ServerSettings = {

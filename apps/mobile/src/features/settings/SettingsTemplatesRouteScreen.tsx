@@ -1137,6 +1137,18 @@ function TemplateEditorBody(props: {
             props.onChangeDraft((current) => ({ ...current, suppressNativeMcps }))
           }
         />
+        <View className="border-t border-border-subtle">
+          <SettingsSwitchRow
+            icon="wrench.and.screwdriver"
+            label={gt`Extended workspace tools`}
+            subtitle={gt`Show project, theme, preference, MCP server, and attachment upload tools in enabled toolkits.`}
+            value={draft.extendedTools}
+            disabled={props.disabled}
+            onValueChange={(extendedTools) =>
+              props.onChangeDraft((current) => ({ ...current, extendedTools }))
+            }
+          />
+        </View>
         {draft.mode === "allowlist" ? (
           <>
             {props.configuredMcpServerNames.map((serverName) => (

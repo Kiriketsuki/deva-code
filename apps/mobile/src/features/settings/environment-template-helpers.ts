@@ -137,6 +137,7 @@ export interface CustomTemplateDraft {
   readonly skillsTagsText: string;
   readonly includeNativeSkills: boolean;
   readonly suppressNativeMcps: boolean;
+  readonly extendedTools: boolean;
   readonly childPolicyMode: ChildTemplatePolicyMode;
   readonly allowedChildTemplateIds: ReadonlyArray<string>;
   readonly defaultRole?: EnvironmentTemplateRole | undefined;
@@ -202,6 +203,7 @@ export function createEmptyCustomTemplateDraft(
     skillsTagsText: "",
     includeNativeSkills: false,
     suppressNativeMcps: true,
+    extendedTools: false,
     childPolicyMode: "attenuated",
     allowedChildTemplateIds: [],
   };
@@ -240,6 +242,7 @@ export function createCloneTemplateDraft(
     skillsTagsText: source.skills.tags.join(", "),
     includeNativeSkills: source.skills.includeNativeSkills,
     suppressNativeMcps: source.suppressNativeMcps,
+    extendedTools: source.extendedTools,
     childPolicyMode,
     allowedChildTemplateIds: Array.isArray(source.allowChildTemplates)
       ? [...source.allowChildTemplates]
@@ -282,6 +285,7 @@ export function createEditTemplateDraft(
     skillsTagsText: source.skills.tags.join(", "),
     includeNativeSkills: source.skills.includeNativeSkills,
     suppressNativeMcps: source.suppressNativeMcps,
+    extendedTools: source.extendedTools,
     childPolicyMode,
     allowedChildTemplateIds: Array.isArray(source.allowChildTemplates)
       ? [...source.allowChildTemplates]
@@ -330,6 +334,7 @@ export function draftToPreviewTemplate(draft: CustomTemplateDraft): EnvironmentT
       includeNativeSkills: draft.includeNativeSkills,
     },
     suppressNativeMcps: draft.suppressNativeMcps,
+    extendedTools: draft.extendedTools,
     allowChildTemplates,
     ...(draft.defaultRole === undefined ? {} : { defaultRole: draft.defaultRole }),
     ...(draft.defaultProviderModel === undefined

@@ -361,6 +361,7 @@ describe("SettingsTemplatesRouteScreen logic", () => {
       devaToolkits: { html: "eager", message: "eager" },
       skills: { allowlist: [], tags: ["qa"], includeNativeSkills: false },
       suppressNativeMcps: true,
+      extendedTools: false,
       allowChildTemplates: "attenuated",
     };
     const draft = createEditTemplateDraft(existing, ["github"]);
@@ -554,6 +555,29 @@ describe("SettingsTemplatesRouteScreen logic", () => {
     expect(draftToPreviewTemplate({ ...draft, starterPrompt: "  Trim me.  " }).starterPrompt).toBe(
       "Trim me.",
     );
+  });
+
+  it("round-trips extendedTools through empty, clone, edit, and save", () => {
+    const existing: EnvironmentTemplate = {
+      ...BUILTIN_ENVIRONMENT_TEMPLATES.coder,
+      id: "admin",
+      name: "Admin",
+      builtIn: false,
+      extendedTools: true,
+    };
+
+    expect(createEmptyCustomTemplateDraft(new Set()).extendedTools).toBe(false);
+    expect(
+      createCloneTemplateDraft(BUILTIN_ENVIRONMENT_TEMPLATES.coder, new Set(), []).extendedTools,
+    ).toBe(false);
+    expect(createCloneTemplateDraft(existing, new Set(), []).extendedTools).toBe(true);
+    const draft = createEditTemplateDraft(existing, []);
+    expect(draft.extendedTools).toBe(true);
+    const validated = validateCustomTemplateDraft({ ...draft, extendedTools: false }, new Set());
+    expect(draftToPreviewTemplate(draft).extendedTools).toBe(true);
+    expect(validated.ok).toBe(true);
+    if (!validated.ok) return;
+    expect(validated.template.extendedTools).toBe(false);
   });
 
   it("omits an empty starterPrompt so the saved template stays sparse", () => {

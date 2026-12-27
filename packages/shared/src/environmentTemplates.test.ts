@@ -225,6 +225,48 @@ describe("environmentTemplates shared helpers", () => {
     ).toEqual({ allowed: true });
   });
 
+  it("decodes extendedTools as false when a stored template omits it", () => {
+    const decoded = decodeTemplate({ id: "stored", name: "Stored" });
+    expect(decoded.extendedTools).toBe(false);
+    expect(decodeTemplate({ id: "admin", name: "Admin", extendedTools: true }).extendedTools).toBe(
+      true,
+    );
+    for (const template of Object.values(BUILTIN_ENVIRONMENT_TEMPLATES)) {
+      expect(template.extendedTools).toBe(false);
+    }
+  });
+
+  it("refuses an attenuated child that enables extendedTools its parent leaves off", () => {
+    const adminChild: EnvironmentTemplate = {
+      ...BUILTIN_ENVIRONMENT_TEMPLATES.minimal,
+      id: "admin-child",
+      builtIn: false,
+      extendedTools: true,
+    };
+    const result = checkChildTemplateAllowed({
+      parentTemplate: BUILTIN_ENVIRONMENT_TEMPLATES.coder,
+      childTemplate: adminChild,
+    });
+    expect(result.allowed).toBe(false);
+    expect(result.allowed ? [] : result.violations).toEqual(["extendedTools cannot be enabled"]);
+
+    const adminParent: EnvironmentTemplate = {
+      ...BUILTIN_ENVIRONMENT_TEMPLATES.coder,
+      id: "admin-parent",
+      builtIn: false,
+      extendedTools: true,
+    };
+    expect(
+      checkChildTemplateAllowed({ parentTemplate: adminParent, childTemplate: adminChild }),
+    ).toEqual({ allowed: true });
+    expect(
+      checkChildTemplateAllowed({
+        parentTemplate: adminParent,
+        childTemplate: BUILTIN_ENVIRONMENT_TEMPLATES.minimal,
+      }),
+    ).toEqual({ allowed: true });
+  });
+
   it("persists custom templates via ServerSettingsPatch while keeping built-ins immutable", () => {
     const custom: EnvironmentTemplate = {
       ...BUILTIN_ENVIRONMENT_TEMPLATES.coder,

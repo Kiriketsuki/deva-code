@@ -491,6 +491,10 @@ export function checkChildTemplateAllowed(
     violations.push("includeNativeSkills cannot be enabled");
   }
 
+  if (!parentTemplate.extendedTools && childTemplate.extendedTools) {
+    violations.push("extendedTools cannot be enabled");
+  }
+
   if (parentTemplate.mode === "allowlist" && !parentTemplate.skills.includeNativeSkills) {
     const parentSkills = new Set(parentTemplate.skills.allowlist.map((s) => s.toLowerCase()));
     for (const skill of childTemplate.skills.allowlist) {
