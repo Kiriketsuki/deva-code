@@ -44,7 +44,7 @@ import {
   readAntigravitySubagentTranscript,
 } from "../../provider/acp/AntigravityChildWork.ts";
 import { readAntigravityClientTextFile } from "../../provider/acp/AntigravityClientFiles.ts";
-import { antigravitySessionBelongsToOtherWorkspace } from "../../provider/acp/AntigravitySessionFiles.ts";
+import { antigravitySessionCannotResume } from "../../provider/acp/AntigravitySessionFiles.ts";
 import { watchAntigravityPromptOutcome } from "../../provider/acp/AntigravityTurnOutcome.ts";
 import {
   antigravityApprovalOptions,
@@ -410,7 +410,7 @@ export function makeAntigravityAcpAdapterFlavor(
             if (
               resumeSessionId !== undefined &&
               profileDirectory !== undefined &&
-              (yield* antigravitySessionBelongsToOtherWorkspace({
+              (yield* antigravitySessionCannotResume({
                 profileDirectory,
                 sessionId: resumeSessionId,
                 cwd: input.cwd,
@@ -423,7 +423,7 @@ export function makeAntigravityAcpAdapterFlavor(
               return yield* new EffectAcpErrors.AcpRequestError({
                 code: -32602,
                 method: "session/resume",
-                errorMessage: "The Antigravity session belongs to another workspace.",
+                errorMessage: "The Antigravity session is gone or belongs to another workspace.",
               });
             }
             return yield* runtime.start();

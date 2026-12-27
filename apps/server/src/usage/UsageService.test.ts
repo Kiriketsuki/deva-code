@@ -45,6 +45,8 @@ import * as CodexUsageHistory from "./CodexUsageHistory.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
 import * as HostPowerMonitor from "../background/HostPowerMonitor.ts";
+import * as AntigravitySessionCleanup from "../orchestration-v2/AntigravitySessionCleanup.ts";
+import * as ProviderSessionManager from "../orchestration-v2/ProviderSessionManager.ts";
 import * as AntigravityUsage from "../provider/Drivers/AntigravityUsage.ts";
 import * as ProviderHostLive from "../provider/ProviderHostLive.ts";
 import { totalTokens } from "@deva/provider-core/server/usage";
@@ -148,14 +150,19 @@ const setup = Effect.gen(function* () {
 });
 
 // One Antigravity step with 100 input and 7 output tokens on 2026-08-01T10:00Z.
-const writeAntigravityStep = async (conversations: string) => {
+const writeAntigravityStep = async (
+  conversations: string,
+  name = "profile",
+  model: ReadonlyArray<number> = [],
+) => {
   await NodeFSP.mkdir(conversations, { recursive: true });
-  const db = new NodeSqlite.DatabaseSync(NodePath.join(conversations, "profile.db"));
+  const db = new NodeSqlite.DatabaseSync(NodePath.join(conversations, `${name}.db`));
   try {
     db.exec("CREATE TABLE steps (idx INTEGER, metadata BLOB)");
     const metadata = new Uint8Array([
       0x4a,
-      4,
+      model.length + 4,
+      ...model,
       0x10,
       100,
       0x18,
@@ -1123,33 +1130,47 @@ describe("UsageService", () => {
         });
       });
 
-      // A file that the server cannot read moves aside, so no write replaces the only copy.
-      const aside = `${cacheFile}.unreadable`;
+      // A damaged file and one of another version move aside. No later one replaces them.
+      const now = Date.parse("2026-08-02T10:00:00Z");
+      const aside = (time: number) => `${cacheFile}.unreadable-${time}`;
       const readText = (file: string) => Effect.promise(() => NodeFSP.readFile(file, "utf8"));
-      for (const content of ["{damaged", '{"version":3,"strings":[],"databases":{"a":1}}']) {
+      const contents = ["{damaged", '{"version":3,"strings":[],"databases":{"a":1}}'];
+      for (const [index, content] of contents.entries()) {
+        yield* TestClock.setTime(now + index);
         yield* Effect.promise(() => NodeFSP.writeFile(cacheFile, content));
         assert.deepStrictEqual(yield* withServer(outputTokens.pipe(Effect.andThen(save))), [
           database,
         ]);
-        assert.strictEqual(yield* readText(aside), content);
+      }
+      for (const [index, content] of contents.entries()) {
+        assert.strictEqual(yield* readText(aside(now + index)), content);
       }
 
-      // If it cannot move aside either, the server does not write in this run.
+      // If the file cannot move aside, the server does not write in this run.
+      yield* TestClock.setTime(now + 2);
       yield* Effect.promise(async () => {
-        await NodeFSP.rm(aside);
-        await NodeFSP.mkdir(NodePath.join(aside, "full"), { recursive: true });
+        await NodeFSP.mkdir(NodePath.join(aside(now + 2), "full"), { recursive: true });
         await NodeFSP.writeFile(cacheFile, "{damaged");
       });
       assert.deepStrictEqual(yield* withServer(outputTokens.pipe(Effect.andThen(save))), []);
       assert.strictEqual(yield* readText(cacheFile), "{damaged");
       yield* Effect.promise(() => NodeFSP.rm(cacheFile));
 
-      // A folder that takes the place of the cache file after the load makes the write fail.
-      const blocked = Effect.promise(() =>
+      // A folder gives a pure read error. It stays in its place, and the server does not write.
+      const block = Effect.promise(() =>
         NodeFSP.mkdir(NodePath.join(cacheFile, "full"), { recursive: true }),
       );
+      yield* TestClock.setTime(now + 3);
+      yield* block;
+      assert.deepStrictEqual(yield* withServer(outputTokens.pipe(Effect.andThen(save))), []);
+      assert.isTrue(
+        yield* Effect.promise(async () => (await NodeFSP.stat(cacheFile)).isDirectory()),
+      );
+      yield* Effect.promise(() => NodeFSP.rm(cacheFile, { recursive: true }));
+
+      // The same folder after a good load makes the write fail.
       assert.deepStrictEqual(
-        yield* withServer(outputTokens.pipe(Effect.andThen(blocked), Effect.andThen(save))),
+        yield* withServer(outputTokens.pipe(Effect.andThen(block), Effect.andThen(save))),
         [],
       );
       yield* Effect.promise(() => NodeFSP.rm(cacheFile, { recursive: true }));
@@ -1162,6 +1183,98 @@ describe("UsageService", () => {
       yield* TestClock.setTime(Date.parse("2026-08-04T10:00:00Z"));
       assert.strictEqual(yield* withServer(outputTokens), before);
       assert.strictEqual(yield* withServer(outputTokens, { usageHistoryRetentionDays: 1 }), 0);
+    }),
+  );
+
+  it.effect("shows the same usage after the clean-up of finished Antigravity threads", () =>
+    Effect.gen(function* () {
+      const { settings, home } = yield* setup;
+      // Windows limits the length of a path, and the ids below are long.
+      const prefix = "a";
+      const conversations = NodePath.join(
+        home,
+        prefix,
+        "userdata",
+        "providers",
+        "antigravity",
+        // sha256("antigravity"), the default instance's profile key.
+        "ac0a3dfd6dddb20962cecff6ee5fe65e19d3923be20e52c5ab52ff877f7e4c32",
+        "antigravity-acp",
+        "conversations",
+      );
+      const sessions = [
+        {
+          id: "047c62f6-607b-44db-bfbe-000000000001",
+          deletedAt: null,
+          payload: { settledOverride: "settled", settledAt: "2026-08-01T11:00:00.000Z" },
+        },
+        {
+          id: "047c62f6-607b-44db-bfbe-000000000002",
+          deletedAt: "2026-08-05T09:00:00.000Z",
+          payload: {},
+        },
+      ];
+      // Model id 1026 has a price below, so the page also shows a cost.
+      for (const { id } of sessions) {
+        yield* Effect.promise(() => writeAntigravityStep(conversations, id, [0x08, 0x82, 0x08]));
+      }
+      yield* TestClock.setTime(Date.parse("2026-08-05T10:00:00Z"));
+      const server = layerService({
+        prefix,
+        home,
+        settings: withDefaultInstances(settings, "antigravity"),
+        ratesDocument: {
+          "claude-opus-4-6": { input_cost_per_token: 5e-6, output_cost_per_token: 25e-6 },
+        },
+      });
+      const antigravityBuckets = Effect.gen(function* () {
+        const { buckets } = yield* (yield* UsageService.make).readSummary(WINDOW);
+        return buckets.filter((bucket) => bucket.provider === "antigravity");
+      });
+      const before = yield* antigravityBuckets.pipe(Effect.provide(server));
+      assert.strictEqual(totalOutputTokens({ buckets: before }), 14);
+      assert.isAbove(before[0]?.costUsd ?? 0, 0);
+      // The next server has no cache and no scan, so only the pass itself can save the usage.
+      const cacheFile = NodePath.join(home, prefix, "userdata", "usage-antigravity-cache-v1.json");
+      yield* Effect.promise(() => NodeFSP.rm(cacheFile));
+
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        for (const { id, deletedAt, payload } of sessions) {
+          yield* sql`INSERT INTO orchestration_v2_projection_threads ${sql.insert({
+            thread_id: id,
+            project_id: "project",
+            title: "Thread",
+            default_provider: "antigravity",
+            provider_instance_id: "antigravity",
+            runtime_mode: "full-access",
+            interaction_mode: "default",
+            created_at: "2026-08-01T09:00:00.000Z",
+            updated_at: "2026-08-01T11:00:00.000Z",
+            deleted_at: deletedAt,
+            payload_json: encodeUnknownJsonString(payload),
+          })}`;
+          yield* sql`INSERT INTO orchestration_v2_projection_provider_threads ${sql.insert({
+            provider_thread_id: `provider-${id}`,
+            thread_id: id,
+            provider: "antigravity",
+            driver: "antigravity",
+            provider_instance_id: "antigravity",
+            status: "idle",
+            updated_at: "2026-08-01T11:00:00.000Z",
+            payload_json: encodeUnknownJsonString({ nativeThreadRef: { nativeId: id } }),
+          })}`;
+        }
+        const { run } = yield* AntigravitySessionCleanup.make.pipe(
+          Effect.provideService(ProviderSessionManager.ProviderSessionManagerV2, {
+            isLive: () => Effect.succeed(false),
+          } as unknown as ProviderSessionManager.ProviderSessionManagerV2["Service"]),
+        );
+        yield* run;
+        const left = yield* Effect.promise(() => NodeFSP.readdir(conversations));
+        assert.isFalse(left.some((name) => name.endsWith(".db")));
+        assert.deepStrictEqual(yield* antigravityBuckets, before);
+      }).pipe(Effect.provide(server));
     }),
   );
 

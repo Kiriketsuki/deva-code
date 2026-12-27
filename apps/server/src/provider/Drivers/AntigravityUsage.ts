@@ -71,23 +71,30 @@ const make = Effect.gen(function* () {
 
   // The file can hold the only copy of a removed database's usage, so never write over an unread one.
   let cacheWritable = true;
+  const keepUnread = Effect.suspend(() => {
+    cacheWritable = false;
+    return Effect.logWarning(
+      "Could not read the Antigravity usage cache. This run does not save it.",
+    );
+  });
+  // The time in the name keeps an earlier file that moved aside.
+  const moveAside = Clock.currentTimeMillis.pipe(
+    Effect.flatMap((now) => fileSystem.rename(cachePath, `${cachePath}.unreadable-${now}`)),
+    Effect.andThen(Effect.logWarning("Moved the damaged Antigravity usage cache aside.")),
+    Effect.catch(() => keepUnread),
+  );
   const ensureLoaded = yield* Effect.cached(
     fileSystem.readFileString(cachePath).pipe(
-      Effect.flatMap((raw) => decodeCacheFile(raw)),
-      Effect.flatMap((document) => Effect.fromNullishOr(decodeAntigravityUsageCache(document))),
-      Effect.map((databases) => {
-        for (const [canonical, entry] of databases) cache.databases.set(canonical, entry);
-      }),
-      Effect.catch(() =>
-        fileSystem.rename(cachePath, `${cachePath}.unreadable`).pipe(
-          Effect.andThen(Effect.logWarning("Moved the unreadable Antigravity usage cache aside.")),
-          Effect.catch((error) => {
-            if (error.reason._tag === "NotFound") return Effect.void;
-            cacheWritable = false;
-            return Effect.logWarning("Could not read or move the Antigravity usage cache.");
+      Effect.flatMap((raw) =>
+        decodeCacheFile(raw).pipe(
+          Effect.flatMap((document) => Effect.fromNullishOr(decodeAntigravityUsageCache(document))),
+          Effect.map((databases) => {
+            for (const [canonical, entry] of databases) cache.databases.set(canonical, entry);
           }),
+          Effect.catch(() => moveAside),
         ),
       ),
+      Effect.catch((error) => (error.reason._tag === "NotFound" ? Effect.void : keepUnread)),
       Effect.uninterruptible,
     ),
   );
