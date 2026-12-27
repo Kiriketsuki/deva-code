@@ -1,0 +1,5 @@
+# The workflow skill is older than the STE lint and holds 84 findings.
+# Remove this entry in the change that rewrites that skill.
+[[paths]]
+glob = "skills/t3-workflows/SKILL.md"
+profile = "off"

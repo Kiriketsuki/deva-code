@@ -29,7 +29,7 @@ export function relayRequestError(cause: unknown): RelayRequestError {
     ? cause
     : new RelayRequestError({
         rejection: "unavailable",
-        description: `Could not complete the T3 Connect relay request. ${relayFailureReason(cause)} Check this machine's network connection and relay availability, then retry.`,
+        description: `Could not complete the Deva Connect relay request. ${relayFailureReason(cause)} Check this machine's network connection and relay availability, then retry.`,
       });
 }
 

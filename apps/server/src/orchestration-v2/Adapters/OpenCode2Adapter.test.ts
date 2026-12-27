@@ -1818,7 +1818,7 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
       assert.equal(ended.status, "failed");
       assert.equal(
         ended.failure?.message,
-        "OpenCode is waiting on a request T3 Code couldn't answer.",
+        "OpenCode is waiting on a request Deva Code couldn't answer.",
       );
       assert.equal(response._tag, s.outcome);
     }),
