@@ -1,3 +1,6 @@
+// oxlint-disable effecttsgo/node-builtin-import -- the link guard works on literal Node paths.
+import * as NodeFSP from "node:fs/promises";
+import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
 import * as NodeURL from "node:url";
 
@@ -20,6 +23,17 @@ const WORKSPACE_URI = 1;
 const TRAJECTORY_SESSION_ID = 6;
 const TRAJECTORY_WORKSPACE_URIS = 7;
 const MAX_METADATA_BLOB_BYTES = 1024 * 1024;
+
+// The database comes first: while a process on Windows holds it, no other file of the session goes.
+// `.meta` is next, because `.meta` alone looks like a session that can resume.
+const CONVERSATION_SUFFIXES = [".db", ".meta", ".db-wal", ".db-shm", ".db-journal"];
+// Not `.system_generated/subagents`: without the database, only this list names the subagents.
+const RUNTIME_FOLDERS = [
+  ...["logs", "steps", "tasks", "messages"].map((name) => [".system_generated", name]),
+  [".tempmediaStorage"],
+];
+// Messages of a settled thread name smaller files of the agent, so those stay.
+const MAX_KEPT_FILE_BYTES = 1024 * 1024;
 
 const utf8Decoder = new TextDecoder("utf-8", { fatal: true });
 
@@ -153,18 +167,24 @@ const sessionWorkspaceMatches = Effect.fnUntraced(function* (input: {
 /**
  * The runtime binds a session's workspace at session/new and ignores the cwd sent with
  * session/resume, so a session recorded for another workspace cannot be resumed in `cwd`.
+ * A session without a conversation file cannot resume either. The hourly clean-up removes it.
  */
-export const antigravitySessionBelongsToOtherWorkspace = (input: {
-  readonly profileDirectory: string;
-  readonly sessionId: string;
-  readonly cwd: string;
-}) =>
-  isNativeSessionId(input.sessionId)
-    ? sessionWorkspaceMatches({ ...input, some: true }).pipe(
-        Effect.map((matches) => matches === false),
-        Effect.orElseSucceed(() => false),
-      )
-    : Effect.succeed(false);
+export const antigravitySessionCannotResume = Effect.fn("antigravitySessionCannotResume")(
+  function* (input: {
+    readonly profileDirectory: string;
+    readonly sessionId: string;
+    readonly cwd: string;
+  }) {
+    if (!isNativeSessionId(input.sessionId)) return false;
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const conversations = path.join(input.profileDirectory, "antigravity-acp", "conversations");
+    const base = path.join(conversations, input.sessionId);
+    if (!(yield* fs.exists(`${base}.db`)) && !(yield* fs.exists(`${base}.meta`))) return true;
+    return (yield* sessionWorkspaceMatches({ ...input, some: true })) === false;
+  },
+  Effect.orElseSucceed(() => false),
+);
 
 /** Call after the process closes. The unique temporary cwd proves which session we own. */
 export const removeAntigravitySessionFiles = Effect.fn("removeAntigravitySessionFiles")(
@@ -185,7 +205,7 @@ export const removeAntigravitySessionFiles = Effect.fn("removeAntigravitySession
     const acpDirectory = path.join(input.profileDirectory, "antigravity-acp");
     const base = path.join(acpDirectory, "conversations", sessionId);
 
-    for (const suffix of [".db", ".db-wal", ".db-shm", ".db-journal", ".meta"]) {
+    for (const suffix of CONVERSATION_SUFFIXES) {
       yield* fs.remove(`${base}${suffix}`, { force: true });
     }
     yield* fs.remove(path.join(acpDirectory, "brain", sessionId), {
@@ -197,6 +217,139 @@ export const removeAntigravitySessionFiles = Effect.fn("removeAntigravitySession
     });
   },
   Effect.catch(() => Effect.logWarning("Could not remove temporary Antigravity session files.")),
+);
+
+/** `everything` of a session, only what the `runtime` made plus large files, or `nothing` to measure it. */
+export type AntigravitySessionSweep = "everything" | "runtime" | "nothing";
+
+interface SweepResult {
+  readonly bytes: number;
+  /** False when a file was in use or the sweep stopped, so a later sweep has work. */
+  readonly complete: boolean;
+}
+
+const isRemoved = (removal: Promise<void>) =>
+  removal.then(
+    () => true,
+    (cause: NodeJS.ErrnoException) => cause.code === "ENOENT",
+  );
+
+const isAbsent = (path: string) =>
+  NodeFSP.lstat(path).then(
+    () => false,
+    (cause: NodeJS.ErrnoException) => cause.code === "ENOENT",
+  );
+
+/** `folder` passed the link guard. Each entry passes it too, so the sweep never enters a link. */
+async function sweepFolder(
+  folder: string,
+  sweep: AntigravitySessionSweep,
+  signal: AbortSignal,
+): Promise<SweepResult> {
+  let bytes = 0;
+  let complete = true;
+  const names = await NodeFSP.readdir(folder).catch(() => undefined);
+  for (const name of names ?? []) {
+    if (signal.aborted) return { bytes, complete: false };
+    const child = await antigravityManagedPath(folder, [name], "directory");
+    if (child !== undefined) {
+      const inner = await sweepFolder(child.path, sweep, signal);
+      bytes += inner.bytes;
+      complete = inner.complete && complete;
+      if (sweep === "everything" && !(await isRemoved(NodeFSP.rmdir(child.path)))) complete = false;
+      continue;
+    }
+    // A link has no size here. Its removal leaves the target alone.
+    const size = (await antigravityManagedPath(folder, [name], "file"))?.info.size ?? 0;
+    if (sweep === "runtime" && size <= MAX_KEPT_FILE_BYTES) continue;
+    if (sweep === "nothing" || (await isRemoved(NodeFSP.unlink(NodePath.join(folder, name))))) {
+      bytes += size;
+    } else {
+      complete = false;
+    }
+  }
+  return { bytes, complete: complete && names !== undefined };
+}
+
+async function sweepSession(
+  profileDirectory: string,
+  sessionId: string,
+  sweep: AntigravitySessionSweep,
+  usageSaved: boolean,
+  signal: AbortSignal,
+): Promise<SweepResult> {
+  const root = await antigravityProfileRoot(profileDirectory);
+  if (root === undefined || !isNativeSessionId(sessionId)) return { bytes: 0, complete: true };
+  // Only a certain "not there" proves that no unsaved database is left. Other errors prove nothing.
+  const database = NodePath.join(root, "antigravity-acp", "conversations", `${sessionId}.db`);
+  if (sweep !== "nothing" && !usageSaved && !(await isAbsent(database))) {
+    return { bytes: 0, complete: false };
+  }
+  let bytes = 0;
+  for (const segments of [
+    ...CONVERSATION_SUFFIXES.map((suffix) => ["conversations", `${sessionId}${suffix}`]),
+    ["annotations", `${sessionId}.pbtxt`],
+  ]) {
+    const file = await antigravityManagedPath(root, ["antigravity-acp", ...segments], "file");
+    if (file === undefined) continue;
+    if (sweep !== "nothing" && !(await isRemoved(NodeFSP.unlink(file.path)))) {
+      return { bytes, complete: false };
+    }
+    bytes += file.info.size;
+  }
+  const brainSegments = ["antigravity-acp", "brain", sessionId];
+  let complete = true;
+  // The runtime folders go as a whole. The rest of the folder follows the rule of the sweep.
+  for (const subfolder of sweep === "runtime" ? [...RUNTIME_FOLDERS, []] : [[]]) {
+    const segments = [...brainSegments, ...subfolder];
+    const folder = await antigravityManagedPath(root, segments, "directory");
+    if (folder === undefined) continue;
+    const whole = subfolder.length > 0 || sweep === "everything";
+    const swept = await sweepFolder(folder.path, whole ? "everything" : sweep, signal);
+    bytes += swept.bytes;
+    complete = swept.complete && complete;
+    if (whole && !(await isRemoved(NodeFSP.rmdir(folder.path)))) complete = false;
+  }
+  return { bytes, complete };
+}
+
+/**
+ * The caller proves that no open thread and no live process uses the session. Without `usageSaved`,
+ * a session that has a database stays, because the Usage page reads its tokens only from there.
+ */
+export const sweepAntigravitySession = Effect.fn("sweepAntigravitySession")(
+  (
+    profileDirectory: string,
+    sessionId: string,
+    sweep: AntigravitySessionSweep,
+    usageSaved: boolean,
+  ) =>
+    Effect.promise((signal) =>
+      sweepSession(profileDirectory, sessionId, sweep, usageSaved, signal),
+    ),
+);
+
+/** All sessions in the profile by id, each with the path of its conversation database if it has one. */
+export const listAntigravitySessions = Effect.fn("listAntigravitySessions")(
+  (profileDirectory: string) =>
+    Effect.promise(async () => {
+      const sessions = new Map<string, string | undefined>();
+      const root = await antigravityProfileRoot(profileDirectory);
+      if (root === undefined) return sessions;
+      // A sweep ends with the brain folder, so an annotation is never alone.
+      for (const name of ["conversations", "brain"]) {
+        const folder = await antigravityManagedPath(root, ["antigravity-acp", name], "directory");
+        if (folder === undefined) continue;
+        for (const entry of await NodeFSP.readdir(folder.path).catch(() => [])) {
+          const id = entry.split(".", 1)[0]!;
+          if (!isNativeSessionId(id)) continue;
+          const isDatabase = name === "conversations" && entry === `${id}.db`;
+          if (isDatabase) sessions.set(id, NodePath.join(folder.path, entry));
+          else if (!sessions.has(id)) sessions.set(id, undefined);
+        }
+      }
+      return sessions;
+    }),
 );
 
 const warnRuntimeTempLeftovers = Effect.logWarning(

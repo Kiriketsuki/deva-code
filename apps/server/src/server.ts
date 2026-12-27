@@ -247,6 +247,7 @@ import * as ResourceAttribution from "./resourceTelemetry/ResourceAttribution.ts
 import * as ResourceMonitorBinary from "./resourceTelemetry/ResourceMonitorBinary.ts";
 import * as ProcessGroupMetrics from "./resourceTelemetry/ProcessGroupMetrics.ts";
 import * as ResourceTelemetry from "./resourceTelemetry/ResourceTelemetry.ts";
+import * as AntigravitySessionCleanup from "./orchestration-v2/AntigravitySessionCleanup.ts";
 import * as AntigravityUsage from "./provider/Drivers/AntigravityUsage.ts";
 import * as UsageService from "./usage/UsageService.ts";
 import * as CodexUsageHistory from "./usage/CodexUsageHistory.ts";
@@ -358,12 +359,13 @@ const layerKiokuMemory = SirkeEngineService.layer.pipe(
   Layer.provide(layerServerSettings),
 );
 
+// Shared, because the session clean-up must save into the one cache that the Usage page reads.
+const layerUsageHistory = Layer.mergeAll(AntigravityUsage.layer, CodexUsageHistory.layer).pipe(
+  Layer.provide(ProviderHostLive.layer.pipe(Layer.provide(ServerSecretStore.layer))),
+);
+
 const layerUsage = UsageService.layer.pipe(
-  Layer.provide(
-    Layer.mergeAll(AntigravityUsage.layer, CodexUsageHistory.layer).pipe(
-      Layer.provide(ProviderHostLive.layer.pipe(Layer.provide(ServerSecretStore.layer))),
-    ),
-  ),
+  Layer.provide(layerUsageHistory),
   Layer.provide(layerServerSettings),
 );
 
@@ -834,6 +836,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   HeldHooksWaker.layer,
   layerThreadSettlementWorker,
   layerIdleCompactionWorker,
+  AntigravitySessionCleanup.layerWorker.pipe(Layer.provide(layerUsageHistory)),
   layerNeedsYouGateWorker,
   StorageCleanup.layer.pipe(Layer.provide(ProjectionStoreV2.layer)),
   DatabaseStorage.layer.pipe(

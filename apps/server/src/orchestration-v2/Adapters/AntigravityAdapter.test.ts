@@ -3224,16 +3224,18 @@ describe("AntigravityAdapter runtime restart", () => {
 // regression: #58400 agy ignores the cwd sent with session/resume
 describe("AntigravityAdapter workspace change", () => {
   const NATIVE_SESSION_ID = "047c62f6-607b-44db-bfbe-f83b67e9e8b1";
-  const openAfterMove = Effect.fn("openAfterMove")(function* (recordedCwd: "old" | "new") {
+  const openAfterMove = Effect.fn("openAfterMove")(function* (recordedCwd: "old" | "new" | "gone") {
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const profile = yield* makeAgyProfile("t3-agy-move-");
     const checkout = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-agy-checkout-" });
     const worktree = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-agy-worktree-" });
-    yield* fileSystem.writeFileString(
-      path.join(profile.dir, "antigravity-acp", "conversations", `${NATIVE_SESSION_ID}.meta`),
-      JSON.stringify({ cwd: recordedCwd === "old" ? checkout : worktree }),
-    );
+    if (recordedCwd !== "gone") {
+      yield* fileSystem.writeFileString(
+        path.join(profile.dir, "antigravity-acp", "conversations", `${NATIVE_SESSION_ID}.meta`),
+        JSON.stringify({ cwd: recordedCwd === "old" ? checkout : worktree }),
+      );
+    }
     const resumeSessionIds: Array<string | undefined> = [];
     yield* openAgyHarness({
       profileDirectory: profile.dir,
@@ -3251,6 +3253,12 @@ describe("AntigravityAdapter workspace change", () => {
   it.effect("starts a fresh session when the native session belongs to another checkout", () =>
     Effect.gen(function* () {
       assert.deepEqual(yield* openAfterMove("old"), [NATIVE_SESSION_ID, undefined]);
+    }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect("starts a fresh session when the server removed the conversation file", () =>
+    Effect.gen(function* () {
+      assert.deepEqual(yield* openAfterMove("gone"), [NATIVE_SESSION_ID, undefined]);
     }).pipe(Effect.provide(layerSession)),
   );
 

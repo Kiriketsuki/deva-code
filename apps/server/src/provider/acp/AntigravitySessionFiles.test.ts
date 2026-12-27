@@ -8,7 +8,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 
 import {
-  antigravitySessionBelongsToOtherWorkspace,
+  antigravitySessionCannotResume,
   removeAntigravitySessionFiles,
   retireAntigravityRuntimeTempDirs,
 } from "./AntigravitySessionFiles.ts";
@@ -162,7 +162,7 @@ it.layer(NodeServices.layer)("removeAntigravitySessionFiles", (it) => {
   );
 });
 
-it.layer(NodeServices.layer)("antigravitySessionBelongsToOtherWorkspace", (it) => {
+it.layer(NodeServices.layer)("antigravitySessionCannotResume", (it) => {
   it.effect("is true only when cwd is none of the session's recorded workspaces", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -173,7 +173,7 @@ it.layer(NodeServices.layer)("antigravitySessionBelongsToOtherWorkspace", (it) =
         workspacePaths: [checkout, attachmentsDir],
       });
       const belongsElsewhere = (cwd: string) =>
-        antigravitySessionBelongsToOtherWorkspace({
+        antigravitySessionCannotResume({
           profileDirectory: fixture.profileDirectory,
           sessionId: fixture.sessionId,
           cwd,
