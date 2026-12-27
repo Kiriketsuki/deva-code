@@ -80,7 +80,7 @@ internal fun resolvePreviousStop(
   sdkInt: Int,
   exits: List<ProcessExitSample>,
 ): BackgroundStopRecord? {
-  if (mark == null || mark.pid <= 0 || mark.pid == currentPid) return null
+  if (mark == null || mark.pid < 0 || mark.pid == currentPid) return null
   // A boot after the mark started means the phone restarted; never blame the battery.
   val bootTime = nowMs - elapsedRealtimeMs
   if (bootTime > mark.startedAtMs + 5_000L && bootTime <= nowMs) {
@@ -132,7 +132,7 @@ internal object BackgroundStopTracker {
     val store = prefs(context)
     val pid = store.getInt(KEY_PID, -1)
     val startedAt = store.getLong(KEY_STARTED_AT, -1L)
-    return if (pid > 0 && startedAt >= 0L) RunningMark(pid, startedAt) else null
+    return if (pid >= 0 && startedAt >= 0L) RunningMark(pid, startedAt) else null
   }
 
   private fun readExits(context: Context, savedPid: Int): List<ProcessExitSample> {
