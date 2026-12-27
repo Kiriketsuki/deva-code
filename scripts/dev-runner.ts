@@ -1037,7 +1037,7 @@ const devRunnerCli = Command.make("dev-runner", {
   ),
   host: Flag.String("host").pipe(
     Flag.withDescription(
-      "Server host/interface override (forwards to DEVA_HOST). Ambient DEVA_HOST is ignored: agent shells inherit it from the T3 server that spawned them.",
+      "Server host/interface override (forwards to DEVA_HOST). Ambient DEVA_HOST is ignored: agent shells inherit it from the Deva Code server that spawned them.",
     ),
     Flag.optional,
     Flag.map(Option.getOrUndefined),
@@ -1045,7 +1045,7 @@ const devRunnerCli = Command.make("dev-runner", {
   port: Flag.Int("port").pipe(
     Flag.withSchema(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 65535 }))),
     Flag.withDescription(
-      "Server port override (forwards to DEVA_PORT). Ambient DEVA_PORT is ignored: agent shells inherit it from the T3 server that spawned them.",
+      "Server port override (forwards to DEVA_PORT). Ambient DEVA_PORT is ignored: agent shells inherit it from the Deva Code server that spawned them.",
     ),
     Flag.optional,
     Flag.map(Option.getOrUndefined),

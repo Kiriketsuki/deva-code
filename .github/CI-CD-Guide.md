@@ -102,7 +102,7 @@ The tag in each warning shows which layer caught the name. The hook passes a tag
 
 ## Make an issue branch
 
-`ktemplate branch` makes the branch on your machine. The name is `<level-id>/<issue>-<slug>`, cut to 100 bytes. The slug drops the type prefix of the issue title, for example `[Task]:`. Apart from that prefix, the rule equals the sKiss `BranchName` function, so sKiss claims, T3 worktrees and the CLI agree on each name.
+`ktemplate branch` makes the branch on your machine. The name is `<level-id>/<issue>-<slug>`, cut to 100 bytes. The slug drops the type prefix of the issue title, for example `[Task]:`. Apart from that prefix, the rule equals the sKiss `BranchName` function, so sKiss claims, Deva Code worktrees and the CLI agree on each name.
 
 ```bash
 node scripts/ktemplate.mjs branch 42                                  # read the title and type with gh

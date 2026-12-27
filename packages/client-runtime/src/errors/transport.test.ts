@@ -4,6 +4,15 @@ import { NETWORK_BLOCKING_HINT } from "./network.ts";
 import { isTransportConnectionErrorMessage } from "./transport.ts";
 
 describe("isTransportConnectionErrorMessage", () => {
+  it("accepts the server name of this version and of an older server", () => {
+    expect(
+      isTransportConnectionErrorMessage("Unable to connect to the Deva Code server WebSocket."),
+    ).toBe(true);
+    expect(isTransportConnectionErrorMessage("Unable to connect to the T3 server WebSocket.")).toBe(
+      true,
+    );
+  });
+
   it("returns true for React Native disconnected socket errors", () => {
     expect(
       isTransportConnectionErrorMessage(

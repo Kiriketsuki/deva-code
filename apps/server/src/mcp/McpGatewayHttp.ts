@@ -216,7 +216,7 @@ const makeHandler = Effect.gen(function* () {
     const signInRequired = Effect.sync(() => route.setSignInRequired(true)).pipe(
       Effect.andThen(handshake ? Effect.void : notices.announce(scope.thread.threadId, name)),
       Effect.as(
-        refuse(401, "mcp_sign_in_required", `Sign in to ${name} in T3 Code, then try again.`),
+        refuse(401, "mcp_sign_in_required", `Sign in to ${name} in Deva Code, then try again.`),
       ),
     );
     /**

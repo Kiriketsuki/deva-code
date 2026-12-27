@@ -3027,6 +3027,15 @@ describe("ClaudeAdapter attachments, native fork & background compaction", () =>
       message: { role: "user", content: "<command-name>/compact</command-name>\n" },
     };
     assert.isTrue(isUnusedClaudeCompaction(copy(unlabelled, command)));
+    // A copy that an older version titled stays a compaction copy.
+    assert.isTrue(
+      isUnusedClaudeCompaction(
+        copy(unlabelled, command).replace(
+          CLAUDE_COMPACTION_TITLE,
+          "T3 Code (background compaction)",
+        ),
+      ),
+    );
     assert.isTrue(isUnusedClaudeCompaction(copy(unlabelled, command), "s1"));
     assert.isFalse(isUnusedClaudeCompaction(copy(unlabelled), "s1"));
     assert.isFalse(isUnusedClaudeCompaction(copy(unlabelled, { ...command, forkedFrom: {} })));

@@ -1,15 +1,15 @@
-# T3 Mobile Terminal Native Module
+# Deva Code Mobile Terminal Native Module
 
 This local Expo module owns the native terminal surface for the mobile app.
 
 The JavaScript contract is intentionally small:
 
-- input from the native surface is emitted as `{ data: string }`
-- resize from the native surface is emitted as `{ cols: number, rows: number }`
-- remote PTY output is delivered by the existing `WsRpcClient.terminal` RPC stream
+- the native surface emits input as `{ data: string }`
+- the native surface emits a resize as `{ cols: number, rows: number }`
+- the existing `WsRpcClient.terminal` RPC stream delivers remote PTY output
 
-Both platforms use upstream `libghostty-vt` for terminal state, parsing, reflow, and scrollback,
-pinned to the same revision as the web terminal (`native/libghostty-vt/VERSION`). iOS links the
+Both platforms use upstream `libghostty-vt` for terminal state, parsing, reflow, and scrollback.
+They pin the same revision as the web terminal (`native/libghostty-vt/VERSION`). iOS links the
 official XCFramework and draws the render state in UIKit (`VTTerminalViewport`). Android renders
 compact snapshots produced by its JNI bridge on a Canvas view. Either way, the React Native screen
 and RPC code stay platform-neutral.
@@ -29,12 +29,12 @@ The script verifies the upstream ZIP checksum and checks the release revision ag
 
 ## Rebuilding libghostty-vt for Android
 
-The checked-in Android shared libraries and headers are pinned to the revision recorded in
-`native/libghostty-vt/VERSION` at the repository root. Set `ANDROID_NDK_HOME` and run:
+The checked-in Android shared libraries and headers come from one pinned revision. The file
+`native/libghostty-vt/VERSION` at the repository root records it. Set `ANDROID_NDK_HOME` and run:
 
 ```bash
 apps/mobile/modules/t3-terminal/scripts/build-libghostty-android.sh
 ```
 
-The script downloads Zig 0.17.0 when needed, checks out the pinned upstream Ghostty revision, and
-rebuilds all four Android ABIs with 16 KB page-size support.
+The script downloads Zig 0.17.0 when needed and checks out the pinned upstream Ghostty revision.
+Then it rebuilds all four Android ABIs with 16 KB page-size support.

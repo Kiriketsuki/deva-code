@@ -33,6 +33,9 @@ jobs:
       - name: Setup Vite+ and dependencies
         uses: ./.github/actions/setup-ci-deps
 
+      - name: Check for the old product name
+        run: vp run names:check
+
       - name: Check i18n catalogs
         run: vp run i18n:check
 
