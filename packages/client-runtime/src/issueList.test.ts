@@ -272,4 +272,35 @@ describe("groupIssues", () => {
     const [group] = groupIssues(held, "", []);
     expect(group!.rows.map((row) => row.displayKey)).toEqual(["#1", "#2"]);
   });
+
+  it("keeps the failure of each computer for one repository", () => {
+    const tracker = {
+      tracker: "github",
+      host: "github.com",
+      projectCount: 1,
+      capabilities: null,
+      configured: true,
+      detail: null,
+    } as IssueTrackerSummary;
+    const page = answer({
+      trackers: [tracker],
+      errors: [
+        {
+          projectId: "app" as ProjectId,
+          projectTitle: "app",
+          message: "Not readable.",
+          repository: "sample-org/app",
+        },
+      ],
+    });
+    const held = holdIssuePages(
+      [
+        [environmentId, page],
+        ["env-2" as EnvironmentId, page],
+      ],
+      new Map(),
+    );
+    const [group] = groupIssues(held, "", []);
+    expect(group!.errors.map((error) => error.environmentId)).toEqual([environmentId, "env-2"]);
+  });
 });

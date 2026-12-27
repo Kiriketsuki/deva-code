@@ -154,6 +154,7 @@ export const make = Effect.gen(function* () {
           ? `GitHub returned an unreadable ${operation} response.`
           : FAILURE_DETAIL[reasonFor(error)],
         ...("retryAt" in error && error.retryAt !== undefined ? { retryAt: error.retryAt } : {}),
+        ...GitHubRequestPolicy.refusedLogin(error),
         cause: error,
       });
 

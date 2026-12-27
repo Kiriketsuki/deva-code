@@ -50,6 +50,7 @@ import {
   pullRequestDiffStatKey,
   pullRequestEntryKey,
   pullRequestListAnsweredEmpty,
+  pullRequestListErrors,
   rankPullRequestMatches,
   pullRequestStatsRefreshBatches,
   pullRequestStatsRequestBatches,
@@ -71,6 +72,7 @@ import {
   type PullRequestListPreferencePatch,
   writePullRequestListPreferences,
 } from "./pullRequestListPreferences";
+import { RepositoryReadErrors } from "../RepositoryReadErrors";
 import { SavedViewsMenu } from "../SavedViewsMenu";
 import { PULL_REQUEST_SAVED_VIEWS, pullRequestSavedViewPatch } from "./pullRequestSavedViews";
 import { environmentMachineIcon } from "../EnvironmentMachineIcon";
@@ -783,6 +785,7 @@ export function PullRequestsPage() {
   );
 
   const viewers = baselineQuery.data?.viewers ?? listData?.viewers ?? EMPTY_VIEWERS;
+  // The filter menu turns these projects off, so a failed search alone must not add one.
   const listErrors = baselineQuery.data?.errors ?? listData?.errors ?? [];
   const facets = collectPullRequestListFacets(
     [
@@ -1465,6 +1468,13 @@ export function PullRequestsPage() {
           )}
         </div>
       ) : null}
+      {firstLoad || !pullRequestsSupported ? null : (
+        <RepositoryReadErrors
+          key={filterKey}
+          errors={pullRequestListErrors(baselineQuery.data, listData)}
+          environmentLabels={environmentLabels}
+        />
+      )}
     </>
   );
   const hostMenuOptions: ReadonlyArray<PullRequestFilterOption<string>> = [

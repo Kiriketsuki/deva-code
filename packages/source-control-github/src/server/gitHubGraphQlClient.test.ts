@@ -460,4 +460,32 @@ describe("call", () => {
       expect(error.message).not.toContain("secret");
     }).pipe(Effect.provide(layer));
   });
+
+  it.effect.each([
+    { name: "HTTP 403", status: 403 },
+    { name: "a typed error", status: 200 },
+  ])("reads the single sign-on header and the refused login of $name", ({ status }) => {
+    const { layer } = harness(
+      () =>
+        json(
+          {
+            data: { repository: null },
+            errors: [{ type: "FORBIDDEN", path: ["repository"], message: "Forbidden" }],
+          },
+          { status, headers: { "x-github-sso": "required; url=https://example.test/sso" } },
+        ),
+      { account: "work" },
+    );
+    return Effect.gen(function* () {
+      const error = yield* Effect.flip(callStats());
+      expect(error).toMatchObject({
+        _tag: "GitHubApiResponseError",
+        signOnRequired: true,
+        credential: "gh",
+        account: "work",
+      });
+      expect(JSON.stringify(error)).not.toContain("secret");
+      expect(JSON.stringify(error)).not.toContain("example.test");
+    }).pipe(Effect.provide(layer));
+  });
 });

@@ -1065,3 +1065,17 @@ export function linkedPullRequestRowDetails(
         : snapshot?.updatedAt,
   };
 }
+
+/**
+ * What the page could not read: the unsearched list of the same scope, and the search or the later
+ * page on screen. Each asks on its own, so one can fail while the other answers.
+ */
+export function pullRequestListErrors(
+  baseline: Pick<MergedPullRequestList, "errors"> | null,
+  shown: Pick<MergedPullRequestList, "errors"> | null,
+): MergedPullRequestList["errors"] {
+  if (baseline === null || shown === null || baseline.errors === shown.errors) {
+    return (baseline ?? shown)?.errors ?? [];
+  }
+  return [...baseline.errors, ...shown.errors];
+}

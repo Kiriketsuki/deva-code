@@ -92,6 +92,7 @@ import * as PullRequestFilesViewed from "../persistence/PullRequestFilesViewed.t
 import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
 import * as SourceControlProviderRegistry from "../sourceControl/SourceControlProviderRegistry.ts";
 import type { SourceControlProviderContext } from "@deva/source-control-core/server/SourceControlProvider";
+import { refusedLoginOf } from "@deva/source-control-core/server/pullRequestUtils";
 import * as SourceControlRateLimit from "@deva/source-control-core/server/SourceControlRateLimit";
 import {
   type ProviderArtifacts,
@@ -528,6 +529,22 @@ function unavailableRequirement(
   if (requirement === undefined) return undefined;
   if (error.reason === "missing-tool") return requirement.missing;
   return requirement.unauthenticated ?? error.detail;
+}
+
+function listProjectError(
+  project: SupportedProject,
+  error: PullRequestProviderError | null | undefined,
+): PullRequestListProjectError {
+  return {
+    projectId: project.project.id,
+    projectTitle: project.project.title,
+    message: repositoryReadError(project.repository, error),
+    provider: project.api.kind,
+    host: project.host,
+    repository: project.repository,
+    ...(error == null || error.reason === "failed" ? {} : { reason: error.reason }),
+    ...(error == null ? {} : refusedLoginOf(error)),
+  };
 }
 
 function repositoryReadError(
@@ -1852,11 +1869,7 @@ const make = Effect.gen(function* () {
     const readable = selected.filter((project) => viewerFor(project) !== undefined);
     const unreadable = selected
       .filter((project) => viewerFor(project) === undefined)
-      .map((project) => ({
-        projectId: project.project.id,
-        projectTitle: project.project.title,
-        message: repositoryReadError(project.repository, viewerErrorFor(project)),
-      }));
+      .map((project) => listProjectError(project, viewerErrorFor(project)));
     if (readable.length === 0) {
       const listResult: PullRequestListResult = {
         viewers: viewers as PullRequestListResult["viewers"],
@@ -1957,14 +1970,7 @@ const make = Effect.gen(function* () {
               Effect.succeed({
                 key,
                 entries: [],
-                errors: [
-                  {
-                    projectId: project.project.id,
-                    projectTitle: project.project.title,
-                    message: repositoryReadError(project.repository, error),
-                    ...(error.reason === "failed" ? {} : { reason: error.reason }),
-                  },
-                ],
+                errors: [listProjectError(project, error)],
                 // A continuation keeps its cursor so the next load retries the slice that failed.
                 truncated: cursor !== undefined,
                 nextCursor: cursor === undefined ? null : (input.cursors?.[key] ?? null),

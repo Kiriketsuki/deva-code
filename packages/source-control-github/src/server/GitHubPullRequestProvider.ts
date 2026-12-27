@@ -382,6 +382,7 @@ export const make = Effect.gen(function* () {
       provider: SourceControlProviderKind.make("github"),
       operation,
       ...gitHubProviderFailure(error),
+      ...GitHubRequestPolicy.refusedLogin(error),
       detail: error.message,
       cause: error,
     });

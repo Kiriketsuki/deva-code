@@ -12,6 +12,7 @@ import type {
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  pullRequestListErrors,
   pullRequestHostActions,
   pullRequestQuickActions,
   filterPullRequestsByInvolvement,
@@ -605,4 +606,20 @@ describe("filter picker choices", () => {
 
     expect(pullRequestAuthorChoices(authors, [], "Renee")).toEqual(authors);
   });
+});
+
+it("keeps the errors of a search beside the errors of the unsearched list", () => {
+  const error = (projectTitle: string) => ({
+    environmentId: ENV_1,
+    projectId: projectTitle as ProjectId,
+    projectTitle,
+    message: `${projectTitle} could not be read.`,
+  });
+  const baseline = { errors: [error("site")] };
+  const search = { errors: [error("app")] };
+  expect(pullRequestListErrors({ errors: [] }, search)).toEqual(search.errors);
+  expect(pullRequestListErrors(baseline, search)).toEqual([error("site"), error("app")]);
+  expect(pullRequestListErrors(baseline, baseline)).toBe(baseline.errors);
+  expect(pullRequestListErrors(null, search)).toBe(search.errors);
+  expect(pullRequestListErrors(null, null)).toEqual([]);
 });

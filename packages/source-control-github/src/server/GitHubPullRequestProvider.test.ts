@@ -114,6 +114,67 @@ it.effect.each([
   }),
 );
 
+it.effect("names the login that GitHub refused, and never its token", () =>
+  Effect.gen(function* () {
+    const context = { host: "github.com", operation: "listPullRequests" };
+    const failWith = (error: GitHubRequestPolicy.GitHubApiError) =>
+      make.pipe(
+        Effect.provide(
+          mockApi({
+            revalidateChecks: (_input, read) => read,
+            listPullRequests: () => Effect.fail(error),
+          }),
+        ),
+        Effect.flatMap((provider) =>
+          provider.listChangeRequests({
+            cwd: "/w",
+            repository: "sample-org/app",
+            host: "github.com",
+            state: "open",
+            involvement: "all",
+            viewer: "personal",
+            limit: 20,
+          }),
+        ),
+        Effect.flip,
+      );
+    const notFound = (
+      credential: "gh" | "settings",
+      fields: { readonly account?: string; readonly repositoryVisible?: boolean } = {},
+    ) => new GitHubRequestPolicy.GitHubApiNotFoundError({ ...context, credential, ...fields });
+
+    const byLogin = yield* failWith(notFound("gh", { account: "personal" }));
+    expect(byLogin).toMatchObject({ reason: "not-found", account: "personal" });
+    expect(byLogin.usesToken).toBeUndefined();
+    expect(yield* failWith(notFound("settings"))).toMatchObject({ usesToken: true });
+    // Something is missing inside a repository that the login reads, so the login is not the cause.
+    const inside = yield* failWith(
+      notFound("gh", { account: "personal", repositoryVisible: true }),
+    );
+    expect(inside.account).toBeUndefined();
+    const signOn = new GitHubRequestPolicy.GitHubApiResponseError({
+      ...context,
+      status: 200,
+      githubErrorTypes: ["FORBIDDEN"],
+      signOnRequired: true,
+    });
+    expect(yield* failWith(signOn)).toMatchObject({ reason: "forbidden", signOnRequired: true });
+    const response = (status: number) =>
+      new GitHubRequestPolicy.GitHubApiResponseError({ ...context, status, credential: "env" });
+    expect(yield* failWith(response(403))).toMatchObject({ reason: "forbidden", usesToken: true });
+    // An untyped error beside the refusal does not hide the single sign-on.
+    const mixed = new GitHubRequestPolicy.GitHubApiResponseError({
+      ...context,
+      status: 200,
+      githubErrorTypes: ["FORBIDDEN", null],
+      signOnRequired: true,
+    });
+    expect(yield* failWith(mixed)).toMatchObject({ signOnRequired: true });
+    // A server fault says nothing about the login.
+    expect((yield* failWith(response(500))).usesToken).toBeUndefined();
+  }),
+);
+
 describe("gitHubViewerPermissions", () => {
   it("offers everything to a viewer who can write to the repository", () => {
     expect(

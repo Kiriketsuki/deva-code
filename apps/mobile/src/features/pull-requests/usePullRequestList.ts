@@ -120,9 +120,9 @@ async function loadNextPages(
         JSON.stringify(Object.entries(input.cursors ?? pages.nextCursors).sort()) ===
         JSON.stringify(Object.entries(next.nextCursors).sort());
       if (response.value.errors.length) {
-        if (response.value.entries.length || !sameAsSent || next.truncated !== pages.truncated)
-          registry.set(pagesAtom, next);
-        throw new Error(response.value.errors.map((error) => error.message).join("\n"));
+        registry.set(pagesAtom, next);
+        // The grouped lines below the list name the repositories, so this only offers the retry.
+        throw new Error((await getMessages())(msg("Couldn't load everything. Try again.")));
       }
       registry.set(pagesAtom, next);
       if (input.cursors && Object.keys(next.nextCursors).length && sameAsSent)

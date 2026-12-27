@@ -48,6 +48,11 @@ export class IssueTrackerError extends Schema.TaggedError<IssueTrackerError>()(
     ]),
     detail: Schema.String,
     retryAt: Schema.optional(Schema.Number),
+    /** The login the refused request used, by name. */
+    account: Schema.optional(Schema.String),
+    signOnRequired: Schema.optional(Schema.Boolean),
+    /** A saved token or one from the environment was refused. */
+    usesToken: Schema.optional(Schema.Boolean),
     cause: Schema.optional(Schema.Defect()),
   },
 ) {

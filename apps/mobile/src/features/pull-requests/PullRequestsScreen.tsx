@@ -12,14 +12,13 @@ import { useNavigation } from "@react-navigation/native";
 import { useGT } from "gt-react-native";
 import { use, useMemo, useRef, useState, type ReactNode } from "react";
 import { useAtomValue } from "@effect/atom-react";
-import { Keyboard, Platform, Pressable, View } from "react-native";
+import { Keyboard, Platform, View } from "react-native";
 import { RefreshControl } from "../../components/ui/RefreshControl";
 import { NativeScrollView } from "../../native/NativeScrollViewMarker";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AppText as Text } from "../../components/ui/AppText";
 import { useContentTopInset } from "../../components/ui/useBarInset";
-import { SymbolView } from "../../components/ui/AppSymbol";
 import { EmptyState } from "../../components/ui/EmptyState";
 import { NativePrimaryColumnContext } from "../../native/v5-workspace-context";
 import { useNativeColumnLayoutMetrics } from "../../native/native-layout-metrics";
@@ -27,6 +26,7 @@ import { useWorkspaceState } from "../../state/workspace";
 import { useProjects } from "../../state/entities";
 import { environmentPresentations } from "../../state/presentation";
 import { PullRequestListRow } from "./PullRequestListRow";
+import { RepositoryReadErrors } from "./RepositoryReadErrors";
 import {
   PullRequestListFilters,
   usePullRequestListFilters,
@@ -56,41 +56,6 @@ import {
 } from "../layout/workspace/WorkspaceTabsContext";
 import { useSearchScrollRestoration } from "../layout/workspace/useSearchScrollRestoration";
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
-
-function PullRequestListError(props: { readonly message: string }) {
-  const [expanded, setExpanded] = useState(false);
-  return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={props.message}
-      accessibilityState={{ expanded }}
-      onPress={() => setExpanded((value) => !value)}
-      // A long press selects the text; collapsing under that selection crashes Android's
-      // smart-select animation, so it must not also count as a press.
-      onLongPress={() => undefined}
-      className="min-h-11 flex-row items-center gap-3 px-4 py-2.5 active:opacity-70"
-    >
-      <SymbolView
-        name="exclamationmark.triangle"
-        size={18}
-        tintColorClassName="accent-icon-muted"
-      />
-      <Text
-        selectable={expanded}
-        numberOfLines={expanded ? undefined : 1}
-        ellipsizeMode="tail"
-        className="min-w-0 flex-1 text-sm text-foreground-muted"
-      >
-        {props.message}
-      </Text>
-      <SymbolView
-        name={expanded ? "chevron.up" : "chevron.down"}
-        size={11}
-        tintColorClassName="accent-icon-muted"
-      />
-    </Pressable>
-  );
-}
 
 export function PullRequestsScreen(
   props: {
@@ -384,45 +349,44 @@ export function PullRequestsScreen(
               }
               filters={filters}
             />
-            {result.data?.errors.length ? (
-              <View key={JSON.stringify(targets)}>
-                {result.data.errors.map((error) => (
-                  <PullRequestListError
-                    key={`${error.environmentId} ${error.projectTitle} ${error.message}`}
-                    message={`${error.projectTitle || environments.find((environment) => environment.environmentId === error.environmentId)?.environmentLabel || gt({ context: "fallback name for a server" })`Environment`}: ${error.message}`}
-                  />
-                ))}
-              </View>
-            ) : null}
           </>
         }
         ListFooterComponent={
-          result.loadingMore ? (
-            <View className="items-center py-5">
-              <AppActivityIndicator
-                colorClassName="accent-icon"
-                accessibilityLabel={gt`Loading more pull requests`}
-              />
-            </View>
-          ) : result.loadMoreError ? (
-            <View className="items-center gap-2 px-8 py-4">
-              <Text className="text-xs text-foreground-muted">{result.loadMoreError}</Text>
-              <Button
-                label={gt`Try again`}
-                accessibilityLabel={gt`Retry loading more pull requests`}
-                onPress={() => void result.loadMore(true)}
-              />
-            </View>
-          ) : result.hasMore ? (
-            // A filtered page can be too short to scroll, which leaves nothing to reach the end of.
-            <View className="items-center py-4">
-              <Button
-                label={gt`Load more`}
-                accessibilityLabel={gt`Load more pull requests`}
-                onPress={() => void result.loadMore()}
-              />
-            </View>
-          ) : undefined
+          <>
+            {result.loadingMore ? (
+              <View className="items-center py-5">
+                <AppActivityIndicator
+                  colorClassName="accent-icon"
+                  accessibilityLabel={gt`Loading more pull requests`}
+                />
+              </View>
+            ) : result.loadMoreError ? (
+              <View className="items-center gap-2 px-8 py-4">
+                <Text className="text-xs text-foreground-muted">{result.loadMoreError}</Text>
+                <Button
+                  label={gt`Try again`}
+                  accessibilityLabel={gt`Retry loading more pull requests`}
+                  onPress={() => void result.loadMore(true)}
+                />
+              </View>
+            ) : result.hasMore ? (
+              // A filtered page can be too short to scroll, which leaves nothing to reach the end of.
+              <View className="items-center py-4">
+                <Button
+                  label={gt`Load more`}
+                  accessibilityLabel={gt`Load more pull requests`}
+                  onPress={() => void result.loadMore()}
+                />
+              </View>
+            ) : null}
+            <RepositoryReadErrors
+              key={JSON.stringify(targets)}
+              errors={result.data.errors}
+              environmentLabels={
+                new Map(environments.map((item) => [item.environmentId, item.environmentLabel]))
+              }
+            />
+          </>
         }
         ListEmptyComponent={
           result.isPending && connectedTargets.length > 0 ? (

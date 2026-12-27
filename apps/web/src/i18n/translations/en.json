@@ -367,6 +367,46 @@
     ]
   ],
   "fdd298e5952bda51": "Answer the question to edit queued messages",
+  "bd67aaef2446ae02": [["environment"], " could not load the list"],
+  "e6b3539621aa12ea": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " project is not readable on ", ["environment"]],
+        "other": [["count"], " projects are not readable on ", ["environment"]]
+      }
+    ]
+  ],
+  "aff346cc4292e7a8": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " repository of ", ["owner"], " is not readable on ", ["environment"]],
+        "other": [
+          ["count"],
+          " repositories of ",
+          ["owner"],
+          " are not readable on ",
+          ["environment"]
+        ]
+      }
+    ]
+  ],
+  "5894c3be3dfba510": "The host",
+  "0800e9b24b36d809": "The organization requires its single sign-on for this account.",
+  "e710452ebba83360": [["owner"], " requires its single sign-on for this account."],
+  "574e7d8d24970aa4": [["host"], " does not show them to the account that the computer uses."],
+  "92ad487d399d0508": [["host"], " does not show them to the account ", ["account"], "."],
+  "3b46f94130716af7": ["The computer has no working account for ", ["host"], "."],
+  "f554b101abce7b15": [["host"], " limits the requests for now. The list reads them again later."],
+  "5ee4c9d2b1ee773e": "The server gave no reason.",
+  "0d8af1d270365a9b": [
+    "A token on ",
+    ["environment"],
+    " answers before any account. Replace that token with one that can see them, or remove it."
+  ],
   "84207cfdd492fd97": "Context, no code",
   "79ffc779b271fe0b": [
     [
@@ -7767,6 +7807,24 @@
   "cdf3e0b86fa4f6c9": ["Hold ", ["shortcut"], " or press twice to quit"],
   "d71dae2d1974f886": ["Press ", ["shortcut"], " again to quit"],
   "95edd468c7119d8f": "Could not reopen view",
+  "f9a1a77b8581c21e": "Authorize the account on the website of the organization, then refresh the list.",
+  "34ea7a278c3c6a79": [
+    "Sign in on ",
+    ["environment"],
+    " with an account that can see them, or choose the account for ",
+    ["owner"],
+    " in Settings."
+  ],
+  "19d2be8c90359cd3": ["Sign in on ", ["environment"], " with an account that can see them."],
+  "d619438754827422": [
+    "Sign in to ",
+    ["host"],
+    " on ",
+    ["environment"],
+    " with an account that can see them."
+  ],
+  "5c6c9c1200507768": ["Show all (", ["count"], ")"],
+  "a272a10979975f3b": "Choose account",
   "158a785cabe10dda": "Workspace panel",
   "3e77cb1574bb3a3a": "Browser previews are only available in the Deva Code desktop app.",
   "0391227db64b87f9": "Terminal surfaces are only available from a project thread.",

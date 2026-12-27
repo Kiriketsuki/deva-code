@@ -49,6 +49,7 @@ import {
   type ReactNode,
 } from "react";
 
+import { RepositoryReadErrors } from "~/components/RepositoryReadErrors";
 import { RefreshIcon } from "~/components/ui/refresh-icon";
 import { IssueDetailPanel } from "~/components/issue/IssueDetailPanel";
 import { IssueRow, type IssueRowTarget } from "~/components/issue/IssueRow";
@@ -680,15 +681,7 @@ export function IssuesPage() {
                   : issueTrackerDetailText(group.tracker.detail, resolve)}
               </p>
             ) : null}
-            {group.errors.map((error) => (
-              <p
-                key={`${error.environmentId}:${error.projectTitle}`}
-                className="px-3 text-xs text-destructive"
-              >
-                {error.projectTitle}: {error.message}
-              </p>
-            ))}
-            {group.tracker.configured && group.rows.length === 0 && group.errors.length === 0 ? (
+            {group.tracker.configured && group.rows.length === 0 ? (
               <p className="px-3 text-sm text-muted-foreground">
                 {debouncedQuery ? (
                   <T>Nothing matches that.</T>
@@ -744,6 +737,10 @@ export function IssuesPage() {
           </section>
         );
       })}
+      <RepositoryReadErrors
+        errors={groups.flatMap((group) => group.errors)}
+        environmentLabels={environmentLabels}
+      />
     </div>
   );
 

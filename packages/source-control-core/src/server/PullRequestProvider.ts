@@ -66,6 +66,11 @@ export class PullRequestProviderError extends Schema.TaggedError<PullRequestProv
      * Shown beside that repository in the list; `detail` is about the failed call instead.
      */
     accessHint: Schema.optional(Schema.String),
+    /** The login the refused request used, by name. */
+    account: Schema.optional(Schema.String),
+    signOnRequired: Schema.optional(Schema.Boolean),
+    /** A saved token or one from the environment was refused. */
+    usesToken: Schema.optional(Schema.Boolean),
     cause: Schema.optional(Schema.Defect()),
   },
 ) {
@@ -90,6 +95,9 @@ export interface PullRequestProviderFailure {
   readonly retryAt?: number | undefined;
   readonly rateLimitResource?: string | undefined;
   readonly accessHint?: string | undefined;
+  readonly account?: string | undefined;
+  readonly signOnRequired?: boolean | undefined;
+  readonly usesToken?: boolean | undefined;
 }
 
 export interface ProviderChangeRequest {
