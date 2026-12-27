@@ -321,6 +321,8 @@ export const batchKey = (context: Context.Context<GitHubGraphQlTarget>) => {
       ?.credentialFingerprint ?? null,
     // A repository whose credential could not be chosen batches alone, never under another's.
     scoped === null ? null : (scoped.held?.fingerprint ?? `unchosen:${scoped.repository}`),
+    // A batch that GitHub refuses to the app goes to this login as a whole.
+    Option.getOrNull(scoped?.personal ?? Option.none())?.fingerprint ?? null,
     Context.getOrElse(context, SourceControlRateLimit.CredentialScope, () => ""),
   ]);
 };

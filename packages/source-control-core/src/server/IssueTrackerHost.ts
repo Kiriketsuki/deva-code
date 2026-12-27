@@ -2,7 +2,7 @@ import type { IssueTrackerAccountId } from "@deva/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 
-import type { IssueTrackerApi } from "./IssueTracker.ts";
+import type { IssueTrackerApi, IssueTrackerError } from "./IssueTracker.ts";
 
 /**
  * The account a standalone tracker call is made as, set by the server around each call; null is
@@ -19,8 +19,19 @@ export function asIssueTrackerAccount(
   accountId: IssueTrackerAccountId | null,
 ): IssueTrackerApi {
   if (accountId === null) return api;
-  const as = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-    Effect.provideService(effect, IssueTrackerAccount, accountId);
+  return wrapIssueTracker(api, (_input, effect) =>
+    Effect.provideService(effect, IssueTrackerAccount, accountId),
+  );
+}
+
+/** The tracker with `as` around every call. `as` gets the host and the scope that the call names. */
+export function wrapIssueTracker<Api extends IssueTrackerApi>(
+  api: Api,
+  as: <A>(
+    input: { readonly host: string; readonly scope?: string },
+    effect: Effect.Effect<A, IssueTrackerError>,
+  ) => Effect.Effect<A, IssueTrackerError>,
+): Api {
   const {
     getIssueSummaries,
     getIssueLink,
@@ -33,25 +44,27 @@ export function asIssueTrackerAccount(
     listCandidates,
   } = api;
   // Every key is required here, so a method added to IssueTrackerApi fails to compile until it
-  // is wrapped instead of silently running as the first account.
+  // is wrapped instead of silently running as another account.
   const wrapped: { readonly [K in keyof IssueTrackerApi]-?: IssueTrackerApi[K] | undefined } = {
     kind: api.kind,
     capabilities: api.capabilities,
-    getViewer: (input) => as(api.getViewer(input)),
-    listIssues: (input) => as(api.listIssues(input)),
-    getIssueSummaries: getIssueSummaries && ((input) => as(getIssueSummaries(input))),
-    getIssue: (input) => as(api.getIssue(input)),
-    getComments: (input) => as(api.getComments(input)),
-    getIssueLink: getIssueLink && ((input) => as(getIssueLink(input))),
-    create: create && ((input) => as(create(input))),
-    comment: comment && ((input) => as(comment(input))),
-    update: update && ((input) => as(update(input))),
-    setState: setState && ((input) => as(setState(input))),
-    setReaction: setReaction && ((input) => as(setReaction(input))),
-    listTemplates: listTemplates && ((input) => as(listTemplates(input))),
-    listCandidates: listCandidates && ((input) => as(listCandidates(input))),
+    withCredential: api.withCredential,
+    getViewer: (input) => as(input, api.getViewer(input)),
+    listIssues: (input) => as(input, api.listIssues(input)),
+    getIssueSummaries: getIssueSummaries && ((input) => as(input, getIssueSummaries(input))),
+    getIssue: (input) => as(input, api.getIssue(input)),
+    getComments: (input) => as(input, api.getComments(input)),
+    getIssueLink: getIssueLink && ((input) => as(input, getIssueLink(input))),
+    create: create && ((input) => as(input, create(input))),
+    comment: comment && ((input) => as(input, comment(input))),
+    update: update && ((input) => as(input, update(input))),
+    setState: setState && ((input) => as(input, setState(input))),
+    setReaction: setReaction && ((input) => as(input, setReaction(input))),
+    listTemplates: listTemplates && ((input) => as(input, listTemplates(input))),
+    listCandidates: listCandidates && ((input) => as(input, listCandidates(input))),
   };
-  return Object.fromEntries(
-    Object.entries(wrapped).filter(([, value]) => value !== undefined),
-  ) as unknown as IssueTrackerApi;
+  return {
+    ...api,
+    ...Object.fromEntries(Object.entries(wrapped).filter(([, value]) => value !== undefined)),
+  };
 }

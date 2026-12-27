@@ -1,11 +1,12 @@
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import { HttpClient, HttpClientResponse } from "effect/http";
-import { IssueTemplateList } from "@deva/contracts";
+import { IssueTemplateList, SettingsSecretUnresolvedError } from "@deva/contracts";
 import * as GitHubAppSignIn from "./GitHubAppSignIn.ts";
 import * as GitHubCredentials from "./GitHubCredentials.ts";
 import * as GitHubRest from "./GitHubRest.ts";
@@ -133,6 +134,23 @@ const DETAIL_RESPONSE = JSON.stringify({
   },
 });
 
+const ISSUE_ROW = {
+  __typename: "Issue",
+  number: 4,
+  title: "Composer loses focus",
+  url: "https://github.com/sample-org/app/issues/4",
+  author: null,
+  state: "OPEN",
+  stateReason: null,
+  createdAt: "2026-07-01T00:00:00Z",
+  updatedAt: "2026-07-02T00:00:00Z",
+  closedAt: null,
+  status: null,
+  comments: { totalCount: 0 },
+  labels: { nodes: [] },
+  assignees: { nodes: [] },
+};
+
 /** A repository GitHub has not given issue statuses yet. */
 const NO_STATUSES = {
   data: {
@@ -149,7 +167,13 @@ const decodeVariables = Schema.decodeUnknownSync(
   ),
 );
 
-function transport(httpClient: HttpClient.HttpClient) {
+function transport(
+  httpClient: HttpClient.HttpClient,
+  logins: {
+    readonly credentials?: Partial<GitHubCredentials.GitHubCredentials["Service"]>;
+    readonly appToken?: string;
+  } = {},
+) {
   return GitHubRest.layer.pipe(
     Layer.provideMerge(
       Layer.mergeAll(
@@ -164,10 +188,12 @@ function transport(httpClient: HttpClient.HttpClient) {
               source: "gh" as const,
               fingerprint: "test",
             }),
+          fingerprint: (host, token) => Effect.succeed(`${host}:${token}`),
+          ...logins.credentials,
         }),
         Layer.mock(GitHubAppSignIn.GitHubAppSignIn)({
-          enabled: false,
-          token: () => Effect.succeedNone,
+          enabled: logins.appToken !== undefined,
+          token: () => Effect.succeed(Option.fromUndefinedOr(logins.appToken)),
           invalidate: () => Effect.void,
         }),
         Layer.succeed(HttpClient.HttpClient, httpClient),
@@ -260,6 +286,100 @@ describe("GitHubIssueTracker", () => {
         { owner: "acme", name: "web", number: 42 },
         { owner: "acme", name: "web", number: 42 },
       ]);
+    }),
+  );
+
+  it.effect("keeps one choice of the login for a cache key and its reads", () =>
+    Effect.gen(function* () {
+      const scope = { host: "github.com", scope: "sample-org/app" };
+      let personal = "first";
+      let locked = false;
+      let refused = true;
+      const asked: Array<string | undefined> = [];
+      const http = HttpClient.make((request) => {
+        const token = request.headers["authorization"]?.replace("Bearer ", "");
+        asked.push(token);
+        const sent =
+          request.body._tag === "Uint8Array" ? new TextDecoder().decode(request.body.body) : "";
+        const search = sent.includes("query IssueSearch");
+        const nodes = token === "app" ? [] : [ISSUE_ROW];
+        const page = { pageInfo: { hasNextPage: false, endCursor: null }, nodes };
+        const refusal = (path: ReadonlyArray<string | number>, type: string) => ({
+          errors: [{ type, path, message: "Resource not accessible by integration" }],
+        });
+        const issue = { number: 4, title: token, url: "https://x.test" };
+        const body = {
+          data: search ? { search: page } : { repository: token === "app" ? null : { issue } },
+          ...(token !== "app" || !refused
+            ? {}
+            : search
+              ? refusal(["search", "nodes", 0, "labels"], "FORBIDDEN")
+              : refusal(["repository"], "NOT_FOUND")),
+        };
+        return Effect.succeed(
+          HttpClientResponse.fromWeb(
+            request,
+            new Response(JSON.stringify(body), { headers: { "content-type": "application/json" } }),
+          ),
+        );
+      });
+      const api = yield* GitHubIssueTracker.make.pipe(
+        Effect.provide(
+          transport(http, {
+            appToken: "app",
+            credentials: {
+              saved: () =>
+                locked
+                  ? Effect.fail(new SettingsSecretUnresolvedError({ provider: "vault" }))
+                  : Effect.succeedNone,
+              get: (host) =>
+                Effect.sync(() => ({
+                  host,
+                  token: Redacted.make(personal),
+                  source: "gh" as const,
+                  fingerprint: `${host}:${personal}`,
+                })),
+            },
+          }),
+        ),
+      );
+      const read = (change: () => void) =>
+        api.withCredential(scope, (credential) =>
+          Effect.sync(change).pipe(
+            Effect.andThen(api.getIssueLink({ ...scope, cwd: "/w", key: "4" })),
+            Effect.map(({ title }) => ({ credential, title })),
+          ),
+        );
+      // The personal login changes after the key is made and before the read.
+      const first = yield* read(() => (personal = "second"));
+      const second = yield* read(() => {});
+      expect([first.title, second.title]).toEqual(["first", "second"]);
+      expect(first.credential).not.toBe(second.credential);
+      expect(asked).toEqual(["app", "first", "app", "second"]);
+
+      // After a refused field, the personal login repeats the search of the app.
+      const list = api.listIssues({
+        ...scope,
+        cwd: "/w",
+        state: "open",
+        involvement: "all",
+        sort: "updated",
+        limit: 5,
+      });
+      asked.length = 0;
+      expect((yield* list).items.map(({ key }) => key)).toEqual(["4"]);
+      expect(asked).toEqual(["app", "second"]);
+      // An empty list of the app stands, without a question about the repository.
+      refused = false;
+      asked.length = 0;
+      expect((yield* list).items).toEqual([]);
+      expect(asked).toEqual(["app"]);
+
+      // No login could be chosen, so the call fails and does not choose again.
+      locked = true;
+      asked.length = 0;
+      yield* Effect.flip(read(() => (locked = false)));
+      expect(asked).toEqual([]);
     }),
   );
 
@@ -550,6 +670,10 @@ describe("GitHubIssueTracker", () => {
     Effect.gen(function* () {
       const operations: string[] = [];
       const http = HttpClient.make((request) => {
+        // The empty list below asks one time if the login can read the repository.
+        if (request.url === "https://api.github.com/repos/acme/web") {
+          return Effect.succeed(HttpClientResponse.fromWeb(request, new Response("{}")));
+        }
         if (request.body._tag !== "Uint8Array") return Effect.die("Expected a JSON request.");
         const { query } = decodeVariables(new TextDecoder().decode(request.body.body));
         const operation = query.match(/query\s+(\w+)/)?.[1] ?? "";

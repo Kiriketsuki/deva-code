@@ -43,6 +43,10 @@ export const GitHubCredentialRepository = Context.Reference<{
   readonly host: string;
   readonly repository: string;
   readonly held: GitHubHeldCredential | undefined;
+  /** Why `held` is absent. */
+  readonly failure?: GitHubApiError;
+  /** The user's own credential, which gets a request that GitHub refuses to the app in `held`. */
+  readonly personal?: Option.Option<GitHubHeldCredential>;
 } | null>("@deva/source-control-github/server/GitHubRequestPolicy/GitHubCredentialRepository", {
   defaultValue: () => null,
 });
@@ -485,14 +489,17 @@ export const make = Effect.gen(function* () {
       if (input.repository === null || (yield* GitHubCredentialRepository)?.host === host) {
         return yield* effect;
       }
-      const held = yield* choose(host, false, input.repository).pipe(
-        Effect.orElseSucceed(() => undefined),
-      );
+      const choice = yield* Effect.result(choose(host, false, input.repository));
+      const held = Result.isSuccess(choice) ? choice.success : undefined;
       return yield* effect.pipe(
         Effect.provideService(GitHubCredentialRepository, {
           host,
           repository: input.repository,
           held,
+          ...(Result.isFailure(choice) ? { failure: choice.failure } : {}),
+          ...(held?.fromApp === true
+            ? { personal: yield* Effect.option(personalCredential(host, input.repository)) }
+            : {}),
         }),
       );
     });
@@ -601,14 +608,15 @@ export const make = Effect.gen(function* () {
               }),
             );
             if (held.fromApp && refusedToApp(answer)) {
-              const personal = yield* Effect.option(
-                personalCredential(host, (yield* GitHubCredentialRepository)?.repository ?? null),
-              );
+              const selected = yield* GitHubCredentialRepository;
+              const personal =
+                selected?.personal ??
+                (yield* Effect.option(personalCredential(host, selected?.repository ?? null)));
               if (Option.isSome(personal)) {
                 yield* quota.observe(host, answer.headers);
                 yield* limits.recordSuccess({ ...key, lease });
                 yield* Effect.annotateCurrentSpan({ "github.app_refused": true });
-                return { _tag: "Retry", with: personal.value } as const;
+                return { _tag: "Retry", with: { ...personal.value, fromApp: false } } as const;
               }
             }
             return { _tag: "Done", value: yield* settle(lease, answer, held) } as const;
