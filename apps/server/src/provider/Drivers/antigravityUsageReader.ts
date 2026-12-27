@@ -8,6 +8,7 @@ import { pipe } from "effect/Function";
 import type { UsageRecord } from "@deva/provider-core/server/usage";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
@@ -568,6 +569,7 @@ export const makeAntigravityUsageCache = (): AntigravityUsageCache => ({
 });
 
 export const ANTIGRAVITY_CACHE_FILE_NAME = "usage-antigravity-cache-v1.json";
+// This file is the only copy of the usage of removed databases. A new version must read the old one.
 const ANTIGRAVITY_CACHE_VERSION = 2 as const;
 
 type SerializedCandidate = readonly [
@@ -641,9 +643,12 @@ export function encodeAntigravityUsageCache(cache: AntigravityUsageCache): strin
 const isFiniteNumber = (value: unknown): value is number =>
   typeof value === "number" && Number.isFinite(value);
 
-export function decodeAntigravityUsageCache(document: unknown): Map<string, CachedDatabase> {
+/** Undefined for a document of another version or shape. */
+export function decodeAntigravityUsageCache(
+  document: unknown,
+): Map<string, CachedDatabase> | undefined {
   const databases = new Map<string, CachedDatabase>();
-  if (typeof document !== "object" || document === null) return databases;
+  if (typeof document !== "object" || document === null) return undefined;
   const root = document as {
     readonly version?: unknown;
     readonly strings?: unknown;
@@ -657,7 +662,7 @@ export function decodeAntigravityUsageCache(document: unknown): Map<string, Cach
     typeof root.databases !== "object" ||
     root.databases === null
   ) {
-    return databases;
+    return undefined;
   }
   const stringAt = (index: unknown): string | undefined =>
     typeof index === "number" ? strings[index] : undefined;
@@ -911,7 +916,9 @@ interface StattedDb extends DiscoveredDb {
   readonly mtimeMs: number;
 }
 
-async function statDatabases(discovered: readonly DiscoveredDb[]): Promise<readonly StattedDb[]> {
+export async function statDatabases(
+  discovered: readonly DiscoveredDb[],
+): Promise<readonly StattedDb[]> {
   const results: Array<StattedDb | undefined> = Array.from({ length: discovered.length });
   const queue = discovered.entries();
   const worker = async (): Promise<void> => {
@@ -939,6 +946,25 @@ async function statDatabases(discovered: readonly DiscoveredDb[]): Promise<reado
   return results as readonly StattedDb[];
 }
 
+function isWithin(pathService: Path.Path, filePath: string, root: string): boolean {
+  const relative = pathService.relative(root, filePath);
+  return (
+    relative !== ".." &&
+    !relative.startsWith(`..${pathService.sep}`) &&
+    !pathService.isAbsolute(relative)
+  );
+}
+
+/** The depth-first entry-name order in which a scan walks a root. */
+function compareSegments(a: readonly string[], b: readonly string[]): number {
+  const min = Math.min(a.length, b.length);
+  for (let index = 0; index < min; index += 1) {
+    const cmp = a[index]!.localeCompare(b[index]!);
+    if (cmp !== 0) return cmp;
+  }
+  return a.length - b.length;
+}
+
 export const readAntigravityUsageFromCache = Effect.fn("readAntigravityUsageFromCache")(function* (
   roots: readonly string[],
   sinceMs: number,
@@ -954,14 +980,6 @@ export const readAntigravityUsageFromCache = Effect.fn("readAntigravityUsageFrom
     };
   }
   // Build a provisional view from disk-loaded databases without touching the filesystem.
-  const isWithin = (filePath: string, root: string) => {
-    const relative = pathService.relative(root, filePath);
-    return (
-      relative !== ".." &&
-      !relative.startsWith(`..${pathService.sep}`) &&
-      !pathService.isAbsolute(relative)
-    );
-  };
   const pending: Array<{
     root: string;
     path: string;
@@ -969,25 +987,14 @@ export const readAntigravityUsageFromCache = Effect.fn("readAntigravityUsageFrom
   }> = [];
   const existingDirs = new Set<string>();
   const visited = new Set<string>();
-  const compareSegments = (a: readonly string[], b: readonly string[]) => {
-    const min = Math.min(a.length, b.length);
-    for (let index = 0; index < min; index += 1) {
-      const cmp = a[index]!.localeCompare(b[index]!);
-      if (cmp !== 0) return cmp;
-    }
-    return a.length - b.length;
-  };
   for (const root of roots) {
     // Match readAntigravityUsage's depth-first entry-name walk order so equal-quality dedupe
     // tie-breaks assign the exact same owner model and session as a fresh disk scan.
     const withinRoot: Array<{ readonly canonical: string; readonly segments: readonly string[] }> =
       [];
     for (const canonical of cache.databases.keys()) {
-      if (visited.has(canonical) || !isWithin(canonical, root)) continue;
-      withinRoot.push({
-        canonical,
-        segments: pathService.relative(root, canonical).split(pathService.sep),
-      });
+      if (visited.has(canonical) || !isWithin(pathService, canonical, root)) continue;
+      withinRoot.push({ canonical, segments: canonical.split(pathService.sep) });
     }
     withinRoot.sort((a, b) => compareSegments(a.segments, b.segments));
     for (const { canonical } of withinRoot) {
@@ -1014,10 +1021,32 @@ export const readAntigravityUsageFromCache = Effect.fn("readAntigravityUsageFrom
   };
 });
 
+const hasRecordSince = (data: AntigravityDatabaseData, sinceMs: number) =>
+  data !== null && data.candidates.some(({ record }) => record.timestampMs >= sinceMs);
+
+/** Reads each database whose present state is not in the cache. An unreadable one is left out. */
+export const cacheAntigravityDatabases = Effect.fn("cacheAntigravityDatabases")(function* (
+  databases: readonly DiscoveredDb[],
+  cache: AntigravityUsageCache,
+) {
+  const pathService = yield* Path.Path;
+  for (const item of yield* Effect.promise(() => statDatabases(databases))) {
+    const { canonical, fingerprint } = item;
+    if (fingerprint === null || cache.databases.get(canonical)?.fingerprint === fingerprint)
+      continue;
+    const name = pathService.basename(item.path, ".db");
+    const read = yield* Effect.option(readDatabase(item.path, name, item.mtimeMs));
+    if (Option.isNone(read)) continue;
+    cache.databases.set(canonical, { fingerprint, data: read.value });
+    cache.dirty = true;
+  }
+});
+
 export const readAntigravityUsage = Effect.fn("readAntigravityUsage")(function* (
   conversationsDirectories: string | readonly string[],
   sinceMs: number,
   cache?: AntigravityUsageCache,
+  retentionCutoffMs = 0,
 ) {
   const fileSystem = yield* FileSystem.FileSystem;
   const pathService = yield* Path.Path;
@@ -1126,21 +1155,49 @@ export const readAntigravityUsage = Effect.fn("readAntigravityUsage")(function* 
     }
   });
 
+  const canonicalRoots: string[] = [];
   for (const root of roots) {
     const canonicalRoot = yield* fileSystem.realPath(root).pipe(Effect.orElseSucceed(() => root));
+    canonicalRoots.push(canonicalRoot);
     yield* walk(root, root, canonicalRoot);
   }
 
-  const statted = yield* Effect.promise(() => statDatabases(discovered));
+  const present = yield* Effect.promise(() => statDatabases(discovered));
 
-  if (cache !== undefined) {
-    for (const key of cache.databases.keys()) {
-      if (!visited.has(key)) {
-        cache.databases.delete(key);
-        cache.dirty = true;
-      }
+  // A database that is gone still counts from its entry, like a deleted transcript.
+  const removed: StattedDb[] = [];
+  for (const [canonical, entry] of cache?.databases ?? []) {
+    if (visited.has(canonical)) continue;
+    const rootIndex = canonicalRoots.findIndex((root) => isWithin(pathService, canonical, root));
+    // No scanned root holds it, for example because its instance is off. Keep it, uncounted.
+    if (rootIndex === -1) continue;
+    if (!hasRecordSince(entry.data, retentionCutoffMs)) {
+      cache!.databases.delete(canonical);
+      cache!.dirty = true;
+      continue;
     }
+    const root = roots[rootIndex]!;
+    existingDirs.add(root);
+    removed.push({
+      root,
+      path: pathService.join(root, pathService.relative(canonicalRoots[rootIndex]!, canonical)),
+      canonical,
+      fingerprint: entry.fingerprint,
+      mtimeMs: 0,
+    });
   }
+  // Equal records go to the first file, so a removed file keeps its place in the walk.
+  const statted =
+    removed.length === 0
+      ? present
+      : [...present, ...removed]
+          .map((item) => ({ item, segments: item.path.split(pathService.sep) }))
+          .sort(
+            (a, b) =>
+              roots.indexOf(a.item.root) - roots.indexOf(b.item.root) ||
+              compareSegments(a.segments, b.segments),
+          )
+          .map(({ item }) => item);
 
   let signatureParts: string[] | undefined;
   let allCacheHit = cache?.resolved?.rootsKey === rootsKey;
@@ -1154,17 +1211,13 @@ export const readAntigravityUsage = Effect.fn("readAntigravityUsage")(function* 
   }> = [];
 
   for (const item of statted) {
+    const cached = cache?.databases.get(item.canonical);
+    // A file can go away or be locked during the scan. Its last good entry still counts.
+    let data: AntigravityDatabaseData = cached?.data ?? null;
     if (item.fingerprint === null) {
       errors.push(item.path);
       allCacheHit = false;
-      if (cache?.databases.delete(item.canonical)) cache.dirty = true;
-      continue;
-    }
-    const cached = cache?.databases.get(item.canonical);
-    let data: AntigravityDatabaseData;
-    if (cached?.fingerprint === item.fingerprint) {
-      data = cached.data;
-    } else {
+    } else if (cached?.fingerprint !== item.fingerprint) {
       allCacheHit = false;
       const read = yield* readDatabase(
         item.path,
@@ -1177,14 +1230,12 @@ export const readAntigravityUsage = Effect.fn("readAntigravityUsage")(function* 
           return Effect.succeed({ ok: false as const });
         }),
       );
-      if (!read.ok) {
-        if (cache?.databases.delete(item.canonical)) cache.dirty = true;
-        continue;
-      }
-      data = read.value;
-      if (cache !== undefined) {
-        cache.databases.set(item.canonical, { fingerprint: item.fingerprint, data });
-        cache.dirty = true;
+      if (read.ok) {
+        data = read.value;
+        if (cache !== undefined) {
+          cache.databases.set(item.canonical, { fingerprint: item.fingerprint, data });
+          cache.dirty = true;
+        }
       }
     }
     if (signatureParts !== undefined) {
