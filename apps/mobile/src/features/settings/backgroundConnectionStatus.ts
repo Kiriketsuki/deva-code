@@ -80,6 +80,11 @@ const STOP_COPY: Record<
     title: msg("App was not running"),
     a11y: (start, end) => msg`App was not running from ${{ start }} to ${{ end }}`,
   },
+  "not-started": {
+    title: msg("Background alerts did not start"),
+    a11y: (start, end) =>
+      msg`Background alerts did not start. They were off from ${{ start }} to ${{ end }}`,
+  },
 };
 
 function formatLossTimeRange(

@@ -87,6 +87,15 @@ class BackgroundFramesTest {
   }
 
   @Test
+  fun aServiceThatStartsBeforeReactAsksForFramesGetsSlowTicks() {
+    BackgroundFrames.source = null
+    startService()
+    BackgroundFrames.getChoreographer()
+    lifecycle.currentState = Lifecycle.State.CREATED
+    assertTrue(BackgroundFrames.source!!.slow)
+  }
+
+  @Test
   fun aReturnToTheFrontMovesTheWaitingCallbackToTheDisplay() {
     startService()
     lifecycle.currentState = Lifecycle.State.CREATED

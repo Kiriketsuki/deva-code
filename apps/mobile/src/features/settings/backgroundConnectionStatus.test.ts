@@ -361,6 +361,11 @@ describe("formatBackgroundLossEntry", () => {
       ["anr", "App stopped responding", "App stopped responding from 04:00 to 09:39"],
       ["update", "App updated", "App updated from 04:00 to 09:39"],
       ["unknown", "App was not running", "App was not running from 04:00 to 09:39"],
+      [
+        "not-started",
+        "Background alerts did not start",
+        "Background alerts did not start. They were off from 04:00 to 09:39",
+      ],
     ] as const;
 
     for (const [cause, title, accessibilityLabel] of cases) {

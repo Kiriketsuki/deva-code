@@ -15,6 +15,7 @@ import androidx.annotation.VisibleForTesting
 
 internal enum class BackgroundStopCause(val wire: String) {
   SYSTEM("system"), BACKGROUND("background"), USER("user"), CRASH("crash"), ANR("anr"), UPDATE("update"), UNKNOWN("unknown"),
+  NOT_STARTED("not-started"),
 }
 
 internal data class StopClassification(val cause: BackgroundStopCause, val mayBeBattery: Boolean)
@@ -104,9 +105,13 @@ internal object BackgroundStopTracker {
   private const val KEY_PID = "active_pid"
   private const val KEY_STARTED_AT = "active_started_at"
   private const val KEY_PENDING = "pending_stop"
+  private const val KEY_NOT_STARTED = "not_started"
+  private const val OPEN = -1L
   private var captured = false
   private var pendingStop: BackgroundStopRecord? = null
   private var pendingUserStopAtMs: Long? = null
+  // Its own slot, because the stop before it can still wait for JavaScript.
+  private var notStarted: BackgroundStopRecord? = null
 
   private fun prefs(context: Context) =
     context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -129,6 +134,25 @@ internal object BackgroundStopTracker {
     if (start < 0L) return
     if (end == -1L && cause == BackgroundStopCause.USER) pendingUserStopAtMs = start
     else if (end >= start) pendingStop = BackgroundStopRecord(start, end, cause, p[3] == "true")
+  }
+
+  private fun saveNotStarted(context: Context, record: BackgroundStopRecord?) {
+    notStarted = record
+    val editor = prefs(context).edit()
+    if (record == null) editor.remove(KEY_NOT_STARTED)
+    else editor.putString(KEY_NOT_STARTED, "${record.startedAtMs},${record.endedAtMs}")
+    editor.commit()
+  }
+
+  private fun loadNotStarted(raw: String?) {
+    val (start, end) = raw?.split(',')?.mapNotNull { it.toLongOrNull() }?.takeIf { it.size == 2 } ?: return
+    notStarted = BackgroundStopRecord(start, end, BackgroundStopCause.NOT_STARTED, false)
+  }
+
+  private fun closeNotStarted(context: Context, nowMs: Long) {
+    val open = notStarted?.takeIf { it.endedAtMs == OPEN } ?: return
+    val longEnough = nowMs - open.startedAtMs >= MIN_USER_STOP_GAP_MS
+    saveNotStarted(context, if (longEnough) open.copy(endedAtMs = nowMs) else null)
   }
 
   private fun finalizeUserStopIfNeeded(context: Context, nowMs: Long) {
@@ -159,6 +183,7 @@ internal object BackgroundStopTracker {
     captured = true
     val store = prefs(context)
     loadStoredPending(store.getString(KEY_PENDING, null))
+    loadNotStarted(store.getString(KEY_NOT_STARTED, null))
     val mark = readMark(context) ?: return
     if (mark.pid == Process.myPid()) return
     // Gap ends when alerts or history start again, not when an earlier headless process spawned.
@@ -175,9 +200,16 @@ internal object BackgroundStopTracker {
     editor.commit()
   }
 
-  @Synchronized fun markRunning(context: Context, nowMs: Long = System.currentTimeMillis()) {
+  /** `stillRunning` is read under the lock, so a stop that came first leaves no mark. */
+  @Synchronized fun markRunning(
+    context: Context,
+    nowMs: Long = System.currentTimeMillis(),
+    stillRunning: () -> Boolean = { true },
+  ) {
+    if (!stillRunning()) return
     captureIfNeeded(context, nowMs)
     finalizeUserStopIfNeeded(context, nowMs)
+    closeNotStarted(context, nowMs)
     prefs(context).edit().putInt(KEY_PID, Process.myPid()).putLong(KEY_STARTED_AT, nowMs).apply()
   }
 
@@ -186,8 +218,23 @@ internal object BackgroundStopTracker {
     prefs(context).edit().remove(KEY_PID).remove(KEY_STARTED_AT).apply()
   }
 
+  /** Opens a gap without alerts. It closes when they run, and `dropNotStarted` ends it if nobody wants them. */
+  @Synchronized fun recordNotStarted(context: Context, nowMs: Long = System.currentTimeMillis()) {
+    captureIfNeeded(context, nowMs)
+    finalizeUserStopIfNeeded(context, nowMs)
+    if (notStarted?.endedAtMs == OPEN) return
+    saveNotStarted(context, BackgroundStopRecord(nowMs, OPEN, BackgroundStopCause.NOT_STARTED, false))
+  }
+
+  @Synchronized fun dropNotStarted(context: Context, nowMs: Long = System.currentTimeMillis()) {
+    captureIfNeeded(context, nowMs)
+    if (notStarted?.endedAtMs == OPEN) saveNotStarted(context, null)
+  }
+
   @Synchronized fun recordUserStop(context: Context, nowMs: Long = System.currentTimeMillis()) {
     captureIfNeeded(context, nowMs)
+    // Without a start since then, the open gap goes on. A second line would overlap it.
+    if (notStarted?.endedAtMs == OPEN) return
     pendingStop = null; pendingUserStopAtMs = nowMs
     prefs(context).edit().remove(KEY_PID).remove(KEY_STARTED_AT)
       .putString(KEY_PENDING, "$nowMs,-1,${BackgroundStopCause.USER.wire},false").commit()
@@ -195,11 +242,14 @@ internal object BackgroundStopTracker {
 
   @Synchronized fun readPendingStop(context: Context, allowFinalize: Boolean = true, nowMs: Long = System.currentTimeMillis()): BackgroundStopRecord? {
     if (allowFinalize) { captureIfNeeded(context, nowMs); finalizeUserStopIfNeeded(context, nowMs) }
-    return pendingStop
+    return pendingStop ?: notStarted?.takeIf { it.endedAtMs != OPEN }
   }
 
   @Synchronized fun clearPendingStop(context: Context, startedAtMs: Long) {
-    if (pendingStop?.startedAtMs != startedAtMs) return
+    if (pendingStop?.startedAtMs != startedAtMs) {
+      if (notStarted?.startedAtMs == startedAtMs && notStarted?.endedAtMs != OPEN) saveNotStarted(context, null)
+      return
+    }
     pendingStop = null
     if (pendingUserStopAtMs == null) prefs(context).edit().remove(KEY_PENDING).apply()
   }
@@ -222,8 +272,10 @@ internal object BackgroundStopTracker {
   @VisibleForTesting @Synchronized internal fun writePendingStopForTesting(context: Context, record: BackgroundStopRecord) {
     captured = false; pendingStop = null; pendingUserStopAtMs = null; prefs(context).edit().putString(KEY_PENDING, encodePending(record)).commit()
   }
-  @VisibleForTesting @Synchronized internal fun resetMemoryForTesting() { captured = false; pendingStop = null; pendingUserStopAtMs = null }
+  @VisibleForTesting @Synchronized internal fun resetMemoryForTesting() {
+    captured = false; pendingStop = null; pendingUserStopAtMs = null; notStarted = null
+  }
   @VisibleForTesting @Synchronized internal fun resetForTesting(context: Context) {
-    captured = false; pendingStop = null; pendingUserStopAtMs = null; prefs(context).edit().clear().commit()
+    resetMemoryForTesting(); prefs(context).edit().clear().commit()
   }
 }
