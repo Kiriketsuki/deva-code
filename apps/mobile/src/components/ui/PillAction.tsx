@@ -66,6 +66,7 @@ export function PillAction(props: {
             textRole="footnote"
             numberOfLines={1}
             adjustsFontSizeToFit
+            minimumFontScale={0.85}
             className={textClassName}
           >
             {busyLabel}

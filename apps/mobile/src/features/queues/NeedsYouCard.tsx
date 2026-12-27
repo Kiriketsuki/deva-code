@@ -11,6 +11,7 @@ import { use } from "react";
 import { View } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
+import { queueItemKey } from "../../state/queueItemsInFlight";
 import { answerDeliveryLabel, ThreadQuestionsCard } from "../threads/ThreadQuestionsCard";
 import { MergeApprovalNeedsYouCard } from "./MergeApprovalNeedsYouCard";
 import {
@@ -149,7 +150,11 @@ function StandardNeedsYouCard(props: NeedsYouCardProps) {
             item={item}
             onInputFocusChange={() => {}}
             onClosed={(message, tone) =>
-              notify({ message, description: item.title, ...(tone ? { tone } : {}) })
+              notify(queueItemKey(environmentId, identity.target), {
+                message,
+                description: item.title,
+                ...(tone ? { tone } : {}),
+              })
             }
             onAnswered={(answered) =>
               announce(

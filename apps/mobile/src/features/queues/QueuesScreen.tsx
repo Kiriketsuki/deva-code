@@ -622,7 +622,7 @@ function Queues(props: {
                   onOpenMergeRules={() => openMergeRules(row.entry.environmentId)}
                   onResult={(feedback) => {
                     if (feedback.steerStatus === "failed") {
-                      notify(formatMergeApprovalFeedback(gt, feedback));
+                      notify(rowKey(row), formatMergeApprovalFeedback(gt, feedback));
                     }
                   }}
                 />

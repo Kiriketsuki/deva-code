@@ -659,7 +659,7 @@ describe("the sign of a running command", () => {
     await act(async () => screen.publish([]));
     await screen.read({ ...saved(), steerStatus: "pending", steerDelivery: null });
     expect(screen.text()).toBe("Answers saved. Delivery pending.");
-    await screen.wait(10_000);
+    await screen.wait(121_000);
     await screen.read({ ...saved(), steerStatus: "failed", steerDelivery: null });
     expect(screen.text()).toContain("Answers saved. Delivery failed.");
     await screen.wait(60_000);

@@ -225,7 +225,7 @@ export function ThreadQuestionsCard(
         <Text
           accessibilityRole="alert"
           textRole="footnote"
-          className={cn("py-1", notice.tone === "danger" && "text-danger-foreground")}
+          className={cn("pt-1 pb-3", notice.tone === "danger" && "text-danger-foreground")}
         >
           {notice.text}
         </Text>
@@ -371,7 +371,7 @@ export function ThreadQuestionsCard(
             </View>
           </QuestionBody>
           {commandSign}
-          <View className="flex-row items-center justify-between gap-1.5 pb-2">
+          <View className="flex-row flex-wrap items-center justify-between gap-1.5 pb-2">
             <PillAction
               label={gt`Dismiss`}
               busyLabel={m(QUEUE_ACTION_BUSY_LABELS.dismiss)}
