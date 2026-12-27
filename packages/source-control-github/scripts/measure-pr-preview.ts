@@ -20,6 +20,7 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import * as GitHubAppAccess from "../src/server/GitHubAppAccess.ts";
 import * as GitHubPullRequestApi from "../src/server/GitHubPullRequestApi.ts";
 import * as GitHubPullRequestProvider from "../src/server/GitHubPullRequestProvider.ts";
+import * as GitHubRepositoryReads from "../src/server/GitHubRepositoryReads.ts";
 import * as GitHubRest from "../src/server/GitHubRest.ts";
 import * as FeatureFlags from "@deva/shared/FeatureFlags";
 
@@ -116,6 +117,7 @@ const sourceControlHost = Layer.unwrap(
 
 const services = GitHubPullRequestApi.layer.pipe(
   Layer.provideMerge(GitHubAppAccess.layer),
+  Layer.provideMerge(GitHubRepositoryReads.layer),
   Layer.provideMerge(GitHubRest.layerWithDependencies),
   Layer.provideMerge(SourceControlRateLimit.layer),
   Layer.provideMerge(measuredHttp),
