@@ -832,7 +832,7 @@ it("anchors a scrolled group screen on steady items across data changes and refu
       snoozed: layout.parkedThreads.snoozed,
       settled: layout.parkedThreads.settled,
       coordination: layout.coordinationByThreadKey,
-      openQuestionCounts: new Map(),
+      openQuestionPaths: [],
       pendingSyncKeys: new Set(),
       staleEnvironmentIds: new Set(),
     });

@@ -9,7 +9,7 @@ import { AsyncResult, Atom } from "effect/reactivity";
 
 import { environmentCatalog } from "../connection/catalog";
 import { connectionAtomRuntime } from "../connection/runtime";
-import { makeOpenQuestionCountsAtom } from "./openQuestionCounts";
+import { countOpenQuestionsByThread, makeOpenQuestionPathsAtom } from "./openQuestionCounts";
 import { createQueueViewAtom } from "./queueView";
 import { serverEnvironment } from "./server";
 import { environmentThreadShells } from "./threads";
@@ -36,9 +36,12 @@ const hierarchyAtom = Atom.make(
   (get) => resolveThreadHierarchy(get(environmentThreadShells.quietThreadShellsAtom)).nodesByKey,
 );
 
-export const openQuestionCountsAtom = makeOpenQuestionCountsAtom(
+export const openQuestionPathsAtom = makeOpenQuestionPathsAtom(
   coordinatorQueuesGlobal.globalSnapshotsAtom,
   hierarchyAtom,
+).pipe(Atom.withLabel("mobile-open-question-paths"));
+export const openQuestionCountsAtom = Atom.make((get) =>
+  countOpenQuestionsByThread(get(openQuestionPathsAtom)),
 ).pipe(Atom.withLabel("mobile-open-question-counts"));
 
 const groupQueues = createGroupQueueAtoms({

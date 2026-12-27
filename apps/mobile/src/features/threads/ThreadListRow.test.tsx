@@ -1,6 +1,7 @@
 import type { EnvironmentThreadShell } from "@deva/client-runtime/state/shell";
 import {
   rollUpThreadGroups,
+  threadGroupCardPart,
   threadGroupContent,
 } from "@deva/client-runtime/state/thread-group-rollup";
 import type { ThreadCoordinationState } from "@deva/client-runtime/state/thread-topology";
@@ -22,6 +23,7 @@ import { act, type ComponentProps, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
+import { countOpenQuestionsByThread } from "../../state/openQuestionCounts";
 import { makeThreadShellFixture } from "../../test-fixtures";
 import { createGroupScreenItemsCache } from "../home/home-group-items";
 import { buildThreadListItems, buildThreadListRowItems } from "./threadList";
@@ -700,6 +702,54 @@ describe("the group card row", () => {
     },
   };
 
+  it.each([
+    { status: "read", sample: quiet, label: "3h" },
+    {
+      status: "working",
+      sample: { ...quiet, thread: { ...quiet.thread, runtime: workingSample.thread.runtime } },
+      label: "Working",
+    },
+    { status: "unread", sample: doneSample, label: "Done" },
+  ])(
+    "keeps the $status parent under Needs a look when its listed child asks",
+    async ({ sample, label }) => {
+      const parent = sample.thread;
+      const child = makeThreadShellFixture({
+        environmentId,
+        id: ThreadId.make("child"),
+        hierarchyParentThreadId: parent.id,
+        group: parent.group,
+      });
+      const threads = [parent, child];
+      const key = `env:${parent.id}`;
+      const paths = [[`env:${child.id}`, key]];
+      state.questions.value = new Map(countOpenQuestionsByThread(paths));
+      const rollup = rollUpThreadGroups({
+        threads,
+        open: [threads],
+        snoozed: [],
+        settled: [],
+        coordination: new Map(),
+        openQuestionPaths: paths,
+        pendingSyncKeys: new Set(),
+        staleEnvironmentIds: new Set(),
+      });
+      expect(rollup.tiles[0]?.needsYou).toBe(1);
+      expect(rollup.needsYou).toEqual([child]);
+      const groupCardState = rollup.stateByThreadKey.get(key)!;
+      const groupCardPart = threadGroupCardPart(groupCardState);
+      expect(groupCardPart).toBe("needs-a-look");
+      const result = await row(sample, {
+        ...phone,
+        groupCardPart,
+        groupCardState,
+        groupCardHideMachine: true,
+      });
+      expect(result.text).toBe("[questionmark.circle.fill] TITLE Needs you");
+      expect(result.name).toBe(`${parent.title}, ${label}, Needs you · 1, Studio`);
+    },
+  );
+
   it("shows the state icon on the left, specific words under Needs a look, timer for Working, and nothing for Done", async () => {
     const ask = await row(approvalSample, {
       ...phone,
@@ -936,7 +986,7 @@ describe("the group card row", () => {
         snoozed: layout.parkedThreads.snoozed,
         settled: layout.parkedThreads.settled,
         coordination: layout.coordinationByThreadKey,
-        openQuestionCounts: new Map(),
+        openQuestionPaths: [],
         pendingSyncKeys: new Set(),
         staleEnvironmentIds: new Set(),
       });

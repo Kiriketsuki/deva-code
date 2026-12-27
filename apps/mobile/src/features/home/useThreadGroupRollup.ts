@@ -5,11 +5,11 @@ import { useAtomValue } from "@effect/atom-react";
 import { Atom } from "effect/reactivity";
 import { useMemo } from "react";
 
-import { openQuestionCountsAtom } from "../../state/coordinatorQueues";
+import { openQuestionPathsAtom } from "../../state/coordinatorQueues";
 import { pendingSyncThreadKeysAtom, staleThreadRowEnvironmentIdsAtom } from "../../state/threads";
 import type { ThreadListLayout } from "../threads/threadList";
 
-const NO_COUNTS_ATOM = Atom.make((): ReadonlyMap<string, number> => new Map());
+const NO_PATHS_ATOM = Atom.make((): string[][] => []);
 const NO_KEYS_ATOM = Atom.make((): ReadonlySet<string> => new Set());
 const NO_ENVIRONMENTS_ATOM = Atom.make((): ReadonlySet<EnvironmentId> => new Set());
 
@@ -22,7 +22,7 @@ export function useThreadGroupRollup(input: {
   const { enabled, threads } = input;
   const { workspaceSections, parkedThreads, coordinationByThreadKey } = input.layout;
   // The sidebar and the list of threads show no tiles, so they subscribe to nothing here.
-  const openQuestionCounts = useAtomValue(enabled ? openQuestionCountsAtom : NO_COUNTS_ATOM);
+  const paths = useAtomValue(enabled ? openQuestionPathsAtom : NO_PATHS_ATOM);
   const pendingSyncKeys = useAtomValue(enabled ? pendingSyncThreadKeysAtom : NO_KEYS_ATOM);
   const staleEnvironmentIds = useAtomValue(
     enabled ? staleThreadRowEnvironmentIdsAtom : NO_ENVIRONMENTS_ATOM,
@@ -36,7 +36,7 @@ export function useThreadGroupRollup(input: {
             snoozed: parkedThreads.snoozed,
             settled: parkedThreads.settled,
             coordination: coordinationByThreadKey,
-            openQuestionCounts,
+            openQuestionPaths: paths,
             pendingSyncKeys,
             staleEnvironmentIds,
           })
@@ -47,7 +47,7 @@ export function useThreadGroupRollup(input: {
       workspaceSections,
       parkedThreads,
       coordinationByThreadKey,
-      openQuestionCounts,
+      paths,
       pendingSyncKeys,
       staleEnvironmentIds,
     ],
