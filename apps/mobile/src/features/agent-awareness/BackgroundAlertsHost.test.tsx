@@ -18,15 +18,15 @@ function setup() {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const root = createRoot(document.createElement("div"));
   const service = {
-    running: vi.fn(() => false),
+    confirm: vi.fn(async () => true),
     start: vi.fn(async () => true),
-    stop: vi.fn(async () => {}),
+    stop: vi.fn(async (_forget?: boolean) => {}),
   };
   const status = vi.fn<(status: BackgroundAlertsStatus) => void>();
-  function Host({ enabled }: { enabled: boolean }) {
+  function Host({ enabled, ready }: { enabled: boolean; ready: boolean }) {
     useBackgroundAlerts(
       {
-        ready: true,
+        ready,
         android: true,
         active: true,
         enabled,
@@ -42,7 +42,8 @@ function setup() {
   return {
     ...service,
     status,
-    render: (enabled: boolean) => act(async () => root.render(<Host enabled={enabled} />)),
+    render: (enabled: boolean, ready = true) =>
+      act(async () => root.render(<Host enabled={enabled} ready={ready} />)),
     hide: () => act(async () => root.render(null)),
     async [Symbol.asyncDispose]() {
       await act(async () => root.unmount());
@@ -66,6 +67,8 @@ it.each(["unmount", "off"])(
     await act(async () => pending.resolve(false));
     expect(screen.start).toHaveBeenCalledTimes(2);
     expect(screen.status).toHaveBeenLastCalledWith("running");
+    // Only "off" forgets that alerts are wanted. An unmount also comes with a swipe or a reload.
+    expect(screen.stop).toHaveBeenCalledWith(...(reason === "off" ? [true] : []));
   },
 );
 
@@ -73,7 +76,6 @@ it.each(["unmount", "off"])("queues a new start behind a pending stop after %s",
   await using screen = setup();
   let running = true;
   const stopped = Promise.withResolvers<void>();
-  screen.running.mockImplementation(() => running);
   screen.stop.mockImplementation(() =>
     stopped.promise.then(() => {
       running = false;
@@ -92,6 +94,17 @@ it.each(["unmount", "off"])("queues a new start behind a pending stop after %s",
   await act(async () => stopped.resolve());
   expect(running).toBe(true);
   expect(screen.status).toHaveBeenLastCalledWith("running");
+});
+
+it("stops on off before the servers load, and says nothing else until they do", async () => {
+  await using screen = setup();
+  await screen.render(true, false);
+  for (const call of [screen.start, screen.confirm, screen.stop, screen.status])
+    expect(call).not.toHaveBeenCalled();
+  await screen.render(false, false);
+  expect(screen.stop).toHaveBeenCalledExactlyOnceWith(true);
+  expect(screen.status).toHaveBeenLastCalledWith("off");
+  expect(screen.start).not.toHaveBeenCalled();
 });
 
 it("cancels alarm and releases lock on sign-out even with a missing independently paired server, while preserving local-only operation", () => {
@@ -477,6 +490,26 @@ it("records same-process swipe stop once on reopen and saves alarm retries only 
   fireAppActive();
   await Promise.resolve();
   expect(saveHistory).toHaveBeenCalledTimes(3);
+
+  // The app stopped, and the alerts did not start at the next open. Each gap makes one line.
+  const stopped = { startedAt: now, endedAt: now + 60_000, cause: "system", mayBeBattery: false };
+  const late = {
+    ...stopped,
+    startedAt: now + 60_000,
+    endedAt: now + 180_000,
+    cause: "not-started",
+  };
+  const waiting = [stopped, late];
+  readStop.mockImplementation(() => (waiting[0] as never) ?? null);
+  clearStop.mockImplementation(() => void waiting.shift());
+  now = late.endedAt;
+  fireAppActive();
+  await vi.waitFor(() => expect(waiting).toEqual([]));
+  expect(saveHistory).toHaveBeenCalledTimes(5);
+  expect(saveHistory.mock.calls[4]?.[0]?.slice(0, 2)).toEqual([
+    { kind: "app-stopped", ...late },
+    { kind: "app-stopped", ...stopped },
+  ]);
 
   bridge.detach();
 });

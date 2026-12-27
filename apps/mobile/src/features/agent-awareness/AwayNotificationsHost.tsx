@@ -88,17 +88,22 @@ function AlertSubscription({ environmentId }: { environmentId: EnvironmentId }) 
   return null;
 }
 
-export function AwayNotificationsHost({ navigate }: { navigate: (href: string) => void }) {
+export function AwayAlertSubscriptions() {
   const ids = useAtomValue(connectedEnvironmentIdsAtom);
+  return ids.map((environmentId) => (
+    <AlertSubscription key={environmentId} environmentId={environmentId} />
+  ));
+}
+
+export function AwayNotificationsHost({ navigate }: { navigate: (href: string) => void }) {
   const [card, setCard] = useAtom(awayCardAtom);
   const selected = useAtomValue(selectedDigestAtom);
   const next = useAtomValue(pendingDigestsAtom).find((entry) => entry.key === selected);
   return (
     // This host is outside the navigator, and the media viewers in its cards read navigation.
     <NavigationContainerRefContext value={rootNavigationRef}>
-      {ids.map((environmentId) => (
-        <AlertSubscription key={environmentId} environmentId={environmentId} />
-      ))}
+      {/* Android mounts these in AndroidAlertHosts. */}
+      {Platform.OS === "android" ? null : <AwayAlertSubscriptions />}
       {card ? (
         <CardSheet key={card.needsYouId} target={card} close={() => setCard(null)} />
       ) : next ? (

@@ -18,8 +18,8 @@ export type BackgroundAlertsStatus =
   | "running"
   | "refused";
 
-export function backgroundAlertsPlan(input: Conditions & { readonly running: boolean }): {
-  readonly action: "start" | "stop" | "none";
+export function backgroundAlertsPlan(input: Conditions): {
+  readonly action: "start" | "confirm" | "stop" | "none";
   readonly status: BackgroundAlertsStatus;
 } {
   if (!input.android) return { action: "none", status: "off" };
@@ -31,25 +31,26 @@ export function backgroundAlertsPlan(input: Conditions & { readonly running: boo
   if (!input.hasMachine) return { action, status: "machine" };
   // A previous stop may still be queued. Start on that same queue even if the service looks live.
   if (input.active) return { action: "start", status: "starting" };
-  return { action: "none", status: input.running ? "running" : "refused" };
+  // Android ends an early service that nobody confirms. A start is not possible from here.
+  return { action: "confirm", status: "starting" };
 }
 
 interface BackgroundAlertsService {
-  running(): boolean;
+  /** Keeps an early service. It resolves to false if none runs. */
+  confirm(): Promise<boolean>;
   start(): Promise<boolean>;
-  stop(): Promise<void> | undefined;
+  /** `forget` also stops the early start at the next open. An unmount does not forget. */
+  stop(forget?: boolean): Promise<void> | undefined;
 }
 
 export async function syncBackgroundAlerts(
   input: Conditions,
   service: BackgroundAlertsService,
 ): Promise<BackgroundAlertsStatus> {
-  const plan = backgroundAlertsPlan({
-    ...input,
-    running: input.android && !input.active && service.running(),
-  });
-  if (plan.action === "stop") await service.stop();
+  const plan = backgroundAlertsPlan(input);
+  if (plan.action === "stop") await service.stop(true);
   if (plan.action === "start") return (await service.start()) ? "running" : "refused";
+  if (plan.action === "confirm") return (await service.confirm()) ? "running" : "refused";
   return plan.status;
 }
 
@@ -71,7 +72,8 @@ export function useBackgroundAlerts(
 
   // oxlint-disable-next-line deva/no-unreasoned-state-sync -- Keep the service in sync with Android permission, saved machines and visibility.
   useEffect(() => {
-    if (!ready) return;
+    // "Off" needs no list of servers, which can fail to load.
+    if (!ready && enabled !== false) return;
     let current = true;
     void syncBackgroundAlerts(
       { active, android, channel, enabled, granted, hasMachine },

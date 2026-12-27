@@ -38,7 +38,11 @@ internal object BackgroundFrames : ChoreographerProvider {
   }
 
   override fun getChoreographer(): ChoreographerProvider.Choreographer =
-    BackgroundFrameSource(Display(), MainClock()).also { source = it }
+    BackgroundFrameSource(Display(), MainClock()).also {
+      source = it
+      // An early service can run before React Native asks for the source.
+      if (BackgroundAlertsService.running) setServiceRunning(true)
+    }
 
   fun setServiceRunning(running: Boolean) {
     val frames = source ?: return

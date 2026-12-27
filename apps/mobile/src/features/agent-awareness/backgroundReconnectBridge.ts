@@ -97,7 +97,9 @@ export function attachBackgroundLossHistoryBridge(options: BackgroundLossHistory
       if (!ok) return;
       saved = snapshot;
       clearAcked(snapshot, stopInSnapshot);
-      if (!detached && history !== saved) flush();
+      // Android can hold a second stop behind the one that it just cleared.
+      if (stopInSnapshot !== null) onEvent();
+      else flush();
     };
     try {
       void Promise.resolve(options.saveHistory(snapshot)).then(onDone, () => onDone(false));

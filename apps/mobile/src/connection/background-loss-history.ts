@@ -31,6 +31,7 @@ export const BackgroundAppStopCauseSchema = Schema.Literals([
   "anr",
   "update",
   "unknown",
+  "not-started",
 ]);
 export type BackgroundAppStopCause = typeof BackgroundAppStopCauseSchema.Type;
 
@@ -104,7 +105,9 @@ export function shouldShowBatteryHint(
   entries: ReadonlyArray<BackgroundLossEntry>,
   battery: AndroidBatterySettingsState | null,
 ): boolean {
-  const latestStop = entries.find((e): e is AppStoppedHistoryEntry => e.kind === "app-stopped");
+  const latestStop = entries.find(
+    (e): e is AppStoppedHistoryEntry => e.kind === "app-stopped" && e.cause !== "not-started",
+  );
   return Boolean(
     battery &&
     latestStop?.mayBeBattery &&

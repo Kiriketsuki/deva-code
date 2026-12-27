@@ -9,7 +9,8 @@ import type {
 interface AndroidAgentNotifications {
   startBackgroundAlerts?(channel: string, title: string): Promise<boolean>;
   stopBackgroundAlerts?(): Promise<void>;
-  backgroundAlertsRunning?(): boolean;
+  forgetBackgroundAlerts?(): Promise<void>;
+  confirmBackgroundAlerts?(): Promise<boolean>;
   syncBackgroundReconnectAlarm?(alertsActive: boolean, missingIds: ReadonlyArray<string>): boolean;
   finishBackgroundReconnectAttempt?(): void;
   readBackgroundStop?(allowFinalize: boolean): AndroidBackgroundStop | null;
@@ -33,13 +34,14 @@ const native =
     ? requireOptionalNativeModule<AndroidAgentNotifications>("T3AgentNotifications")
     : null;
 
-function stopBackgroundAlerts() {
+function stopBackgroundAlerts(forget = false) {
+  if (forget && native?.forgetBackgroundAlerts) return native.forgetBackgroundAlerts();
   return native?.stopBackgroundAlerts?.();
 }
 
 export function androidBackgroundAlerts(channel: string, title: string) {
   return {
-    running: () => native?.backgroundAlertsRunning?.() ?? false,
+    confirm: async () => (await native?.confirmBackgroundAlerts?.()) ?? false,
     start: async () => (await native?.startBackgroundAlerts?.(channel, title)) ?? false,
     stop: stopBackgroundAlerts,
   };

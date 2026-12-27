@@ -8,17 +8,12 @@ const ready = {
   channel: null,
   hasMachine: true,
   active: true,
-  running: false,
 };
 
 describe("background alerts", () => {
   it("defaults to on and only starts while visible", () => {
     expect(backgroundAlertsPlan(ready)).toEqual({ action: "start", status: "starting" });
-    expect(backgroundAlertsPlan({ ...ready, active: false }).action).toBe("none");
-    expect(backgroundAlertsPlan({ ...ready, active: false, running: true })).toEqual({
-      action: "none",
-      status: "running",
-    });
+    expect(backgroundAlertsPlan({ ...ready, active: false }).action).toBe("confirm");
   });
 
   it.each([
@@ -27,7 +22,7 @@ describe("background alerts", () => {
     [{ channel: "blocked" }, "channel"],
     [{ hasMachine: false }, "machine"],
   ] as const)("stops when a condition ends in the background %o", (change, status) => {
-    expect(backgroundAlertsPlan({ ...ready, ...change, running: true, active: false })).toEqual({
+    expect(backgroundAlertsPlan({ ...ready, ...change, active: false })).toEqual({
       action: "stop",
       status,
     });
@@ -35,7 +30,7 @@ describe("background alerts", () => {
   });
 
   it("allows an absent channel and resumes after Android restores a blocked one", async () => {
-    const native = { start: vi.fn(async () => true), stop: vi.fn(), running: () => false };
+    const native = { start: vi.fn(async () => true), stop: vi.fn(), confirm: vi.fn() };
     expect(await syncBackgroundAlerts(ready, native)).toBe("running");
     expect(await syncBackgroundAlerts({ ...ready, channel: "blocked" }, native)).toBe("channel");
     expect(native.stop).toHaveBeenCalledOnce();
@@ -44,21 +39,30 @@ describe("background alerts", () => {
   });
 
   it("does not touch the native module on iOS", async () => {
-    const native = { start: vi.fn(), stop: vi.fn(), running: vi.fn() };
+    const native = { start: vi.fn(), stop: vi.fn(), confirm: vi.fn() };
     expect(await syncBackgroundAlerts({ ...ready, android: false }, native)).toBe("off");
     for (const fn of Object.values(native)) expect(fn).not.toHaveBeenCalled();
   });
 
   it("cancels an outstanding start even before the service reports running", async () => {
-    const native = { start: vi.fn(), stop: vi.fn(), running: () => false };
+    const native = { start: vi.fn(), stop: vi.fn(), confirm: vi.fn() };
     expect(await syncBackgroundAlerts({ ...ready, enabled: false }, native)).toBe("off");
     expect(native.stop).toHaveBeenCalledOnce();
   });
 
   it("reports the real outcome of a start request", async () => {
-    const native = { start: vi.fn(), stop: vi.fn(), running: () => false };
+    const native = { start: vi.fn(), stop: vi.fn(), confirm: vi.fn() };
     native.start.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
     expect(await syncBackgroundAlerts(ready, native)).toBe("refused");
     expect(await syncBackgroundAlerts(ready, native)).toBe("running");
+  });
+
+  it("confirms an early service in the background and starts none there", async () => {
+    const native = { start: vi.fn(), stop: vi.fn(), confirm: vi.fn() };
+    native.confirm.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    expect(await syncBackgroundAlerts({ ...ready, active: false }, native)).toBe("running");
+    expect(await syncBackgroundAlerts({ ...ready, active: false }, native)).toBe("refused");
+    expect(native.start).not.toHaveBeenCalled();
+    expect(native.stop).not.toHaveBeenCalled();
   });
 });

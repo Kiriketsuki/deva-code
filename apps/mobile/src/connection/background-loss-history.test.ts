@@ -476,6 +476,16 @@ describe("background loss history", () => {
     expect(shouldShowBatteryHint(history, unrestricted)).toBe(false);
     expect(shouldShowBatteryHint(history, xiaomiUnrestricted)).toBe(false);
 
+    // Alerts that did not start at the next open are no stop, so the hint stays.
+    const missed = {
+      kind: "app-stopped",
+      startedAt: end,
+      endedAt: end + MINUTE,
+      cause: "not-started",
+      mayBeBattery: false,
+    } as const;
+    expect(shouldShowBatteryHint([missed, ...history], restricted)).toBe(true);
+
     // Newer user stop (Force stop / Recents) does not blame battery.
     const userStopEnd = end + 5 * MINUTE;
     history = tracker.reconcile(history, {

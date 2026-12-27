@@ -33,7 +33,13 @@ class T3AgentNotificationsModule : Module() {
       BackgroundAlertsService.stop()
     }.runOnQueue(Queues.MAIN)
 
-    Function("backgroundAlertsRunning") { BackgroundAlertsService.running }
+    AsyncFunction("forgetBackgroundAlerts") {
+      BackgroundAlertsService.forget(appContext.reactContext)
+    }.runOnQueue(Queues.MAIN)
+
+    AsyncFunction("confirmBackgroundAlerts") { promise: Promise ->
+      BackgroundAlertsService.confirm(promise)
+    }.runOnQueue(Queues.MAIN)
 
     Function("syncBackgroundReconnectAlarm") { alertsActive: Boolean, missingIds: List<String> ->
       appContext.reactContext?.let {

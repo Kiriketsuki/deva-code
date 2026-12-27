@@ -2112,6 +2112,13 @@
   "0527b08de662b42c": ["App stopped responding from ", ["start"], " to ", ["end"]],
   "bc91ee4a42b8abb1": ["App updated from ", ["start"], " to ", ["end"]],
   "545860e5a3bda1cf": ["App was not running from ", ["start"], " to ", ["end"]],
+  "05cd1a4a4ece9058": "Background alerts did not start",
+  "af79e6429330114a": [
+    "Background alerts did not start. They were off from ",
+    ["start"],
+    " to ",
+    ["end"]
+  ],
   "7a2f5c78c3ce0c0a": ["Lost since ", ["start"]],
   "033359db8695addc": [["server"], ": lost since ", ["start"]],
   "21cfd93a0db27e07": [
