@@ -16,6 +16,7 @@ import * as HostProcess from "@deva/shared/HostProcess";
 
 import * as SourceControlHost from "@deva/source-control-core/server/SourceControlHost";
 import {
+  type HostAccountChoice,
   hostAccountsFor,
   readSourceControlHostSettings,
 } from "@deva/source-control-core/shared/definition";
@@ -206,6 +207,8 @@ export function environmentToken(
   }
   return null;
 }
+
+const settingsKey = (choice: HostAccountChoice | undefined) => JSON.stringify(choice ?? null);
 
 /** @public */
 export const make = Effect.gen(function* () {
@@ -420,7 +423,7 @@ export const make = Effect.gen(function* () {
       const ruledAccounts = hostAccountsFor({ enabled: true, ...rules }, repository);
       const learned =
         chosenAccounts === undefined && repository
-          ? yield* learnedLogins.get(host, repository, JSON.stringify(choice ?? null))
+          ? yield* learnedLogins.get(host, repository, settingsKey(choice))
           : undefined;
       // A login a read proved ranks below every rule and above the host's own login.
       const accounts = chosenAccounts ?? [

@@ -1654,7 +1654,10 @@ const make = Effect.gen(function* () {
             return { viewer, kept: repository === undefined || (yield* inScope(repository)) };
           });
           return viewerOfScope.pipe(
-            Effect.flatMap((answer) => (answer.kept ? Effect.succeed(answer) : viewerOfScope)),
+            Effect.filterOrElse(
+              ({ kept }) => kept,
+              () => viewerOfScope,
+            ),
             Effect.map(({ viewer, kept }) => ({
               kept,
               host,
@@ -2130,6 +2133,7 @@ const make = Effect.gen(function* () {
                         cursorViewer(project, viewer),
                       )
                     : null,
+                viewer,
               });
             },
             { concurrency: REPOSITORY_CONCURRENCY },

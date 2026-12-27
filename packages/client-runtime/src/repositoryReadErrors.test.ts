@@ -55,12 +55,14 @@ it("keeps computers, owners and reasons apart", () => {
     unreadable("sample-org/slow", { reason: "rate-limited" }),
     unreadable("sample-org/locked", { reason: "forbidden", signOnRequired: true }),
   ]);
-  expect(groups.map(({ environmentId, owner, reason, names }) => [
-    environmentId,
-    owner,
-    reason,
-    names.length,
-  ])).toEqual([
+  expect(
+    groups.map(({ environmentId, owner, reason, names }) => [
+      environmentId,
+      owner,
+      reason,
+      names.length,
+    ]),
+  ).toEqual([
     ["office", "sample-org", "no-access", 2],
     ["laptop", "sample-org", "no-access", 1],
     ["office", "other-org", "no-access", 1],

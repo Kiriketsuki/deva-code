@@ -65,7 +65,9 @@ function RepositoryReadErrorLine({
             <Button
               size="xs"
               variant="outline"
-              render={<Link to="/settings/source-control" search={{ machine: group.environmentId }} />}
+              render={
+                <Link to="/settings/source-control" search={{ machine: group.environmentId }} />
+              }
             >
               <T>Choose account</T>
             </Button>

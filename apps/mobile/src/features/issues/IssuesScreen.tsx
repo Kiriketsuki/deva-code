@@ -264,13 +264,13 @@ export function IssuesScreen(
   const notices = [
     // An environment that failed while another answered: its issues are missing from the rows.
     ...(entries.length > 0 && list.error ? [list.error] : []),
-    ...groups.flatMap((group) => [
-      ...(group.tracker.configured
+    ...groups.flatMap((group) =>
+      group.tracker.configured
         ? []
         : [
             `${group.tracker.host}: ${group.tracker.detail === null ? gt`This tracker cannot be read.` : issueTrackerDetailText(group.tracker.detail, messages)}`,
-          ]),
-    ]),
+          ],
+    ),
   ];
 
   const paneRole = usePaneRole();
@@ -573,32 +573,32 @@ export function IssuesScreen(
         ListFooterComponent={
           <>
             {loadingMore ? (
-                <View className="items-center py-5">
-                  <AppActivityIndicator
-                    colorClassName="accent-icon"
-                    accessibilityLabel={gt`Loading more issues`}
-                  />
-                </View>
-              ) : needsRetry ? (
-                <View className="items-center gap-2 px-8 py-4">
-                  {moreFailure ? (
-                    <Text className="text-xs text-foreground-muted">{moreFailure}</Text>
-                  ) : null}
-                  <Button
-                    label={gt`Try again`}
-                    accessibilityLabel={gt`Retry loading more issues`}
-                    onPress={() => void loadMore(true)}
-                  />
-                </View>
-              ) : continuable.length > 0 ? (
-                // A filtered page can be too short to scroll, which leaves nothing to reach the end of.
-                <View className="items-center py-4">
-                  <Button
-                    label={gt`Load more`}
-                    accessibilityLabel={gt`Load more issues`}
-                    onPress={() => void loadMore()}
-                  />
-                </View>
+              <View className="items-center py-5">
+                <AppActivityIndicator
+                  colorClassName="accent-icon"
+                  accessibilityLabel={gt`Loading more issues`}
+                />
+              </View>
+            ) : needsRetry ? (
+              <View className="items-center gap-2 px-8 py-4">
+                {moreFailure ? (
+                  <Text className="text-xs text-foreground-muted">{moreFailure}</Text>
+                ) : null}
+                <Button
+                  label={gt`Try again`}
+                  accessibilityLabel={gt`Retry loading more issues`}
+                  onPress={() => void loadMore(true)}
+                />
+              </View>
+            ) : continuable.length > 0 ? (
+              // A filtered page can be too short to scroll, which leaves nothing to reach the end of.
+              <View className="items-center py-4">
+                <Button
+                  label={gt`Load more`}
+                  accessibilityLabel={gt`Load more issues`}
+                  onPress={() => void loadMore()}
+                />
+              </View>
             ) : null}
             <RepositoryReadErrors
               key={listKey}

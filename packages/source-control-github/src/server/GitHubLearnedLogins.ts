@@ -26,7 +26,9 @@ const ownerOf = (repository: string) => repository.split("/")[0] ?? "";
 const keyOf = (repository: string) => repository.trim().toLowerCase();
 
 const withEntry = <Value>(map: ReadonlyMap<string, Value>, key: string, value: Value) =>
-  new Map([...[...map].filter(([held]) => held !== key), [key, value] as const].slice(-MEMORY_LIMIT));
+  new Map(
+    [...[...map].filter(([held]) => held !== key), [key, value] as const].slice(-MEMORY_LIMIT),
+  );
 
 const without = <Value>(
   map: ReadonlyMap<string, Value>,
@@ -71,7 +73,7 @@ export const layer = Layer.effect(
       });
 
     return GitHubLearnedLogins.of({
-      get: (rawHost, rawRepository, settings) =>
+      get: Effect.fn("GitHubLearnedLogins.get")((rawHost, rawRepository, settings) =>
         Ref.modify(memory, (hosts) => {
           const host = normalizeHost(rawHost);
           const held = hosts.get(host);
@@ -84,7 +86,8 @@ export const layer = Layer.effect(
             hosts,
           ];
         }),
-      remember: (host, rawRepository, login) =>
+      ),
+      remember: Effect.fn("GitHubLearnedLogins.remember")((host, rawRepository, login) =>
         change(host, (held) => {
           const repository = keyOf(rawRepository);
           const owner = ownerOf(repository);
@@ -92,7 +95,8 @@ export const layer = Layer.effect(
             ? { ...held, repositories: withEntry(held.repositories, repository, login) }
             : { ...held, owners: withEntry(held.owners, owner, { login, repository }) };
         }),
-      forget: (host, rawRepository) =>
+      ),
+      forget: Effect.fn("GitHubLearnedLogins.forget")((host, rawRepository) =>
         change(host, (held) => {
           const repository = keyOf(rawRepository);
           return {
@@ -101,14 +105,17 @@ export const layer = Layer.effect(
             owners: without(held.owners, (_, owner) => owner.repository === repository),
           };
         }),
-      forgetHost: (host) =>
+      ),
+      forgetHost: Effect.fn("GitHubLearnedLogins.forgetHost")((host) =>
         Ref.update(memory, (hosts) => without(hosts, (key) => key === normalizeHost(host))),
-      forgetLogin: (host, login) =>
+      ),
+      forgetLogin: Effect.fn("GitHubLearnedLogins.forgetLogin")((host, login) =>
         change(host, (held) => ({
           ...held,
           repositories: without(held.repositories, (_, value) => value === login),
           owners: without(held.owners, (_, owner) => owner.login === login),
         })),
+      ),
     });
   }),
 );

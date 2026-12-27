@@ -973,8 +973,12 @@ export const make = Effect.gen(function* () {
     const page = yield* provider.listChangeRequests(
       moved ? { ...input, viewer, cursor: undefined } : input,
     );
-    // The listing that names a missing repository cannot serve a text query, and search is silent.
-    if (page.items.length === 0 && input.cursor === undefined && input.query?.trim()) {
+    // Search is silent about a repository the login cannot see. The listing would name it, but it
+    // serves neither a text query nor a later page.
+    if (
+      page.items.length === 0 &&
+      ((input.cursor !== undefined && !moved) || (input.query?.trim() ?? "") !== "")
+    ) {
       yield* reads
         .requireVisible(input.host, input.repository)
         .pipe(Effect.mapError(fail("listChangeRequests")));
@@ -982,10 +986,7 @@ export const make = Effect.gen(function* () {
     return moved ? { ...page, viewer } : page;
   });
 
-  const searchAcross = owned(
-    provider.listChangeRequestsAcross,
-    (input) => input.repositories[0],
-  );
+  const searchAcross = owned(provider.listChangeRequestsAcross, (input) => input.repositories[0]);
   /**
    * One search carries one login. A repository whose login has moved since the caller grouped it
    * is read on its own, which also names the right viewer.

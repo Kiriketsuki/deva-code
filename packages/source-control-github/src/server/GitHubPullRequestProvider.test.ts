@@ -25,7 +25,7 @@ const mockApi = (api: Parameters<typeof mockGitHubPullRequestApi>[0]) =>
     Layer.mock(GitHubRepositoryReads.GitHubRepositoryReads)({
       read: (_input, effect) => effect,
       requireVisible: () => Effect.void,
-      learnedLogin: () => Effect.succeed(undefined),
+      learnedLogin: () => Effect.undefined,
     }),
     Layer.mock(GitHubRequestPolicy.GitHubRequestPolicy)({
       withRepositoryAccount: (_input, effect) => effect,

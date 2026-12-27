@@ -354,30 +354,30 @@ export function PullRequestsScreen(
         ListFooterComponent={
           <>
             {result.loadingMore ? (
-                <View className="items-center py-5">
-                  <AppActivityIndicator
-                    colorClassName="accent-icon"
-                    accessibilityLabel={gt`Loading more pull requests`}
-                  />
-                </View>
-              ) : result.loadMoreError ? (
-                <View className="items-center gap-2 px-8 py-4">
-                  <Text className="text-xs text-foreground-muted">{result.loadMoreError}</Text>
-                  <Button
-                    label={gt`Try again`}
-                    accessibilityLabel={gt`Retry loading more pull requests`}
-                    onPress={() => void result.loadMore(true)}
-                  />
-                </View>
-              ) : result.hasMore ? (
-                // A filtered page can be too short to scroll, which leaves nothing to reach the end of.
-                <View className="items-center py-4">
-                  <Button
-                    label={gt`Load more`}
-                    accessibilityLabel={gt`Load more pull requests`}
-                    onPress={() => void result.loadMore()}
-                  />
-                </View>
+              <View className="items-center py-5">
+                <AppActivityIndicator
+                  colorClassName="accent-icon"
+                  accessibilityLabel={gt`Loading more pull requests`}
+                />
+              </View>
+            ) : result.loadMoreError ? (
+              <View className="items-center gap-2 px-8 py-4">
+                <Text className="text-xs text-foreground-muted">{result.loadMoreError}</Text>
+                <Button
+                  label={gt`Try again`}
+                  accessibilityLabel={gt`Retry loading more pull requests`}
+                  onPress={() => void result.loadMore(true)}
+                />
+              </View>
+            ) : result.hasMore ? (
+              // A filtered page can be too short to scroll, which leaves nothing to reach the end of.
+              <View className="items-center py-4">
+                <Button
+                  label={gt`Load more`}
+                  accessibilityLabel={gt`Load more pull requests`}
+                  onPress={() => void result.loadMore()}
+                />
+              </View>
             ) : null}
             <RepositoryReadErrors
               key={JSON.stringify(targets)}

@@ -69,65 +69,76 @@ const withService = <A, E, R>(
   );
 };
 
-it.effect("lists the pull requests of two private owners without a rule and without a warning", () =>
-  withService(
-    {
-      "sample-user/notes": { readers: ["personal"], pullRequests: [1] },
-      "sample-org/app": { readers: ["work"], pullRequests: [2] },
-      "sample-org/site": { readers: ["work"], pullRequests: [3] },
-    },
-    (service, github) =>
-      Effect.gen(function* () {
-        const rows = (result: Effect.Success<ReturnType<typeof service.list>>) =>
-          result.entries
-            .map((entry) => `${entry.repository}#${entry.number} ${entry.viewer}`)
-            .toSorted();
-        const wanted = ["sample-org/app#2 work", "sample-org/site#3 work", "sample-user/notes#1 personal"];
-        const first = yield* service.list({ state: "open" });
-        expect(first.errors).toEqual([]);
-        expect(rows(first)).toEqual(wanted);
+it.effect(
+  "lists the pull requests of two private owners without a rule and without a warning",
+  () =>
+    withService(
+      {
+        "sample-user/notes": { readers: ["personal"], pullRequests: [1] },
+        "sample-org/app": { readers: ["work"], pullRequests: [2] },
+        "sample-org/site": { readers: ["work"], pullRequests: [3] },
+      },
+      (service, github) =>
+        Effect.gen(function* () {
+          const rows = (result: Effect.Success<ReturnType<typeof service.list>>) =>
+            result.entries
+              .map((entry) => `${entry.repository}#${entry.number} ${entry.viewer}`)
+              .toSorted();
+          const wanted = [
+            "sample-org/app#2 work",
+            "sample-org/site#3 work",
+            "sample-user/notes#1 personal",
+          ];
+          const first = yield* service.list({ state: "open" });
+          expect(first.errors).toEqual([]);
+          expect(rows(first)).toEqual(wanted);
 
-        github.requests.length = 0;
-        const second = yield* service.list({ state: "open" });
-        expect(second.errors).toEqual([]);
-        expect(rows(second)).toEqual(wanted);
-        expect(github.questions()).toEqual([]);
-        // Nothing asks for a repository with the login that cannot see it.
-        expect(
-          github.requests.filter(
-            ({ login, what }) => login === "personal" && what.includes("sample-org"),
-          ),
-        ).toEqual([]);
-      }),
-  ),
+          github.requests.length = 0;
+          const second = yield* service.list({ state: "open" });
+          expect(second.errors).toEqual([]);
+          expect(rows(second)).toEqual(wanted);
+          expect(github.questions()).toEqual([]);
+          // Nothing asks for a repository with the login that cannot see it.
+          expect(
+            github.requests.filter(
+              ({ login, what }) => login === "personal" && what.includes("sample-org"),
+            ),
+          ).toEqual([]);
+        }),
+    ),
 );
 
-it.effect("reports host, repository, reason and tried logins for each unreadable repository", () => {
-  const names = Array.from({ length: 13 }, (_, index) => `sample-org/app-${index + 1}`);
-  return withService(
-    {
-      "sample-user/notes": { readers: ["personal"], pullRequests: [1] },
-      ...Object.fromEntries(names.map((name) => [name, { readers: [] }])),
-    },
-    (service) =>
-      Effect.gen(function* () {
-        const result = yield* service.list({ state: "open" });
-        expect(result.entries).toHaveLength(1);
-        expect(result.errors).toHaveLength(13);
-        expect(new Set(result.errors.map(({ repository }) => repository))).toEqual(new Set(names));
-        for (const error of result.errors) {
-          expect(error).toMatchObject({
-            provider: "github",
-            host: "github.com",
-            reason: "not-found",
-            triedAccounts: ["personal", "work"],
-          });
-          expect(error.message).toContain("could not be read");
-          expect(JSON.stringify(error)).not.toContain("secret-token");
-        }
-      }),
-  );
-});
+it.effect(
+  "reports host, repository, reason and tried logins for each unreadable repository",
+  () => {
+    const names = Array.from({ length: 13 }, (_, index) => `sample-org/app-${index + 1}`);
+    return withService(
+      {
+        "sample-user/notes": { readers: ["personal"], pullRequests: [1] },
+        ...Object.fromEntries(names.map((name) => [name, { readers: [] }])),
+      },
+      (service) =>
+        Effect.gen(function* () {
+          const result = yield* service.list({ state: "open" });
+          expect(result.entries).toHaveLength(1);
+          expect(result.errors).toHaveLength(13);
+          expect(new Set(result.errors.map(({ repository }) => repository))).toEqual(
+            new Set(names),
+          );
+          for (const error of result.errors) {
+            expect(error).toMatchObject({
+              provider: "github",
+              host: "github.com",
+              reason: "not-found",
+              triedAccounts: ["personal", "work"],
+            });
+            expect(error.message).toContain("could not be read");
+            expect(JSON.stringify(error)).not.toContain("secret-token");
+          }
+        }),
+    );
+  },
+);
 
 it.effect("starts a repository from the top when its cursor belongs to another login", () =>
   withService(

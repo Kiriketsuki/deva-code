@@ -184,15 +184,13 @@ describe("the login that can read a repository", () => {
   });
 
   it.effect("tries a new sign-in within a minute", () =>
-    run(
-      { "sample-org/app": { readers: ["third"], pullRequests: [2] } },
-      ({ github, instance }) =>
-        Effect.gen(function* () {
-          yield* Effect.flip(listOf(instance, "sample-org/app"));
-          github.state.logins = [DEFAULT, WORK, "third"];
-          yield* TestClock.adjust("61 seconds");
-          expect(numbers(yield* listOf(instance, "sample-org/app"))).toEqual([2]);
-        }),
+    run({ "sample-org/app": { readers: ["third"], pullRequests: [2] } }, ({ github, instance }) =>
+      Effect.gen(function* () {
+        yield* Effect.flip(listOf(instance, "sample-org/app"));
+        github.state.logins = [DEFAULT, WORK, "third"];
+        yield* TestClock.adjust("61 seconds");
+        expect(numbers(yield* listOf(instance, "sample-org/app"))).toEqual([2]);
+      }),
     ),
   );
 
@@ -251,8 +249,9 @@ describe("the login that can read a repository", () => {
   const refusal = (kind: FakeGitHubRefusal): Repositories => ({
     "sample-org/app": { readers: [WORK], refusals: { [DEFAULT]: kind }, pullRequests: [1] },
   });
-  for (const kind of ["rate-limited", "unavailable", "timeout"] as const) {
-    it.effect(`does not ask the other logins after "${kind}"`, () =>
+  it.effect.each(["rate-limited", "unavailable", "timeout"] as const)(
+    "does not ask the other logins after a refusal of kind %s",
+    (kind) =>
       run(refusal(kind), ({ github, instance }) =>
         Effect.gen(function* () {
           yield* Effect.flip(listOf(instance, "sample-org/app"));
@@ -260,8 +259,7 @@ describe("the login that can read a repository", () => {
           expect(github.requests.every(({ login }) => login === DEFAULT)).toBe(true);
         }),
       ),
-    );
-  }
+  );
 
   it.effect("treats a refusal of single sign-on as no access and names it", () =>
     run(
@@ -319,9 +317,7 @@ describe("choices of a person", () => {
   it.effect("keeps a saved token", () =>
     unread(github({}, { [HOST]: fakeGitHubToken(DEFAULT) }), {}),
   );
-  it.effect("keeps an environment token", () =>
-    unread({}, { GH_TOKEN: fakeGitHubToken(DEFAULT) }),
-  );
+  it.effect("keeps an environment token", () => unread({}, { GH_TOKEN: fakeGitHubToken(DEFAULT) }));
 
   it.effect("gives way to a new rule and forgets the learned login", () =>
     run(twoOwners, ({ instance, settings }) =>

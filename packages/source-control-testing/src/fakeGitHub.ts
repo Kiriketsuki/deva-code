@@ -7,7 +7,11 @@ import * as TestSourceControlHost from "./TestSourceControlHost.ts";
 
 /** How GitHub answers a login that has no access: 404, unless the test names another refusal. */
 export type FakeGitHubRefusal =
-  "not-found" | "single-sign-on" | "rate-limited" | "unavailable" | "timeout";
+  | "not-found"
+  | "single-sign-on"
+  | "rate-limited"
+  | "unavailable"
+  | "timeout";
 
 export interface FakeGitHubRepository {
   /** The logins that can read it. `public` stands for every login. */
@@ -33,6 +37,8 @@ export interface FakeGitHubRequest {
 }
 
 export const fakeGitHubToken = (login: string) => `secret-token-of-${login}`;
+
+const encodeJson = (value: unknown) => JSON.stringify(value);
 
 const PAGE_END = { hasNextPage: false, endCursor: null };
 const NO_NODES = { nodes: [] };
@@ -104,7 +110,7 @@ export function makeFakeGitHub(initial: FakeGitHubState) {
           tokenSource: "keyring",
         }));
         return TestSourceControlHost.processOutput(
-          JSON.stringify({ hosts: { "github.com": accounts } }),
+          encodeJson({ hosts: { "github.com": accounts } }),
         );
       }
       if (args.startsWith("auth token")) {
@@ -126,12 +132,15 @@ export function makeFakeGitHub(initial: FakeGitHubState) {
     return readers === "public" || readers?.includes(login) === true;
   };
 
-  const answer = (request: HttpClientRequest.HttpClientRequest, url: URL) => {
+  const answer = Effect.fn("FakeGitHub.answer")(function (
+    request: HttpClientRequest.HttpClientRequest,
+    url: URL,
+  ): Effect.Effect<HttpClientResponse.HttpClientResponse, HttpClientError.HttpClientError> {
     const json = (body: unknown, status = 200, headers: Record<string, string> = {}) =>
       Effect.succeed(
         HttpClientResponse.fromWeb(
           request,
-          new Response(JSON.stringify(body), {
+          new Response(encodeJson(body), {
             status,
             headers: { "content-type": "application/json", ...headers },
           }),
@@ -197,7 +206,7 @@ export function makeFakeGitHub(initial: FakeGitHubState) {
       const wanted = [...q.matchAll(/repo:(\S+)/g)].map((match) => match[1]!);
       const nodes = wanted
         .filter((repository) => canRead(repository, login))
-        .flatMap((repository) => {
+        .flatMap((repository): ReadonlyArray<unknown> => {
           const [name, held] = find(repository)!;
           return operation.startsWith("Issue")
             ? (held.issues ?? []).map((number) => issueRow(name, number, login))
@@ -228,7 +237,7 @@ export function makeFakeGitHub(initial: FakeGitHubState) {
       return json({ data: { repository: { pullRequests: { pageInfo: PAGE_END, nodes } } } });
     }
     return json({ data: {}, errors: [{ message: `No answer for ${operation}.` }] });
-  };
+  });
 
   return {
     state,

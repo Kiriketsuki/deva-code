@@ -66,7 +66,7 @@ const decodeAccess = Schema.decodeUnknownOption(
  * repository. A rate limit, a timeout and a network fault never count. The readers wrap the GitHub
  * error in their own, so this follows the causes.
  */
-export function isRepositoryRefusal(error: unknown, depth = 0): boolean {
+function isRepositoryRefusal(error: unknown, depth = 0): boolean {
   if (isNotFound(error)) return error.accessHint !== undefined;
   if (isResponseError(error)) return GitHubRequestPolicy.isForbiddenResponse(error);
   return (
@@ -404,11 +404,12 @@ export const make = Effect.gen(function* () {
   return GitHubRepositoryReads.of({
     read,
     requireVisible,
-    learnedLogin: (host, repository) =>
+    learnedLogin: Effect.fn("GitHubRepositoryReads.learnedLogin")((host, repository) =>
       credentials.get(host, repository).pipe(
         Effect.map((held) => (held.learned === true ? held.account : undefined)),
         Effect.orElseSucceed(() => undefined),
       ),
+    ),
   });
 });
 

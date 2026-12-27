@@ -176,7 +176,7 @@ function transport(httpClient: HttpClient.HttpClient) {
         Layer.mock(GitHubRepositoryReads.GitHubRepositoryReads)({
           read: (_input, effect) => effect,
           requireVisible: () => Effect.void,
-          learnedLogin: () => Effect.succeed(undefined),
+          learnedLogin: () => Effect.undefined,
         }),
       ),
     ),

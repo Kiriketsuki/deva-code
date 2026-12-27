@@ -18,7 +18,11 @@ export interface RepositoryReadError extends Omit<
 }
 
 export type RepositoryReadReason =
-  "no-access" | "single-sign-on" | "signed-out" | "rate-limited" | "other";
+  | "no-access"
+  | "single-sign-on"
+  | "signed-out"
+  | "rate-limited"
+  | "other";
 
 export interface RepositoryReadErrorGroup {
   readonly key: string;
@@ -167,7 +171,9 @@ export function repositoryReadErrorReason(
     case "signed-out":
       return resolve(msg`The computer has no working account for ${{ host }}.`);
     case "rate-limited":
-      return resolve(msg`${{ host }} limits the requests for now. The list reads them again later.`);
+      return resolve(
+        msg`${{ host }} limits the requests for now. The list reads them again later.`,
+      );
     case "other":
       return group.detail || resolve(msg("The server gave no reason."));
   }
