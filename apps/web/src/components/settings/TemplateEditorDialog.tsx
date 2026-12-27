@@ -759,6 +759,27 @@ function TemplateEditorForm({
 
           {showSuppressionCallout ? <ProviderSuppressionParityCallout /> : null}
 
+          <div className="flex items-center justify-between gap-4 rounded-lg border border-border/60 p-3">
+            <div className="space-y-0.5">
+              <Label render={<span />}>
+                <T>Extended workspace tools</T>
+              </Label>
+              <p className="text-xs text-muted-foreground">
+                <T>
+                  Show tools for project create and delete, theme, environment preferences, MCP
+                  server settings, and attachment upload. Only toolkits this template enables show
+                  them. Project and environment changes still require full access.
+                </T>
+              </p>
+            </div>
+            <Switch
+              checked={draft.extendedTools}
+              disabled={readOnly}
+              aria-label={gt`Extended workspace tools`}
+              onCheckedChange={(checked) => update({ extendedTools: checked })}
+            />
+          </div>
+
           <div className="grid gap-4 sm:grid-cols-2">
             <div className="grid gap-2">
               <Label render={<span />}>

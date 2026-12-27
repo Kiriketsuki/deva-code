@@ -216,6 +216,7 @@ export interface TemplateEditorDraft {
   readonly skillAllowlistText: string;
   readonly skillTagsText: string;
   readonly suppressNativeMcps: boolean;
+  readonly extendedTools: boolean;
   readonly childPolicyKind: ChildTemplatesPolicyKind;
   readonly explicitChildTemplateIds: ReadonlyArray<string>;
   readonly defaultRole: EnvironmentTemplateRole | null;
@@ -368,6 +369,7 @@ export function draftFromTemplate(template: EnvironmentTemplate): TemplateEditor
     skillAllowlistText: template.skills.allowlist.join(", "),
     skillTagsText: template.skills.tags.join(", "),
     suppressNativeMcps: template.suppressNativeMcps,
+    extendedTools: template.extendedTools,
     childPolicyKind,
     explicitChildTemplateIds: Array.isArray(template.allowChildTemplates)
       ? [...template.allowChildTemplates]
@@ -400,6 +402,7 @@ export function createBlankTemplateDraft(existingIds: ReadonlySet<string>): Temp
     skillAllowlistText: "",
     skillTagsText: "",
     suppressNativeMcps: true,
+    extendedTools: false,
     childPolicyKind: "attenuated",
     explicitChildTemplateIds: [],
     defaultRole: null,
@@ -498,6 +501,7 @@ export function templateFromDraft(draft: TemplateEditorDraft): EnvironmentTempla
       includeNativeSkills: draft.includeNativeSkills,
     },
     suppressNativeMcps: draft.suppressNativeMcps,
+    extendedTools: draft.extendedTools,
     allowChildTemplates,
     ...(draft.defaultProviderModel === undefined
       ? {}

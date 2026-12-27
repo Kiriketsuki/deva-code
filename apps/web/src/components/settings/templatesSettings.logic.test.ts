@@ -215,6 +215,7 @@ describe("templatesSettings.logic", () => {
         includeNativeSkills: false,
       },
       suppressNativeMcps: true,
+      extendedTools: false,
       allowChildTemplates: ["minimal", "research"],
       defaultRole: "test",
     });
@@ -224,6 +225,25 @@ describe("templatesSettings.logic", () => {
     expect(roundTripped.explicitChildTemplateIds).toEqual(["minimal", "research"]);
     expect(roundTripped.mcpServers).toEqual(["playwright"]);
     expect(parseTokenList("a, b\nA, c")).toEqual(["a", "b", "c"]);
+  });
+
+  it("keeps extendedTools through blank, clone, and save", () => {
+    const existing = new Set<string>();
+    expect(createBlankTemplateDraft(existing).extendedTools).toBe(false);
+    expect(
+      createClonedTemplateDraft(BUILTIN_ENVIRONMENT_TEMPLATES.coder, existing).extendedTools,
+    ).toBe(false);
+    const source: EnvironmentTemplate = {
+      ...BUILTIN_ENVIRONMENT_TEMPLATES.coder,
+      id: "admin",
+      name: "Admin",
+      builtIn: false,
+      extendedTools: true,
+    };
+    const cloned = createClonedTemplateDraft(source, existing);
+    expect(cloned.extendedTools).toBe(true);
+    expect(templateFromDraft(cloned).extendedTools).toBe(true);
+    expect(templateFromDraft({ ...cloned, extendedTools: false }).extendedTools).toBe(false);
   });
 
   describe("starterPrompt", () => {

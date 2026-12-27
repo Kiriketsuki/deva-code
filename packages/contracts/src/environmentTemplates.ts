@@ -170,6 +170,8 @@ export const EnvironmentTemplate = Schema.Struct({
     ),
   ),
   suppressNativeMcps: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  /** Shows the opt-in workspace admin tools to the thread. Discovery only: it grants no write access. */
+  extendedTools: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   allowChildTemplates: AllowChildTemplates.pipe(
     Schema.withDecodingDefault(Effect.succeed("attenuated" as const)),
   ),
@@ -205,6 +207,7 @@ const coderProfile = {
   },
   skills: { allowlist: [], tags: ["coding", "testing"], includeNativeSkills: false },
   suppressNativeMcps: true,
+  extendedTools: false,
   allowChildTemplates: "attenuated",
 } as const;
 const orchestratorProfile = {
@@ -227,6 +230,7 @@ const orchestratorProfile = {
   },
   skills: { allowlist: [], tags: ["orchestration"], includeNativeSkills: true },
   suppressNativeMcps: false,
+  extendedTools: false,
   allowChildTemplates: "all",
 } as const;
 const researchProfile = {
@@ -241,6 +245,7 @@ const researchProfile = {
   },
   skills: { allowlist: [], tags: ["research"], includeNativeSkills: false },
   suppressNativeMcps: true,
+  extendedTools: false,
   allowChildTemplates: "attenuated",
 } as const;
 export const CANONICAL_HIERARCHY_ROLE_TITLE_DEFAULTS: Partial<
@@ -273,6 +278,7 @@ export const BUILTIN_ENVIRONMENT_TEMPLATES: Readonly<
     devaToolkits: {},
     skills: { allowlist: [], tags: [], includeNativeSkills: true },
     suppressNativeMcps: false,
+    extendedTools: false,
     allowChildTemplates: "all",
   },
   minimal: {
@@ -288,6 +294,7 @@ export const BUILTIN_ENVIRONMENT_TEMPLATES: Readonly<
     },
     skills: { allowlist: [], tags: [], includeNativeSkills: false },
     suppressNativeMcps: true,
+    extendedTools: false,
     allowChildTemplates: "attenuated",
   },
   coder: {
@@ -331,6 +338,7 @@ export const BUILTIN_ENVIRONMENT_TEMPLATES: Readonly<
       includeNativeSkills: false,
     },
     suppressNativeMcps: true,
+    extendedTools: false,
     allowChildTemplates: "attenuated",
     hierarchyRole: "test",
     ...CANONICAL_HIERARCHY_ROLE_TITLE_DEFAULTS.test,

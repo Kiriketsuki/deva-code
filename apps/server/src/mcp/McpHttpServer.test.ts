@@ -4,6 +4,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   EnvironmentId,
+  EnvironmentTemplateId,
   EventId,
   OrchestratorMcpFailure,
   ProjectId,
@@ -1347,6 +1348,136 @@ it.effect("offers opt-in tools to a thread only when its request names the exten
       });
       // The CLI and other clients outside a thread need no opt-in.
       expect(yield* probe(clientToken)).toEqual({ listed: ["admin_tool"], ok: true });
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("offers opt-in tools to a thread whose environment template opts in", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const registryContext = yield* Layer.build(layerSessionRegistry);
+      const registry = Context.get(registryContext, McpSessionRegistry.McpSessionRegistry);
+      const sessionsContext = yield* Layer.build(McpProviderSessions.layer);
+      const sessions = Context.get(sessionsContext, McpProviderSessions.McpProviderSessions);
+      const autoThreadId = ThreadId.make("thread-template-auto");
+      /** Issues a token for a thread and records its session tools as a prepared session would. */
+      const issueWithTools = (name: string, extendedTools: boolean) =>
+        Effect.gen(function* () {
+          const issued = yield* registry.issue({
+            threadId: ThreadId.make(name),
+            providerInstanceId: ProviderInstanceId.make("codex"),
+            capabilities: new Set(["orchestration"]),
+          });
+          yield* sessions.set({
+            ...issued.config,
+            tools: {
+              templateId: EnvironmentTemplateId.make(extendedTools ? "admin" : "default"),
+              ...(extendedTools ? { extendedTools: true as const } : {}),
+              servers: [],
+              disabledSkills: [],
+              fingerprint: extendedTools ? "fp-admin" : "",
+            },
+          });
+          return issued.config.authorizationHeader.slice("Bearer ".length);
+        });
+      const optedInToken = yield* issueWithTools("thread-template-opt-in", true);
+      const defaultToken = yield* issueWithTools("thread-template-default", false);
+      const autoToken = yield* issueWithTools(autoThreadId, true);
+      const AdminToolkit = Toolkit.make(
+        Tool.make("admin_tool", {
+          description: "Changes a setting few threads need.",
+          success: Schema.Struct({ ok: Schema.Boolean }),
+          failure: OrchestratorMcpFailure,
+          failureMode: "return",
+          dependencies: [
+            McpInvocationContext.McpInvocationContext,
+            ThreadManagementService.ThreadManagementService,
+          ],
+        }).annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromThreadsUnlessOptedIn),
+      );
+      const adminHandlers: McpToolAccess.Handlers<typeof AdminToolkit.tools> = {
+        admin_tool: McpToolAccess.writesEnvironment(() => Effect.succeed({ ok: true })),
+      };
+      const serverLayer = McpHttpServer.layerMcpTransport(
+        McpHttpServer.toolkitRegistration(
+          AdminToolkit,
+          McpToolAccess.toLayer(AdminToolkit, adminHandlers),
+        ),
+      ).pipe(
+        Layer.provide(ServerSettings.layerTest()),
+        Layer.provide(
+          McpToolAccessTestkit.liveThreadsLayerWithModes((threadId) =>
+            threadId === autoThreadId ? { runtimeMode: "auto" } : {},
+          ),
+        ),
+        Layer.provide(Layer.succeedContext(registryContext)),
+        Layer.provide(Layer.succeedContext(sessionsContext)),
+        Layer.provide(
+          Layer.succeed(McpHttpServer.McpClientAuthenticator, {
+            authenticate: () => Effect.undefined,
+          }),
+        ),
+      );
+      yield* HttpRouter.serve(serverLayer, { disableListenLog: true, disableLogger: true }).pipe(
+        Layer.build,
+      );
+      const httpClient = yield* HttpClient.HttpClient;
+      /** The tools listed and the call result, for one token and tool groups header. */
+      const probe = (token: string, groups?: string) =>
+        Effect.gen(function* () {
+          const headers = {
+            accept: "application/json, text/event-stream",
+            authorization: `Bearer ${token}`,
+            ...(groups === undefined ? {} : { "deva-tool-groups": groups }),
+          };
+          const initialize = yield* httpClient.post("/mcp", {
+            headers,
+            body: HttpBody.text(
+              `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"probe","version":"1.0.0"}}}`,
+              "application/json",
+            ),
+          });
+          const rpc = (method: string, params: object) =>
+            httpClient
+              .post("/mcp", {
+                headers: {
+                  ...headers,
+                  "mcp-session-id": initialize.headers["mcp-session-id"]!,
+                  "mcp-protocol-version": "2025-06-18",
+                },
+                body: HttpBody.text(
+                  JSON.stringify({ jsonrpc: "2.0", id: 2, method, params }),
+                  "application/json",
+                ),
+              })
+              .pipe(Effect.flatMap((response) => response.json));
+          const listed = (yield* rpc("tools/list", {})) as {
+            readonly result: { readonly tools: ReadonlyArray<{ readonly name: string }> };
+          };
+          const called = (yield* rpc("tools/call", { name: "admin_tool", arguments: {} })) as {
+            readonly result?: { readonly isError?: boolean };
+          };
+          return {
+            listed: listed.result.tools.map((tool) => tool.name),
+            ok: called.result !== undefined && called.result.isError !== true,
+          };
+        });
+
+      expect(yield* probe(defaultToken)).toMatchObject({ listed: [], ok: false });
+      expect(yield* probe(optedInToken)).toMatchObject({ listed: ["admin_tool"], ok: true });
+      // The header still works alongside the template, and adds nothing twice.
+      expect(yield* probe(optedInToken, "extended,other")).toMatchObject({
+        listed: ["admin_tool"],
+        ok: true,
+      });
+      expect(yield* probe(defaultToken, "extended")).toMatchObject({
+        listed: ["admin_tool"],
+        ok: true,
+      });
+      // The opt-in changes discovery only: a thread below full access is still refused.
+      const refused = yield* probe(autoToken);
+      expect(refused.listed).toEqual(["admin_tool"]);
+      expect(refused.ok).toBe(false);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

@@ -15303,5 +15303,7 @@
   "c9dfe145a351c5d0": "Home Screen widget",
   "2c8c9a369371dbc7": "Home Screen widgets aren't supported in this app.",
   "1d39176684bf17b3": "Couldn't insert skill instructions. Choose a complete, readable local skill file.",
-  "184a922d82984a2b": "These skill instructions would make the message too long to send. Shorten the draft or choose a shorter skill."
+  "184a922d82984a2b": "These skill instructions would make the message too long to send. Shorten the draft or choose a shorter skill.",
+  "268f9e70eebb6866": "Extended workspace tools",
+  "23f9101ce0e46f62": "Show project, theme, preference, MCP server, and attachment upload tools in enabled toolkits."
 }

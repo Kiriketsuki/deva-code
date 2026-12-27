@@ -1,4 +1,5 @@
 import {
+  BUILTIN_ENVIRONMENT_TEMPLATES,
   type CentralSkillSummary,
   DEFAULT_SERVER_SETTINGS,
   ProjectId,
@@ -9,7 +10,7 @@ import {
 import { isAgentMcpServerOff } from "@deva/shared/agentTools";
 import { describe, expect, it } from "vite-plus/test";
 
-import { listAgentTools, resolveAgentTools } from "./resolveAgentTools.ts";
+import { agentTools, listAgentTools, resolveAgentTools } from "./resolveAgentTools.ts";
 
 const projectId = ProjectId.make("project-a");
 const claude = ProviderInstanceId.make("claudeAgent");
@@ -188,5 +189,32 @@ describe("resolveAgentTools", () => {
     expect(["figma", "docs", "tracker"].filter((name) => isAgentMcpServerOff(off, name))).toEqual([
       "figma",
     ]);
+  });
+
+  it("carries extendedTools only when the template opts in, and changes the fingerprint", () => {
+    const base = resolveAgentTools(DEFAULT_SERVER_SETTINGS, null);
+    expect(base.fingerprint).toBe("");
+    expect(Object.hasOwn(base, "extendedTools")).toBe(false);
+
+    const admin = { ...BUILTIN_ENVIRONMENT_TEMPLATES.default, id: "admin", builtIn: false };
+    const withTemplate = (extendedTools: boolean): ServerSettings => ({
+      ...DEFAULT_SERVER_SETTINGS,
+      environmentTemplates: { admin: { ...admin, extendedTools } },
+    });
+    const off = resolveAgentTools(withTemplate(false), null, { templateId: "admin" });
+    const on = resolveAgentTools(withTemplate(true), null, { templateId: "admin" });
+    expect(Object.hasOwn(off, "extendedTools")).toBe(false);
+    expect(on.extendedTools).toBe(true);
+    expect(on.fingerprint).not.toBe(off.fingerprint);
+    expect(on.fingerprint).toBe(
+      resolveAgentTools(withTemplate(true), null, { templateId: "admin" }).fingerprint,
+    );
+
+    // An opt-in on an otherwise default profile still restarts the session.
+    const defaultId = BUILTIN_ENVIRONMENT_TEMPLATES.default.id;
+    expect(agentTools([], [], [], { templateId: defaultId }).fingerprint).toBe("");
+    expect(
+      agentTools([], [], [], { templateId: defaultId, extendedTools: true }).fingerprint,
+    ).not.toBe("");
   });
 });

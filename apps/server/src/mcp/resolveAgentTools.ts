@@ -38,7 +38,7 @@ import type {
 
 type TemplateSessionMeta = Pick<
   McpProviderSessionTools,
-  "templateId" | "toolkitVisibility" | "suppressNativeMcps" | "skillPolicy"
+  "templateId" | "toolkitVisibility" | "suppressNativeMcps" | "extendedTools" | "skillPolicy"
 >;
 
 /** Disables server-baseline MCP servers outside an allowlist template before project/thread overrides run. */
@@ -135,6 +135,7 @@ function templateSessionMeta(
     templateId: template.id,
     ...(toolkitVisibility === undefined ? {} : { toolkitVisibility }),
     suppressNativeMcps: template.suppressNativeMcps,
+    ...(template.extendedTools ? { extendedTools: true as const } : {}),
     skillPolicy: resolvedSkillPolicy,
   };
 }
@@ -174,6 +175,7 @@ function isDefaultInheritMeta(meta: TemplateSessionMeta | undefined): boolean {
   }
   if (meta.toolkitVisibility !== undefined) return false;
   if (meta.suppressNativeMcps === true) return false;
+  if (meta.extendedTools === true) return false;
   const policy = meta.skillPolicy;
   if (
     policy !== undefined &&
@@ -255,6 +257,7 @@ export function agentTools(
           disabledSkills,
           disabledAgentMcpServers,
           suppressNativeMcps: template?.suppressNativeMcps ?? false,
+          ...(template?.extendedTools === true ? { extendedTools: true } : {}),
           toolkitVisibility: canonicalToolkitVisibility(template?.toolkitVisibility),
           skillPolicy: canonicalSkillPolicy(template?.skillPolicy),
         });
@@ -266,6 +269,7 @@ export function agentTools(
     ...(template?.suppressNativeMcps === undefined
       ? {}
       : { suppressNativeMcps: template.suppressNativeMcps }),
+    ...(template?.extendedTools === true ? { extendedTools: true as const } : {}),
     ...(template?.skillPolicy === undefined ? {} : { skillPolicy: template.skillPolicy }),
     servers,
     disabledSkills,

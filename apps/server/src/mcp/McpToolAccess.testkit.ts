@@ -60,17 +60,23 @@ export const liveThreadShell = (
   };
 };
 
-export const liveThreadsLayer = Layer.effect(
-  ThreadManagement.ThreadManagementService,
-  Effect.map(ThreadManagement.ThreadManagementService, (real) =>
-    ThreadManagement.ThreadManagementService.of({
-      ...real,
-      getThreadShell: (threadId) => Effect.succeed(liveThreadShell(threadId)),
-    }),
-  ),
-).pipe(
-  Layer.provide(McpToolkitSupport.makeMcpTestBaseLayer({ name: "mcp-tool-access-live-threads" })),
-);
+/** Live threads whose runtime and interaction modes come from `modesOf`. */
+export const liveThreadsLayerWithModes = (
+  modesOf: (threadId: ThreadId) => Parameters<typeof liveThreadShell>[1],
+) =>
+  Layer.effect(
+    ThreadManagement.ThreadManagementService,
+    Effect.map(ThreadManagement.ThreadManagementService, (real) =>
+      ThreadManagement.ThreadManagementService.of({
+        ...real,
+        getThreadShell: (threadId) => Effect.succeed(liveThreadShell(threadId, modesOf(threadId))),
+      }),
+    ),
+  ).pipe(
+    Layer.provide(McpToolkitSupport.makeMcpTestBaseLayer({ name: "mcp-tool-access-live-threads" })),
+  );
+
+export const liveThreadsLayer = liveThreadsLayerWithModes(() => ({}));
 
 export const idleThreadProjection = (
   shell: OrchestrationV2ThreadShell,

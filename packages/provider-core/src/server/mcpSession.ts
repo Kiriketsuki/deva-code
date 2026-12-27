@@ -58,6 +58,8 @@ export interface McpProviderSessionTools {
   readonly toolkitVisibility?: Readonly<Record<DevaToolkitId, DevaToolkitVisibility>>;
   /** When true, adapters suppress provider-native user/local MCP servers where supported. */
   readonly suppressNativeMcps?: boolean;
+  /** Present and true only when the template opts the thread in to the extended MCP tool group. */
+  readonly extendedTools?: true;
   /** Clean skill allowlist/tag policy for provider adapters and central-skills-server. */
   readonly skillPolicy?: McpProviderSessionSkillPolicy;
   /** Enabled servers with secrets materialized, sorted by name. */

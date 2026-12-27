@@ -69,6 +69,7 @@ import {
   CODEX_DIRECT_ONLY_T3_TOOL_SET,
   MCP_DIRECT_TOOLS_HEADER,
   MCP_TOOL_EXPOSURE_HEADER,
+  type McpProviderSessionTools,
   parseMcpToolExposureMode,
 } from "@deva/provider-core/server/mcpSession";
 import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
@@ -286,6 +287,15 @@ const parseToolGroups = (header: string | undefined): ReadonlySet<string> | unde
   return groups.length === 0 ? undefined : new Set(groups);
 };
 
+/** Adds the groups the thread's environment template opts in to, so no request header is needed. */
+const withTemplateToolGroups = (
+  headerGroups: ReadonlySet<string> | undefined,
+  sessionTools: McpProviderSessionTools | undefined,
+): ReadonlySet<string> | undefined =>
+  sessionTools?.extendedTools === true
+    ? new Set([...(headerGroups ?? []), McpInvocationContext.EXTENDED_TOOL_GROUP])
+    : headerGroups;
+
 const decodeSenderThread = Schema.decodeUnknownOption(OrchestrationV2LinkedSender);
 
 /** Records the thread a linked environment calls for; a malformed header only loses the name. */
@@ -492,7 +502,10 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
       limited.thread === undefined || Option.isNone(mcpSessions)
         ? undefined
         : (yield* mcpSessions.value.read(limited.thread.threadId))?.tools;
-    const toolGroups = parseToolGroups(request.headers[McpInvocationContext.TOOL_GROUPS_HEADER]);
+    const toolGroups = withTemplateToolGroups(
+      parseToolGroups(request.headers[McpInvocationContext.TOOL_GROUPS_HEADER]),
+      sessionTools,
+    );
     // Only a tool list reads the role: visibility and the reply's `_meta` are its only users.
     const roleEagerToolkits =
       limited.thread === undefined || !(yield* isToolsListRequest(request))
