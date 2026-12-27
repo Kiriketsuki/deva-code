@@ -1,5 +1,6 @@
 import {
   threadGroupCardPart,
+  threadGroupLeadRank,
   type ThreadGroupCardPart,
   type ThreadGroupContent,
   type ThreadGroupSection,
@@ -116,7 +117,8 @@ export interface GroupCardThreadItem {
   readonly key: string;
   readonly cardId: string;
   readonly row: ThreadListThreadRow;
-  readonly part: ThreadGroupCardPart;
+  readonly part: ThreadGroupCardPart | "lead";
+  readonly isCardTop: boolean;
   readonly state: ThreadGroupThreadState;
   readonly hideMachine: boolean;
   readonly rail: GroupCardRail;
@@ -126,7 +128,7 @@ export interface GroupCardDelegatedTaskItem {
   readonly type: "group-card-delegated-task";
   readonly key: string;
   readonly cardId: string;
-  readonly part: ThreadGroupCardPart;
+  readonly part: GroupCardThreadItem["part"];
   readonly row: ThreadListDelegatedTaskRow;
   readonly rail: GroupCardRail;
 }
@@ -314,6 +316,7 @@ export function groupCardItemsAreEqual(left: GroupCardItem, right: GroupCardItem
       return (
         left.cardId === next.cardId &&
         left.part === next.part &&
+        left.isCardTop === next.isCardTop &&
         left.state === next.state &&
         left.hideMachine === next.hideMachine &&
         sameRail(left.rail, next.rail) &&
@@ -495,6 +498,11 @@ export function groupScreenItems(input: {
     rail: GroupCardRail,
     childRailColumn: number | null,
   ) => {
+    const leads: Array<{
+      readonly entry: ThreadWithTasks;
+      readonly state: ThreadGroupThreadState;
+      readonly rank: number;
+    }> = [];
     const byPart: Record<
       ThreadGroupCardPart,
       Array<{ readonly entry: ThreadWithTasks; readonly state: ThreadGroupThreadState }>
@@ -509,19 +517,22 @@ export function groupScreenItems(input: {
       const entry = entriesByThread.get(key);
       if (!entry) continue;
       const state = stateByThreadKey.get(key) ?? "quiet";
-      byPart[threadGroupCardPart(state)].push({ entry, state });
+      const rank = threadGroupLeadRank(thread);
+      if (rank !== null) leads.push({ entry, state, rank });
+      else byPart[threadGroupCardPart(state)].push({ entry, state });
     }
     const total =
+      leads.length +
       byPart["needs-a-look"].length +
       byPart.working.length +
       byPart.done.length +
       byPart.quiet.length;
     if (total === 0) return false;
 
-    let emittedAnyPart = false;
+    let emittedAnyPart = leads.length > 0;
     const emitThreadEntry = (
       entry: ThreadWithTasks,
-      part: ThreadGroupCardPart,
+      part: GroupCardThreadItem["part"],
       state: ThreadGroupThreadState,
     ) => {
       out.push({
@@ -530,6 +541,7 @@ export function groupScreenItems(input: {
         cardId,
         row: entry.row,
         part,
+        isCardTop: !hasHeader && out.length === 0,
         state,
         hideMachine: usualEnv !== null && entry.row.item.thread.environmentId === usualEnv,
         rail,
@@ -545,6 +557,19 @@ export function groupScreenItems(input: {
         });
       }
     };
+
+    leads.sort((left, right) => {
+      const a = left.entry.row.item.thread;
+      const b = right.entry.row.item.thread;
+      return (
+        left.rank - right.rank ||
+        Number(b.groupPinnedAt != null) - Number(a.groupPinnedAt != null) ||
+        Date.parse(a.createdAt) - Date.parse(b.createdAt) ||
+        a.id.localeCompare(b.id) ||
+        a.environmentId.localeCompare(b.environmentId)
+      );
+    });
+    for (const { entry, state } of leads) emitThreadEntry(entry, "lead", state);
 
     for (const part of VISIBLE_PARTS) {
       const entries = byPart[part];

@@ -1092,7 +1092,11 @@ export function HomeScreen(props: HomeScreenProps) {
       />
     );
     return groupCardItem ? (
-      <GroupCardRowShell rail={groupCardItem.rail} indentStep={cardIndentStep}>
+      <GroupCardRowShell
+        rail={groupCardItem.rail}
+        indentStep={cardIndentStep}
+        isCardTop={groupCardItem.isCardTop}
+      >
         {threadRowElement}
       </GroupCardRowShell>
     ) : (

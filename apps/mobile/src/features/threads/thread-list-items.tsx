@@ -5,9 +5,10 @@ import {
   priorityFromAction,
 } from "@deva/client-runtime/state/priority-quota";
 import { ThreadPriorityBadge, useChangePriority } from "./PriorityQuota";
-import type {
-  ThreadGroupCardPart,
-  ThreadGroupThreadState,
+import {
+  threadGroupCardPart,
+  type ThreadGroupCardPart,
+  type ThreadGroupThreadState,
 } from "@deva/client-runtime/state/thread-group-rollup";
 import type { ThreadGroupRow } from "@deva/client-runtime/state/thread-groups";
 import {
@@ -1368,7 +1369,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
   /** One status at the right and the rest on line two: every row outside the tablet sidebar. */
   readonly oneStatus?: boolean;
   /** Draws the row inside a group screen card with its part's left icon and compact right side. */
-  readonly groupCardPart?: ThreadGroupCardPart | undefined;
+  readonly groupCardPart?: ThreadGroupCardPart | "lead" | undefined;
   readonly groupCardState?: ThreadGroupThreadState | undefined;
   readonly groupCardHideMachine?: boolean | undefined;
 }) {
@@ -1443,6 +1444,8 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     [phoneRow, rowLayout],
   );
   const inGroupCard = props.groupCardPart !== undefined && props.groupCardState !== undefined;
+  const statePart =
+    props.groupCardState !== undefined ? threadGroupCardPart(props.groupCardState) : undefined;
   const compactGroupCard = inGroupCard && phoneDefault;
   const selected = props.selected === true;
   const grouped = props.outline !== undefined;
@@ -1580,7 +1583,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
       : phoneRowStatusLook(rowState, statusEntry ?? undefined, workingStartedAt !== null);
   const cardLook = compactGroupCard
     ? groupCardRowLook({
-        part: props.groupCardPart!,
+        part: statePart!,
         rollupState: props.groupCardState!,
         rowState,
         rawStatus: status,
@@ -1621,7 +1624,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     topItems.has("time") ||
     !VISIBLE_ROW_LINES.some((line) => lineLayout[line].some((token) => token.id === "time"));
   const shownStatus = cardLook
-    ? props.groupCardPart === "quiet" && rowState?.kind === "woke"
+    ? statePart === "quiet" && rowState?.kind === "woke"
       ? {
           icon: false,
           text: gt({ context: "thread came back from snooze" })`Woke`,
@@ -1753,6 +1756,9 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
   );
   const rowAccessibilityLabel = [
     baseAccessibilityLabel,
+    props.groupCardPart === "lead" && statePart === "quiet" && rowState === null
+      ? gt({ context: "thread state" })`Quiet`
+      : null,
     questionLabel,
     coordinationBadgeLabel,
     breakdown,
@@ -2544,7 +2550,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
   const titleColor = selected
     ? selectedThreadRowColors.foregroundClassName
     : inGroupCard
-      ? props.groupCardPart === "quiet"
+      ? statePart === "quiet"
         ? "text-foreground-muted"
         : "text-foreground"
       : muteTitle
@@ -2564,7 +2570,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     priorityBadge: props.preview ? null : <ThreadPriorityBadge thread={thread} />,
     titleClassName: cn(
       "text-base",
-      (inGroupCard ? props.groupCardPart !== "quiet" : !recede) && "font-t3-medium",
+      (inGroupCard ? statePart !== "quiet" : !recede) && "font-t3-medium",
       titleColor,
       isRegeneratingTitle && !busyTone && "opacity-55",
     ),
@@ -2699,7 +2705,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
       />
     ) : null;
   const groupCardStatusNode = cardLook ? (
-    props.groupCardPart === "quiet" && rowState?.kind === "woke" ? (
+    statePart === "quiet" && rowState?.kind === "woke" ? (
       <ThreadRowStatus
         environmentId={thread.environmentId}
         selected={selected}

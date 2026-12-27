@@ -807,6 +807,21 @@ describe("the group card row", () => {
     });
     expect(idle.text).toBe("TITLE");
     expect(idle.name).toContain("Studio");
+    const lead = await row(quiet, {
+      ...phone,
+      groupCardPart: "lead",
+      groupCardState: "quiet",
+      groupCardHideMachine: true,
+    });
+    expect(lead.text).toBe(idle.text);
+    expect(lead.name).toContain("Quiet");
+    const waiting = await row(approvalSample, {
+      ...phone,
+      groupCardPart: "lead",
+      groupCardState: "needs-you",
+      groupCardHideMachine: true,
+    });
+    expect(waiting).toMatchObject({ text: ask.text, name: ask.name });
   });
 
   it("keeps Working titles at full foreground contrast and mutes only quiet titles", async () => {

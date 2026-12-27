@@ -917,6 +917,18 @@ it("anchors a scrolled group screen on steady items across data changes and refu
       lineage: { parentThreadId, rootThreadId: parent.id, relationshipToParent: "subagent" },
     });
   const child = task("child", parent.id);
+  const leadRows = (state: Partial<EnvironmentThreadShell>) =>
+    buildCards([shell("finish", null, { hierarchyRole: "owner", ...state })], {
+      tasks: [child, task("nested", child.id)],
+      expandedTasks: ["environment-1:finish", "environment-1:child"],
+    }).filter(
+      (item) => item.type === "group-card-thread" || item.type === "group-card-delegated-task",
+    );
+  const quietLead = leadRows({});
+  const busyLead = leadRows(working);
+  expect(quietLead.map((row) => row.part)).toEqual(["lead", "lead", "lead"]);
+  checkAnchor(quietLead, busyLead, busyLead, busyLead, busyLead[0]!);
+  checkAnchor(busyLead, leadRows(done), busyLead.slice(1), busyLead, busyLead[1]!);
   const withTasks = (expandedTasks: string[]) =>
     buildCards([parent], { tasks: [child, task("nested", child.id)], expandedTasks }).filter(
       (item) => item.type === "group-card-thread" || item.type === "group-card-delegated-task",

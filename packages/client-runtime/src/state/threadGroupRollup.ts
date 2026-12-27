@@ -52,6 +52,16 @@ export type ThreadGroupThreadState =
 
 export type ThreadGroupCardPart = "needs-a-look" | "working" | "done" | "quiet";
 
+/** A group pin promotes any member. Only threads without a role use the title prefix. */
+export function threadGroupLeadRank(
+  thread: Pick<EnvironmentThreadShell, "hierarchyRole" | "title" | "groupPinnedAt">,
+): 0 | 1 | 2 | null {
+  const role = thread.hierarchyRole;
+  if (role === "owner" || (role == null && thread.title.startsWith("Owner:"))) return 0;
+  if (role === "orch" || (role == null && thread.title.startsWith("Orch:"))) return 1;
+  return thread.groupPinnedAt != null ? 2 : null;
+}
+
 /** Maps a thread's rollup state to the part of its group card. */
 export function threadGroupCardPart(state: ThreadGroupThreadState): ThreadGroupCardPart {
   switch (state) {
