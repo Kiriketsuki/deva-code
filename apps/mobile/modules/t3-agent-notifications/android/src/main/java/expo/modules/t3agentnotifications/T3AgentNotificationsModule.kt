@@ -47,8 +47,12 @@ class T3AgentNotificationsModule : Module() {
       }
     }
 
-    Function("consumeBackgroundStop") {
-      appContext.reactContext?.let { BackgroundStopTracker.consumePendingStop(it)?.toWireMap() }
+    Function("readBackgroundStop") {
+      appContext.reactContext?.let { BackgroundStopTracker.readPendingStop(it)?.toWireMap() }
+    }
+
+    Function("clearBackgroundStop") {
+      appContext.reactContext?.let { BackgroundStopTracker.clearPendingStop(it) }
     }
 
     Function("getBatterySettingsState") {

@@ -13,12 +13,17 @@ import {
 import { environmentCatalog } from "../../connection/catalog";
 import { useAppActive } from "../../lib/appState";
 import { appAtomRegistry } from "../../state/atom-registry";
-import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/preferences";
+import {
+  mobilePreferencesAtom,
+  mobilePreferencesLoadFailedAtom,
+  saveMobilePreferences,
+} from "../../state/preferences";
 import { useSavedRemoteConnections } from "../../state/use-remote-environment-registry";
 import {
   androidBackgroundAlerts,
-  consumeAndroidBackgroundStop,
+  clearAndroidBackgroundStop,
   finishAndroidBackgroundReconnectAttempt,
+  readAndroidBackgroundStop,
   subscribeAndroidBackgroundReconnectAlarm,
   syncAndroidBackgroundReconnectAlarm,
 } from "./androidNotifications";
@@ -111,10 +116,13 @@ export function BackgroundAlertsHost() {
       alertsStatusAtom: backgroundAlertsStatusAtom,
       catalogAtom: backgroundLossCatalogAtom,
       preferencesAtom: mobilePreferencesAtom,
-      consumeStop: consumeAndroidBackgroundStop,
-      saveHistory: (backgroundLossHistory) => {
-        void runAtomCommand(appAtomRegistry, saveMobilePreferences, { backgroundLossHistory });
-      },
+      loadFailedAtom: mobilePreferencesLoadFailedAtom,
+      readStop: readAndroidBackgroundStop,
+      clearStop: clearAndroidBackgroundStop,
+      saveHistory: (backgroundLossHistory) =>
+        runAtomCommand(appAtomRegistry, saveMobilePreferences, { backgroundLossHistory }).then(
+          AsyncResult.isSuccess,
+        ),
     });
     return () => {
       detachHistory();

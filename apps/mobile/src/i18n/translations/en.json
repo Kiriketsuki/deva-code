@@ -2091,6 +2091,8 @@
   "529f59144ce26929": "App updated",
   "be7b3844e6cfeac2": "App was not running",
   "1470e2eb80b70ca2": ["Android stopped the app from ", ["start"], " to ", ["end"]],
+  "815edc11d6113dbf": "The app was stopped in the background",
+  "f303c44987f0cad8": ["The app was stopped in the background from ", ["start"], " to ", ["end"]],
   "60ebccc89923531c": ["App was closed from ", ["start"], " to ", ["end"]],
   "dff038448d3ab88d": ["App crashed from ", ["start"], " to ", ["end"]],
   "0527b08de662b42c": ["App stopped responding from ", ["start"], " to ", ["end"]],
@@ -2101,20 +2103,20 @@
   "c1d48e4d48a37643": ["Lost ", ["start"], " to ", ["end"]],
   "a25d32c22322008d": [["server"], ": lost ", ["start"], " to ", ["end"]],
   "8b0f4fd2fc72dc41": [["start"], " to ", ["end"]],
-  "ad031ba1b1629079": [
-    "Android stopped ",
+  "c6a39257b063e56e": [
+    "Battery settings can stop ",
     ["product"],
-    " in the background. In App info, set Battery saver: No restrictions and turn on Autostart."
+    " in the background. In App info, set Battery saver: No restrictions and turn on Autostart to make this less likely."
   ],
-  "a717d629b5239872": [
+  "84f66c9c87b2a73a": [
     "Android restricted background activity for ",
     ["product"],
-    ". Set Battery to Unrestricted in App info."
+    ". Set Battery usage to Unrestricted in App info to make stops less likely."
   ],
-  "8189af6f7d3ded06": [
-    "Android stopped ",
+  "bbc305ca67c3a2fe": [
+    "Battery settings can stop ",
     ["product"],
-    " in the background. Set Battery usage to Unrestricted so alerts stay on."
+    " in the background. Set Battery usage to Unrestricted to make this less likely."
   ],
   "5e23ec9df03ed48a": "No changes",
   "1a81ba3d88b688b6": "Select range end",

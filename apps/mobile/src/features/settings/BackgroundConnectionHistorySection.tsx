@@ -36,10 +36,9 @@ export function BackgroundConnectionHistorySection() {
   // oxlint-disable-next-line deva/no-unreasoned-state-sync -- Refresh battery status and open-loss age when returning to foreground.
   useEffect(() => {
     const subscription = AppState.addEventListener("change", (next) => {
-      if (next === "active") {
-        setBattery(getAndroidBatterySettingsState());
-        setNowMs(Date.now());
-      }
+      if (next !== "active") return;
+      setBattery(getAndroidBatterySettingsState());
+      setNowMs(Date.now());
     });
     return () => subscription.remove();
   }, []);
@@ -54,16 +53,16 @@ export function BackgroundConnectionHistorySection() {
   const liveLabels = new Map(environments.map((e) => [e.environmentId, e.environmentLabel]));
   const visible = expanded ? entries : entries.slice(0, INITIAL_VISIBLE_HISTORY);
   const hiddenCount = entries.length - INITIAL_VISIBLE_HISTORY;
-
   const openBattery = () => {
-    if (!openAndroidBatterySettings(Boolean(battery?.isXiaomi || battery?.backgroundRestricted))) {
-      void Linking.openSettings().catch(() => {
-        Dialog.alert(
-          gt`Couldn't open Settings`,
-          gt`Open Android Settings, select ${{ product: "Deva Code" }}, then set Battery to Unrestricted.`,
-        );
-      });
+    if (openAndroidBatterySettings(Boolean(battery?.isXiaomi || battery?.backgroundRestricted))) {
+      return;
     }
+    void Linking.openSettings().catch(() => {
+      Dialog.alert(
+        gt`Couldn't open Settings`,
+        gt`Open Android Settings, select ${{ product: "Deva Code" }}, then set Battery to Unrestricted.`,
+      );
+    });
   };
 
   return (
@@ -87,10 +86,7 @@ export function BackgroundConnectionHistorySection() {
             nowMs,
             m,
           );
-          const key =
-            entry.kind === "server-loss"
-              ? `loss:${entry.environmentId}:${entry.startedAt}`
-              : `stop:${entry.cause}:${entry.startedAt}`;
+          const key = `${entry.kind}:${entry.kind === "server-loss" ? entry.environmentId : entry.cause}:${entry.startedAt}`;
           return (
             <View
               key={key}

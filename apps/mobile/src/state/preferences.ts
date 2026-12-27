@@ -27,14 +27,19 @@ export function createMobilePreferencesState(
     .atom(
       MobilePreferences.MobilePreferencesStore.pipe(
         Effect.flatMap((store) => store.load),
+        Effect.map((preferences) => ({ preferences, loadFailed: false })),
         Effect.catch((error) =>
           Effect.logWarning("Could not load mobile preferences.", error).pipe(
-            Effect.as<MobilePreferences.Preferences>({}),
+            Effect.as({ preferences: {} as MobilePreferences.Preferences, loadFailed: true }),
           ),
         ),
       ),
     )
     .pipe(Atom.keepAlive, Atom.withLabel("mobile:preferences:stored"));
+
+  const preferencesLoadFailedAtom = Atom.make(
+    (get) => AsyncResult.getOrElse(get(storedPreferencesAtom), () => null)?.loadFailed === true,
+  ).pipe(Atom.keepAlive, Atom.withLabel("mobile:preferences:load-failed"));
 
   const optimisticPatchAtom = Atom.make<OptimisticPreferences>({ values: {}, versions: {} }).pipe(
     Atom.keepAlive,
@@ -50,7 +55,7 @@ export function createMobilePreferencesState(
     const stored = get(storedPreferencesAtom);
     const confirmed = get(confirmedPreferencesAtom);
     const optimistic = get(optimisticPatchAtom);
-    return AsyncResult.map(stored, (preferences) => ({
+    return AsyncResult.map(stored, ({ preferences }) => ({
       ...preferences,
       ...confirmed,
       ...optimistic.values,
@@ -116,13 +121,14 @@ export function createMobilePreferencesState(
     execute: save,
   });
 
-  return { preferencesAtom, save, savePreferences } as const;
+  return { preferencesAtom, preferencesLoadFailedAtom, save, savePreferences } as const;
 }
 
 const mobilePreferencesRuntime = Atom.runtime(Runtime.layer);
 const mobilePreferencesState = createMobilePreferencesState(mobilePreferencesRuntime);
 
 export const mobilePreferencesAtom = mobilePreferencesState.preferencesAtom;
+export const mobilePreferencesLoadFailedAtom = mobilePreferencesState.preferencesLoadFailedAtom;
 export const saveMobilePreferences = mobilePreferencesState.savePreferences;
 export const usageLimitsShowUsedAtom = Atom.make((get): boolean | null => {
   const preferences = get(mobilePreferencesAtom);

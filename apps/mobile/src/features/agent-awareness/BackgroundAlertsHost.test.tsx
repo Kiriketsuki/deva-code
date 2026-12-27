@@ -5,6 +5,7 @@ import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
+import type { BackgroundLossEntry } from "../../connection/background-loss-history";
 import type { BackgroundServerSnapshot } from "../../connection/background-reconnect";
 import { useBackgroundAlerts, type BackgroundAlertsStatus } from "./backgroundAlerts";
 import {
@@ -177,7 +178,7 @@ it("cancels alarm and releases lock on sign-out even with a missing independentl
   detachSignedIn();
 });
 
-it("hydrates loss history and writes only when an entry starts or ends", () => {
+it("hydrates loss history, acknowledges a pending stop only after save succeeds, and skips when preferences failed to load", async () => {
   const registry = AtomRegistry.make();
   const alertsStatusAtom = Atom.make<BackgroundAlertsStatus>("running");
   const envA = EnvironmentId.make("env-a");
@@ -189,31 +190,62 @@ it("hydrates loss history and writes only when an entry starts or ends", () => {
     servers: [],
   });
   const preferencesAtom = Atom.make<AsyncResult.AsyncResult<Preferences, unknown>>(
-    AsyncResult.initial(),
+    AsyncResult.success({ backgroundAlertsEnabled: true }),
   );
+  const loadFailedAtom = Atom.make(true);
   let now = Date.UTC(2026, 11, 25, 9, 39, 0);
-  const consumeStop = vi.fn(() => ({
+  const pendingStop = {
     startedAt: Date.UTC(2026, 11, 25, 4, 0, 0),
     endedAt: now,
-    cause: "system" as const,
+    cause: "background" as const,
     mayBeBattery: true,
-  }));
-  const saveHistory = vi.fn();
+  };
+  const readStop = vi.fn(() => pendingStop);
+  const clearStop = vi.fn();
+  const saveResults = [
+    Promise.withResolvers<boolean>(),
+    Promise.withResolvers<boolean>(),
+    Promise.withResolvers<boolean>(),
+  ];
+  let saveCall = 0;
+  const saveHistory = vi.fn(
+    (_history: ReadonlyArray<BackgroundLossEntry>) => saveResults[saveCall++]!.promise,
+  );
 
+  const detachFailed = attachBackgroundLossHistoryBridge({
+    registry,
+    alertsStatusAtom,
+    catalogAtom,
+    preferencesAtom,
+    loadFailedAtom,
+    readStop,
+    clearStop,
+    saveHistory,
+    now: () => now,
+  });
+
+  // When preferences failed to load, do not read or clear the stop and do not overwrite storage.
+  expect(readStop).not.toHaveBeenCalled();
+  expect(clearStop).not.toHaveBeenCalled();
+  expect(saveHistory).not.toHaveBeenCalled();
+  detachFailed();
+
+  const openStart = Date.UTC(2026, 11, 25, 3, 35, 0);
+  registry.set(preferencesAtom, AsyncResult.initial());
+  registry.set(loadFailedAtom, false);
   const detach = attachBackgroundLossHistoryBridge({
     registry,
     alertsStatusAtom,
     catalogAtom,
     preferencesAtom,
-    consumeStop,
+    loadFailedAtom,
+    readStop,
+    clearStop,
     saveHistory,
     now: () => now,
   });
+  expect(readStop).not.toHaveBeenCalled();
 
-  expect(consumeStop).not.toHaveBeenCalled();
-  expect(saveHistory).not.toHaveBeenCalled();
-
-  const openStart = Date.UTC(2026, 11, 25, 3, 35, 0);
   registry.set(
     preferencesAtom,
     AsyncResult.success({
@@ -229,9 +261,16 @@ it("hydrates loss history and writes only when an entry starts or ends", () => {
       ],
     }),
   );
-  expect(consumeStop).toHaveBeenCalledTimes(1);
+  expect(readStop).toHaveBeenCalledTimes(1);
   expect(saveHistory).toHaveBeenCalledTimes(1);
+  expect(clearStop).not.toHaveBeenCalled();
 
+  // A failed save keeps the pending stop unacknowledged.
+  saveResults[0]!.resolve(false);
+  await Promise.resolve();
+  expect(clearStop).not.toHaveBeenCalled();
+
+  // Next sync retries saving the stop and clears it once the save succeeds.
   registry.set(catalogAtom, {
     catalogReady: true,
     servers: [
@@ -249,7 +288,10 @@ it("hydrates loss history and writes only when an entry starts or ends", () => {
       },
     ],
   });
-  expect(saveHistory).toHaveBeenCalledTimes(1);
+  expect(saveHistory).toHaveBeenCalledTimes(2);
+  saveResults[1]!.resolve(true);
+  await Promise.resolve();
+  expect(clearStop).toHaveBeenCalledTimes(1);
 
   now += 10_000;
   registry.set(catalogAtom, {
@@ -270,13 +312,15 @@ it("hydrates loss history and writes only when an entry starts or ends", () => {
       },
     ],
   });
-  expect(saveHistory).toHaveBeenCalledTimes(2);
-  expect(saveHistory.mock.calls[1]?.[0]).toEqual([
+  expect(saveHistory).toHaveBeenCalledTimes(3);
+  saveResults[2]!.resolve(true);
+  await Promise.resolve();
+  expect(saveHistory.mock.calls[2]?.[0]).toEqual([
     {
       kind: "app-stopped",
       startedAt: Date.UTC(2026, 11, 25, 4, 0, 0),
       endedAt: Date.UTC(2026, 11, 25, 9, 39, 0),
-      cause: "system",
+      cause: "background",
       mayBeBattery: true,
     },
     {

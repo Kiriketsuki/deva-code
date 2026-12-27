@@ -14,54 +14,38 @@ import android.provider.Settings
 import androidx.annotation.VisibleForTesting
 
 internal enum class BackgroundStopCause(val wire: String) {
-  SYSTEM("system"), USER("user"), CRASH("crash"), ANR("anr"), UPDATE("update"), UNKNOWN("unknown"),
+  SYSTEM("system"), BACKGROUND("background"), USER("user"), CRASH("crash"), ANR("anr"), UPDATE("update"), UNKNOWN("unknown"),
 }
 
 internal data class StopClassification(val cause: BackgroundStopCause, val mayBeBattery: Boolean)
 internal data class RunningMark(val pid: Int, val startedAtMs: Long)
 internal data class ProcessExitSample(val pid: Int, val timestampMs: Long, val reason: Int, val status: Int)
-internal data class BackgroundStopRecord(
-  val startedAtMs: Long,
-  val endedAtMs: Long,
-  val cause: BackgroundStopCause,
-  val mayBeBattery: Boolean,
-) {
+internal data class BackgroundStopRecord(val startedAtMs: Long, val endedAtMs: Long, val cause: BackgroundStopCause, val mayBeBattery: Boolean) {
   fun toWireMap(): Map<String, Any> = mapOf(
-    "startedAt" to startedAtMs.toDouble(),
-    "endedAt" to endedAtMs.toDouble(),
-    "cause" to cause.wire,
-    "mayBeBattery" to mayBeBattery,
+    "startedAt" to startedAtMs.toDouble(), "endedAt" to endedAtMs.toDouble(),
+    "cause" to cause.wire, "mayBeBattery" to mayBeBattery,
   )
 }
 
-internal data class AndroidBatteryState(
-  val ignoringBatteryOptimizations: Boolean,
-  val backgroundRestricted: Boolean,
-  val isXiaomi: Boolean,
-) {
+internal data class AndroidBatteryState(val ignoringBatteryOptimizations: Boolean, val backgroundRestricted: Boolean, val isXiaomi: Boolean) {
   fun toWireMap(): Map<String, Any> = mapOf(
     "ignoringBatteryOptimizations" to ignoringBatteryOptimizations,
-    "backgroundRestricted" to backgroundRestricted,
-    "isXiaomi" to isXiaomi,
+    "backgroundRestricted" to backgroundRestricted, "isXiaomi" to isXiaomi,
   )
 }
 
 // POSIX signal numbers on Android (SIGILL=4, SIGTRAP=5, SIGABRT=6, SIGBUS=7, SIGFPE=8, SIGKILL=9, SIGSEGV=11, SIGSYS=31).
 internal fun classifyExitReason(reason: Int, status: Int): StopClassification = when (reason) {
-  ApplicationExitInfo.REASON_LOW_MEMORY,
-  ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE,
-  ApplicationExitInfo.REASON_FREEZER,
-  ApplicationExitInfo.REASON_OTHER -> StopClassification(BackgroundStopCause.SYSTEM, true)
+  ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE -> StopClassification(BackgroundStopCause.SYSTEM, true)
+  ApplicationExitInfo.REASON_LOW_MEMORY, ApplicationExitInfo.REASON_FREEZER -> StopClassification(BackgroundStopCause.SYSTEM, false)
+  ApplicationExitInfo.REASON_OTHER -> StopClassification(BackgroundStopCause.BACKGROUND, true)
   ApplicationExitInfo.REASON_SIGNALED -> when (status) {
-    9 -> StopClassification(BackgroundStopCause.SYSTEM, true)
+    9 -> StopClassification(BackgroundStopCause.BACKGROUND, true)
     4, 5, 6, 7, 8, 11, 31 -> StopClassification(BackgroundStopCause.CRASH, false)
     else -> StopClassification(BackgroundStopCause.UNKNOWN, false)
   }
-  ApplicationExitInfo.REASON_USER_REQUESTED,
-  ApplicationExitInfo.REASON_USER_STOPPED -> StopClassification(BackgroundStopCause.USER, false)
-  ApplicationExitInfo.REASON_CRASH,
-  ApplicationExitInfo.REASON_CRASH_NATIVE,
-  ApplicationExitInfo.REASON_INITIALIZATION_FAILURE -> StopClassification(BackgroundStopCause.CRASH, false)
+  ApplicationExitInfo.REASON_USER_REQUESTED, ApplicationExitInfo.REASON_USER_STOPPED -> StopClassification(BackgroundStopCause.USER, false)
+  ApplicationExitInfo.REASON_CRASH, ApplicationExitInfo.REASON_CRASH_NATIVE, ApplicationExitInfo.REASON_INITIALIZATION_FAILURE -> StopClassification(BackgroundStopCause.CRASH, false)
   ApplicationExitInfo.REASON_ANR -> StopClassification(BackgroundStopCause.ANR, false)
   ApplicationExitInfo.REASON_PACKAGE_UPDATED -> StopClassification(BackgroundStopCause.UPDATE, false)
   else -> StopClassification(BackgroundStopCause.UNKNOWN, false)
@@ -73,33 +57,26 @@ internal fun isXiaomiDevice(manufacturer: String?, brand: String?): Boolean =
   }
 
 internal fun resolvePreviousStop(
-  mark: RunningMark?,
-  currentPid: Int,
-  nowMs: Long,
-  elapsedRealtimeMs: Long,
-  sdkInt: Int,
-  exits: List<ProcessExitSample>,
+  mark: RunningMark?, currentPid: Int, nowMs: Long, elapsedRealtimeMs: Long, sdkInt: Int, exits: List<ProcessExitSample>,
 ): BackgroundStopRecord? {
-  if (mark == null || mark.pid < 0 || mark.pid == currentPid) return null
-  // A boot after the mark started means the phone restarted; never blame the battery.
+  if (mark == null || mark.pid < 0 || mark.pid == currentPid || nowMs < mark.startedAtMs) return null
+  if (sdkInt >= Build.VERSION_CODES.R) {
+    val range = (mark.startedAtMs - 5_000L)..(nowMs + 5_000L)
+    val exit = exits.firstOrNull { it.pid == mark.pid && it.timestampMs in range }
+    if (exit != null) {
+      val c = classifyExitReason(exit.reason, exit.status)
+      return BackgroundStopRecord(exit.timestampMs.coerceIn(mark.startedAtMs, nowMs), nowMs, c.cause, c.mayBeBattery)
+    }
+  }
+  // Reboot fallback when no saved-PID exit exists; never blame the battery.
   val bootTime = nowMs - elapsedRealtimeMs
   if (bootTime > mark.startedAtMs + 5_000L && bootTime <= nowMs) {
     return BackgroundStopRecord(bootTime, nowMs, BackgroundStopCause.UNKNOWN, false)
   }
-  if (sdkInt < Build.VERSION_CODES.R) return null
-  val range = (mark.startedAtMs - 5_000L)..(nowMs + 5_000L)
-  val exit = exits.firstOrNull { it.pid == mark.pid && it.timestampMs in range }
-    ?: exits.firstOrNull { it.timestampMs in range }
-    ?: return null
-  val c = classifyExitReason(exit.reason, exit.status)
-  return BackgroundStopRecord(exit.timestampMs.coerceIn(mark.startedAtMs, nowMs), nowMs, c.cause, c.mayBeBattery)
+  return null
 }
 
-internal fun openBatterySettings(
-  packageName: String,
-  preferAppInfo: Boolean,
-  startActivity: (Intent) -> Unit,
-): Boolean {
+internal fun openBatterySettings(packageName: String, preferAppInfo: Boolean, startActivity: (Intent) -> Unit): Boolean {
   val appInfo = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
     .setData(Uri.fromParts("package", packageName, null))
     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -122,6 +99,7 @@ internal object BackgroundStopTracker {
   private const val PREFS_NAME = "t3_background_alerts_stop"
   private const val KEY_PID = "active_pid"
   private const val KEY_STARTED_AT = "active_started_at"
+  private const val KEY_PENDING = "pending_stop"
   private var captured = false
   private var pendingStop: BackgroundStopRecord? = null
 
@@ -135,13 +113,23 @@ internal object BackgroundStopTracker {
     return if (pid >= 0 && startedAt >= 0L) RunningMark(pid, startedAt) else null
   }
 
+  private fun encodePending(r: BackgroundStopRecord) = "${r.startedAtMs},${r.endedAtMs},${r.cause.wire},${r.mayBeBattery}"
+
+  private fun decodePending(raw: String?): BackgroundStopRecord? {
+    val p = raw?.split(',') ?: return null
+    if (p.size != 4) return null
+    val start = p[0].toLongOrNull() ?: return null
+    val end = p[1].toLongOrNull() ?: return null
+    val cause = BackgroundStopCause.values().firstOrNull { it.wire == p[2] } ?: return null
+    return if (start >= 0L && end >= start) BackgroundStopRecord(start, end, cause, p[3] == "true") else null
+  }
+
   private fun readExits(context: Context, savedPid: Int): List<ProcessExitSample> {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return emptyList()
     val app = context.applicationContext
     val manager = app.getSystemService(ActivityManager::class.java) ?: return emptyList()
     return runCatching {
       manager.getHistoricalProcessExitReasons(app.packageName, savedPid, 1)
-        .ifEmpty { manager.getHistoricalProcessExitReasons(app.packageName, 0, 10) }
         .map { ProcessExitSample(it.pid, it.timestamp, it.reason, it.status) }
     }.getOrDefault(emptyList())
   }
@@ -150,28 +138,41 @@ internal object BackgroundStopTracker {
   private fun captureIfNeeded(context: Context) {
     if (captured) return
     captured = true
+    val store = prefs(context)
+    pendingStop = decodePending(store.getString(KEY_PENDING, null))
     val mark = readMark(context) ?: return
     if (mark.pid == Process.myPid()) return
-    pendingStop = resolvePreviousStop(
+    // Gap ends when alerts or history start again, not when an earlier headless process spawned.
+    val resolved = resolvePreviousStop(
       mark, Process.myPid(), System.currentTimeMillis(), SystemClock.elapsedRealtime(),
       Build.VERSION.SDK_INT, readExits(context, mark.pid),
     )
-    prefs(context).edit().remove(KEY_PID).remove(KEY_STARTED_AT).commit()
+    val editor = store.edit().remove(KEY_PID).remove(KEY_STARTED_AT)
+    if (resolved != null) {
+      pendingStop = resolved
+      editor.putString(KEY_PENDING, encodePending(resolved))
+    }
+    editor.commit()
   }
 
   @Synchronized fun markRunning(context: Context) {
     captureIfNeeded(context)
-    prefs(context).edit().putInt(KEY_PID, Process.myPid()).putLong(KEY_STARTED_AT, System.currentTimeMillis()).commit()
+    prefs(context).edit().putInt(KEY_PID, Process.myPid()).putLong(KEY_STARTED_AT, System.currentTimeMillis()).apply()
   }
 
   @Synchronized fun clearRunningMark(context: Context) {
     captureIfNeeded(context)
-    prefs(context).edit().remove(KEY_PID).remove(KEY_STARTED_AT).commit()
+    prefs(context).edit().remove(KEY_PID).remove(KEY_STARTED_AT).apply()
   }
 
-  @Synchronized fun consumePendingStop(context: Context): BackgroundStopRecord? {
+  @Synchronized fun readPendingStop(context: Context): BackgroundStopRecord? {
     captureIfNeeded(context)
-    return pendingStop.also { pendingStop = null }
+    return pendingStop
+  }
+
+  @Synchronized fun clearPendingStop(context: Context) {
+    pendingStop = null
+    prefs(context).edit().remove(KEY_PENDING).apply()
   }
 
   fun readBatteryState(context: Context): AndroidBatteryState {
@@ -189,6 +190,10 @@ internal object BackgroundStopTracker {
     openBatterySettings(context.applicationContext.packageName, preferAppInfo) { context.applicationContext.startActivity(it) }
 
   @VisibleForTesting @Synchronized internal fun readMarkForTesting(context: Context) = readMark(context)
+  @VisibleForTesting @Synchronized internal fun writePendingStopForTesting(context: Context, record: BackgroundStopRecord) {
+    captured = false; pendingStop = null; prefs(context).edit().putString(KEY_PENDING, encodePending(record)).commit()
+  }
+  @VisibleForTesting @Synchronized internal fun resetMemoryForTesting() { captured = false; pendingStop = null }
   @VisibleForTesting @Synchronized internal fun resetForTesting(context: Context) {
     captured = false; pendingStop = null; prefs(context).edit().clear().commit()
   }

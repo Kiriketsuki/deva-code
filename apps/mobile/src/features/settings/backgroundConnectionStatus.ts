@@ -54,6 +54,11 @@ const STOP_COPY: Record<
     title: msg("Android stopped the app"),
     a11y: (start, end) => msg`Android stopped the app from ${{ start }} to ${{ end }}`,
   },
+  background: {
+    title: msg("The app was stopped in the background"),
+    a11y: (start, end) =>
+      msg`The app was stopped in the background from ${{ start }} to ${{ end }}`,
+  },
   user: {
     title: msg("App was closed"),
     a11y: (start, end) => msg`App was closed from ${{ start }} to ${{ end }}`,
@@ -129,15 +134,15 @@ export function batterySettingsHintText(
 ): string {
   if (battery.isXiaomi) {
     return resolve(
-      msg`Android stopped ${{ product: "Deva Code" }} in the background. In App info, set Battery saver: No restrictions and turn on Autostart.`,
+      msg`Battery settings can stop ${{ product: "Deva Code" }} in the background. In App info, set Battery saver: No restrictions and turn on Autostart to make this less likely.`,
     );
   }
   if (battery.backgroundRestricted) {
     return resolve(
-      msg`Android restricted background activity for ${{ product: "Deva Code" }}. Set Battery to Unrestricted in App info.`,
+      msg`Android restricted background activity for ${{ product: "Deva Code" }}. Set Battery usage to Unrestricted in App info to make stops less likely.`,
     );
   }
   return resolve(
-    msg`Android stopped ${{ product: "Deva Code" }} in the background. Set Battery usage to Unrestricted so alerts stay on.`,
+    msg`Battery settings can stop ${{ product: "Deva Code" }} in the background. Set Battery usage to Unrestricted to make this less likely.`,
   );
 }

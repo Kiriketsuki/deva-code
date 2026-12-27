@@ -5,8 +5,12 @@ import type { BackgroundServerSnapshot } from "./background-reconnect";
 export const MIN_BACKGROUND_LOSS_MS = 60_000;
 export const MAX_BACKGROUND_LOSS_ENTRIES = 20;
 export const MAX_BACKGROUND_LOSS_AGE_MS = 14 * 24 * 60 * 60 * 1_000;
+const MAX_EPOCH_MS = 8_640_000_000_000_000;
 
-const EpochMs = Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0));
+const EpochMs = Schema.Finite.check(
+  Schema.isGreaterThanOrEqualTo(0),
+  Schema.isLessThanOrEqualTo(MAX_EPOCH_MS),
+);
 
 export const ServerLossHistoryEntrySchema = Schema.Struct({
   kind: Schema.Literal("server-loss"),
@@ -18,6 +22,7 @@ export const ServerLossHistoryEntrySchema = Schema.Struct({
 
 export const BackgroundAppStopCauseSchema = Schema.Literals([
   "system",
+  "background",
   "user",
   "crash",
   "anr",
@@ -97,7 +102,7 @@ export function shouldShowBatteryHint(
   return Boolean(
     battery &&
     latestStop?.mayBeBattery &&
-    (!battery.ignoringBatteryOptimizations || battery.backgroundRestricted || battery.isXiaomi),
+    (!battery.ignoringBatteryOptimizations || battery.backgroundRestricted),
   );
 }
 
@@ -128,6 +133,8 @@ export function reconcileBackgroundLossHistory(
     Number.isFinite(stop.startedAt) &&
     Number.isFinite(stop.endedAt) &&
     stop.startedAt >= 0 &&
+    stop.startedAt <= MAX_EPOCH_MS &&
+    stop.endedAt <= MAX_EPOCH_MS &&
     !kept.some(
       (e) => e.kind === "app-stopped" && e.startedAt === stop.startedAt && e.cause === stop.cause,
     )
@@ -153,6 +160,8 @@ export function reconcileBackgroundLossHistory(
       } else if (
         input.alertsActive &&
         s.state.disconnectedSince != null &&
+        s.state.disconnectedSince >= minAt &&
+        s.state.disconnectedSince <= MAX_EPOCH_MS &&
         !open &&
         input.ignoredDisconnectedSince?.get(s.environmentId) !== s.state.disconnectedSince
       ) {
@@ -167,9 +176,15 @@ export function reconcileBackgroundLossHistory(
     }
   }
 
-  const next = [...openById.values(), ...kept]
+  const open = [...openById.values()];
+  const provisional = open.filter((e) => input.nowMs - e.startedAt < MIN_BACKGROUND_LOSS_MS);
+  const qualifying = [
+    ...kept,
+    ...open.filter((e) => input.nowMs - e.startedAt >= MIN_BACKGROUND_LOSS_MS),
+  ]
     .sort(compareNewestFirst)
     .slice(0, MAX_BACKGROUND_LOSS_ENTRIES);
+  const next = [...provisional, ...qualifying].sort(compareNewestFirst);
   return next.length === entries.length && next.every((e, i) => sameEntry(e, entries[i]!))
     ? entries
     : next;

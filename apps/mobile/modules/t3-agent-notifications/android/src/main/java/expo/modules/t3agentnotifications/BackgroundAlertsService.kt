@@ -83,15 +83,11 @@ class BackgroundAlertsService : Service() {
     }
   }
 
-  override fun onTaskRemoved(rootIntent: Intent?) {
-    BackgroundStopTracker.clearRunningMark(this)
-    super.onTaskRemoved(rootIntent)
-  }
-
   override fun onDestroy() {
     if (instance === this) {
       instance = null
       detach()
+      BackgroundStopTracker.clearRunningMark(this)
     }
     BackgroundReconnectAlarm.cancelAll(this)
     finishTask()

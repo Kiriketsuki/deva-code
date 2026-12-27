@@ -226,6 +226,11 @@ describe("formatBackgroundLossEntry", () => {
 
     const cases = [
       ["system", "Android stopped the app", "Android stopped the app from 04:00 to 09:39"],
+      [
+        "background",
+        "The app was stopped in the background",
+        "The app was stopped in the background from 04:00 to 09:39",
+      ],
       ["user", "App was closed", "App was closed from 04:00 to 09:39"],
       ["crash", "App crashed", "App crashed from 04:00 to 09:39"],
       ["anr", "App stopped responding", "App stopped responding from 04:00 to 09:39"],
@@ -241,7 +246,7 @@ describe("formatBackgroundLossEntry", () => {
             startedAt: start,
             endedAt: end,
             cause,
-            mayBeBattery: cause === "system",
+            mayBeBattery: cause === "system" || cause === "background",
           },
           undefined,
           formatAtNow,
@@ -258,19 +263,22 @@ describe("formatBackgroundLossEntry", () => {
 });
 
 describe("batterySettingsHintText", () => {
-  it("uses standard Android wording normally and Xiaomi names only on Xiaomi phones", () => {
+  it("uses non-promising standard wording normally and Xiaomi names only on Xiaomi phones", () => {
     const standard = batterySettingsHintText(
       { ignoringBatteryOptimizations: false, backgroundRestricted: false, isXiaomi: false },
       mSource,
     );
     expect(standard).not.toContain("Autostart");
     expect(standard).toContain("Unrestricted");
+    expect(standard).toContain("less likely");
+    expect(standard).not.toContain("stay on");
 
     const restricted = batterySettingsHintText(
       { ignoringBatteryOptimizations: false, backgroundRestricted: true, isXiaomi: false },
       mSource,
     );
     expect(restricted).toContain("restricted");
+    expect(restricted).toContain("less likely");
     expect(restricted).not.toContain("Autostart");
 
     const xiaomi = batterySettingsHintText(
@@ -279,5 +287,6 @@ describe("batterySettingsHintText", () => {
     );
     expect(xiaomi).toContain("Battery saver: No restrictions");
     expect(xiaomi).toContain("Autostart");
+    expect(xiaomi).toContain("less likely");
   });
 });

@@ -11,6 +11,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
@@ -18,17 +19,27 @@ import org.robolectric.annotation.Config
 class BackgroundStopTrackerTest {
   @Test
   fun classifiesEveryExitReasonTruthfully() {
-    val systemBatteryReasons = listOf(
-      ApplicationExitInfo.REASON_LOW_MEMORY to 0,
-      ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE to 0,
-      ApplicationExitInfo.REASON_FREEZER to 0,
+    assertEquals(
+      StopClassification(BackgroundStopCause.SYSTEM, mayBeBattery = true),
+      classifyExitReason(ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE, 0),
+    )
+
+    for (reason in listOf(ApplicationExitInfo.REASON_LOW_MEMORY, ApplicationExitInfo.REASON_FREEZER)) {
+      assertEquals(
+        "reason=$reason",
+        StopClassification(BackgroundStopCause.SYSTEM, mayBeBattery = false),
+        classifyExitReason(reason, 0),
+      )
+    }
+
+    val backgroundBatteryReasons = listOf(
       ApplicationExitInfo.REASON_OTHER to 0,
       ApplicationExitInfo.REASON_SIGNALED to 9,
     )
-    for ((reason, status) in systemBatteryReasons) {
+    for ((reason, status) in backgroundBatteryReasons) {
       assertEquals(
         "reason=$reason status=$status",
-        StopClassification(BackgroundStopCause.SYSTEM, mayBeBattery = true),
+        StopClassification(BackgroundStopCause.BACKGROUND, mayBeBattery = true),
         classifyExitReason(reason, status),
       )
     }
@@ -49,6 +60,7 @@ class BackgroundStopTrackerTest {
     )
     for ((reason, status) in crashReasons) {
       assertEquals(
+        "reason=$reason status=$status",
         StopClassification(BackgroundStopCause.CRASH, mayBeBattery = false),
         classifyExitReason(reason, status),
       )
@@ -83,7 +95,7 @@ class BackgroundStopTrackerTest {
   }
 
   @Test
-  fun resolvesSystemKillRebootAndApi29GapsWithoutBlamingBatteryOnReboot() {
+  fun requiresSavedPidChecksExitBeforeRebootAndRejectsInvertedRanges() {
     val mark = RunningMark(pid = 100, startedAtMs = 1_000_000L)
 
     // Same process (e.g. JS reload) is not a process stop.
@@ -95,6 +107,44 @@ class BackgroundStopTrackerTest {
         elapsedRealtimeMs = 1_500_000L,
         sdkInt = 35,
         exits = emptyList(),
+      ),
+    )
+
+    // F2: An exit from a different PID in the same package is ignored.
+    assertNull(
+      resolvePreviousStop(
+        mark = mark,
+        currentPid = 200,
+        nowMs = 2_000_000L,
+        elapsedRealtimeMs = 1_500_000L,
+        sdkInt = 35,
+        exits = listOf(
+          ProcessExitSample(
+            pid = 101,
+            timestampMs = 1_200_000L,
+            reason = ApplicationExitInfo.REASON_CRASH,
+            status = 0,
+          ),
+        ),
+      ),
+    )
+
+    // F5: Clock moving backward (inverted range) returns null without throwing.
+    assertNull(
+      resolvePreviousStop(
+        mark = mark,
+        currentPid = 200,
+        nowMs = 999_000L,
+        elapsedRealtimeMs = 1_500_000L,
+        sdkInt = 35,
+        exits = listOf(
+          ProcessExitSample(
+            pid = 100,
+            timestampMs = 999_500L,
+            reason = ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE,
+            status = 0,
+          ),
+        ),
       ),
     )
 
@@ -118,9 +168,9 @@ class BackgroundStopTrackerTest {
       ),
     )
 
-    // Phone restart (boot time after service start) reports unknown reason and never blames battery.
+    // F5: A valid matching exit of the saved PID wins over the reboot fallback.
     assertEquals(
-      BackgroundStopRecord(1_800_000L, 2_000_000L, BackgroundStopCause.UNKNOWN, mayBeBattery = false),
+      BackgroundStopRecord(1_750_000L, 2_000_000L, BackgroundStopCause.BACKGROUND, mayBeBattery = true),
       resolvePreviousStop(
         mark = mark,
         currentPid = 200,
@@ -135,6 +185,19 @@ class BackgroundStopTrackerTest {
             status = 0,
           ),
         ),
+      ),
+    )
+
+    // Phone restart with no matching exit reports unknown reason and never blames battery.
+    assertEquals(
+      BackgroundStopRecord(1_800_000L, 2_000_000L, BackgroundStopCause.UNKNOWN, mayBeBattery = false),
+      resolvePreviousStop(
+        mark = mark,
+        currentPid = 200,
+        nowMs = 2_000_000L,
+        elapsedRealtimeMs = 200_000L,
+        sdkInt = 35,
+        exits = emptyList(),
       ),
     )
 
@@ -177,18 +240,45 @@ class BackgroundStopTrackerTest {
 @Config(sdk = [24, 36], manifest = Config.NONE)
 class BackgroundStopTrackerAndroidTest {
   @Test
-  fun setsMarkOnStartAndClearsOnWantedEnd() {
+  fun serviceOnDestroyClearsMarkOnlyForCurrentInstance() {
     val app = RuntimeEnvironment.getApplication()
     BackgroundStopTracker.resetForTesting(app)
+    BackgroundAlertsService.instance = null
 
-    assertNull(BackgroundStopTracker.readMarkForTesting(app))
+    val current = Robolectric.buildService(BackgroundAlertsService::class.java).create()
+    val stale = Robolectric.buildService(BackgroundAlertsService::class.java).create()
+    BackgroundAlertsService.instance = current.get()
     BackgroundStopTracker.markRunning(app)
-    val started = BackgroundStopTracker.readMarkForTesting(app)
-    assertNotNull(started)
-    assertEquals(android.os.Process.myPid(), started?.pid)
+    assertNotNull(BackgroundStopTracker.readMarkForTesting(app))
 
-    BackgroundStopTracker.clearRunningMark(app)
+    // Destroying a non-current instance must not clear the active service's running mark.
+    stale.destroy()
+    assertNotNull(BackgroundStopTracker.readMarkForTesting(app))
+    assertEquals(current.get(), BackgroundAlertsService.instance)
+
+    // Destroying the current instance (e.g. stopWithTask on Recents swipe) clears the mark.
+    current.destroy()
+    assertNull(BackgroundAlertsService.instance)
     assertNull(BackgroundStopTracker.readMarkForTesting(app))
+  }
+
+  @Test
+  fun persistsPendingStopAcrossProcessRestartsUntilCleared() {
+    val app = RuntimeEnvironment.getApplication()
+    BackgroundStopTracker.resetForTesting(app)
+    val record = BackgroundStopRecord(1_000_000L, 1_500_000L, BackgroundStopCause.BACKGROUND, true)
+
+    BackgroundStopTracker.writePendingStopForTesting(app, record)
+    assertEquals(record, BackgroundStopTracker.readPendingStop(app))
+
+    // Simulating a process crash before JS saves preferences preserves the pending stop on disk.
+    BackgroundStopTracker.resetMemoryForTesting()
+    assertEquals(record, BackgroundStopTracker.readPendingStop(app))
+
+    BackgroundStopTracker.clearPendingStop(app)
+    assertNull(BackgroundStopTracker.readPendingStop(app))
+    BackgroundStopTracker.resetMemoryForTesting()
+    assertNull(BackgroundStopTracker.readPendingStop(app))
   }
 
   @Test

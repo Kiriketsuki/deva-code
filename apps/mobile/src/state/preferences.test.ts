@@ -170,4 +170,23 @@ describe("mobile preferences state", () => {
       registry.dispose();
     }),
   );
+
+  it.effect("flags load failure so callers do not treat empty fallback as loaded preferences", () =>
+    Effect.gen(function* () {
+      const state = makePreferencesState({
+        load: Effect.fail(new MobilePreferences.MobilePreferencesLoadError({ cause: "boom" })),
+        savePatch: () => Effect.succeed({}),
+      });
+      const registry = AtomRegistry.make();
+      const unmountPreferences = registry.mount(state.preferencesAtom);
+      const loaded = yield* AtomRegistry.getResult(registry, state.preferencesAtom, {
+        suspendOnWaiting: true,
+      });
+      expect(loaded).toEqual({});
+      expect(registry.get(state.preferencesLoadFailedAtom)).toBe(true);
+
+      unmountPreferences();
+      registry.dispose();
+    }),
+  );
 });

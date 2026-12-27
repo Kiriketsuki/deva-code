@@ -399,6 +399,17 @@ describe("background loss history", () => {
         {
           kind: "server-loss",
           environmentId: "env-a",
+          serverLabel: "OutOfRange",
+          startedAt: 1e20,
+          endedAt: 1e20,
+        },
+      ]),
+    ).toEqual([]);
+    expect(
+      decodeBackgroundLossHistory([
+        {
+          kind: "server-loss",
+          environmentId: "env-a",
           serverLabel: "Good",
           startedAt: 1_000,
           endedAt: 70_000,
@@ -462,7 +473,7 @@ describe("background loss history", () => {
 
     expect(shouldShowBatteryHint(history, restricted)).toBe(true);
     expect(shouldShowBatteryHint(history, unrestricted)).toBe(false);
-    expect(shouldShowBatteryHint(history, xiaomiUnrestricted)).toBe(true);
+    expect(shouldShowBatteryHint(history, xiaomiUnrestricted)).toBe(false);
 
     // Newer user stop (Force stop / Recents) does not blame battery.
     const userStopEnd = end + 5 * MINUTE;
@@ -475,5 +486,58 @@ describe("background loss history", () => {
       stop: { startedAt: end + MINUTE, endedAt: userStopEnd, cause: "user", mayBeBattery: false },
     });
     expect(shouldShowBatteryHint(history, restricted)).toBe(false);
+  });
+
+  it("does not let a short disconnect evict a completed entry or reopen a loss older than 14 days", () => {
+    const tracker = createBackgroundLossTracker();
+    const base = Date.UTC(2026, 11, 20, 0, 0, 0);
+    let history: ReadonlyArray<BackgroundLossEntry> = Array.from({ length: 20 }, (_, i) => ({
+      kind: "server-loss" as const,
+      environmentId: ENV_A,
+      serverLabel: "Sample Alpha",
+      startedAt: base + i * 10 * MINUTE,
+      endedAt: base + i * 10 * MINUTE + 2 * MINUTE,
+    })).reverse();
+    const oldestStart = history[19]!.startedAt;
+
+    const shortStart = base + 25 * 10 * MINUTE;
+    history = tracker.reconcile(history, {
+      alertsActive: true,
+      alertsTurnedOff: false,
+      catalogReady: true,
+      servers: [
+        server(ENV_A, "Sample Alpha", {
+          state: connectionState({ phase: "backoff", disconnectedSince: shortStart }),
+        }),
+      ],
+      nowMs: shortStart,
+    });
+    history = tracker.reconcile(history, {
+      alertsActive: true,
+      alertsTurnedOff: false,
+      catalogReady: true,
+      servers: [
+        server(ENV_A, "Sample Alpha", {
+          state: connectionState({ phase: "connected", connectedSince: shortStart + 5_000 }),
+        }),
+      ],
+      nowMs: shortStart + 5_000,
+    });
+    expect(history).toHaveLength(20);
+    expect(history[19]?.startedAt).toBe(oldestStart);
+
+    const staleDisconnectedAt = shortStart - MAX_BACKGROUND_LOSS_AGE_MS - 1_000;
+    const afterStale = tracker.reconcile(history, {
+      alertsActive: true,
+      alertsTurnedOff: false,
+      catalogReady: true,
+      servers: [
+        server(ENV_A, "Sample Alpha", {
+          state: connectionState({ phase: "backoff", disconnectedSince: staleDisconnectedAt }),
+        }),
+      ],
+      nowMs: shortStart + 10_000,
+    });
+    expect(afterStale).toBe(history);
   });
 });
