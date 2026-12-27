@@ -2079,10 +2079,15 @@
   "6a30aeecab42375f": "Mute until tomorrow 08:00",
   "28714496056d1bcf": "Show a digest after this many minutes away (1 to 240).",
   "475014a864b36f29": "Minutes away before the welcome back digest",
+  "be29ada76e7ec8c3": "Connection history",
   "98b9c7c8c8938bc9": "Off",
   "f1a58e3ff8258b54": ["Connected since ", ["time"]],
   "74f805b57527b1fd": ["Lost since ", ["time"]],
   "35d6cd4b8328d0ae": "Disconnected",
+  "7a2f5c78c3ce0c0a": ["Lost since ", ["start"]],
+  "033359db8695addc": [["server"], ": lost since ", ["start"]],
+  "c1d48e4d48a37643": ["Lost ", ["start"], " to ", ["end"]],
+  "a25d32c22322008d": [["server"], ": lost ", ["start"], " to ", ["end"]],
   "5e23ec9df03ed48a": "No changes",
   "1a81ba3d88b688b6": "Select range end",
   "eaddaf7b04ab7acf": "This diff is too large to show in full.",
@@ -14217,6 +14222,16 @@
   "649cf2b56d20bc6c": "Repositories appear here once this thread changes them.",
   "712008dc3d24f18f": "This thread has no repository worktrees yet.",
   "c40dd083ef2241c1": "Show fewer",
+  "fd972c756114669d": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Show ", ["count"], " older entry"],
+        "other": ["Show ", ["count"], " older entries"]
+      }
+    ]
+  ],
   "97979066245a093e": ["Show ", ["count"], " more"],
   "969c326dfa29e816": "Other repositories…",
   "81b1680c7d256484": ["Adding a worktree of ", ["name"], "…"],

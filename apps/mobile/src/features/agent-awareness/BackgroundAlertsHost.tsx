@@ -12,7 +12,7 @@ import {
 import { environmentCatalog } from "../../connection/catalog";
 import { useAppActive } from "../../lib/appState";
 import { appAtomRegistry } from "../../state/atom-registry";
-import { mobilePreferencesAtom } from "../../state/preferences";
+import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/preferences";
 import { useSavedRemoteConnections } from "../../state/use-remote-environment-registry";
 import {
   androidBackgroundAlerts,
@@ -21,7 +21,10 @@ import {
   syncAndroidBackgroundReconnectAlarm,
 } from "./androidNotifications";
 import { type BackgroundAlertsStatus, useBackgroundAlerts } from "./backgroundAlerts";
-import { attachBackgroundReconnectBridge } from "./backgroundReconnectBridge";
+import {
+  attachBackgroundLossHistoryBridge,
+  attachBackgroundReconnectBridge,
+} from "./backgroundReconnectBridge";
 import { agentAlertChannelAtom, notificationStatusAtom } from "./notificationStatus";
 
 export const backgroundAlertsStatusAtom = Atom.make<BackgroundAlertsStatus>("starting").pipe(
@@ -29,24 +32,29 @@ export const backgroundAlertsStatusAtom = Atom.make<BackgroundAlertsStatus>("sta
   Atom.withLabel("mobile:background-alerts"),
 );
 
-const backgroundServerSnapshotsAtom = Atom.make<ReadonlyArray<BackgroundServerSnapshot>>((get) => {
+const backgroundLossCatalogAtom = Atom.make((get) => {
   const catalog = get(environmentCatalog.catalogValueAtom);
-  if (!catalog.isReady) return [];
-  const snapshots: BackgroundServerSnapshot[] = [];
+  if (!catalog.isReady) return { catalogReady: false, servers: [] as BackgroundServerSnapshot[] };
+  const servers: BackgroundServerSnapshot[] = [];
   for (const [environmentId, entry] of catalog.entries) {
     const state = AsyncResult.getOrElse(
       get(environmentCatalog.stateAtom(environmentId)),
       () => AVAILABLE_CONNECTION_STATE,
     );
-    snapshots.push({
+    servers.push({
       environmentId,
+      label: entry.target.label,
       enabled: entry.enabled,
       supported: entry.unsupportedReason === undefined,
       state,
     });
   }
-  return snapshots;
-}).pipe(Atom.withLabel("mobile:background-reconnect-servers"));
+  return { catalogReady: true, servers };
+}).pipe(Atom.withLabel("mobile:background-loss-catalog"));
+
+const backgroundServerSnapshotsAtom = Atom.make<ReadonlyArray<BackgroundServerSnapshot>>(
+  (get) => get(backgroundLossCatalogAtom).servers,
+).pipe(Atom.withLabel("mobile:background-reconnect-servers"));
 
 export function BackgroundAlertsHost() {
   const gt = useGT();
@@ -86,7 +94,7 @@ export function BackgroundAlertsHost() {
   // oxlint-disable-next-line deva/no-unreasoned-state-sync -- Bridge native Android reconnect alarms and supervisor state outside React renders so background drops update immediately.
   useEffect(() => {
     if (Platform.OS !== "android") return;
-    return attachBackgroundReconnectBridge({
+    const detachReconnect = attachBackgroundReconnectBridge({
       registry: appAtomRegistry,
       alertsStatusAtom: backgroundAlertsStatusAtom,
       serversAtom: backgroundServerSnapshotsAtom,
@@ -96,6 +104,19 @@ export function BackgroundAlertsHost() {
       emitRetry: emitBackgroundReconnectWakeup,
       subscribeAlarm: subscribeAndroidBackgroundReconnectAlarm,
     });
+    const detachHistory = attachBackgroundLossHistoryBridge({
+      registry: appAtomRegistry,
+      alertsStatusAtom: backgroundAlertsStatusAtom,
+      catalogAtom: backgroundLossCatalogAtom,
+      preferencesAtom: mobilePreferencesAtom,
+      saveHistory: (backgroundLossHistory) => {
+        void saveMobilePreferences.run(appAtomRegistry, { backgroundLossHistory });
+      },
+    });
+    return () => {
+      detachHistory();
+      detachReconnect();
+    };
   }, []);
 
   return null;

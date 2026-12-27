@@ -1,6 +1,7 @@
 import type { EnvironmentConnectionPhase } from "@deva/client-runtime/connection";
 import { msg } from "gt-react-native";
 
+import type { BackgroundLossEntry } from "../../connection/background-loss-history";
 import type { MessageResolver } from "../../i18n/messages";
 
 export interface BackgroundServerStatusInput {
@@ -8,6 +9,12 @@ export interface BackgroundServerStatusInput {
   readonly connectionState: EnvironmentConnectionPhase;
   readonly connectedSince?: number | null;
   readonly disconnectedSince?: number | null;
+}
+
+export interface FormattedBackgroundLossEntry {
+  readonly title: string;
+  readonly subtitle: string;
+  readonly accessibilityLabel: string;
 }
 
 export function backgroundServerStatusText(
@@ -33,4 +40,42 @@ export function backgroundServerStatusText(
     return resolve(msg("Connecting..."));
   }
   return resolve(msg({ context: "connection status" })`Disconnected`);
+}
+
+function formatLossTimeRange(
+  startedAt: number,
+  endedAt: number,
+  formatTime: (iso: string, nowMs?: number) => string,
+  nowMs: number,
+) {
+  const start = formatTime(new Date(startedAt).toISOString(), nowMs);
+  const endIso = new Date(endedAt).toISOString();
+  const endVsNow = formatTime(endIso, nowMs);
+  const endVsStart = formatTime(endIso, startedAt);
+  // Drop the repeated date when end is today or on the same day as start.
+  return { start, end: endVsNow.length <= endVsStart.length ? endVsNow : endVsStart };
+}
+
+export function formatBackgroundLossEntry(
+  entry: BackgroundLossEntry,
+  liveServerLabel: string | undefined,
+  formatTime: (iso: string, nowMs?: number) => string,
+  nowMs: number,
+  resolve: MessageResolver,
+): FormattedBackgroundLossEntry {
+  const server = liveServerLabel ?? entry.serverLabel;
+  if (entry.endedAt === null) {
+    const start = formatTime(new Date(entry.startedAt).toISOString(), nowMs);
+    return {
+      title: server,
+      subtitle: resolve(msg`Lost since ${{ start }}`),
+      accessibilityLabel: resolve(msg`${{ server }}: lost since ${{ start }}`),
+    };
+  }
+  const { start, end } = formatLossTimeRange(entry.startedAt, entry.endedAt, formatTime, nowMs);
+  return {
+    title: server,
+    subtitle: resolve(msg`Lost ${{ start }} to ${{ end }}`),
+    accessibilityLabel: resolve(msg`${{ server }}: lost ${{ start }} to ${{ end }}`),
+  };
 }

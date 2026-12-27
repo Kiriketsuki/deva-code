@@ -1,7 +1,11 @@
+import { EnvironmentId } from "@deva/contracts";
 import { createMessageTimeFormatter } from "@deva/shared/messageTimestamp";
 import { mSource } from "gt-react-native";
 import { describe, expect, it } from "vite-plus/test";
-import { backgroundServerStatusText } from "./backgroundConnectionStatus";
+import {
+  backgroundServerStatusText,
+  formatBackgroundLossEntry,
+} from "./backgroundConnectionStatus";
 
 const formatTime = (iso: string) => `TIME(${iso})`;
 
@@ -113,5 +117,102 @@ describe("backgroundServerStatusText", () => {
         mSource,
       ),
     ).toBe("Lost since 12/24/2025 10:30 PM");
+  });
+});
+
+describe("formatBackgroundLossEntry", () => {
+  it("formats same-day, cross-day, earlier-day, and open server losses using the Part 1 time format", () => {
+    const formatter = createMessageTimeFormatter(true, "en-US");
+    const now = new Date(2026, 11, 25, 10, 0).getTime();
+    const formatAtNow = (iso: string, ref?: number) => formatter(iso, ref ?? now);
+    const envA = EnvironmentId.make("env-a");
+
+    expect(
+      formatBackgroundLossEntry(
+        {
+          kind: "server-loss",
+          environmentId: envA,
+          serverLabel: "Old Name",
+          startedAt: new Date(2026, 11, 25, 3, 35).getTime(),
+          endedAt: new Date(2026, 11, 25, 9, 39).getTime(),
+        },
+        "Sample Alpha",
+        formatAtNow,
+        now,
+        mSource,
+      ),
+    ).toEqual({
+      title: "Sample Alpha",
+      subtitle: "Lost 03:35 to 09:39",
+      accessibilityLabel: "Sample Alpha: lost 03:35 to 09:39",
+    });
+
+    expect(
+      formatBackgroundLossEntry(
+        {
+          kind: "server-loss",
+          environmentId: envA,
+          serverLabel: "Sample Alpha",
+          startedAt: new Date(2026, 11, 24, 23, 15).getTime(),
+          endedAt: new Date(2026, 11, 25, 9, 39).getTime(),
+        },
+        undefined,
+        formatAtNow,
+        now,
+        mSource,
+      ).subtitle,
+    ).toBe("Lost 12/24 23:15 to 09:39");
+
+    expect(
+      formatBackgroundLossEntry(
+        {
+          kind: "server-loss",
+          environmentId: envA,
+          serverLabel: "Sample Alpha",
+          startedAt: new Date(2026, 11, 24, 3, 35).getTime(),
+          endedAt: new Date(2026, 11, 24, 9, 39).getTime(),
+        },
+        undefined,
+        formatAtNow,
+        now,
+        mSource,
+      ).subtitle,
+    ).toBe("Lost 12/24 03:35 to 09:39");
+
+    expect(
+      formatBackgroundLossEntry(
+        {
+          kind: "server-loss",
+          environmentId: envA,
+          serverLabel: "Sample Alpha",
+          startedAt: new Date(2026, 11, 23, 23, 15).getTime(),
+          endedAt: new Date(2026, 11, 24, 9, 39).getTime(),
+        },
+        undefined,
+        formatAtNow,
+        now,
+        mSource,
+      ).subtitle,
+    ).toBe("Lost 12/23 23:15 to 12/24 09:39");
+
+    expect(
+      formatBackgroundLossEntry(
+        {
+          kind: "server-loss",
+          environmentId: envA,
+          serverLabel: "Sample Alpha",
+          startedAt: new Date(2026, 11, 25, 3, 35).getTime(),
+          endedAt: null,
+        },
+        undefined,
+        formatAtNow,
+        now,
+        mSource,
+      ),
+    ).toEqual({
+      title: "Sample Alpha",
+      subtitle: "Lost since 03:35",
+      accessibilityLabel: "Sample Alpha: lost since 03:35",
+    });
   });
 });

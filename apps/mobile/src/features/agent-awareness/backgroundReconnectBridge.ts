@@ -1,11 +1,16 @@
 import type { ManagedRelaySession } from "@deva/client-runtime/relay";
-import type { Atom, AtomRegistry } from "effect/reactivity";
+import { AsyncResult, type Atom, type AtomRegistry } from "effect/reactivity";
+import {
+  createBackgroundLossTracker,
+  type BackgroundLossEntry,
+} from "../../connection/background-loss-history";
 import {
   createBackgroundReconnectCoordinator,
   type BackgroundReconnectAlarmEvent,
   type BackgroundReconnectDeps,
   type BackgroundServerSnapshot,
 } from "../../connection/background-reconnect";
+import type { Preferences } from "../../persistence/mobile-preferences";
 import type { BackgroundAlertsStatus } from "./backgroundAlerts";
 
 export interface BackgroundReconnectBridgeOptions extends BackgroundReconnectDeps {
@@ -16,6 +21,53 @@ export interface BackgroundReconnectBridgeOptions extends BackgroundReconnectDep
   readonly subscribeAlarm: (
     listener: (event?: BackgroundReconnectAlarmEvent) => void,
   ) => () => void;
+}
+
+export interface BackgroundLossHistoryBridgeOptions {
+  readonly registry: AtomRegistry.AtomRegistry;
+  readonly alertsStatusAtom: Atom.Atom<BackgroundAlertsStatus>;
+  readonly catalogAtom: Atom.Atom<{
+    readonly catalogReady: boolean;
+    readonly servers: ReadonlyArray<BackgroundServerSnapshot>;
+  }>;
+  readonly preferencesAtom: Atom.Atom<AsyncResult.AsyncResult<Preferences, unknown>>;
+  readonly saveHistory: (history: ReadonlyArray<BackgroundLossEntry>) => void;
+  readonly now?: () => number;
+}
+
+export function attachBackgroundLossHistoryBridge(
+  options: BackgroundLossHistoryBridgeOptions,
+): () => void {
+  const now = options.now ?? Date.now;
+  const tracker = createBackgroundLossTracker();
+  let hydrated = false;
+  let history: ReadonlyArray<BackgroundLossEntry> = [];
+  const sync = () => {
+    const preferences = options.registry.get(options.preferencesAtom);
+    if (!AsyncResult.isSuccess(preferences)) return;
+    if (!hydrated) {
+      hydrated = true;
+      history = preferences.value.backgroundLossHistory ?? [];
+    }
+    const catalog = options.registry.get(options.catalogAtom);
+    const next = tracker.reconcile(history, {
+      alertsActive: options.registry.get(options.alertsStatusAtom) === "running",
+      alertsTurnedOff: preferences.value.backgroundAlertsEnabled === false,
+      catalogReady: catalog.catalogReady,
+      servers: catalog.servers,
+      nowMs: now(),
+    });
+    if (next !== history) {
+      history = next;
+      options.saveHistory(next);
+    }
+  };
+  const unsubs = [
+    options.registry.subscribe(options.preferencesAtom, sync),
+    options.registry.subscribe(options.alertsStatusAtom, sync),
+    options.registry.subscribe(options.catalogAtom, sync, { immediate: true }),
+  ];
+  return () => unsubs.forEach((unsub) => unsub());
 }
 
 export function attachBackgroundReconnectBridge(

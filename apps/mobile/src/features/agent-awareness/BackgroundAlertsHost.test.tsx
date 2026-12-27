@@ -1,13 +1,17 @@
 import { AVAILABLE_CONNECTION_STATE } from "@deva/client-runtime/connection";
 import { managedRelaySessionAtom, setManagedRelaySession } from "@deva/client-runtime/relay";
 import { EnvironmentId } from "@deva/contracts";
-import { Atom, AtomRegistry } from "effect/reactivity";
+import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
 import type { BackgroundServerSnapshot } from "../../connection/background-reconnect";
 import { useBackgroundAlerts, type BackgroundAlertsStatus } from "./backgroundAlerts";
-import { attachBackgroundReconnectBridge } from "./backgroundReconnectBridge";
+import {
+  attachBackgroundLossHistoryBridge,
+  attachBackgroundReconnectBridge,
+} from "./backgroundReconnectBridge";
+import type { Preferences } from "../../persistence/mobile-preferences";
 
 function setup() {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -171,4 +175,102 @@ it("cancels alarm and releases lock on sign-out even with a missing independentl
   expect(syncAlarm).toHaveBeenCalledTimes(callsAfterSignOut);
 
   detachSignedIn();
+});
+
+it("hydrates loss history and writes only when an entry starts or ends", () => {
+  const registry = AtomRegistry.make();
+  const alertsStatusAtom = Atom.make<BackgroundAlertsStatus>("running");
+  const envA = EnvironmentId.make("env-a");
+  const catalogAtom = Atom.make<{
+    readonly catalogReady: boolean;
+    readonly servers: ReadonlyArray<BackgroundServerSnapshot>;
+  }>({
+    catalogReady: false,
+    servers: [],
+  });
+  const preferencesAtom = Atom.make<AsyncResult.AsyncResult<Preferences, unknown>>(
+    AsyncResult.initial(),
+  );
+  let now = Date.UTC(2026, 11, 25, 9, 39, 0);
+  const saveHistory = vi.fn();
+
+  const detach = attachBackgroundLossHistoryBridge({
+    registry,
+    alertsStatusAtom,
+    catalogAtom,
+    preferencesAtom,
+    saveHistory,
+    now: () => now,
+  });
+
+  expect(saveHistory).not.toHaveBeenCalled();
+
+  const openStart = Date.UTC(2026, 11, 25, 3, 35, 0);
+  registry.set(
+    preferencesAtom,
+    AsyncResult.success({
+      backgroundAlertsEnabled: true,
+      backgroundLossHistory: [
+        {
+          kind: "server-loss",
+          environmentId: envA,
+          serverLabel: "Sample Alpha",
+          startedAt: openStart,
+          endedAt: null,
+        },
+      ],
+    }),
+  );
+  expect(saveHistory).not.toHaveBeenCalled();
+
+  registry.set(catalogAtom, {
+    catalogReady: true,
+    servers: [
+      {
+        environmentId: envA,
+        label: "Sample Alpha",
+        enabled: true,
+        supported: true,
+        state: {
+          ...AVAILABLE_CONNECTION_STATE,
+          desired: true,
+          network: "online",
+          phase: "connecting",
+        },
+      },
+    ],
+  });
+  expect(saveHistory).not.toHaveBeenCalled();
+
+  now += 10_000;
+  registry.set(catalogAtom, {
+    catalogReady: true,
+    servers: [
+      {
+        environmentId: envA,
+        label: "Sample Alpha",
+        enabled: true,
+        supported: true,
+        state: {
+          ...AVAILABLE_CONNECTION_STATE,
+          desired: true,
+          network: "online",
+          phase: "connected",
+          connectedSince: now,
+        },
+      },
+    ],
+  });
+  expect(saveHistory).toHaveBeenCalledTimes(1);
+  expect(saveHistory.mock.calls[0]?.[0]).toEqual([
+    {
+      kind: "server-loss",
+      environmentId: envA,
+      serverLabel: "Sample Alpha",
+      startedAt: openStart,
+      endedAt: now,
+    },
+  ]);
+
+  detach();
 });

@@ -27,6 +27,10 @@ import {
   type SidebarProjectGroupingMode,
 } from "@deva/contracts";
 import { ToolCallVisibility } from "@deva/contracts/settings";
+import {
+  decodeBackgroundLossHistory,
+  type BackgroundLossEntry,
+} from "../connection/background-loss-history";
 import type { AndroidNavigationStyle } from "../lib/androidNavigationStyle";
 import type { MobileFontId, MobileMonoFontId } from "../lib/fontFamilies";
 import type { ComposerEnterBehavior } from "../lib/composerEnterBehavior";
@@ -148,6 +152,7 @@ export interface Preferences {
   /** Push only approvals, questions and failures; finished turns stay quiet. */
   readonly notificationsOnlyWhenNeeded?: boolean;
   readonly backgroundAlertsEnabled?: boolean;
+  readonly backgroundLossHistory?: ReadonlyArray<BackgroundLossEntry>;
   readonly themeId?: MobileThemeId;
   readonly lightThemeId?: MobileThemeId;
   readonly darkThemeId?: MobileThemeId;
@@ -276,6 +281,7 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     liveActivitiesEnabled?: boolean;
     notificationsOnlyWhenNeeded?: boolean;
     backgroundAlertsEnabled?: boolean;
+    backgroundLossHistory?: ReadonlyArray<BackgroundLossEntry>;
     themeId?: MobileThemeId;
     lightThemeId?: MobileThemeId;
     darkThemeId?: MobileThemeId;
@@ -371,6 +377,10 @@ function sanitizePreferences(parsed: Preferences): Preferences {
   }
   if (typeof parsed.backgroundAlertsEnabled === "boolean") {
     preferences.backgroundAlertsEnabled = parsed.backgroundAlertsEnabled;
+  }
+  if (parsed.backgroundLossHistory !== undefined) {
+    const history = decodeBackgroundLossHistory(parsed.backgroundLossHistory);
+    if (history.length > 0) preferences.backgroundLossHistory = history;
   }
   if (typeof parsed.notificationsOnlyWhenNeeded === "boolean") {
     preferences.notificationsOnlyWhenNeeded = parsed.notificationsOnlyWhenNeeded;

@@ -8,6 +8,7 @@ const DEFAULT_ATTEMPT_TIMEOUT_MS = 30_000;
 
 export interface BackgroundServerSnapshot {
   readonly environmentId: EnvironmentId;
+  readonly label?: string;
   readonly enabled: boolean;
   readonly supported: boolean;
   readonly state: SupervisorConnectionState;

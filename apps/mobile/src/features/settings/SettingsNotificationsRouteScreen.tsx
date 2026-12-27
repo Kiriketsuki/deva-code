@@ -61,6 +61,7 @@ import { useSavedRemoteConnections } from "../../state/use-remote-environment-re
 import { useWorkspaceEnvironments } from "../../state/workspace";
 import { useMessageTimeFormatter } from "../threads/useMessageTimeFormatter";
 import { backgroundServerStatusText } from "./backgroundConnectionStatus";
+import { BackgroundConnectionHistorySection } from "./BackgroundConnectionHistorySection";
 import { SettingsRow } from "./components/SettingsRow";
 import { SettingsSection } from "./components/SettingsSection";
 import { SettingsSwitchRow } from "./components/SettingsSwitchRow";
@@ -207,6 +208,7 @@ export function SettingsNotificationsRouteScreen() {
       >
         {hasCloudPublicConfig() ? <AgentActivitySettings /> : null}
         {Platform.OS === "android" ? <BackgroundAlertsSettings /> : null}
+        {Platform.OS === "android" ? <BackgroundConnectionHistorySection /> : null}
         {permission === "disabled" ? (
           <SettingsSection>
             <SettingsRow
