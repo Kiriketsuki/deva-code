@@ -16,6 +16,7 @@ import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/prefer
 import { useSavedRemoteConnections } from "../../state/use-remote-environment-registry";
 import {
   androidBackgroundAlerts,
+  consumeAndroidBackgroundStop,
   finishAndroidBackgroundReconnectAttempt,
   subscribeAndroidBackgroundReconnectAlarm,
   syncAndroidBackgroundReconnectAlarm,
@@ -109,6 +110,7 @@ export function BackgroundAlertsHost() {
       alertsStatusAtom: backgroundAlertsStatusAtom,
       catalogAtom: backgroundLossCatalogAtom,
       preferencesAtom: mobilePreferencesAtom,
+      consumeStop: consumeAndroidBackgroundStop,
       saveHistory: (backgroundLossHistory) => {
         void saveMobilePreferences.run(appAtomRegistry, { backgroundLossHistory });
       },

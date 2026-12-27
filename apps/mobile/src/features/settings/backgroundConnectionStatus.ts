@@ -1,7 +1,11 @@
 import type { EnvironmentConnectionPhase } from "@deva/client-runtime/connection";
-import { msg } from "gt-react-native";
+import { msg, type Msg } from "gt-react-native";
 
-import type { BackgroundLossEntry } from "../../connection/background-loss-history";
+import type {
+  AndroidBatterySettingsState,
+  BackgroundAppStopCause,
+  BackgroundLossEntry,
+} from "../../connection/background-loss-history";
 import type { MessageResolver } from "../../i18n/messages";
 
 export interface BackgroundServerStatusInput {
@@ -42,6 +46,36 @@ export function backgroundServerStatusText(
   return resolve(msg({ context: "connection status" })`Disconnected`);
 }
 
+const STOP_COPY: Record<
+  BackgroundAppStopCause,
+  { readonly title: string; readonly a11y: (start: string, end: string) => string | Msg }
+> = {
+  system: {
+    title: msg("Android stopped the app"),
+    a11y: (start, end) => msg`Android stopped the app from ${{ start }} to ${{ end }}`,
+  },
+  user: {
+    title: msg("App was closed"),
+    a11y: (start, end) => msg`App was closed from ${{ start }} to ${{ end }}`,
+  },
+  crash: {
+    title: msg("App crashed"),
+    a11y: (start, end) => msg`App crashed from ${{ start }} to ${{ end }}`,
+  },
+  anr: {
+    title: msg("App stopped responding"),
+    a11y: (start, end) => msg`App stopped responding from ${{ start }} to ${{ end }}`,
+  },
+  update: {
+    title: msg("App updated"),
+    a11y: (start, end) => msg`App updated from ${{ start }} to ${{ end }}`,
+  },
+  unknown: {
+    title: msg("App was not running"),
+    a11y: (start, end) => msg`App was not running from ${{ start }} to ${{ end }}`,
+  },
+};
+
 function formatLossTimeRange(
   startedAt: number,
   endedAt: number,
@@ -63,19 +97,47 @@ export function formatBackgroundLossEntry(
   nowMs: number,
   resolve: MessageResolver,
 ): FormattedBackgroundLossEntry {
-  const server = liveServerLabel ?? entry.serverLabel;
-  if (entry.endedAt === null) {
-    const start = formatTime(new Date(entry.startedAt).toISOString(), nowMs);
+  if (entry.kind === "server-loss") {
+    const server = liveServerLabel ?? entry.serverLabel;
+    if (entry.endedAt === null) {
+      const start = formatTime(new Date(entry.startedAt).toISOString(), nowMs);
+      return {
+        title: server,
+        subtitle: resolve(msg`Lost since ${{ start }}`),
+        accessibilityLabel: resolve(msg`${{ server }}: lost since ${{ start }}`),
+      };
+    }
+    const { start, end } = formatLossTimeRange(entry.startedAt, entry.endedAt, formatTime, nowMs);
     return {
       title: server,
-      subtitle: resolve(msg`Lost since ${{ start }}`),
-      accessibilityLabel: resolve(msg`${{ server }}: lost since ${{ start }}`),
+      subtitle: resolve(msg`Lost ${{ start }} to ${{ end }}`),
+      accessibilityLabel: resolve(msg`${{ server }}: lost ${{ start }} to ${{ end }}`),
     };
   }
   const { start, end } = formatLossTimeRange(entry.startedAt, entry.endedAt, formatTime, nowMs);
+  const copy = STOP_COPY[entry.cause];
   return {
-    title: server,
-    subtitle: resolve(msg`Lost ${{ start }} to ${{ end }}`),
-    accessibilityLabel: resolve(msg`${{ server }}: lost ${{ start }} to ${{ end }}`),
+    title: resolve(copy.title),
+    subtitle: resolve(msg`${{ start }} to ${{ end }}`),
+    accessibilityLabel: resolve(copy.a11y(start, end)),
   };
+}
+
+export function batterySettingsHintText(
+  battery: AndroidBatterySettingsState,
+  resolve: MessageResolver,
+): string {
+  if (battery.isXiaomi) {
+    return resolve(
+      msg`Android stopped ${{ product: "Deva Code" }} in the background. In App info, set Battery saver: No restrictions and turn on Autostart.`,
+    );
+  }
+  if (battery.backgroundRestricted) {
+    return resolve(
+      msg`Android restricted background activity for ${{ product: "Deva Code" }}. Set Battery to Unrestricted in App info.`,
+    );
+  }
+  return resolve(
+    msg`Android stopped ${{ product: "Deva Code" }} in the background. Set Battery usage to Unrestricted so alerts stay on.`,
+  );
 }

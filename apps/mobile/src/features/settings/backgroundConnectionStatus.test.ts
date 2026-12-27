@@ -4,6 +4,7 @@ import { mSource } from "gt-react-native";
 import { describe, expect, it } from "vite-plus/test";
 import {
   backgroundServerStatusText,
+  batterySettingsHintText,
   formatBackgroundLossEntry,
 } from "./backgroundConnectionStatus";
 
@@ -214,5 +215,69 @@ describe("formatBackgroundLossEntry", () => {
       subtitle: "Lost since 03:35",
       accessibilityLabel: "Sample Alpha: lost since 03:35",
     });
+  });
+
+  it("formats each app stop cause with truthful copy and full accessibility labels", () => {
+    const formatter = createMessageTimeFormatter(true, "en-US");
+    const now = new Date(2026, 11, 25, 10, 0).getTime();
+    const formatAtNow = (iso: string, ref?: number) => formatter(iso, ref ?? now);
+    const start = new Date(2026, 11, 25, 4, 0).getTime();
+    const end = new Date(2026, 11, 25, 9, 39).getTime();
+
+    const cases = [
+      ["system", "Android stopped the app", "Android stopped the app from 04:00 to 09:39"],
+      ["user", "App was closed", "App was closed from 04:00 to 09:39"],
+      ["crash", "App crashed", "App crashed from 04:00 to 09:39"],
+      ["anr", "App stopped responding", "App stopped responding from 04:00 to 09:39"],
+      ["update", "App updated", "App updated from 04:00 to 09:39"],
+      ["unknown", "App was not running", "App was not running from 04:00 to 09:39"],
+    ] as const;
+
+    for (const [cause, title, accessibilityLabel] of cases) {
+      expect(
+        formatBackgroundLossEntry(
+          {
+            kind: "app-stopped",
+            startedAt: start,
+            endedAt: end,
+            cause,
+            mayBeBattery: cause === "system",
+          },
+          undefined,
+          formatAtNow,
+          now,
+          mSource,
+        ),
+      ).toEqual({
+        title,
+        subtitle: "04:00 to 09:39",
+        accessibilityLabel,
+      });
+    }
+  });
+});
+
+describe("batterySettingsHintText", () => {
+  it("uses standard Android wording normally and Xiaomi names only on Xiaomi phones", () => {
+    const standard = batterySettingsHintText(
+      { ignoringBatteryOptimizations: false, backgroundRestricted: false, isXiaomi: false },
+      mSource,
+    );
+    expect(standard).not.toContain("Autostart");
+    expect(standard).toContain("Unrestricted");
+
+    const restricted = batterySettingsHintText(
+      { ignoringBatteryOptimizations: false, backgroundRestricted: true, isXiaomi: false },
+      mSource,
+    );
+    expect(restricted).toContain("restricted");
+    expect(restricted).not.toContain("Autostart");
+
+    const xiaomi = batterySettingsHintText(
+      { ignoringBatteryOptimizations: false, backgroundRestricted: false, isXiaomi: true },
+      mSource,
+    );
+    expect(xiaomi).toContain("Battery saver: No restrictions");
+    expect(xiaomi).toContain("Autostart");
   });
 });

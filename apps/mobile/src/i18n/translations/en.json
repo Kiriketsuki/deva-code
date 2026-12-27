@@ -2084,10 +2084,38 @@
   "f1a58e3ff8258b54": ["Connected since ", ["time"]],
   "74f805b57527b1fd": ["Lost since ", ["time"]],
   "35d6cd4b8328d0ae": "Disconnected",
+  "4513fa7a96e02814": "Android stopped the app",
+  "d7179251d6d4ab82": "App was closed",
+  "ddbc8d8849a5a676": "App crashed",
+  "35311ed86b07d892": "App stopped responding",
+  "529f59144ce26929": "App updated",
+  "be7b3844e6cfeac2": "App was not running",
+  "1470e2eb80b70ca2": ["Android stopped the app from ", ["start"], " to ", ["end"]],
+  "60ebccc89923531c": ["App was closed from ", ["start"], " to ", ["end"]],
+  "dff038448d3ab88d": ["App crashed from ", ["start"], " to ", ["end"]],
+  "0527b08de662b42c": ["App stopped responding from ", ["start"], " to ", ["end"]],
+  "bc91ee4a42b8abb1": ["App updated from ", ["start"], " to ", ["end"]],
+  "545860e5a3bda1cf": ["App was not running from ", ["start"], " to ", ["end"]],
   "7a2f5c78c3ce0c0a": ["Lost since ", ["start"]],
   "033359db8695addc": [["server"], ": lost since ", ["start"]],
   "c1d48e4d48a37643": ["Lost ", ["start"], " to ", ["end"]],
   "a25d32c22322008d": [["server"], ": lost ", ["start"], " to ", ["end"]],
+  "8b0f4fd2fc72dc41": [["start"], " to ", ["end"]],
+  "ad031ba1b1629079": [
+    "Android stopped ",
+    ["product"],
+    " in the background. In App info, set Battery saver: No restrictions and turn on Autostart."
+  ],
+  "a717d629b5239872": [
+    "Android restricted background activity for ",
+    ["product"],
+    ". Set Battery to Unrestricted in App info."
+  ],
+  "8189af6f7d3ded06": [
+    "Android stopped ",
+    ["product"],
+    " in the background. Set Battery usage to Unrestricted so alerts stay on."
+  ],
   "5e23ec9df03ed48a": "No changes",
   "1a81ba3d88b688b6": "Select range end",
   "eaddaf7b04ab7acf": "This diff is too large to show in full.",
@@ -2461,6 +2489,12 @@
   "e23d70029f516309": "Turn off Live Activity preference",
   "3282ec1a1be28f04": "Live Update Settings",
   "e9d767f444ae7a87": "Couldn't open Settings",
+  "a725f6e8feb6ab12": [
+    "Open Android Settings, select ",
+    ["product"],
+    ", then set Battery to Unrestricted."
+  ],
+  "6f3a0ce3f25eb75c": "Battery settings",
   "abaa2b6c8a1e93c9": [
     "Open Android Settings, select ",
     ["product"],

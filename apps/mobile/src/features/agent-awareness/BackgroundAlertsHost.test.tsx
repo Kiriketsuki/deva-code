@@ -192,6 +192,12 @@ it("hydrates loss history and writes only when an entry starts or ends", () => {
     AsyncResult.initial(),
   );
   let now = Date.UTC(2026, 11, 25, 9, 39, 0);
+  const consumeStop = vi.fn(() => ({
+    startedAt: Date.UTC(2026, 11, 25, 4, 0, 0),
+    endedAt: now,
+    cause: "system" as const,
+    mayBeBattery: true,
+  }));
   const saveHistory = vi.fn();
 
   const detach = attachBackgroundLossHistoryBridge({
@@ -199,10 +205,12 @@ it("hydrates loss history and writes only when an entry starts or ends", () => {
     alertsStatusAtom,
     catalogAtom,
     preferencesAtom,
+    consumeStop,
     saveHistory,
     now: () => now,
   });
 
+  expect(consumeStop).not.toHaveBeenCalled();
   expect(saveHistory).not.toHaveBeenCalled();
 
   const openStart = Date.UTC(2026, 11, 25, 3, 35, 0);
@@ -221,7 +229,8 @@ it("hydrates loss history and writes only when an entry starts or ends", () => {
       ],
     }),
   );
-  expect(saveHistory).not.toHaveBeenCalled();
+  expect(consumeStop).toHaveBeenCalledTimes(1);
+  expect(saveHistory).toHaveBeenCalledTimes(1);
 
   registry.set(catalogAtom, {
     catalogReady: true,
@@ -240,7 +249,7 @@ it("hydrates loss history and writes only when an entry starts or ends", () => {
       },
     ],
   });
-  expect(saveHistory).not.toHaveBeenCalled();
+  expect(saveHistory).toHaveBeenCalledTimes(1);
 
   now += 10_000;
   registry.set(catalogAtom, {
@@ -261,8 +270,15 @@ it("hydrates loss history and writes only when an entry starts or ends", () => {
       },
     ],
   });
-  expect(saveHistory).toHaveBeenCalledTimes(1);
-  expect(saveHistory.mock.calls[0]?.[0]).toEqual([
+  expect(saveHistory).toHaveBeenCalledTimes(2);
+  expect(saveHistory.mock.calls[1]?.[0]).toEqual([
+    {
+      kind: "app-stopped",
+      startedAt: Date.UTC(2026, 11, 25, 4, 0, 0),
+      endedAt: Date.UTC(2026, 11, 25, 9, 39, 0),
+      cause: "system",
+      mayBeBattery: true,
+    },
     {
       kind: "server-loss",
       environmentId: envA,

@@ -1,6 +1,10 @@
 import Constants from "expo-constants";
 import { requireOptionalNativeModule } from "expo";
 import { Linking, Platform } from "react-native";
+import type {
+  AndroidBackgroundStop,
+  AndroidBatterySettingsState,
+} from "../../connection/background-loss-history";
 
 interface AndroidAgentNotifications {
   startBackgroundAlerts?(channel: string, title: string): Promise<boolean>;
@@ -8,6 +12,9 @@ interface AndroidAgentNotifications {
   backgroundAlertsRunning?(): boolean;
   syncBackgroundReconnectAlarm?(alertsActive: boolean, missingIds: ReadonlyArray<string>): boolean;
   finishBackgroundReconnectAttempt?(): void;
+  consumeBackgroundStop?(): AndroidBackgroundStop | null;
+  getBatterySettingsState?(): AndroidBatterySettingsState | null;
+  openBatterySettings?(preferAppInfo: boolean): boolean;
   addListener?(
     eventName: "onBackgroundReconnectAlarm",
     listener: (event?: { readonly rescheduled?: boolean }) => void,
@@ -46,6 +53,18 @@ export function syncAndroidBackgroundReconnectAlarm(
 
 export function finishAndroidBackgroundReconnectAttempt(): void {
   native?.finishBackgroundReconnectAttempt?.();
+}
+
+export function consumeAndroidBackgroundStop(): AndroidBackgroundStop | null {
+  return native?.consumeBackgroundStop?.() ?? null;
+}
+
+export function getAndroidBatterySettingsState(): AndroidBatterySettingsState | null {
+  return native?.getBatterySettingsState?.() ?? null;
+}
+
+export function openAndroidBatterySettings(preferAppInfo: boolean): boolean {
+  return native?.openBatterySettings?.(preferAppInfo) ?? false;
 }
 
 export function subscribeAndroidBackgroundReconnectAlarm(

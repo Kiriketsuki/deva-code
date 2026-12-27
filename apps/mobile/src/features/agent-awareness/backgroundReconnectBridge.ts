@@ -2,6 +2,7 @@ import type { ManagedRelaySession } from "@deva/client-runtime/relay";
 import { AsyncResult, type Atom, type AtomRegistry } from "effect/reactivity";
 import {
   createBackgroundLossTracker,
+  type AndroidBackgroundStop,
   type BackgroundLossEntry,
 } from "../../connection/background-loss-history";
 import {
@@ -31,6 +32,7 @@ export interface BackgroundLossHistoryBridgeOptions {
     readonly servers: ReadonlyArray<BackgroundServerSnapshot>;
   }>;
   readonly preferencesAtom: Atom.Atom<AsyncResult.AsyncResult<Preferences, unknown>>;
+  readonly consumeStop: () => AndroidBackgroundStop | null;
   readonly saveHistory: (history: ReadonlyArray<BackgroundLossEntry>) => void;
   readonly now?: () => number;
 }
@@ -41,6 +43,7 @@ export function attachBackgroundLossHistoryBridge(
   const now = options.now ?? Date.now;
   const tracker = createBackgroundLossTracker();
   let hydrated = false;
+  let stopConsumed = false;
   let history: ReadonlyArray<BackgroundLossEntry> = [];
   const sync = () => {
     const preferences = options.registry.get(options.preferencesAtom);
@@ -49,6 +52,7 @@ export function attachBackgroundLossHistoryBridge(
       hydrated = true;
       history = preferences.value.backgroundLossHistory ?? [];
     }
+    const stop = stopConsumed ? null : ((stopConsumed = true), options.consumeStop());
     const catalog = options.registry.get(options.catalogAtom);
     const next = tracker.reconcile(history, {
       alertsActive: options.registry.get(options.alertsStatusAtom) === "running",
@@ -56,6 +60,7 @@ export function attachBackgroundLossHistoryBridge(
       catalogReady: catalog.catalogReady,
       servers: catalog.servers,
       nowMs: now(),
+      stop,
     });
     if (next !== history) {
       history = next;

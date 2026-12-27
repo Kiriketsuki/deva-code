@@ -74,12 +74,18 @@ class BackgroundAlertsService : Service() {
         task = tasks to tasks.startTask(config)
       }
       instance = this
+      BackgroundStopTracker.markRunning(this)
       true
     } catch (_: IllegalStateException) {
       false
     } catch (_: SecurityException) {
       false
     }
+  }
+
+  override fun onTaskRemoved(rootIntent: Intent?) {
+    BackgroundStopTracker.clearRunningMark(this)
+    super.onTaskRemoved(rootIntent)
   }
 
   override fun onDestroy() {
@@ -150,6 +156,7 @@ class BackgroundAlertsService : Service() {
       request++
       instance?.finishTask()
       instance = null
+      BackgroundStopTracker.clearRunningMark(context)
       BackgroundReconnectAlarm.cancelAll(context)
       complete(false)
       context.stopService(Intent(context, BackgroundAlertsService::class.java))

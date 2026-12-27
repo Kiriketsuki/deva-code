@@ -47,6 +47,18 @@ class T3AgentNotificationsModule : Module() {
       }
     }
 
+    Function("consumeBackgroundStop") {
+      appContext.reactContext?.let { BackgroundStopTracker.consumePendingStop(it)?.toWireMap() }
+    }
+
+    Function("getBatterySettingsState") {
+      appContext.reactContext?.let { BackgroundStopTracker.readBatteryState(it).toWireMap() }
+    }
+
+    Function("openBatterySettings") { preferAppInfo: Boolean ->
+      appContext.reactContext?.let { BackgroundStopTracker.openSettings(it, preferAppInfo) } ?: false
+    }
+
     Function("configure") {
         deviceId: String,
         userId: String,

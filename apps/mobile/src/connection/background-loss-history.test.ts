@@ -11,6 +11,7 @@ import {
   MAX_BACKGROUND_LOSS_AGE_MS,
   MAX_BACKGROUND_LOSS_ENTRIES,
   MIN_BACKGROUND_LOSS_MS,
+  shouldShowBatteryHint,
   visibleBackgroundLossHistory,
   type BackgroundLossEntry,
 } from "./background-loss-history";
@@ -21,7 +22,12 @@ const MINUTE = 60_000;
 const DAY = 24 * 60 * 60 * 1_000;
 
 function connectionState(overrides: Partial<SupervisorConnectionState>): SupervisorConnectionState {
-  return { ...AVAILABLE_CONNECTION_STATE, desired: true, network: "online", ...overrides };
+  return {
+    ...AVAILABLE_CONNECTION_STATE,
+    desired: true,
+    network: "online",
+    ...overrides,
+  };
 }
 
 function server(
@@ -70,6 +76,7 @@ describe("background loss history", () => {
       ],
       nowMs: lossStart,
     });
+    expect(next).not.toBe(history);
     expect(next).toEqual([
       {
         kind: "server-loss",
@@ -81,6 +88,7 @@ describe("background loss history", () => {
     ]);
     history = next;
 
+    // Retrying while still disconnected returns the exact reference (no write).
     next = tracker.reconcile(history, {
       alertsActive: true,
       alertsTurnedOff: false,
@@ -261,6 +269,7 @@ describe("background loss history", () => {
       },
     ];
 
+    // Turning server A off clears its open loss while preserving completed history.
     history = tracker.reconcile(history, {
       alertsActive: true,
       alertsTurnedOff: false,
@@ -277,6 +286,7 @@ describe("background loss history", () => {
     expect(history).toHaveLength(2);
     expect(history.every((entry) => entry.endedAt !== null)).toBe(true);
 
+    // Removing server A removes A's completed entries while keeping B.
     history = tracker.reconcile(history, {
       alertsActive: true,
       alertsTurnedOff: false,
@@ -284,8 +294,11 @@ describe("background loss history", () => {
       servers: [server(ENV_B, "Sample Beta")],
       nowMs: t0 + 36 * MINUTE,
     });
-    expect(history.map((entry) => entry.environmentId)).toEqual([ENV_B]);
+    expect(
+      history.map((entry) => (entry.kind === "server-loss" ? entry.environmentId : entry.cause)),
+    ).toEqual([ENV_B]);
 
+    // Turning alerts off ignores drops and re-enabling does not backfill an old disconnect.
     const dropWhileOff = t0 + 40 * MINUTE;
     history = tracker.reconcile(history, {
       alertsActive: false,
@@ -400,5 +413,67 @@ describe("background loss history", () => {
         endedAt: 70_000,
       },
     ]);
+  });
+
+  it("records app stops in the same list, keeps them on server removal, and gates the battery hint", () => {
+    const tracker = createBackgroundLossTracker();
+    const start = Date.UTC(2026, 11, 25, 4, 0, 0);
+    const end = Date.UTC(2026, 11, 25, 9, 39, 0);
+    const restricted = {
+      ignoringBatteryOptimizations: false,
+      backgroundRestricted: false,
+      isXiaomi: false,
+    };
+    const unrestricted = {
+      ignoringBatteryOptimizations: true,
+      backgroundRestricted: false,
+      isXiaomi: false,
+    };
+    const xiaomiUnrestricted = {
+      ignoringBatteryOptimizations: true,
+      backgroundRestricted: false,
+      isXiaomi: true,
+    };
+
+    expect(shouldShowBatteryHint([], restricted)).toBe(false);
+
+    let history = tracker.reconcile([], {
+      alertsActive: false,
+      alertsTurnedOff: false,
+      catalogReady: false,
+      servers: [],
+      nowMs: end,
+      stop: { startedAt: start, endedAt: end, cause: "system", mayBeBattery: true },
+    });
+    expect(history).toEqual([
+      { kind: "app-stopped", startedAt: start, endedAt: end, cause: "system", mayBeBattery: true },
+    ]);
+
+    // Duplicate stop is ignored and removing all servers preserves app-stopped entries.
+    const deduped = tracker.reconcile(history, {
+      alertsActive: true,
+      alertsTurnedOff: false,
+      catalogReady: true,
+      servers: [],
+      nowMs: end,
+      stop: { startedAt: start, endedAt: end, cause: "system", mayBeBattery: true },
+    });
+    expect(deduped).toBe(history);
+
+    expect(shouldShowBatteryHint(history, restricted)).toBe(true);
+    expect(shouldShowBatteryHint(history, unrestricted)).toBe(false);
+    expect(shouldShowBatteryHint(history, xiaomiUnrestricted)).toBe(true);
+
+    // Newer user stop (Force stop / Recents) does not blame battery.
+    const userStopEnd = end + 5 * MINUTE;
+    history = tracker.reconcile(history, {
+      alertsActive: false,
+      alertsTurnedOff: false,
+      catalogReady: true,
+      servers: [],
+      nowMs: userStopEnd,
+      stop: { startedAt: end + MINUTE, endedAt: userStopEnd, cause: "user", mayBeBattery: false },
+    });
+    expect(shouldShowBatteryHint(history, restricted)).toBe(false);
   });
 });
