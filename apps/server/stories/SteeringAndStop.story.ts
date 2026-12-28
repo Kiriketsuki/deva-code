@@ -673,9 +673,8 @@ describe("Regressions: Steering & Stop Safety", () => {
       Story.runs(target, ["running", "queued", "queued"]),
 
       Story.emit(Provider.turnCompleted(target)),
-      Story.turnStarts(target, /next task/),
-      Story.emit(Provider.turnCompleted(target)),
-      Story.turnStarts(target, /late ping/),
+      // The late ping waited behind the older message, so it joins that turn.
+      Story.turnStarts(target, /^next task\n\nlate ping$/),
     );
   });
 

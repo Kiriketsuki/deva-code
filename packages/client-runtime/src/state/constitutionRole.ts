@@ -8,6 +8,7 @@ import {
   resolveStrictestOrchMergeMode,
   type EnvironmentTemplate,
   type EnvironmentTemplateId,
+  type GovernanceAuthority,
   type GovernanceRoleId,
   type RoleDefinition,
   type ServerSettings,
@@ -75,6 +76,31 @@ export const ROLE_LABELS: Record<GovernanceRoleId, string | Msg> = {
   worker: msg({ context: "thread role preset" })`Worker`,
   reviewer: msg({ context: "thread role preset" })`Reviewer`,
 };
+
+const THREAD_ROLE_DESCRIPTIONS: Readonly<Record<GovernanceRoleId, string>> = {
+  none: msg("No role. The thread follows workspace and user instructions only."),
+  answerer: msg("Answers questions about the paired Owner’s work without making changes."),
+  owner: msg("Accountable entry point for a product, repo, or sub-product."),
+  orch: msg("Coordinates workers and merges child PRs into an integration branch."),
+  worker: msg("Builds one scoped task on its own branch and opens a PR. Never merges."),
+  reviewer: msg("Reviews one PR at one head SHA and returns GO or NO GO. Never writes code."),
+};
+
+export function resolveThreadRoleDescription(role: GovernanceRoleId, m: M): string {
+  return m(THREAD_ROLE_DESCRIPTIONS[role]);
+}
+
+/** One quiet line for a list of roles. It names only what a role may do. */
+export function formatRoleAuthority(authority: GovernanceAuthority, m: M): string {
+  const { canWrite, canMerge, canSpawn } = authority;
+  if (canWrite && canMerge && canSpawn) return m(msg("Can write, merge and start threads"));
+  if (canWrite && canMerge) return m(msg("Can write and merge"));
+  if (canWrite && canSpawn) return m(msg("Can write and start threads"));
+  if (canMerge && canSpawn) return m(msg("Can merge and start threads"));
+  if (canWrite) return m(msg("Can write"));
+  if (canMerge) return m(msg("Can merge"));
+  return canSpawn ? m(msg("Can start threads")) : m(msg("Only reads"));
+}
 
 /** `matches` is false when the role and the tools of a thread come from different choices. */
 export function constitutionRoleLabel(

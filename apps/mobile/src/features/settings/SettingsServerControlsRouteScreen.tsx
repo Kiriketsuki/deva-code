@@ -443,7 +443,7 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
                   <ListActionRow
                     icon={{ ios: "checkmark.shield", android: "lock" }}
                     label={gt`Rules`}
-                    description={gt`Merge rules and Role defaults.`}
+                    description={gt`Merge rules and local merge guard.`}
                     onPress={() => navigation.navigate("SettingsGovernance")}
                   />
                 </SettingsSection>

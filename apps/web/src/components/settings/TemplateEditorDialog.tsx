@@ -1,13 +1,16 @@
 import {
-  initialRolePermissions,
-  initialRoleTools,
   listBuiltInRoles,
   listOwnRoles,
+  NEW_ROLE_PERMISSIONS,
+  ownPermissions,
+  ownTools,
   planRoleSave,
+  rolesWithSamePrompt,
   type BuiltInRole,
   type OwnRole,
   type RolePermissions,
 } from "@deva/client-runtime/state/constitution-settings";
+import { changeDraftMode } from "@deva/client-runtime/state/role-draft";
 import { makeNewRoleId } from "@deva/client-runtime/state/thread-governance";
 import {
   ENVIRONMENT_TEMPLATE_STARTER_PROMPT_MAX_CHARS,
@@ -30,7 +33,6 @@ import {
   CANONICAL_HIERARCHY_ROLE_TITLE_DEFAULTS,
   estimateTemplateStartupBudget,
   listEnvironmentTemplates,
-  resolveTemplateToolkitVisibility,
 } from "@deva/shared/environmentTemplates";
 import { templatePickerDescription } from "@deva/shared/environmentTemplatesCopy";
 import { RegistryContext } from "@effect/atom-react";
@@ -115,11 +117,6 @@ interface RoleDialogOptions {
   readonly promptLockedReason: string | undefined;
 }
 
-const ownTools = (role: OwnRole) =>
-  role.tools ?? (role.permissions ? initialRoleTools(role.permissions) : undefined);
-const ownPermissions = (role: OwnRole): RolePermissions | undefined =>
-  role.permissions ?? (role.tools ? initialRolePermissions(role.tools) : undefined);
-
 export function useTemplateEditorDialog(options: RoleDialogOptions) {
   const [session, setSession] = useState<{
     readonly mode: RoleDialogMode;
@@ -170,8 +167,6 @@ export function useTemplateEditorDialog(options: RoleDialogOptions) {
     dialog,
   };
 }
-
-const NEW_ROLE_PERMISSIONS: RolePermissions = { baseRole: "worker", deny: [], prompt: "" };
 
 function initialDraft(
   mode: RoleDialogMode,
@@ -251,37 +246,15 @@ function TemplateEditorForm({
   const canSave = builtIn
     ? reason === undefined && builtIn.hasPrompt && permissions.prompt !== builtIn.prompt
     : !readOnly;
-  const sharedWith = builtIn?.hasPrompt
-    ? listBuiltInRoles(settings)
-        .filter(
-          (role) =>
-            role.hasPrompt &&
-            role.baseRole === builtIn.baseRole &&
-            role.template.id !== builtIn.template.id,
-        )
-        .map((role) => role.template.name)
-    : [];
+  const sharedWith = builtIn ? rolesWithSamePrompt(settings, builtIn) : [];
 
   const update = (patch: Partial<TemplateEditorDraft>) =>
     setDraft((current) => ({ ...current, ...patch }));
   const updatePermissions = (change: Partial<RolePermissions>) =>
     setPermissions((current) => ({ ...current, ...change }));
 
-  const handleModeChange = (nextMode: EnvironmentTemplateMode) => {
-    setDraft((current) => {
-      if (current.mode === nextMode) return current;
-      // Preserve explicit visibility picks while switching omitted fallback semantics cleanly.
-      const nextToolkits = resolveTemplateToolkitVisibility({
-        mode: nextMode,
-        devaToolkits: nextMode === "inherit" ? {} : current.devaToolkits,
-      });
-      return {
-        ...current,
-        mode: nextMode,
-        devaToolkits: nextToolkits,
-      };
-    });
-  };
+  const handleModeChange = (nextMode: EnvironmentTemplateMode) =>
+    setDraft((current) => changeDraftMode(current, nextMode));
 
   const setToolkitVisibility = (toolkitId: DevaToolkitId, visibility: DevaToolkitVisibility) => {
     setDraft((current) => ({

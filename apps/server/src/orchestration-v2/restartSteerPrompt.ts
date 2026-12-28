@@ -7,6 +7,8 @@ import {
 } from "@deva/contracts";
 import type { ProviderAdapterSessionRuntime } from "@deva/provider-core/server/ProviderAdapter";
 import { projectComposerContextForProvider } from "@deva/shared/composerContextReferences";
+import * as Clock from "effect/Clock";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
@@ -36,7 +38,6 @@ export const restartSteerPrompt = Effect.fn("ProviderTurnStartService.restartSte
       ? yield* humanPresenceOption.value.getThreadPresence(providerMessage.threadId)
       : null;
     const carriesMessages =
-      attempt.reason === "steering_restart" &&
       !input.manualResume &&
       !isSlashCommandMessage(providerMessage) &&
       !isProviderCommand(providerMessage);
@@ -49,14 +50,16 @@ export const restartSteerPrompt = Effect.fn("ProviderTurnStartService.restartSte
         input.deliveredAttemptIds?.has(other.id) === true ||
         other.providerThreadId !== attempt.providerThreadId,
     );
-    const droppedNodes = earlierAttempts
+    const unsentNodes = [...earlierAttempts, attempt]
       .filter((other) => other.attemptOrdinal > (lastKept?.attemptOrdinal ?? 0))
       .map((other) => other.rootNodeId);
-    const dropped = (input.turnItems ?? []).flatMap((item) => {
+    // What earlier attempts dropped, and what joined this turn from the queue.
+    const unsent = (input.turnItems ?? []).flatMap((item) => {
       if (
         !carriesMessages ||
         item.type !== "user_message" ||
-        !droppedNodes.some((id) => id === item.nodeId) ||
+        !unsentNodes.some((id) => id === item.nodeId) ||
+        item.messageId === providerMessage.id ||
         item.status !== "completed" ||
         // A steer names its turn. Its own effect delivers it.
         item.providerTurnId !== null ||
@@ -91,10 +94,14 @@ export const restartSteerPrompt = Effect.fn("ProviderTurnStartService.restartSte
               : [],
           )
         : [];
-    const promptMessages = [
-      ...[...dropped, ...carriedSteers].toSorted((a, b) => a.ordinal - b.ordinal),
-      providerMessage,
-    ];
+    const others = [...unsent, ...carriedSteers].toSorted((a, b) => a.ordinal - b.ordinal);
+    // The message of a restart is newer than the others. The one that opens a turn is older.
+    const promptMessages =
+      attempt.attemptOrdinal === 1 ? [providerMessage, ...others] : [...others, providerMessage];
+    const sent = yield* store.getMessagesById(
+      providerMessage.threadId,
+      others.map((item) => item.messageId),
+    );
     const providerMessageEnvelope = resolveMessageEnvelope(providerMessage);
     // Provider control commands (/compact, /logout, /goal) are parsed verbatim by adapters only for
     // human turns or server-initiated idle compaction so non-human text cannot bypass envelope escaping.
@@ -123,6 +130,7 @@ export const restartSteerPrompt = Effect.fn("ProviderTurnStartService.restartSte
             ),
             Effect.orElseSucceed(() => undefined),
           );
+    const now = yield* Clock.currentTimeMillis;
     let envelopePrefixLength = 0;
     const parts: Array<string> = [];
     let offset = 0;
@@ -139,9 +147,11 @@ export const restartSteerPrompt = Effect.fn("ProviderTurnStartService.restartSte
         envelope: resolveMessageEnvelope(part),
         presence,
         messageId,
+        waitedMs: now - DateTime.toEpochMillis((sent.get(messageId) ?? providerMessage).createdAt),
       });
       const label =
-        part.createdBy === "user" && promptMessages[index - 1]?.createdBy === "agent"
+        resolveMessageEnvelope(part).origin === "human" &&
+        promptMessages[index - 1]?.createdBy === "agent"
           ? "User message:\n"
           : "";
       const rendered = `${label}${formatted.promptText}`;

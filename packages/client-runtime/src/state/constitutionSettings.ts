@@ -21,9 +21,12 @@ import {
   resolveEnvironmentTemplateById,
 } from "@deva/shared/environmentTemplates";
 import { clearProjectSettingsOverrides } from "@deva/shared/projectSettings";
+import { applyServerSettingsPatch } from "@deva/shared/serverSettings";
+import * as Equal from "effect/Equal";
 import * as Schema from "effect/Schema";
+import { msg, type M } from "gt-i18n";
 
-import { constitutionRole, hasEditedPrompt } from "./constitutionRole.ts";
+import { constitutionRole, hasEditedPrompt, ROLE_LABELS } from "./constitutionRole.ts";
 import { isThreadSettled } from "./mergeRules.ts";
 import type { EnvironmentThreadShell } from "./models.ts";
 
@@ -108,10 +111,28 @@ export function listBuiltInRoles(settings: RoleSettings): ReadonlyArray<BuiltInR
     });
 }
 
+/** The names of the other built-in roles that use the same role prompt. */
+export function rolesWithSamePrompt(
+  settings: RoleSettings,
+  builtIn: BuiltInRole,
+): ReadonlyArray<string> {
+  if (!builtIn.hasPrompt) return [];
+  return listBuiltInRoles(settings)
+    .filter(
+      (role) =>
+        role.hasPrompt &&
+        role.baseRole === builtIn.baseRole &&
+        role.template.id !== builtIn.template.id,
+    )
+    .map((role) => role.template.name);
+}
+
 export type RolePermissions = Pick<RoleDefinition, "baseRole" | "deny" | "prompt">;
 
+export const NEW_ROLE_PERMISSIONS: RolePermissions = { baseRole: "worker", deny: [], prompt: "" };
+
 /** The permissions that an own role starts from while it has only tools. */
-export function initialRolePermissions(tools: EnvironmentTemplate): RolePermissions {
+function initialRolePermissions(tools: EnvironmentTemplate): RolePermissions {
   return { baseRole: constitutionRole(tools, null).threadRole, deny: [], prompt: "" };
 }
 
@@ -125,10 +146,15 @@ const TOOLS_OF_BASE_ROLE = {
 } as const satisfies Record<GovernanceRoleId, BuiltInEnvironmentTemplateId>;
 
 /** The tools that an own role starts from while it has only permissions. */
-export function initialRoleTools(role: RoleDefinition): EnvironmentTemplate {
+function initialRoleTools(role: RoleDefinition): EnvironmentTemplate {
   const tools = BUILTIN_ENVIRONMENT_TEMPLATES[TOOLS_OF_BASE_ROLE[role.baseRole]];
   return { ...tools, id: role.id, name: role.name, description: "", builtIn: false };
 }
+
+export const ownTools = (role: OwnRole): EnvironmentTemplate | undefined =>
+  role.tools ?? (role.permissions ? initialRoleTools(role.permissions) : undefined);
+export const ownPermissions = (role: OwnRole): RolePermissions | undefined =>
+  role.permissions ?? (role.tools ? initialRolePermissions(role.tools) : undefined);
 
 export type RoleSaveResult =
   | { readonly patch: ServerSettingsPatch }
@@ -168,6 +194,59 @@ export function planRoleSave(
         : [...roles, role],
     },
   };
+}
+
+/** The saved role that an editor started from. */
+export type OpenedRole = OwnRole | BuiltInRole;
+
+function findOpenedRole(settings: RoleSettings, role: OpenedRole | string): OpenedRole | undefined {
+  if (typeof role !== "string" && "template" in role) {
+    return listBuiltInRoles(settings).find((entry) => entry.template.id === role.template.id);
+  }
+  const id = typeof role === "string" ? role : role.id;
+  return listOwnRoles(settings).find((entry) => entry.id === id);
+}
+
+/** The role as the server stores it after `patch`, so that an editor knows its own save again. */
+export function roleAfterPatch(
+  settings: ServerSettings,
+  patch: ServerSettingsPatch,
+  role: OpenedRole | string,
+): OpenedRole | undefined {
+  return findOpenedRole(applyServerSettingsPatch(settings, patch), role);
+}
+
+export type RoleChange =
+  | { readonly kind: "none" }
+  /** Another client removed the role or one of its records. A save must not bring it back. */
+  | { readonly kind: "deleted" }
+  | { readonly kind: "changed"; readonly role: OpenedRole };
+
+/**
+ * What other clients did to a role since an editor opened it. `sent` is the role after the last
+ * save of this editor. The reply of a save can get lost, so its arrival is not a foreign change.
+ */
+export function findRoleChange(
+  settings: RoleSettings | null | undefined,
+  opened: OpenedRole,
+  sent: OpenedRole | null = null,
+): RoleChange {
+  if (!settings) return { kind: "none" };
+  const role = findOpenedRole(settings, opened);
+  if ("template" in opened) {
+    if (!role || !("template" in role)) return { kind: "none" };
+    const known = [opened, sent].some(
+      (entry) => entry !== null && "template" in entry && entry.prompt === role.prompt,
+    );
+    return known ? { kind: "none" } : { kind: "changed", role };
+  }
+  if (!role || "template" in role) return { kind: "deleted" };
+  if ((opened.tools && !role.tools) || (opened.permissions && !role.permissions)) {
+    return { kind: "deleted" };
+  }
+  return Equal.equals(role, opened) || Equal.equals(role, sent)
+    ? { kind: "none" }
+    : { kind: "changed", role };
 }
 
 /**
@@ -211,6 +290,22 @@ export function planRoleDelete(
       ...(projects.length > 0 ? { projectSettingsOverrides: Object.fromEntries(projects) } : {}),
     },
   };
+}
+
+/** The sentence of an own role in a list. It names a missing half. */
+export function describeOwnRole(role: OwnRole, m: M): string {
+  if (role.tools && role.permissions) {
+    const base = m(ROLE_LABELS[role.permissions.baseRole]);
+    return role.tools.description.trim() || m(msg`Based on ${{ role: base }}`);
+  }
+  if (role.canComplete) {
+    return role.tools
+      ? m(msg("This role has no permissions yet."))
+      : m(msg("This role has no tools yet."));
+  }
+  return role.tools
+    ? m(msg("This role has an old ID and cannot get permissions."))
+    : m(msg("This role has an old ID and cannot get tools."));
 }
 
 type RoleThread = Pick<
@@ -257,4 +352,69 @@ export function countRoleThreads(
     withPermissions: using.filter((thread) => thread.permissions).length,
     withTools: using.filter((thread) => thread.tools).length,
   };
+}
+
+export interface RoleDeletePreview {
+  /** The role as it is now. Another client can add or delete a half while the question is open. */
+  readonly role: OwnRole;
+  readonly gone: boolean;
+  /** Null while the threads of the machine are not loaded. */
+  readonly count: RoleThreadCount | null;
+  /** The name of the built-in role with the same id, whose tools can take the place of these. */
+  readonly builtInTools: string | null;
+  /** Where new threads start with this role now. */
+  readonly defaultOf: "machine" | "project" | null;
+}
+
+/** What the question before a delete says. `threads` is null while they are not loaded. */
+export function previewRoleDelete(
+  settings:
+    | (Parameters<typeof countRoleThreads>[2] &
+        Pick<ServerSettings, "defaultEnvironmentTemplateId" | "projectSettingsOverrides">)
+    | null,
+  threads: ReadonlyArray<RoleThread> | null,
+  environmentId: EnvironmentId,
+  opened: OwnRole,
+): RoleDeletePreview {
+  const live = settings ? listOwnRoles(settings).find((entry) => entry.id === opened.id) : opened;
+  const role = live ?? opened;
+  const inProjects = Object.values(settings?.projectSettingsOverrides ?? {}).some(
+    (project) => project.defaultEnvironmentTemplateId === role.id,
+  );
+  return {
+    role,
+    gone: live === undefined,
+    count:
+      settings !== null && threads !== null
+        ? countRoleThreads(threads, environmentId, settings, role.id)
+        : null,
+    builtInTools:
+      role.tools && isBuiltInEnvironmentTemplateId(role.id)
+        ? BUILTIN_ENVIRONMENT_TEMPLATES[role.id].name
+        : null,
+    defaultOf: !role.tools
+      ? null
+      : settings?.defaultEnvironmentTemplateId === role.id
+        ? "machine"
+        : inProjects
+          ? "project"
+          : null,
+  };
+}
+
+/**
+ * False when a machine does not have the role that `settings` has for this id. An old own role can
+ * have the id of a built-in role, so the same id on two machines can name two roles. A machine
+ * without the role would start its threads with other tools.
+ */
+export function isRoleOnEachMachine(
+  settings: Pick<ServerSettings, "environmentTemplates">,
+  machines: ReadonlyArray<Pick<ServerSettings, "environmentTemplates">>,
+  id: string,
+): boolean {
+  const role = resolveEnvironmentTemplateById(settings, id);
+  return machines.every((machine) => {
+    const found = resolveEnvironmentTemplateById(machine, id);
+    return found?.name === role?.name && found?.builtIn === role?.builtIn;
+  });
 }

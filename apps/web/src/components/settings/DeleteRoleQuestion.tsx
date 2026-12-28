@@ -1,14 +1,9 @@
 import {
-  countRoleThreads,
-  listOwnRoles,
   planRoleDelete,
+  previewRoleDelete,
   type OwnRole,
 } from "@deva/client-runtime/state/constitution-settings";
-import {
-  BUILTIN_ENVIRONMENT_TEMPLATES,
-  isBuiltInEnvironmentTemplateId,
-  type EnvironmentId,
-} from "@deva/contracts";
+import type { EnvironmentId } from "@deva/contracts";
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { part, plural, T, useGT, useMessages } from "gt-react";
 import { useContext, useState } from "react";
@@ -45,26 +40,18 @@ export function DeleteRoleQuestion({
   const threadsLoaded = useEnvironmentShellHasSnapshot(environmentId);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
-  // Another client can add or delete a half while the question is open, so it shows the live role.
-  const live = settings ? listOwnRoles(settings).find((entry) => entry.id === opened.id) : opened;
-  const role = live ?? opened;
-  const gone = live === undefined && !busy;
-  const count =
-    settings !== null && threadsLoaded
-      ? countRoleThreads(threads, environmentId, settings, role.id)
-      : null;
-  const builtInTools =
-    role.tools && isBuiltInEnvironmentTemplateId(role.id)
-      ? BUILTIN_ENVIRONMENT_TEMPLATES[role.id].name
-      : null;
-  const inProjects = Object.values(settings?.projectSettingsOverrides ?? {}).some(
-    (project) => project.defaultEnvironmentTemplateId === role.id,
+  const preview = previewRoleDelete(
+    settings,
+    threadsLoaded ? threads : null,
+    environmentId,
+    opened,
   );
-  const defaultNote = !role.tools
-    ? null
-    : settings?.defaultEnvironmentTemplateId === role.id
+  const { role, count, builtInTools } = preview;
+  const gone = preview.gone && !busy;
+  const defaultNote =
+    preview.defaultOf === "machine"
       ? gt`New threads start with this role now. They then start as Default.`
-      : inProjects
+      : preview.defaultOf === "project"
         ? gt`New threads of a project start with this role now. They then start with the role of the machine.`
         : null;
 

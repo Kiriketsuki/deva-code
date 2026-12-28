@@ -2,6 +2,7 @@ import {
   BUILTIN_ENVIRONMENT_TEMPLATES,
   DEVA_TOOLKIT_IDS,
   ENVIRONMENT_TEMPLATE_STARTER_PROMPT_MAX_CHARS,
+  PROVIDER_TEMPLATE_SUPPRESSION_MATRIX,
   type EnvironmentTemplate,
 } from "@deva/contracts";
 import {
@@ -13,6 +14,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   DEVA_TOOLKIT_META,
+  PROVIDER_SUPPRESSION_ORDER,
   buildDraftThreadToolOverrides,
   buildNextThreadSkillOverrides,
   buildTemplatePickerOptions,
@@ -51,6 +53,16 @@ describe("templatesSettings.logic", () => {
     for (const entry of DEVA_TOOLKIT_META) {
       expect(entry.toolCount).toBeGreaterThan(0);
     }
+  });
+
+  it("lists each provider of the native suppression matrix one time", () => {
+    expect([...PROVIDER_SUPPRESSION_ORDER].sort()).toEqual(
+      Object.keys(PROVIDER_TEMPLATE_SUPPRESSION_MATRIX).sort(),
+    );
+    const levels = PROVIDER_SUPPRESSION_ORDER.map(
+      (driver) => PROVIDER_TEMPLATE_SUPPRESSION_MATRIX[driver].nativeMcps,
+    );
+    expect([...new Set(levels)].sort()).toEqual(["advisory", "enforced", "partial"]);
   });
 
   it("formats startup token budgets clearly", () => {

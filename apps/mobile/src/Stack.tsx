@@ -131,7 +131,8 @@ import {
 import { SettingsRoutingRouteScreen } from "./features/settings/SettingsRoutingRouteScreen";
 import { SettingsMoneyManagerRouteScreen } from "./features/settings/SettingsMoneyManagerRouteScreen";
 import { SettingsQuotaRouteScreen } from "./features/settings/SettingsQuotaRouteScreen";
-import { SettingsConstitutionsScreen } from "./features/settings/SettingsTemplatesRouteScreen";
+import { SettingsRoleRouteScreen } from "./features/settings/SettingsRoleRouteScreen";
+import { SettingsTemplatesRouteScreen } from "./features/settings/SettingsTemplatesRouteScreen";
 import {
   SettingsScheduledTasksRouteScreen,
   SettingsScheduledTaskNewRouteScreen,
@@ -218,6 +219,7 @@ const ROUTE_TITLES: Readonly<Record<string, string | Msg>> = {
   SettingsMoneyManager: msg("Money Manager"),
   SettingsQuota: msg("Quota and fallback"),
   SettingsTemplates: msg("Constitutions"),
+  SettingsRole: msg("Constitutions"),
   SettingsScheduledTasks: msg("Scheduled tasks"),
   SettingsSkills: msg("Skills"),
   SettingsScheduledTaskNew: msg("New scheduled task"),
@@ -416,8 +418,12 @@ const SETTINGS_SCREENS = {
     options: settingsPage(),
   }),
   SettingsTemplates: createNativeStackScreen({
-    screen: SettingsConstitutionsScreen,
+    screen: SettingsTemplatesRouteScreen,
     linking: "settings/templates",
+    options: settingsPage(),
+  }),
+  SettingsRole: createNativeStackScreen({
+    screen: SettingsRoleRouteScreen,
     options: settingsPage(),
   }),
   SettingsScheduledTasks: createNativeStackScreen({

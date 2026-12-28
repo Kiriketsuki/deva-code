@@ -1576,7 +1576,15 @@ const make = Effect.gen(function* () {
         previous?.completed != null ||
         DateTime.toEpochMillis(event.payload.completedAt) <
           DateTime.toEpochMillis(event.occurredAt) - Duration.toMillis(RETAINED_EVENT_HISTORY);
-      translated = translated.map((item) => ({ ...item, repeat }));
+      // A queued run ends when its message joins another run. That run then tells how it ended.
+      const moved =
+        event.payload.status === "cancelled" &&
+        event.payload.startedAt === null &&
+        (yield* sql`
+          SELECT 1 FROM orchestration_v2_projection_messages
+          WHERE thread_id = ${event.threadId} AND message_id = ${event.payload.userMessageId}
+            AND run_id <> ${event.payload.id}`).length > 0;
+      translated = moved ? [] : translated.map((item) => ({ ...item, repeat }));
     }
     // A run end can leave background work that holds the wait. Its drain gets a second check.
     const occurredAt = IsoDateTime.make(DateTime.formatIso(event.occurredAt));

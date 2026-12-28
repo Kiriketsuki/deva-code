@@ -40,10 +40,6 @@ import { useEnvironmentShellHasSnapshot } from "../../state/shell";
 import { threadConstitutionEnvironment } from "../../state/threadConstitution";
 import { threadGovernanceEnvironment } from "../../state/threadGovernance";
 import { useAtomCommand } from "../../state/use-atom-command";
-import {
-  GovernanceCustomRolesSection,
-  GovernanceRolePromptsSection,
-} from "./components/GovernanceRoleSettings";
 import { useSettingsEnvironmentMenu } from "./components/SettingsEnvironmentFilterHeader";
 import { SettingsScreen } from "./components/SettingsScreen";
 import { SettingsSection } from "./components/SettingsSection";
@@ -151,10 +147,7 @@ export type SettingsGovernanceRouteParams =
   | { readonly environmentId?: EnvironmentId | undefined }
   | undefined;
 
-/**
- * Rules edit one environment at a time. A patch replaces the custom role list
- * whole, so a write to several environments would copy one list over the others.
- */
+/** Rules edit one environment at a time, because each machine has its own Owners. */
 export function SettingsGovernanceRouteScreen({
   route,
 }: StaticScreenProps<SettingsGovernanceRouteParams>) {
@@ -382,16 +375,6 @@ export function SettingsGovernanceRouteScreen({
                 ))
               )}
             </SettingsSection>
-            <GovernanceRolePromptsSection
-              overrides={target.settings.threadRoleDefaultPrompts}
-              disabled={disabled}
-              onChange={write}
-            />
-            <GovernanceCustomRolesSection
-              roles={target.settings.threadCustomRoles}
-              disabled={disabled}
-              onChange={write}
-            />
           </>
         )}
       </ScrollView>

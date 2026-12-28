@@ -47,6 +47,7 @@ import { threadEnvironment } from "../../state/threads";
 import * as Dialog from "../../components/ui/Dialog";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { TemplatePicker, TemplatePickerRow } from "../settings/TemplatePicker";
+import { ConstitutionText } from "./ConstitutionText";
 import { RoleIdentity } from "./ThreadPersistentPromptCard";
 import {
   DEVA_TOOLKIT_LABELS,
@@ -98,6 +99,7 @@ import { ScreenContent } from "../../components/ui/ScreenContent";
 import { SelectionRow } from "../../components/ui/SelectionRow";
 import { SheetHeader } from "../../components/ui/SheetHeader";
 import { useBarOverlap } from "../../components/ui/useBarInset";
+import { useHardwareBack } from "../../lib/backHandler";
 import { useQuietThreadShell } from "../../state/entities";
 import { serverEnvironment } from "../../state/server";
 import { threadConstitutionEnvironment } from "../../state/threadConstitution";
@@ -362,6 +364,11 @@ function ConstitutionEditor({
               ? gt`Rules for this thread`
               : gt`Constitution`;
   const close = () => (page === "home" || focusSection ? navigation.goBack() : setPage("home"));
+  // Without this, Android Back leaves the whole sheet from an inner page.
+  useHardwareBack(page !== "home" && !focusSection, () => {
+    setPage("home");
+    return true;
+  });
   const fail = (reason: NonNullable<WorkingCopy["failure"]>) => {
     registry.update(workingCopy(key), (current) => ({
       ...current,
@@ -748,14 +755,16 @@ function ConstitutionEditor({
                       label={gt`Save as my own role`}
                       disabled={!editable}
                       onPress={() => {
-                        selectSettingsEnvironment?.(environmentId);
-                        navigation.navigate("SettingsTemplates", {
-                          seed: {
-                            environmentId,
-                            template,
-                            threadRole: draft.threadRole,
-                            prompt: draft.promptSnapshot,
-                            deny: customRole?.deny ?? [],
+                        navigation.navigate("SettingsRole", {
+                          environmentId,
+                          role: {
+                            kind: "copy",
+                            source: template,
+                            permissions: {
+                              baseRole: draft.threadRole,
+                              prompt: draft.promptSnapshot,
+                              deny: customRole?.deny ?? [],
+                            },
                           },
                         });
                       }}
@@ -992,8 +1001,6 @@ function TextCard({
   open: () => void;
 }) {
   const gt = useGT();
-  const [expanded, setExpanded] = useState(false);
-  const [long, setLong] = useState(false);
   return (
     <View className="gap-1 rounded-2xl bg-grouped-card px-4 py-3">
       <View className="-my-3 flex-row items-center justify-between gap-2 py-3">
@@ -1011,36 +1018,11 @@ function TextCard({
           </Pressable>
         ) : null}
       </View>
-      <Text
-        selectable
-        onTextLayout={({ nativeEvent: { lines } }) => {
-          setLong(
-            lines.length > 3 ||
-              (lines.length === 3 &&
-                lines
-                  .map((line) => line.text)
-                  .join("")
-                  .trimEnd().length < value.replace(/\n/g, "").trimEnd().length),
-          );
-        }}
-        numberOfLines={expanded ? undefined : 3}
-        className="text-sm text-foreground-secondary"
-      >
-        {value || gt`None`}
-      </Text>
-      {value && (long || expanded) ? (
-        <Pressable
-          accessibilityRole="button"
-          accessibilityState={{ expanded }}
-          hitSlop={12}
-          className="min-h-[22px] self-start justify-center active:opacity-70"
-          onPress={() => setExpanded(!expanded)}
-        >
-          <Text className="font-t3-medium text-primary-text">
-            {expanded ? gt`Show less` : gt`Show more`}
-          </Text>
-        </Pressable>
-      ) : null}
+      {value.trim() ? (
+        <ConstitutionText key={value} title={title} value={value} />
+      ) : (
+        <Text className="text-sm text-foreground-secondary">{gt`None`}</Text>
+      )}
     </View>
   );
 }

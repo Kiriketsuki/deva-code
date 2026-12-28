@@ -352,6 +352,8 @@ export const McpToolUseCase = Schema.Struct({
     tunesThreadId: Schema.optional(Schema.String),
     /** The prompt is a server message: the Needs You gate's check, framed as the model sees it. */
     serverPrompt: Schema.optional(Schema.Literal("needs-you-gate")),
+    /** The prompt is another agent's message that waited this long in the queue. */
+    waitedMinutes: Schema.optional(Schema.Number),
     role: Schema.Literals(["top", "delegated-child", "native-subagent"]),
     /** Runs only on this harness, for cases whose right answer depends on it. */
     harness: Schema.optional(Schema.Literals(["claude", "codex"])),
@@ -573,6 +575,14 @@ export const needsYouGatePrompt = () => {
     messageId: needsYouGateMessageId(Contracts.ThreadId.make("thread-eval"), runId),
   });
 };
+/** Another agent's message that waited in the queue, as a provider reads it. */
+export const waitedAgentPrompt = (text: string, waitedMinutes: number) =>
+  Contracts.formatTurnMessageWithEnvelope({
+    text,
+    envelope: { origin: "inter_thread", relation: "child", senderTitle: "Build: app" },
+    messageId: "message-eval-waited",
+    waitedMs: waitedMinutes * 60_000,
+  });
 /** The server lists an Owner's or Orch's queue tools up front, and Claude Code then loads them. */
 const roleEagerFor = (role: CoordinatorRole | undefined) => {
   const toolkits = roleEagerDevaToolkits(role);
@@ -3039,7 +3049,9 @@ const main = Effect.gen(function* () {
           testCase.setup.serverPrompt === "needs-you-gate"
             ? needsYouGatePrompt()
             : question === undefined
-              ? testCase.prompt
+              ? testCase.setup.waitedMinutes === undefined
+                ? testCase.prompt
+                : waitedAgentPrompt(testCase.prompt, testCase.setup.waitedMinutes)
               : remoteQuestionNotice(
                   question.taskId,
                   question.environmentId,
