@@ -91,19 +91,18 @@ export const settleEndedTunes = Effect.fn("constitutionTune.settleEndedTunes")(f
   time: DateTime.Utc,
 ) {
   const blockedBefore = DateTime.formatIso(DateTime.subtract(time, { minutes: 5 }));
-  const helpers = yield* sql<{ readonly threadId: ThreadId; readonly idleSince: string }>`
-    SELECT t.thread_id AS "threadId",
-      MAX(json_extract(c.owner_scope_json, '$.tuneEndsAt'), t.updated_at) AS "idleSince"
+  const helpers = yield* sql<{ readonly threadId: ThreadId; readonly endedAt: string }>`
+    SELECT t.thread_id AS "threadId", json_extract(c.owner_scope_json, '$.tuneEndsAt') AS "endedAt"
     FROM thread_constitutions c
     JOIN orchestration_v2_projection_threads t ON t.thread_id = c.thread_id
     WHERE c.thread_role = 'answerer' AND NOT ${sql.unsafe(CLOSED_THREAD)}
       AND json_extract(c.owner_scope_json, '$.tuneEndsAt') <= ${DateTime.formatIso(time)}`;
-  for (const { threadId, idleSince } of helpers) {
+  for (const { threadId, endedAt } of helpers) {
     const commandId = CommandId.make(`tune:${threadId}:end:${DateTime.toEpochMillis(time)}`);
     yield* threads.settleThread({ threadId, commandId, byOwnAgent: false }).pipe(
       Effect.catch((cause) =>
         // A running helper settles in a later sweep. A blocked one must not stay open for ever.
-        idleSince > blockedBefore
+        endedAt > blockedBefore
           ? Effect.logDebug("A helper thread settles later.", { threadId, cause })
           : threads.dispatch({
               type: "thread.archive",

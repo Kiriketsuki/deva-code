@@ -1654,6 +1654,7 @@ const make = Effect.gen(function* () {
       yield* closeEndedHelpers();
       const saved = yield* sql.withTransaction(
         Effect.gen(function* () {
+          yield* endTunes(sql, DateTime.formatIso(yield* DateTime.now), null);
           const item = yield* readProposalCard(id);
           if (item === undefined || Option.isNone(constitutions)) {
             return yield* new CoordinatorQueueNotFoundError({ entity: "needs_you", id });

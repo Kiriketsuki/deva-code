@@ -578,7 +578,16 @@ it.layer(makeTestLayer())("Constitution helper", (it) => {
       yield* endTunes(sql, DateTime.formatIso(yield* DateTime.now), helper);
       assert.deepEqual(yield* settleAt(0, true), ["settle"]);
       assert.deepEqual(yield* settleAt(4, false), ["settle"]);
-      assert.deepEqual(yield* settleAt(5, false), ["settle", "thread.archive"]);
+      // A helper that works on and on changes its thread, but it gets no more time.
+      yield* TestClock.adjust("4 minutes");
+      yield* threads.dispatch({
+        type: "thread.metadata.update",
+        commandId: CommandId.make(`busy:${helper}`),
+        threadId: helper,
+        title: "Tune: still busy",
+      });
+      assert.deepEqual(yield* settleAt(0, false), ["settle"]);
+      assert.deepEqual(yield* settleAt(1, false), ["settle", "thread.archive"]);
     }),
   );
 
