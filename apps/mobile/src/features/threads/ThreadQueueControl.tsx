@@ -502,7 +502,8 @@ function QueueRow(props: {
     <View className="flex-row items-center bg-sheet">
       <QueueRowSwipeable
         enabled={controls.canDismiss}
-        background={theme["--color-sheet"]}
+        // `--color-sheet` lets the red swipe action shine through the row.
+        background={theme["--color-sheet-solid"]}
         isMoving={touch.isMoving}
         onRemove={() => act("remove")}
       >
