@@ -189,6 +189,8 @@ export function createPanelTestHarness(options: {
   readonly deferResolveNeedsYou?: boolean;
   readonly conflictOnce?: boolean;
   readonly failDelivery?: boolean;
+  /** Each answer, dismissal and retry waits until the test calls `reply`. */
+  readonly holdReplies?: boolean;
   readonly onResolveNeedsYou?: (
     payload: unknown,
   ) => Effect.Effect<
@@ -220,6 +222,10 @@ export function createPanelTestHarness(options: {
   const dismissCalls: unknown[] = [];
   const overrideCalls: Array<unknown> = [];
   const resolveWaitCalls: Array<unknown> = [];
+  type Reply = Effect.Effect<unknown, CoordinatorQueueConflictError>;
+  const held: Array<(reply: Reply) => void> = [];
+  const replyWith = (reply: Reply): Reply =>
+    options.holdReplies ? Effect.callback((resume) => void held.push(resume)) : reply;
   let releaseResolve!: () => void;
   const resolveGate = new Promise<void>((resolve) => {
     releaseResolve = resolve;
@@ -252,6 +258,12 @@ export function createPanelTestHarness(options: {
     socketUrl: "wss://host.example.test/ws",
     httpAuthorization: { _tag: "Bearer", token: "test-token" },
     target,
+  };
+  const entry: ConnectionCatalogEntry = {
+    target,
+    profile: Option.none(),
+    enabled: true,
+    pinned: false,
   };
   const connectedState: SupervisorConnectionState = {
     ...AVAILABLE_CONNECTION_STATE,
@@ -300,11 +312,11 @@ export function createPanelTestHarness(options: {
         };
         return deferResolveNeedsYou
           ? Effect.promise(() => resolveGate).pipe(Effect.as(reply))
-          : Effect.succeed(reply);
+          : replyWith(Effect.succeed(reply));
       },
       [WS_METHODS.coordinatorQueuesDismissNeedsYou]: (payload: unknown) => {
         dismissCalls.push(payload);
-        return Effect.succeed({ item: snapshot.needsYou[0]! });
+        return replyWith(Effect.succeed({ item: snapshot.needsYou[0]! }));
       },
       [WS_METHODS.coordinatorQueuesOverrideDecision]: (payload: unknown) => {
         overrideCalls.push(payload);
@@ -316,10 +328,12 @@ export function createPanelTestHarness(options: {
       },
       [WS_METHODS.coordinatorQueuesRetrySteer]: (payload: unknown) => {
         retryCalls.push(payload);
-        return Effect.succeed({
-          targetKind: "needs_you",
-          item: { ...snapshot.needsYou[0]!, steerStatus: "sent", steerDelivery: "started" },
-        });
+        return replyWith(
+          Effect.succeed({
+            targetKind: "needs_you",
+            item: { ...snapshot.needsYou[0]!, steerStatus: "sent", steerDelivery: "started" },
+          }),
+        );
       },
     },
   } as unknown as RpcSession;
@@ -348,6 +362,7 @@ export function createPanelTestHarness(options: {
       const run: EnvironmentRegistry.EnvironmentRegistry["Service"]["run"] = (_id, effect) =>
         Effect.provideService(effect, EnvironmentSupervisor.EnvironmentSupervisor, supervisor);
       return EnvironmentRegistry.EnvironmentRegistry.of({
+        entries: yield* SubscriptionRef.make(new Map([[environmentId, entry]])),
         followStream,
         run,
       } as unknown as EnvironmentRegistry.EnvironmentRegistry["Service"]);
@@ -361,18 +376,13 @@ export function createPanelTestHarness(options: {
     ),
   );
   const environment = createCoordinatorQueuesEnvironmentAtoms(testRuntime);
-  const entry: ConnectionCatalogEntry = {
-    target,
-    profile: Option.none(),
-    enabled: true,
-    pinned: false,
-  };
+  const connectionAtom = Atom.make(AsyncResult.success(connectedState)).pipe(Atom.keepAlive);
   const global = createCoordinatorQueuesGlobalAtoms({
     catalogValueAtom: Atom.make({
       isReady: true,
       entries: new Map(options.listed ? [[environmentId, entry]] : []),
     }),
-    connectionStateAtom: () => Atom.make(AsyncResult.success(connectedState)),
+    connectionStateAtom: () => connectionAtom,
     serverConfigValueAtom: () => Atom.make(null),
     globalSnapshotAtom: environment.globalSnapshotAtom,
   });
@@ -397,6 +407,16 @@ export function createPanelTestHarness(options: {
     overrideCalls,
     resolveWaitCalls,
     releaseResolve,
+    /** Ends the oldest held command. */
+    reply(reply: Reply) {
+      held.shift()!(reply);
+    },
+    setConnected(connected: boolean) {
+      registry.set(
+        connectionAtom,
+        AsyncResult.success(connected ? connectedState : AVAILABLE_CONNECTION_STATE),
+      );
+    },
     publish(next: CoordinatorQueueSnapshot) {
       if (liveSnapshot === null) throw new Error("Pass a snapshot to publish another one.");
       Effect.runSync(SubscriptionRef.set(liveSnapshot, next));

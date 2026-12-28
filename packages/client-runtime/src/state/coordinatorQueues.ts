@@ -207,6 +207,14 @@ export function createCoordinatorQueuesGlobalAtoms<ESnap, EConn>(input: {
     options?: { readonly includeResolved?: boolean },
   ) => Atom.Atom<AsyncResult.AsyncResult<CoordinatorQueueSnapshot, ESnap>>;
 }) {
+  /** False while the client has no connection to the host. */
+  const connectedAtom = Atom.family((environmentId: EnvironmentId) =>
+    Atom.make((get) => {
+      const state = get(input.connectionStateAtom(environmentId));
+      return AsyncResult.isSuccess(state) && state.value.phase === "connected";
+    }).pipe(Atom.withLabel("coordinator-queues-connected")),
+  );
+
   const alwaysOnAtom = Atom.family((environmentId: EnvironmentId) =>
     Atom.make((get) => get(input.serverConfigValueAtom(environmentId))?.environment.alwaysOn),
   );
@@ -296,6 +304,7 @@ export function createCoordinatorQueuesGlobalAtoms<ESnap, EConn>(input: {
   }).pipe(Atom.withLabel("coordinator-queues-open-thread-keys"));
 
   return {
+    connectedAtom,
     listedEnvironmentIdsAtom,
     openNeedsYouThreadKeysAtom,
     globalSnapshotsAtom,

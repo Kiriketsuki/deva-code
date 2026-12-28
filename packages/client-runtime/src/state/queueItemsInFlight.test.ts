@@ -1,7 +1,7 @@
 import { AtomRegistry } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
 
-import { runExclusive } from "./queueItemsInFlight";
+import { runExclusive } from "./queueItemsInFlight.ts";
 
 it("runs one work per key and frees the key when the work throws", async () => {
   const registry = AtomRegistry.make();

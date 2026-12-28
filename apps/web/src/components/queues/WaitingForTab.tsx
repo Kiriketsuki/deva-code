@@ -7,13 +7,7 @@ import {
 } from "@deva/client-runtime/state/runtime";
 import type { ScopedThreadRef } from "@deva/contracts";
 import { T, useGT, useMessages, Var } from "gt-react";
-import {
-  ArrowUpRightIcon,
-  CheckIcon,
-  ClockIcon,
-  ExternalLinkIcon,
-  RefreshCwIcon,
-} from "lucide-react";
+import { ArrowUpRightIcon, CheckIcon, ClockIcon, ExternalLinkIcon } from "lucide-react";
 import { use, useRef, useState } from "react";
 
 import { PullRequestGlyph } from "~/components/pullRequest/pullRequestIcons";
@@ -34,13 +28,12 @@ import { useAtomCommand } from "~/state/use-atom-command";
 import {
   isCoordinatorQueueConflictError,
   isSafeExternalUrl,
-  STEER_STATUS_LABELS,
-  steerStatusPresentation,
   WAIT_KIND_LABELS,
   WAIT_STATUS_LABELS,
   waitStatusVariant,
   type ScopedCoordinatorWaitItem,
 } from "./coordinatorQueues.logic";
+import { SteerStatusRow } from "./SteerStatusRow";
 
 function WaitCard(props: {
   readonly entry: ScopedCoordinatorWaitItem;
@@ -58,9 +51,6 @@ function WaitCard(props: {
   const resolveWait = useAtomCommand(queues.resolveWait, {
     reportFailure: false,
   });
-  const retrySteer = useAtomCommand(queues.retrySteer, {
-    reportFailure: false,
-  });
 
   const [pending, setPending] = useState(false);
   const inFlightRef = useRef(false);
@@ -70,7 +60,6 @@ function WaitCard(props: {
     item.targetThreadId === null ? null : scopeThreadRef(environmentId, item.targetThreadId);
   const safeTargetUrl =
     item.targetUrl !== null && isSafeExternalUrl(item.targetUrl) ? item.targetUrl : null;
-  const wakeInfo = steerStatusPresentation(item.wakeStatus);
 
   const handleResolve = async () => {
     if (inFlightRef.current || !canOperate || item.status !== "open") return;
@@ -103,29 +92,6 @@ function WaitCard(props: {
     toastManager.add({
       type: "error",
       title: gt`Unable to resolve wait`,
-      description: errorDisplayMessage(error, messages) ?? gt`Please try again.`,
-    });
-  };
-
-  const handleRetryWake = async () => {
-    if (inFlightRef.current || !canOperate) return;
-    inFlightRef.current = true;
-    setPending(true);
-    const result = await retrySteer({
-      environmentId,
-      input: { targetKind: "wait", id: item.id },
-    });
-    inFlightRef.current = false;
-    setPending(false);
-    if (result._tag === "Success") {
-      toastManager.add({ type: "success", title: gt`Wake retried` });
-      return;
-    }
-    if (isAtomCommandInterrupted(result)) return;
-    const error = squashAtomCommandFailure(result);
-    toastManager.add({
-      type: "error",
-      title: gt`Unable to retry wake`,
       description: errorDisplayMessage(error, messages) ?? gt`Please try again.`,
     });
   };
@@ -225,31 +191,13 @@ function WaitCard(props: {
         ) : null}
       </div>
 
-      {wakeInfo.showBadge ? (
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-2">
-          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-            <Badge size="sm" variant={wakeInfo.variant}>
-              {messages(STEER_STATUS_LABELS[item.wakeStatus])}
-            </Badge>
-            {item.wakeError ? (
-              <span className="truncate text-destructive-foreground text-xs">{item.wakeError}</span>
-            ) : null}
-          </div>
-          {wakeInfo.canRetry ? (
-            <Button
-              size="xs"
-              variant="outline"
-              disabled={!canOperate || pending}
-              onClick={() => {
-                void handleRetryWake();
-              }}
-            >
-              <RefreshCwIcon aria-hidden="true" />
-              <T>Retry steer</T>
-            </Button>
-          ) : null}
-        </div>
-      ) : null}
+      <SteerStatusRow
+        threadRef={ownerThreadRef}
+        target={{ targetKind: "wait", id: item.id }}
+        status={item.wakeStatus}
+        error={item.wakeError}
+        disabled={pending}
+      />
     </article>
   );
 }

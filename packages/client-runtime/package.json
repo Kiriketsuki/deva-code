@@ -772,6 +772,14 @@
       "types": "./src/state/queueItemCommand.ts",
       "default": "./src/state/queueItemCommand.ts"
     },
+    "./state/queue-item-commands": {
+      "types": "./src/state/queueItemCommands.ts",
+      "default": "./src/state/queueItemCommands.ts"
+    },
+    "./state/queue-items-in-flight": {
+      "types": "./src/state/queueItemsInFlight.ts",
+      "default": "./src/state/queueItemsInFlight.ts"
+    },
     "./state/coordinator-queue-items": {
       "types": "./src/state/coordinatorQueueItems.ts",
       "default": "./src/state/coordinatorQueueItems.ts"
