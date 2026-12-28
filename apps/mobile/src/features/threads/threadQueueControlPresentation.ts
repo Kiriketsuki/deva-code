@@ -1,3 +1,8 @@
+import {
+  MERGE_ACTION_SETTLE_MS,
+  createMergeActionTapGuard,
+  nowForMergeGuard,
+} from "@deva/client-runtime/state/merge-approval-card";
 import type { EnvironmentId, RunId, ThreadId } from "@deva/contracts";
 import { msg } from "gt-react-native";
 import { assistantCitationsToPlainText } from "@deva/shared/assistantCitations";
@@ -46,6 +51,47 @@ export function resolveThreadQueueRowControls(input: {
           ),
         ).trim(),
     isEditing,
+  };
+}
+
+/**
+ * Whether a change of the queue moved a row on the screen. The list holds its place when rows
+ * leave above the screen, and new rows below it move nothing.
+ */
+export function visibleRowsMoved(
+  visible: ReadonlyArray<RunId>,
+  queued: ReadonlyArray<RunId>,
+): boolean {
+  if (visible.length === 0) return false;
+  const start = queued.indexOf(visible[0]!);
+  return start < 0 || visible.some((id, offset) => queued[start + offset] !== id);
+}
+
+export interface QueueTouchGuard {
+  readonly rowsMoved: () => void;
+  /** Rows moved a moment ago, so a finger can be on a row that the person did not aim at. */
+  readonly isMoving: () => boolean;
+  /** The touch on this row started while rows moved. */
+  readonly isBlocked: (runId: RunId) => boolean;
+  readonly onStart: (runId: RunId) => void;
+  readonly onEnd: (runId: RunId) => void;
+}
+
+export function createQueueTouchGuard(): QueueTouchGuard {
+  const tapGuard = createMergeActionTapGuard(nowForMergeGuard() - MERGE_ACTION_SETTLE_MS);
+  let blockedRunId: RunId | null = null;
+  return {
+    rowsMoved: () => tapGuard.bump(),
+    isMoving: () => tapGuard.isBlocked(),
+    isBlocked: (runId) => blockedRunId === runId,
+    onStart: (runId) => {
+      blockedRunId = tapGuard.isBlocked() ? runId : null;
+    },
+    // React Native reports the end of a touch before its press, so the press still sees the block.
+    onEnd: (runId) =>
+      queueMicrotask(() => {
+        if (blockedRunId === runId) blockedRunId = null;
+      }),
   };
 }
 

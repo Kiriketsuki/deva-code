@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { resolveThreadQueueRowControls } from "./threadQueueControlPresentation";
+import { RunId } from "@deva/contracts";
+
+import { resolveThreadQueueRowControls, visibleRowsMoved } from "./threadQueueControlPresentation";
 
 describe("threadQueueControlPresentation", () => {
   it.each([
@@ -34,5 +36,20 @@ describe("threadQueueControlPresentation", () => {
     expect(editing.canEdit).toBe(false);
     expect(editing.canSend).toBe(false);
     expect(editing.canDismiss).toBe(true);
+  });
+
+  it.each([
+    ["rows above the screen leave", "cdefg", false],
+    ["a new row waits at the end", "abcdefgh", false],
+    ["a row below the screen leaves", "abcdef", false],
+    ["the first row on the screen leaves", "abdefg", true],
+    ["a row in the middle of the screen leaves", "abcefg", true],
+    ["two rows on the screen change places", "abdcefg", true],
+    ["a row arrives between two rows on the screen", "abcxdefg", true],
+    ["the queue is empty", "", true],
+  ])("sees if %s", (_, next, moved) => {
+    const ids = (text: string) => [...text].map((id) => RunId.make(id));
+    expect(visibleRowsMoved(ids("cde"), ids(next))).toBe(moved);
+    expect(visibleRowsMoved([], ids(next))).toBe(false);
   });
 });

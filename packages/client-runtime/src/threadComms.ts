@@ -98,6 +98,10 @@ const titledSettled = /^(.+) settled (?:\([^)]+\) )?at \d{4}-\d{2}-\d{2}T\S+$/;
 function settledTitle(line: string) {
   return legacySettled.exec(line)?.[1] ?? titledSettled.exec(line)?.[1];
 }
+export function settledCommsTitle(text: string): string | null {
+  const title = settledTitle(text.trim().replace(/\.?\s+\[[\w.-]+\]$/, ""));
+  return title?.startsWith("Child thread ") ? null : readableCommsTitle(title);
+}
 export function summarizeCommsText(text: string): string {
   const firstLine = text.trimStart().split(/\r?\n/, 1)[0]?.trim() ?? "";
   const line = firstLine.replace(/\s+\[[a-z0-9_.-]+\]$/i, "").trim();
@@ -134,12 +138,11 @@ function systemSource(
     add(settled?.[1] ?? thread?.[1] ?? reference?.[1]);
   }
   const [senderThreadId = null, ...mentionedThreadIds] = ids;
-  const title = settledTitle(text.trim().replace(/\s+\[[\w.-]+\]$/, ""));
   return {
     senderThreadId,
     mentionedThreadIds,
     linkedSender: null,
-    senderTitle: title?.startsWith("Child thread ") ? null : readableCommsTitle(title),
+    senderTitle: settledCommsTitle(text),
   };
 }
 
