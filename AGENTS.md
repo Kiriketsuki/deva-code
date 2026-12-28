@@ -80,6 +80,7 @@ Read the relevant internal doc before modifying code in that area:
 | Server Effect services and errors     | [02_effect-services.md](docs/internals/02_effect-services.md)                               |
 | Providers and ACP                     | [03_providers.md](docs/internals/03_providers.md)                                           |
 | Auth, MCP, assets, and security       | [04_environment-auth.md](docs/internals/04_environment-auth.md), [SECURITY.md](SECURITY.md) |
+| Constitution rights and helpers       | [18_constitution-rights.md](docs/internals/18_constitution-rights.md)                       |
 | Remote routes and peer links          | [05_remote.md](docs/internals/05_remote.md), [remote-access.md](docs/remote-access.md)      |
 | Client connection and sync runtime    | [09_connection-runtime.md](docs/internals/09_connection-runtime.md)                         |
 | Web UI primitives and React Compiler  | [10_web-ui.md](docs/internals/10_web-ui.md)                                                 |

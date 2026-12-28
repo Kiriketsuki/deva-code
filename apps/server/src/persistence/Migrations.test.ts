@@ -298,11 +298,31 @@ describe("runMigrations", () => {
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 
+  it.effect("adds the column of a proposed Constitution at 176 and keeps each card", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      assert.strictEqual(BUILD_MIGRATION_HEAD, 176);
+      assert.deepStrictEqual(migrationManifest.at(-1), [176, "ConstitutionProposals"]);
+      yield* runMigrations({ toMigrationInclusive: 175 });
+      yield* sql`
+        INSERT INTO coordinator_needs_you_items (
+          item_id, thread_id, title, summary, category, priority, options_json, status,
+          allow_custom_answer, steer_status, created_at, updated_at
+        ) VALUES (
+          'card', 'thread-1', 'Title', 'Summary', 'other', 'normal', '[]', 'open',
+          1, 'none', '2026-12-28T00:00:00.000Z', '2026-12-28T00:00:00.000Z'
+        )`;
+      assert.deepStrictEqual(yield* runMigrations(), [[176, "ConstitutionProposals"]]);
+      assert.deepStrictEqual(
+        yield* sql`SELECT item_id, constitution_proposal_json FROM coordinator_needs_you_items`,
+        [{ item_id: "card", constitution_proposal_json: null }],
+      );
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
   it.effect("adds merge approval details and failure state at 175", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
-      assert.strictEqual(BUILD_MIGRATION_HEAD, 175);
-      assert.deepStrictEqual(migrationManifest.at(-1), [175, "GovernanceMergeApprovalDetails"]);
       yield* runMigrations({ toMigrationInclusive: 174 });
       yield* sql`
         INSERT INTO governance_merge_approvals (
@@ -314,7 +334,9 @@ describe("runMigrations", () => {
           'pending', NULL, 'note-1', '2026-12-20T00:00:00.000Z', NULL
         )
       `;
-      assert.deepStrictEqual(yield* runMigrations(), [[175, "GovernanceMergeApprovalDetails"]]);
+      assert.deepStrictEqual(yield* runMigrations({ toMigrationInclusive: 175 }), [
+        [175, "GovernanceMergeApprovalDetails"],
+      ]);
       assert.deepStrictEqual(
         yield* sql`
           SELECT
@@ -339,7 +361,7 @@ describe("runMigrations", () => {
           },
         ],
       );
-      assert.deepStrictEqual(yield* runMigrations(), []);
+      assert.deepStrictEqual(yield* runMigrations({ toMigrationInclusive: 175 }), []);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 

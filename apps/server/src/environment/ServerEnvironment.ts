@@ -238,6 +238,7 @@ export const make = Effect.gen(function* () {
       gitLabIssueSummaries: true,
       issueTrackerAccounts: true,
       kiokuMemory: true,
+      constitutionTune: true,
       swarmBoard: true,
       sideChats: true,
       vcsBranchStatus: true,

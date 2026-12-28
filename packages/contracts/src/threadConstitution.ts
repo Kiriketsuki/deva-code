@@ -42,6 +42,9 @@ export const ThreadConstitution = Schema.Struct({
   threadId: ThreadId,
   threadRole: GovernanceRoleId,
   pairedOwnerThreadId: Schema.optional(ThreadId),
+  /** Set once by the server on a helper thread. No input schema carries these two fields. */
+  tunesThreadId: Schema.optional(ThreadId),
+  tuneEndsAt: Schema.optional(IsoDateTime),
   customRoleId: Schema.optional(RoleDefinitionId),
   ownerScope: Schema.optional(OwnerScope),
   stakeholders: ThreadStakeholders,
@@ -62,6 +65,7 @@ export const ThreadConstitutionSummary = Schema.Struct({
   standingAuthority: Schema.optional(StandingAuthority),
   threadRole: GovernanceRoleId,
   pairedOwnerThreadId: Schema.optional(ThreadId),
+  tunesThreadId: Schema.optional(ThreadId),
   customRoleId: Schema.optional(RoleDefinitionId),
   customRoleName: Schema.optional(TrimmedNonEmptyString),
   revision: NonNegativeInt,
@@ -211,6 +215,7 @@ export type ThreadConstitutionContent = Pick<
   ThreadConstitution,
   | "threadRole"
   | "pairedOwnerThreadId"
+  | "tunesThreadId"
   | "customRoleId"
   | "ownerScope"
   | "stakeholders"
@@ -253,6 +258,9 @@ export function summarizeThreadConstitution(
     ...(constitution.pairedOwnerThreadId === undefined
       ? {}
       : { pairedOwnerThreadId: constitution.pairedOwnerThreadId }),
+    ...(constitution.tunesThreadId === undefined
+      ? {}
+      : { tunesThreadId: constitution.tunesThreadId }),
     ...(constitution.customRoleId === undefined ? {} : { customRoleId: constitution.customRoleId }),
     ...(customRoleName ? { customRoleName } : {}),
     revision: constitution.revision,
@@ -374,6 +382,11 @@ export function renderEffectiveAuthorityHeader(
     if (constitution.pairedOwnerThreadId) {
       lines.push(
         `- Paired Owner: ${headerValue(constitution.pairedOwnerThreadId)}. Read THREAD.md via deva_thread_constitution_read and children via deva_thread_list. Only hand off approved changes via deva_thread_send (queue).`,
+      );
+    }
+    if (constitution.tunesThreadId) {
+      lines.push(
+        `- Constitution of ${headerValue(constitution.tunesThreadId)}: propose only ${ENFORCED}. A person applies it.`,
       );
     }
     return lines.join("\n");

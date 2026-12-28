@@ -246,7 +246,10 @@ type WriteTargets = ReadonlyArray<ThreadId | undefined>;
 export const writesThreads = <P, A, E, R, TargetsR = never>(
   threads: (
     params: P,
-  ) => WriteTargets | { readonly owner: Effect.Effect<ThreadId, OrchestratorMcpFailure, TargetsR> },
+  ) =>
+    | WriteTargets
+    | { readonly owner: Effect.Effect<ThreadId, OrchestratorMcpFailure, TargetsR> }
+    | { readonly resolve: Effect.Effect<WriteTargets, OrchestratorMcpFailure, TargetsR> },
   handle: (params: P) => Effect.Effect<A, E, R>,
 ) =>
   declare(
@@ -254,7 +257,12 @@ export const writesThreads = <P, A, E, R, TargetsR = never>(
       Effect.gen(function* () {
         const caller = yield* writingCaller;
         const targets = threads(params);
-        const resolved = "owner" in targets ? [yield* targets.owner] : targets;
+        const resolved =
+          "owner" in targets
+            ? [yield* targets.owner]
+            : "resolve" in targets
+              ? yield* targets.resolve
+              : targets;
         for (const threadId of resolved) {
           if (threadId === undefined || threadId === caller.scope.thread?.threadId) continue;
           const target = yield* caller.threads
@@ -605,6 +613,7 @@ const roleGate = Effect.fn("McpToolAccess.roleGate")(function* <
       roleLabel: GOVERNANCE_ROLE_PRESETS[constitution.threadRole].label,
       threadRole: constitution.threadRole,
       pairedOwnerThreadId: constitution.pairedOwnerThreadId,
+      tunesThreadId: constitution.tunesThreadId,
       authority,
       readOnlyTool: readOnlyTool(toolName),
       remote,

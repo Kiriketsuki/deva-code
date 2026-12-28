@@ -61,6 +61,7 @@ import { THEME_GUIDE } from "@deva/shared/themeCss";
 import { formatThreadLink } from "@deva/shared/threadLinks";
 import { buildCodexAdditionalContext } from "../../apps/server/src/provider/CodexDeveloperInstructions.ts";
 import { PULL_REQUEST_LINKING_INSTRUCTIONS } from "@deva/provider-core/server/runtimeInstructions";
+import { TUNE_HELPER_PROMPT } from "../../apps/server/src/orchestration-v2/constitutionTune.ts";
 import { makeSideChatContext } from "../../apps/server/src/orchestration-v2/ContextHandoffService.ts";
 import {
   scheduledResponseContext,
@@ -347,6 +348,8 @@ export const McpToolUseCase = Schema.Struct({
   privacy: Schema.optional(Schema.Literals(["commit-safe", "private"])),
   setup: Schema.Struct({
     coordinatorRole: Schema.optional(Schema.Literals(["owner", "orch"])),
+    /** The thread is a helper that proposes the Constitution of this other thread. */
+    tunesThreadId: Schema.optional(Schema.String),
     /** The prompt is a server message: the Needs You gate's check, framed as the model sees it. */
     serverPrompt: Schema.optional(Schema.Literal("needs-you-gate")),
     /** The prompt is another agent's message that waited this long in the queue. */
@@ -595,6 +598,16 @@ const coordinatorConstitution = (role: CoordinatorRole) =>
     stakeholders: [],
     mainMergeGrant: null,
     promptSnapshot: Contracts.GOVERNANCE_ROLE_DEFAULT_PROMPTS[role],
+    threadDoc: "",
+  }).text;
+/** What a helper's constitution renders: the locked header and its first instructions. */
+const helperConstitution = (targetThreadId: string) =>
+  Contracts.renderThreadConstitutionPrompt({
+    threadRole: "answerer",
+    tunesThreadId: ThreadId.make(targetThreadId),
+    stakeholders: [],
+    mainMergeGrant: null,
+    promptSnapshot: TUNE_HELPER_PROMPT,
     threadDoc: "",
   }).text;
 // Refs whose request_secret takes `value` save a secret the user already pasted, with no card.
@@ -1190,6 +1203,7 @@ export const buildMessages = (sample: Sample) => {
   const native = role === "native-subagent";
   const notes = [
     testCase.setup.coordinatorRole && coordinatorConstitution(testCase.setup.coordinatorRole),
+    testCase.setup.tunesThreadId && helperConstitution(testCase.setup.tunesThreadId),
     native
       ? "You are a subagent started by the parent agent's Agent tool. Your final message goes to the parent agent, not to the user."
       : undefined,

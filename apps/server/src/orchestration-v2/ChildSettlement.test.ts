@@ -58,6 +58,7 @@ import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as TerminalManager from "../terminal/Manager.ts";
 import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
+import * as CoordinatorQueueService from "./CoordinatorQueueService.ts";
 import * as EventSink from "./EventSink.ts";
 import * as OrchestrationEventBus from "./OrchestrationEventBus.ts";
 import * as Orchestrator from "./Orchestrator.ts";
@@ -147,10 +148,16 @@ interface Outside {
   changedFiles: boolean;
   /** Runs once, after the reader loaded a message of the parent and before its next read. */
   afterMessageRead: Effect.Effect<unknown> | null;
+  /** The calls that end the Constitution helpers of closed threads, and of each sweep. */
+  readonly endedHelpers?: Array<ThreadId | "sweep">;
 }
 
 const layerOutside = (outside: Outside) =>
   Layer.mergeAll(
+    Layer.succeed(CoordinatorQueueService.CoordinatorQueueService, {
+      closeEndedHelpers: (threadId?: ThreadId) =>
+        Effect.sync(() => void outside.endedHelpers?.push(threadId ?? "sweep")),
+    } as unknown as CoordinatorQueueService.CoordinatorQueueService["Service"]),
     Layer.succeed(GitManager.GitManager, {
       invalidateStatus: () => Effect.void,
       localStatus: () =>
@@ -518,7 +525,12 @@ const withServer = <A, E, R>(
 ) =>
   Effect.gen(function* () {
     yield* TestClock.setTime(DateTime.toEpochMillis(start));
-    const outside: Outside = { terminalBusy: false, changedFiles: false, afterMessageRead: null };
+    const outside: Outside = {
+      terminalBusy: false,
+      changedFiles: false,
+      afterMessageRead: null,
+      endedHelpers: [],
+    };
     return yield* body(yield* makeHarness(outside), outside);
   }).pipe(Effect.scoped, Effect.provide(layer));
 
@@ -1429,6 +1441,23 @@ describe("the settle of a launched child", () => {
         }
         yield* settle(parentId, lastRunId);
         assert.isTrue(yield* harness.isSettled(childId));
+      }),
+    ),
+  );
+  it.effect("ends the Constitution helper of each thread that closes, and in each sweep", () =>
+    withServer((harness, outside) =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        yield* harness.sweep;
+        assert.include(outside.endedHelpers ?? [], "sweep");
+        assert.notInclude(outside.endedHelpers ?? [], parentId);
+        yield* orchestrator.dispatch({
+          type: "thread.archive",
+          threadId: parentId,
+          commandId: CommandId.make("archive:helper-target"),
+        });
+        yield* harness.sweep;
+        assert.include(outside.endedHelpers ?? [], parentId);
       }),
     ),
   );

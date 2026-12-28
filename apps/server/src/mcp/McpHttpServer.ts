@@ -1192,7 +1192,7 @@ const layerExternalImportToolkit = servedToolkitRegistration(
   ExternalImportHandlers.layer,
 );
 
-const layerCoordinatorQueuesToolkit = servedToolkitRegistration(
+export const layerCoordinatorQueuesToolkit = servedToolkitRegistration(
   CoordinatorQueuesToolkit,
   CoordinatorQueuesHandlers.layer,
 ).pipe(Layer.provide(HtmlRender.layer));
