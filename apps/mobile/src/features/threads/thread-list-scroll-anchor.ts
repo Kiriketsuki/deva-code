@@ -1,5 +1,5 @@
 import { useRef } from "react";
-import type { GroupCardItem, GroupCardThreadItem } from "../home/home-group-items";
+import type { GroupCardDelegatedTaskItem, GroupCardItem } from "../home/home-group-items";
 import type { ThreadListRowItem } from "./threadList";
 import type { ThreadListShelfSpacerItem } from "./thread-list-shelf-anchor";
 
@@ -104,6 +104,17 @@ function isGroupCardList<ItemT extends ScrollAnchorItem>(items: ReadonlyArray<It
   return items.length > 0 && items.every(isGroupCardAnchorItem);
 }
 
+/** The row a task sits below. Its type tells the two task levels apart. */
+function taskParentRowKey({ row }: GroupCardDelegatedTaskItem): string {
+  return `${row.depth === 1 ? "list-thread" : "list-delegated-task"}:${row.item.parentKey}`;
+}
+
+/** Rows with the same key share one order: a part of a card, or the tasks below one parent row. */
+function groupCardOrderKey(item: ScrollAnchorItem): string | undefined {
+  if (item.type === "group-card-thread") return `group-card-part:${item.cardId}:${item.part}`;
+  return item.type === "group-card-delegated-task" ? taskParentRowKey(item) : undefined;
+}
+
 function prepareGroupCardAnchorTransition<ItemT extends ScrollAnchorItem>(
   prev: ReadonlyArray<ItemT>,
   next: ReadonlyArray<ItemT>,
@@ -111,14 +122,8 @@ function prepareGroupCardAnchorTransition<ItemT extends ScrollAnchorItem>(
   const previousIndex = new Map<string, number>();
   prev.forEach((item, index) => previousIndex.set(item.key, index));
   const oldItem = (key: string) => prev[previousIndex.get(key) ?? -1];
-  const taskOwners = new Map<string, GroupCardThreadItem>();
-  let owner: GroupCardThreadItem | undefined;
   // A user fold or unfold changes the tapped line's own state; refuse anchoring so it stays put.
   for (const item of next) {
-    // Both task levels follow the same thread in the flat list.
-    if (item.type === "group-card-thread") owner = item;
-    else if (item.type === "group-card-delegated-task" && owner) taskOwners.set(item.key, owner);
-    else owner = undefined;
     const old = oldItem(item.key);
     if (!old || old.type !== item.type) continue;
     if (
@@ -154,26 +159,26 @@ function prepareGroupCardAnchorTransition<ItemT extends ScrollAnchorItem>(
       return NEVER_ANCHOR;
     }
   }
-  // Keep a longest increasing subsequence of old positions per contiguous part.
+  // Keep a longest increasing subsequence of old positions per ordered list.
   // A finish jumping to the front leaves the rows it passed available as anchors.
-  const steady = new Set<string>();
-  const tails: number[] = [];
+  const tailsByOrder = new Map<string, number[]>();
   const predecessor: Array<number | undefined> = [];
-  const finishPart = () => {
-    for (let i = tails.at(-1); i !== undefined; i = predecessor[i]) {
-      steady.add(prev[i]!.key);
-    }
-    tails.length = 0;
-  };
-  let last: GroupCardThreadItem | undefined;
   for (const row of next) {
-    if (row.type !== "group-card-thread") continue;
+    const order = groupCardOrderKey(row);
     const index = previousIndex.get(row.key);
-    if (index === undefined) continue;
+    if (order === undefined || index === undefined) continue;
     const old = prev[index]!;
-    if (old.type !== row.type || old.cardId !== row.cardId || old.part !== row.part) continue;
-    if (last && (last.cardId !== row.cardId || last.part !== row.part)) finishPart();
-    last = row;
+    if (groupCardOrderKey(old) !== order) continue;
+    // A new state moves a task. In a two-row swap, positions alone would keep that task.
+    if (
+      old.type === "group-card-delegated-task" &&
+      row.type === "group-card-delegated-task" &&
+      old.row.item.bucket !== row.row.item.bucket
+    ) {
+      continue;
+    }
+    const tails = tailsByOrder.get(order) ?? [];
+    tailsByOrder.set(order, tails);
 
     // The smallest tail for each length favors the earlier old row in a two-row swap.
     let lo = 0;
@@ -186,29 +191,31 @@ function prepareGroupCardAnchorTransition<ItemT extends ScrollAnchorItem>(
     predecessor[index] = tails[lo - 1];
     tails[lo] = index;
   }
-  finishPart();
-  const canAnchorThread = (thread: GroupCardThreadItem | undefined) => {
-    if (!thread || !steady.has(thread.key)) return false;
-    const old = oldItem(thread.key);
-    return (
-      old?.type === "group-card-thread" &&
-      old.row.item.pinned === thread.row.item.pinned &&
-      old.row.item.snoozed === thread.row.item.snoozed
-    );
-  };
+  const steady = new Set<string>();
+  for (const tails of tailsByOrder.values()) {
+    for (let i = tails.at(-1); i !== undefined; i = predecessor[i]) steady.add(prev[i]!.key);
+  }
+  // Parents come first in the flat list, so a task can ask for the row it sits below.
+  const anchors = new Set<string>();
+  for (const row of next) {
+    if (!steady.has(row.key)) continue;
+    const old = oldItem(row.key);
+    const allowed =
+      row.type === "group-card-delegated-task"
+        ? anchors.has(taskParentRowKey(row))
+        : row.type === "group-card-thread" &&
+          old?.type === "group-card-thread" &&
+          old.row.item.pinned === row.row.item.pinned &&
+          old.row.item.snoozed === row.row.item.snoozed;
+    if (allowed) anchors.add(row.key);
+  }
   return (item) => {
     const old = oldItem(item.key);
     if (!old || old.type !== item.type) return false;
     switch (item.type) {
       case "group-card-thread":
-        return canAnchorThread(item);
       case "group-card-delegated-task":
-        return (
-          old.type === "group-card-delegated-task" &&
-          old.cardId === item.cardId &&
-          old.part === item.part &&
-          canAnchorThread(taskOwners.get(item.key))
-        );
+        return anchors.has(item.key);
       case "group-card-header":
         return (
           old.type === "group-card-header" &&

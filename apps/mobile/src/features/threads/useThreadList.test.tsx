@@ -912,8 +912,13 @@ it("anchors a scrolled group screen on steady items across data changes and refu
   checkAnchor(before, [doneRow("new"), ...before], [finish, below], before, finish);
 
   const parent = shell("finish", null, done);
-  const task = (id: string, parentThreadId: ThreadId) =>
+  const task = (
+    id: string,
+    parentThreadId: ThreadId,
+    extra: Partial<EnvironmentThreadShell> = {},
+  ) =>
     shell(id, null, {
+      ...extra,
       lineage: { parentThreadId, rootThreadId: parent.id, relationshipToParent: "subagent" },
     });
   const child = task("child", parent.id);
@@ -950,6 +955,77 @@ it("anchors a scrolled group screen on steady items across data changes and refu
     expanded.slice(1),
     [a, c, ...expanded, below],
     expanded[1]!,
+  );
+
+  // A task is an anchor only while it keeps its order, its state and its steady parent row.
+  const taskList = (tasks: ReadonlyArray<EnvironmentThreadShell>) =>
+    buildCards([parent, shell("other", null, done)], {
+      tasks,
+      expandedTasks: ["finish", "other", "t1", "t2"].map((id) => `environment-1:${id}`),
+    }).filter(
+      (item) => item.type === "group-card-thread" || item.type === "group-card-delegated-task",
+    );
+  const idOf = (row: typeof finish) => row.key.slice(row.key.lastIndexOf(":") + 1);
+  const checkTasks = (
+    old: ReadonlyArray<EnvironmentThreadShell>,
+    next: ReadonlyArray<EnvironmentThreadShell>,
+    order: string,
+    visible: string,
+    steadyIds: string,
+  ) => {
+    const oldRows = taskList(old);
+    const nextRows = taskList(next);
+    expect(nextRows.map(idOf).join(" ")).toBe(order);
+    const pick = (ids: string) =>
+      ids.split(" ").map((id) => nextRows.find((row) => idOf(row) === id)!);
+    const steadyRows = pick(steadyIds);
+    const first = pick(visible).find((row) => steadyRows.includes(row))!;
+    checkAnchor(oldRows, nextRows, pick(visible), steadyRows, first);
+  };
+  const otherId = ThreadId.make("other");
+  const run = (id: string, parentId = parent.id) => task(id, parentId, working);
+  const ended = (id: string, parentId = parent.id) => task(id, parentId, done);
+  const t1 = run("t1");
+  const t2 = run("t2");
+  const t3 = run("t3");
+  // The first of two running tasks ends. Then the next visible row is a task or a thread.
+  checkTasks([t1, t2], [ended("t1"), t2], "finish t2 t1 other", "t1 t2", "finish t2 other");
+  checkTasks([t1, t2], [ended("t1"), t2], "finish t2 t1 other", "t1 other", "finish t2 other");
+  // New activity moves a task to the top and leaves its state.
+  checkTasks(
+    [t1, t2, t3],
+    [t1, t2, { ...t3, updatedAt: "2026-12-20T12:01:00.000Z" }],
+    "finish t3 t1 t2 other",
+    "t3 t1",
+    "finish t1 t2 other",
+  );
+  // A task moves from one steady thread to another.
+  checkTasks([t1, t2], [run("t1", otherId), t2], "finish t2 other t1", "t1 t2", "finish t2 other");
+  // A new task on top leaves every old row steady.
+  checkTasks([t2, t3], [t1, t2, t3], "finish t1 t2 t3 other", "t2 t3", "finish t2 t3 other");
+  // The second level: a nested task ends, its parent task ends, and it moves up one level.
+  const n1 = run("n1", t1.id);
+  const n2 = run("n2", t1.id);
+  checkTasks(
+    [t1, t2, n1, n2],
+    [t1, t2, ended("n1", t1.id), n2],
+    "finish t1 n2 n1 t2 other",
+    "n1 n2",
+    "finish t1 n2 t2 other",
+  );
+  checkTasks(
+    [t1, t2, n1, n2],
+    [ended("t1"), t2, n1, n2],
+    "finish t2 t1 n1 n2 other",
+    "n1 n2 t2",
+    "finish t2 other",
+  );
+  checkTasks(
+    [t1, t2, n1, n2],
+    [t1, t2, run("n1"), n2],
+    "finish n1 t1 n2 t2 other",
+    "n1 n2",
+    "finish t1 n2 t2 other",
   );
 
   // A tap still takes precedence over a simultaneous move, at either task level.
