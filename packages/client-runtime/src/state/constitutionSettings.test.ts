@@ -16,10 +16,14 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   countRoleThreads,
+  findRoleChange,
+  isRoleOnEachMachine,
   listBuiltInRoles,
   listOwnRoles,
   planRoleDelete,
   planRoleSave,
+  previewRoleDelete,
+  roleAfterPatch,
 } from "./constitutionSettings.ts";
 
 const machine = EnvironmentId.make("office");
@@ -275,4 +279,86 @@ it("shows a changed prompt on each built-in role that uses it", () => {
       .filter((role) => !role.hasPrompt)
       .map((role) => role.template.id),
   ).toEqual(["default", "minimal", "browser-qa", "research", "plan"]);
+});
+
+describe("a role that another client changes while it is open", () => {
+  const renamed = settingsWith({
+    ...helper,
+    environmentTemplates: { helper: tools("helper", "Renamed") },
+    threadCustomRoles: [permissions("helper", "Renamed"), permissions("other")],
+  });
+
+  it("reports a change of this role only", () => {
+    const otherChanged = settingsWith({
+      ...structuredClone(helper),
+      threadCustomRoles: [permissions("helper", "Helper"), permissions("other", "New name")],
+    });
+    expect(findRoleChange(otherChanged, openedHelper)).toEqual({ kind: "none" });
+    expect(findRoleChange(null, openedHelper)).toEqual({ kind: "none" });
+    expect(findRoleChange(renamed, openedHelper)).toEqual({
+      kind: "changed",
+      role: roleOf(renamed, "helper"),
+    });
+  });
+
+  it("knows its own save again when the reply got lost", () => {
+    const patch = savedPatch(
+      planRoleSave(helper, {
+        role: openedHelper,
+        tools: tools("helper", "Renamed"),
+        permissions: permissions("helper"),
+      }),
+    );
+    const sent = roleAfterPatch(helper, patch, openedHelper)!;
+    expect(findRoleChange(applyServerSettingsPatch(helper, patch), openedHelper, sent)).toEqual({
+      kind: "none",
+    });
+    expect(findRoleChange(helper, openedHelper, sent)).toEqual({ kind: "none" });
+  });
+
+  it.each([
+    { lost: "both records", overrides: { environmentTemplates: {}, threadCustomRoles: [] } },
+    { lost: "the tools", overrides: { environmentTemplates: {} } },
+    { lost: "the permissions", overrides: { threadCustomRoles: [] } },
+  ])("reports a deletion when the role lost $lost", ({ overrides }) => {
+    const settings = settingsWith({ ...helper, ...overrides });
+    expect(findRoleChange(settings, openedHelper)).toEqual({ kind: "deleted" });
+  });
+
+  it("compares only the prompt of a built-in role", () => {
+    const prompts = (worker: string) =>
+      settingsWith({ ...helper, threadRoleDefaultPrompts: { worker } });
+    const coder = (settings: ServerSettings) =>
+      listBuiltInRoles(settings).find((role) => role.template.id === "coder")!;
+    const opened = coder(DEFAULT_SERVER_SETTINGS);
+    expect(findRoleChange(helper, opened)).toEqual({ kind: "none" });
+    expect(findRoleChange(prompts("Theirs."), opened)).toMatchObject({
+      kind: "changed",
+      role: { prompt: "Theirs." },
+    });
+    expect(findRoleChange(prompts("Mine."), opened, coder(prompts("Mine.")))).toEqual({
+      kind: "none",
+    });
+  });
+});
+
+it("says before a delete what the threads and the defaults lose", () => {
+  const asDefault = settingsWith({ ...helper, defaultEnvironmentTemplateId: "helper" });
+  expect(previewRoleDelete(asDefault, [], machine, openedHelper)).toMatchObject({
+    gone: false,
+    count: { total: 0 },
+    defaultOf: "machine",
+  });
+  expect(previewRoleDelete(helper, null, machine, openedHelper)).toMatchObject({
+    count: null,
+    defaultOf: null,
+  });
+  expect(previewRoleDelete(DEFAULT_SERVER_SETTINGS, [], machine, openedHelper).gone).toBe(true);
+});
+
+it("offers a default role only when each machine has the same role", () => {
+  const old = settingsWith({ environmentTemplates: { review: tools("review", "My review") } });
+  expect(isRoleOnEachMachine(helper, [helper, DEFAULT_SERVER_SETTINGS], "helper")).toBe(false);
+  expect(isRoleOnEachMachine(old, [old, DEFAULT_SERVER_SETTINGS], "review")).toBe(false);
+  expect(isRoleOnEachMachine(old, [old, DEFAULT_SERVER_SETTINGS], "coder")).toBe(true);
 });

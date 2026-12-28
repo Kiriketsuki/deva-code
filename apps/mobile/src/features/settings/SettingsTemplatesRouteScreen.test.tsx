@@ -1,41 +1,23 @@
 import {
-  BUILTIN_ENVIRONMENT_TEMPLATE_IDS,
   BUILTIN_ENVIRONMENT_TEMPLATES,
-  DEFAULT_ENVIRONMENT_TEMPLATE_ID,
   DEFAULT_SERVER_SETTINGS,
-  ENVIRONMENT_TEMPLATE_STARTER_PROMPT_MAX_CHARS,
-  PROVIDER_TEMPLATE_SUPPRESSION_MATRIX,
   type EnvironmentId,
   type EnvironmentTemplate,
   type ProjectId,
   type ServerSettings,
+  type ServerSettingsPatch,
 } from "@deva/contracts";
-import {
-  resolveTemplateTitlePreview,
-  estimateTemplateStartupBudget,
-  findJitUnlockableComposerSkills,
-  listEnvironmentTemplates,
-} from "@deva/shared/environmentTemplates";
-import type { ReactNode } from "react";
+import { findJitUnlockableComposerSkills } from "@deva/shared/environmentTemplates";
+import { applyServerSettingsPatch } from "@deva/shared/serverSettings";
+import { RegistryContext } from "@effect/atom-react";
+import * as Cause from "effect/Cause";
+import { Atom, AtomRegistry } from "effect/reactivity";
+import type { ComponentProps, ReactNode } from "react";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { pinSkillInToolOverrides } from "../../lib/threadToolOverrides";
 
-import {
-  createCloneTemplateDraft,
-  createEditTemplateDraft,
-  createEmptyCustomTemplateDraft,
-  draftToPreviewTemplate,
-  formatTemplateCompactBudget,
-  formatTemplateStartupBudget,
-  planCustomTemplateDeletePatch,
-  planCustomTemplateSavePatch,
-  PROVIDER_SUPPRESSION_ORDER,
-  resolveTemplatesScreenPermissions,
-  templateUsesNativeSuppression,
-  validateCustomTemplateDraft,
-} from "./environment-template-helpers";
 import type { SettingsTarget } from "./settings-environment-filter";
 import {
   managedSettingReason,
@@ -47,10 +29,22 @@ import {
 
 const { Children, mocks } = vi.hoisted(() => ({
   Children: ({ children }: { children?: ReactNode }) => children,
-  mocks: { targets: [] as unknown[], writeSettings: vi.fn() },
+  mocks: {
+    environments: [] as unknown[],
+    writable: new Set<string>(),
+    threads: [] as unknown[],
+    settingsAtom: null as unknown,
+    writeSettings: vi.fn(),
+    update: vi.fn(),
+    navigate: vi.fn(),
+    goBack: vi.fn(),
+    alert: vi.fn(),
+    guarded: false,
+    focused: true,
+  },
 }));
 
-/* oxlint-disable deva/no-mock-soup-in-tests -- jsdom cannot load native views (react-native, the symbol, chip, menu, scroll and segmented controls), navigation (the Settings screen, the environment filter and menu) or device state (environment scopes and the settings writer). The screen, the role editor and inspector, the draft rules, Button, SettingsSection, SettingsSwitchRow, AppText and the settings writer input stay real. */
+/* oxlint-disable deva/no-mock-soup-in-tests -- jsdom cannot load native views (react-native, the symbol, menu, scroll and keyboard views), navigation (the Settings screen, the environment filter and menu) or device state (environments, scopes, threads and the settings commands). The two role pages, the delete question, the role rules, Button, SettingsSection, SettingsSwitchRow and AppText stay real. */
 vi.mock("react-native", () => {
   const Box = (tag: "div" | "span") =>
     function Box(props: { children?: ReactNode; className?: string; accessibilityLabel?: string }) {
@@ -124,61 +118,96 @@ vi.mock("react-native", () => {
   };
 });
 vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ bottom: 0 }) }));
-vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
-vi.mock("../../components/ui/Chip", () => ({
-  Chip: (props: { label: string; selected: boolean; onPress: () => void }) => (
-    <button role="checkbox" aria-checked={props.selected} onClick={props.onPress}>
-      {props.label}
-    </button>
-  ),
+vi.mock("react-native-keyboard-controller", () => ({
+  KeyboardAwareScrollView: Children,
+  KeyboardStickyView: Children,
 }));
-vi.mock("../../components/ui/Menu", () => ({ Menu: Children }));
-vi.mock("expo-haptics", () => ({ selectionAsync: vi.fn() }));
-vi.mock("../../components/ui/ScreenScrollView", () => ({ ScreenScrollView: Children }));
-vi.mock("../../components/ui/SegmentedControl", () => ({
-  SegmentedControl: (props: {
-    selected: string;
-    options: ReadonlyArray<{ value: string; label: string }>;
-    onSelect: (value: string) => void;
+vi.mock("../../native/NativeScrollViewMarker", () => ({ NativeScrollViewMarker: Children }));
+vi.mock("@react-navigation/native", () => ({
+  useNavigation: () => ({
+    navigate: mocks.navigate,
+    goBack: mocks.goBack,
+    isFocused: () => mocks.focused,
+  }),
+  usePreventRemove: (guarded: boolean) => {
+    mocks.guarded = guarded;
+  },
+}));
+vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
+vi.mock("../../components/ui/Dialog", () => ({ alert: mocks.alert }));
+vi.mock("../../components/ui/Menu", () => ({
+  Menu: (props: {
+    children?: ReactNode;
+    actions: ReadonlyArray<{ id: string; title: string }>;
+    onPressAction: (event: { nativeEvent: { event: string } }) => void;
   }) => (
-    <div role="radiogroup">
-      {props.options.map((option) => (
+    <>
+      {props.children}
+      {props.actions.map((action) => (
         <button
-          key={option.value}
-          role="radio"
-          aria-checked={option.value === props.selected}
-          onClick={() => props.onSelect(option.value)}
+          key={action.id}
+          role="menuitem"
+          onClick={() => props.onPressAction({ nativeEvent: { event: action.id } })}
         >
-          {option.label}
+          {action.title}
         </button>
       ))}
-    </div>
+    </>
   ),
 }));
+vi.mock("expo-haptics", () => ({ selectionAsync: vi.fn() }));
+vi.mock("../../lib/uuid", () => ({ uuidv4: () => "1234abcd-0000-4000-8000-000000000000" }));
+vi.mock("../../components/ui/ScreenScrollView", async () => {
+  const { createContext } = await import("react");
+  return { ScreenScrollView: Children, ScreenScrollViewBottomInset: createContext(0) };
+});
 vi.mock("../../state/session", () => ({
-  readEnvironmentScope: () => true,
-  useEnvironmentsWithScope: () => new Set(["local"]),
+  useEnvironmentScope: (id: string | null) => id !== null && mocks.writable.has(id),
+  useEnvironmentsWithScope: () => mocks.writable,
 }));
-vi.mock("./components/SettingsScreen", () => ({ SettingsScreen: Children }));
+vi.mock("../../state/environments", () => ({
+  useEnvironments: () => ({ environments: mocks.environments }),
+}));
+vi.mock("../../state/entities", () => ({ useThreadShells: () => mocks.threads }));
+vi.mock("../../state/shell", () => ({ useEnvironmentShellHasSnapshot: () => true }));
+vi.mock("../../state/server", async () => {
+  const { Atom } = await import("effect/reactivity");
+  const providers = Atom.make([]);
+  return {
+    serverEnvironment: {
+      settingsValueAtom: () => mocks.settingsAtom,
+      providersValueAtom: () => providers,
+    },
+  };
+});
+vi.mock("../../state/use-atom-command", () => ({ useAtomCommand: () => mocks.update }));
+vi.mock("./components/SettingsScreen", () => ({
+  SettingsScreen: (props: { title: string; onBack?: () => void; children?: ReactNode }) => (
+    <main aria-label={props.title}>
+      <button onClick={props.onBack}>Back</button>
+      {props.children}
+    </main>
+  ),
+}));
 vi.mock("./components/SettingsEnvironmentFilterHeader", () => ({
-  useSettingsEnvironmentMenu: () => ({
-    title: "Filter",
-    icon: "line.3.horizontal.decrease",
-    items: [],
-  }),
+  useSettingsEnvironmentMenu: () => ({ title: "Filter", icon: "gear", items: [] }),
 }));
 vi.mock("./settings-environment-filter", () => ({
   useSettingsEnvironmentFilter: () => ({
-    selectedTargets: mocks.targets,
-    availableTargets: mocks.targets,
+    selectedTargets: mocks.environments.filter(
+      (entry) => (entry as { connection: { phase: string } }).connection.phase === "connected",
+    ),
     projectGroups: [],
     selectedProjectKey: null,
+    selectedIds: null,
   }),
 }));
 vi.mock("./useSettingsWriter", () => ({ useSettingsWriter: () => mocks.writeSettings }));
 /* oxlint-enable deva/no-mock-soup-in-tests */
 
 import { SettingsSwitchRow } from "./components/SettingsSwitchRow";
+import type { RoleTarget } from "./role-editor";
+import { SettingsRoleRouteScreen } from "./SettingsRoleRouteScreen";
 import { SettingsTemplatesRouteScreen } from "./SettingsTemplatesRouteScreen";
 
 const localEnvId = "local" as EnvironmentId;
@@ -188,235 +217,31 @@ const projectId = "project" as ProjectId;
 function makeSettingsTarget(
   environmentId: EnvironmentId,
   settings: ServerSettings,
-  managedPolicy?: { readonly organization: string; readonly lockedSettings: readonly string[] },
+  overrides: {
+    readonly phase?: string;
+    readonly databaseMigration?: number;
+    readonly managedPolicy?: {
+      readonly organization: string;
+      readonly lockedSettings: readonly string[];
+    };
+  } = {},
 ): SettingsTarget {
   return {
     environmentId,
-    label: String(environmentId),
+    label: environmentId === localEnvId ? "Office" : "Laptop",
+    connection: { phase: overrides.phase ?? "connected" },
     serverConfig: {
       settings,
-      environment: { capabilities: { projectSettingsOverrides: true } },
-      ...(managedPolicy ? { managedPolicy } : {}),
+      environment: {
+        capabilities: { projectSettingsOverrides: true },
+        databaseMigration: overrides.databaseMigration ?? 200,
+      },
+      ...(overrides.managedPolicy ? { managedPolicy: overrides.managedPolicy } : {}),
     },
   } as unknown as SettingsTarget;
 }
 
-describe("SettingsTemplatesRouteScreen logic", () => {
-  it("lists all built-in presets with live startup token and byte budgets", () => {
-    const templates = listEnvironmentTemplates(DEFAULT_SERVER_SETTINGS);
-    expect(templates.map((template) => template.id)).toEqual([...BUILTIN_ENVIRONMENT_TEMPLATE_IDS]);
-
-    const minimalBudget = estimateTemplateStartupBudget({
-      template: BUILTIN_ENVIRONMENT_TEMPLATES.minimal,
-      configuredMcpServerNames: ["github", "postgres"],
-    });
-    const defaultBudget = estimateTemplateStartupBudget({
-      template: BUILTIN_ENVIRONMENT_TEMPLATES.default,
-      configuredMcpServerNames: ["github", "postgres"],
-    });
-
-    expect(minimalBudget.totalTokens).toBeLessThan(defaultBudget.totalTokens);
-    expect(formatTemplateStartupBudget(minimalBudget)).toMatch(/^~[\d,]+ tok · \d+\.\d KB$/);
-    expect(formatTemplateCompactBudget(minimalBudget)).toMatch(/^~[\d,]+ tok$/);
-  });
-
-  it("exposes all 7 providers in the native suppression enforcement matrix", () => {
-    expect(PROVIDER_SUPPRESSION_ORDER).toEqual([
-      "claudeAgent",
-      "codex",
-      "pi",
-      "deepseekHarness",
-      "opencode",
-      "antigravity",
-      "acpRegistry",
-    ]);
-    const capabilities = PROVIDER_SUPPRESSION_ORDER.map(
-      (driver) => PROVIDER_TEMPLATE_SUPPRESSION_MATRIX[driver],
-    );
-    expect(capabilities.some((entry) => entry.nativeMcps === "enforced")).toBe(true);
-    expect(capabilities.some((entry) => entry.nativeMcps === "partial")).toBe(true);
-    expect(capabilities.some((entry) => entry.nativeMcps === "advisory")).toBe(true);
-    expect(templateUsesNativeSuppression(BUILTIN_ENVIRONMENT_TEMPLATES.default)).toBe(false);
-    expect(templateUsesNativeSuppression(BUILTIN_ENVIRONMENT_TEMPLATES.coder)).toBe(true);
-    expect(templateUsesNativeSuppression(BUILTIN_ENVIRONMENT_TEMPLATES.minimal)).toBe(true);
-  });
-
-  it("clones a built-in preset into a non-colliding custom role save patch", () => {
-    const existingIds = new Set<string>(BUILTIN_ENVIRONMENT_TEMPLATE_IDS);
-    const draft = createCloneTemplateDraft(BUILTIN_ENVIRONMENT_TEMPLATES.coder, existingIds, [
-      "github",
-    ]);
-
-    expect(draft.id).toBe("coder-copy");
-    expect(draft.name).toBe("Coder Copy");
-    expect(draft.idLocked).toBe(false);
-    expect(draft.mode).toBe("allowlist");
-    expect(draft.suppressNativeMcps).toBe(true);
-
-    const validated = validateCustomTemplateDraft(draft, new Set());
-    expect(validated.ok).toBe(true);
-    if (!validated.ok) return;
-
-    const patch = planCustomTemplateSavePatch(validated.template);
-    expect(patch).toEqual({
-      environmentTemplates: {
-        "coder-copy": expect.objectContaining({
-          id: "coder-copy",
-          name: "Coder Copy",
-          builtIn: false,
-          mode: "allowlist",
-          suppressNativeMcps: true,
-        }),
-      },
-    });
-  });
-
-  it("creates and validates a custom role with toolkits, MCPs, skills, and child policy", () => {
-    const base = createEmptyCustomTemplateDraft(new Set(BUILTIN_ENVIRONMENT_TEMPLATE_IDS));
-    const edited = {
-      ...base,
-      id: "frontend-reviewer",
-      name: "Frontend Reviewer",
-      description: "Focused UI review profile",
-      mode: "allowlist" as const,
-      devaToolkits: {
-        ...base.devaToolkits,
-        html: "eager" as const,
-        pullRequests: "deferred" as const,
-      },
-      mcpServers: ["github"],
-      extraMcpServersText: "playwright",
-      skillsAllowlistText: "test-t3-app, agent-browser",
-      skillsTagsText: "ui, review",
-      includeNativeSkills: false,
-      suppressNativeMcps: true,
-      childPolicyMode: "specific" as const,
-      allowedChildTemplateIds: ["minimal", "research"],
-    };
-
-    const liveBudget = estimateTemplateStartupBudget({
-      template: draftToPreviewTemplate(edited),
-      configuredMcpServerNames: ["github", "playwright"],
-    });
-    expect(liveBudget.eagerToolkitCount).toBe(2);
-    expect(liveBudget.deferredToolkitCount).toBe(1);
-    expect(liveBudget.enabledMcpCount).toBe(2);
-
-    const validated = validateCustomTemplateDraft(edited, new Set());
-    expect(validated.ok).toBe(true);
-    if (!validated.ok) return;
-
-    expect(planCustomTemplateSavePatch(validated.template)).toEqual({
-      environmentTemplates: {
-        "frontend-reviewer": expect.objectContaining({
-          id: "frontend-reviewer",
-          name: "Frontend Reviewer",
-          description: "Focused UI review profile",
-          builtIn: false,
-          mcpServers: ["github", "playwright"],
-          skills: {
-            allowlist: ["test-t3-app", "agent-browser"],
-            tags: ["ui", "review"],
-            includeNativeSkills: false,
-          },
-          allowChildTemplates: ["minimal", "research"],
-        }),
-      },
-    });
-
-    // Built-in IDs and reserved MCP names are rejected.
-    const builtInCollision = validateCustomTemplateDraft({ ...edited, id: "coder" }, new Set());
-    expect(builtInCollision.ok).toBe(false);
-    const reservedMcp = validateCustomTemplateDraft(
-      { ...edited, extraMcpServersText: "deva-code" },
-      new Set(),
-    );
-    expect(reservedMcp.ok).toBe(false);
-  });
-
-  it("edits an existing custom role with locked ID and deletes custom roles cleanly", () => {
-    const existing: EnvironmentTemplate = {
-      id: "qa-custom",
-      name: "QA Custom",
-      description: "Initial description",
-      builtIn: false,
-      mode: "allowlist",
-      mcpServers: ["github"],
-      devaToolkits: { html: "eager", message: "eager" },
-      skills: { allowlist: [], tags: ["qa"], includeNativeSkills: false },
-      suppressNativeMcps: true,
-      extendedTools: false,
-      allowChildTemplates: "attenuated",
-    };
-    const draft = createEditTemplateDraft(existing, ["github"]);
-    expect(draft.idLocked).toBe(true);
-    expect(draft.mcpServers).toEqual(["github"]);
-
-    const validated = validateCustomTemplateDraft(
-      { ...draft, name: "QA Updated", description: "Updated description" },
-      new Set(["qa-custom"]),
-    );
-    expect(validated.ok).toBe(true);
-    if (!validated.ok) return;
-    expect(planCustomTemplateSavePatch(validated.template)).toEqual({
-      environmentTemplates: {
-        "qa-custom": expect.objectContaining({
-          id: "qa-custom",
-          name: "QA Updated",
-          description: "Updated description",
-          builtIn: false,
-        }),
-      },
-    });
-
-    // Deleting a non-default custom role only removes it.
-    expect(
-      planCustomTemplateDeletePatch({
-        templateId: "qa-custom",
-        currentDefaultTemplateId: "coder",
-      }),
-    ).toEqual({
-      environmentTemplates: { "qa-custom": null },
-    });
-
-    // Deleting the active default custom role resets the default to "default".
-    expect(
-      planCustomTemplateDeletePatch({
-        templateId: "qa-custom",
-        currentDefaultTemplateId: "qa-custom",
-      }),
-    ).toEqual({
-      environmentTemplates: { "qa-custom": null },
-      defaultEnvironmentTemplateId: DEFAULT_ENVIRONMENT_TEMPLATE_ID,
-    });
-
-    const legacy = createEditTemplateDraft({ ...existing, id: "review", name: "Mine" }, []);
-    const persisted = new Set(["review"]);
-    expect(validateCustomTemplateDraft(legacy, persisted).ok).toBe(true);
-    expect(validateCustomTemplateDraft(legacy, new Set()).ok).toBe(false);
-    expect(validateCustomTemplateDraft({ ...legacy, idLocked: false }, persisted).ok).toBe(false);
-    const removal = { templateId: "review", currentDefaultTemplateId: "coder" };
-    expect(planCustomTemplateDeletePatch(removal)).toBeNull();
-    expect(planCustomTemplateDeletePatch({ ...removal, allowLegacyBuiltInDelete: true })).toEqual({
-      environmentTemplates: { review: null },
-    });
-    expect(
-      planCustomTemplateDeletePatch({
-        ...removal,
-        templateId: "minimal",
-        allowLegacyBuiltInDelete: true,
-      }),
-    ).toBeNull();
-
-    // Built-in presets cannot be deleted.
-    expect(
-      planCustomTemplateDeletePatch({
-        templateId: "coder",
-        currentDefaultTemplateId: "coder",
-      }),
-    ).toBeNull();
-  });
-
+describe("settings scopes and thread tools", () => {
   it("plans default role selection across environment and project scopes", () => {
     const settings: ServerSettings = {
       ...DEFAULT_SERVER_SETTINGS,
@@ -464,165 +289,17 @@ describe("SettingsTemplatesRouteScreen logic", () => {
     );
   });
 
-  it("gates mutations by settings-write permission, project scope, and managed policy", () => {
-    const managedTarget = makeSettingsTarget(remoteEnvId, DEFAULT_SERVER_SETTINGS, {
+  it("names the organization that manages a setting", () => {
+    const managedPolicy = {
       organization: "Acme Corp",
       lockedSettings: ["defaultEnvironmentTemplateId"],
-    });
-    const managedTargets = resolveMobileSettingsTargets([managedTarget], null);
-    const managedReason = managedSettingReason(managedTargets, ["defaultEnvironmentTemplateId"]);
-    expect(managedReason).toBe("Managed by Acme Corp.");
-
-    expect(
-      resolveTemplatesScreenPermissions({
-        targetEnvironmentIds: [localEnvId],
-        writableEnvironments: new Set(),
-        projectSelected: false,
-        pendingWrites: 0,
-        managedDefaultReason: undefined,
-        managedTemplatesReason: undefined,
-      }),
-    ).toEqual({
-      canWriteSettings: false,
-      canWriteDefaultTemplate: false,
-      canWriteCustomTemplates: false,
-    });
-
-    expect(
-      resolveTemplatesScreenPermissions({
-        targetEnvironmentIds: [localEnvId],
-        writableEnvironments: new Set([localEnvId]),
-        projectSelected: true,
-        pendingWrites: 0,
-        managedDefaultReason: undefined,
-        managedTemplatesReason: undefined,
-      }),
-    ).toEqual({
-      canWriteSettings: true,
-      canWriteDefaultTemplate: true,
-      canWriteCustomTemplates: false,
-    });
-
-    expect(
-      resolveTemplatesScreenPermissions({
-        targetEnvironmentIds: [remoteEnvId],
-        writableEnvironments: new Set([remoteEnvId]),
-        projectSelected: false,
-        pendingWrites: 0,
-        managedDefaultReason: managedReason,
-        managedTemplatesReason: undefined,
-      }),
-    ).toEqual({
-      canWriteSettings: true,
-      canWriteDefaultTemplate: false,
-      canWriteCustomTemplates: true,
-    });
-  });
-
-  it("round-trips starterPrompt through clone, edit, and preview drafts", () => {
-    const existing: EnvironmentTemplate = {
-      ...BUILTIN_ENVIRONMENT_TEMPLATES.coder,
-      id: "prompted",
-      name: "Prompted",
-      builtIn: false,
-      starterPrompt: "Review the diff first.",
     };
-
-    expect(createEmptyCustomTemplateDraft(new Set()).starterPrompt).toBe("");
-    expect(createEditTemplateDraft(existing, []).starterPrompt).toBe("Review the diff first.");
-    expect(createCloneTemplateDraft(existing, new Set(), []).starterPrompt).toBe(
-      "Review the diff first.",
+    const target = makeSettingsTarget(remoteEnvId, DEFAULT_SERVER_SETTINGS, { managedPolicy });
+    const targets = resolveMobileSettingsTargets([target], null);
+    expect(managedSettingReason(targets, ["defaultEnvironmentTemplateId"])).toBe(
+      "Managed by Acme Corp.",
     );
-    expect(createEditTemplateDraft(BUILTIN_ENVIRONMENT_TEMPLATES.coder, []).starterPrompt).toBe("");
-
-    const draft = createEditTemplateDraft(existing, []);
-    expect(draftToPreviewTemplate({ ...draft, starterPrompt: "  Trim me.  " }).starterPrompt).toBe(
-      "Trim me.",
-    );
-  });
-
-  it("round-trips extendedTools through empty, clone, edit, and save", () => {
-    const existing: EnvironmentTemplate = {
-      ...BUILTIN_ENVIRONMENT_TEMPLATES.coder,
-      id: "admin",
-      name: "Admin",
-      builtIn: false,
-      extendedTools: true,
-    };
-
-    expect(createEmptyCustomTemplateDraft(new Set()).extendedTools).toBe(false);
-    expect(
-      createCloneTemplateDraft(BUILTIN_ENVIRONMENT_TEMPLATES.coder, new Set(), []).extendedTools,
-    ).toBe(false);
-    expect(createCloneTemplateDraft(existing, new Set(), []).extendedTools).toBe(true);
-    const draft = createEditTemplateDraft(existing, []);
-    expect(draft.extendedTools).toBe(true);
-    const validated = validateCustomTemplateDraft({ ...draft, extendedTools: false }, new Set());
-    expect(draftToPreviewTemplate(draft).extendedTools).toBe(true);
-    expect(validated.ok).toBe(true);
-    if (!validated.ok) return;
-    expect(validated.template.extendedTools).toBe(false);
-  });
-
-  it("omits an empty starterPrompt so the saved template stays sparse", () => {
-    const base = createEmptyCustomTemplateDraft(new Set(BUILTIN_ENVIRONMENT_TEMPLATE_IDS));
-    const draft = { ...base, id: "sparse", name: "Sparse", starterPrompt: "   \n  " };
-
-    expect("starterPrompt" in draftToPreviewTemplate(draft)).toBe(false);
-    const validated = validateCustomTemplateDraft(draft, new Set());
-    expect(validated.ok).toBe(true);
-    if (!validated.ok) return;
-    expect("starterPrompt" in validated.template).toBe(false);
-    expect(
-      "starterPrompt" in
-        planCustomTemplateSavePatch(validated.template).environmentTemplates!.sparse!,
-    ).toBe(false);
-  });
-
-  it("accepts a 2_000 character starterPrompt and rejects 2_001", () => {
-    const base = createEmptyCustomTemplateDraft(new Set(BUILTIN_ENVIRONMENT_TEMPLATE_IDS));
-    const named = { ...base, id: "long-prompt", name: "Long prompt" };
-
-    const atLimit = validateCustomTemplateDraft(
-      { ...named, starterPrompt: "a".repeat(ENVIRONMENT_TEMPLATE_STARTER_PROMPT_MAX_CHARS) },
-      new Set(),
-    );
-    expect(atLimit.ok).toBe(true);
-
-    const overLimit = validateCustomTemplateDraft(
-      { ...named, starterPrompt: "a".repeat(ENVIRONMENT_TEMPLATE_STARTER_PROMPT_MAX_CHARS + 1) },
-      new Set(),
-    );
-    expect(overLimit.ok).toBe(false);
-    if (overLimit.ok) return;
-    expect(overLimit.error).toContain("2,000");
-
-    // Surrounding whitespace does not count toward the limit.
-    const padded = validateCustomTemplateDraft(
-      {
-        ...named,
-        starterPrompt: `  ${"a".repeat(ENVIRONMENT_TEMPLATE_STARTER_PROMPT_MAX_CHARS)}  `,
-      },
-      new Set(),
-    );
-    expect(padded.ok).toBe(true);
-  });
-
-  it("counts the starterPrompt in the startup budget estimate", () => {
-    const base = createEmptyCustomTemplateDraft(new Set(BUILTIN_ENVIRONMENT_TEMPLATE_IDS));
-    const without = estimateTemplateStartupBudget({
-      template: draftToPreviewTemplate(base),
-      configuredMcpServerNames: [],
-    });
-    const withPrompt = estimateTemplateStartupBudget({
-      template: draftToPreviewTemplate({ ...base, starterPrompt: "x".repeat(400) }),
-      configuredMcpServerNames: [],
-    });
-
-    expect(without.starterPromptBytes).toBe(0);
-    expect(withPrompt.starterPromptBytes).toBe(400);
-    expect(withPrompt.totalBytes).toBe(without.totalBytes + 400);
-    expect(withPrompt.totalTokens).toBeGreaterThan(without.totalTokens);
+    expect(managedSettingReason(targets, ["environmentTemplates"])).toBeUndefined();
   });
 
   it("pins a JIT-unlocked skill for the thread without mutating the base template", () => {
@@ -662,68 +339,114 @@ describe("SettingsTemplatesRouteScreen logic", () => {
   });
 });
 
-it("round trips naming through clones, edits, and preview and checks length limits", () => {
-  const fields = { titlePrefix: "Team:", titlePattern: "Team: {{area}}", hierarchyRole: "build" };
-  const draft = {
-    ...createCloneTemplateDraft(BUILTIN_ENVIRONMENT_TEMPLATES.coder, new Set(), []),
-    titlePrefix: " Team: ",
-    titlePattern: "Team: {{area}}",
-  };
-  const template = draftToPreviewTemplate(draft);
-  expect(template).toMatchObject(fields);
-  expect(createEditTemplateDraft(template, [])).toMatchObject(fields);
-  expect(resolveTemplateTitlePreview({ template, sampleTitle: "Login" }).preview).toBe(
-    "Team: Login",
-  );
-  for (const [field, max] of [
-    ["titlePrefix", 32],
-    ["titlePattern", 120],
-  ] as const) {
-    const invalid = { ...draft, [field]: "x".repeat(max + 1) };
-    expect(validateCustomTemplateDraft(invalid, new Set()).ok).toBe(false);
-  }
-});
+const ownTools: EnvironmentTemplate = {
+  ...BUILTIN_ENVIRONMENT_TEMPLATES.coder,
+  id: "release-helper",
+  name: "Release helper",
+  description: "Prepares a release and merges it",
+  builtIn: false,
+};
+const ownPermissions = {
+  id: "release-helper",
+  name: "Release helper",
+  baseRole: "owner" as const,
+  deny: ["spawn" as const],
+  prompt: "Prepare the release.",
+};
+const withRole: ServerSettings = {
+  ...DEFAULT_SERVER_SETTINGS,
+  environmentTemplates: { "release-helper": ownTools },
+  threadCustomRoles: [ownPermissions],
+};
+const own: RoleTarget = { kind: "own", id: "release-helper" };
 
-describe("SettingsTemplatesRouteScreen field labels", () => {
+describe("the pages for roles", () => {
   let root: Root;
   let container: HTMLDivElement;
+  let registry: AtomRegistry.AtomRegistry;
+  let settingsAtom: Atom.Writable<ServerSettings | null>;
 
   beforeEach(() => {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     container = document.createElement("div");
     root = createRoot(container);
-    mocks.writeSettings.mockReset();
+    registry = AtomRegistry.make();
+    for (const mock of [mocks.update, mocks.navigate, mocks.goBack, mocks.writeSettings]) {
+      mock.mockReset();
+    }
     mocks.writeSettings.mockResolvedValue(undefined);
-    mocks.targets = [
-      makeSettingsTarget(localEnvId, {
-        ...DEFAULT_SERVER_SETTINGS,
-        mcpServers: { github: { enabled: true } },
-      } as unknown as ServerSettings),
-    ];
-    act(() => root.render(<SettingsTemplatesRouteScreen />));
+    mocks.focused = true;
+    mocks.threads = [];
+    mocks.writable = new Set([localEnvId, remoteEnvId]);
   });
+  afterEach(() => act(() => root.unmount()));
 
-  afterEach(() => {
-    act(() => root.unmount());
-  });
-
-  const texts = () =>
-    [...container.querySelectorAll("span, button")].map((node) => node.textContent ?? "");
-  const named = (name: string) => {
-    const node = container.querySelector(`[aria-label="${name}"]`);
-    if (node === null) throw new Error(`No control named ${name}. Found: ${texts().join(" | ")}`);
-    return node as HTMLInputElement;
-  };
-  const button = (label: string) => {
-    const node = [...container.querySelectorAll("button")].find(
-      (candidate) =>
-        candidate.textContent === label || candidate.getAttribute("aria-label") === label,
+  const show = (page: ReactNode) =>
+    act(() =>
+      root.render(<RegistryContext.Provider value={registry}>{page}</RegistryContext.Provider>),
     );
-    if (node === undefined) throw new Error(`No button ${label}. Found: ${texts().join(" | ")}`);
+  const connect = (
+    settings: ServerSettings,
+    overrides?: Parameters<typeof makeSettingsTarget>[2],
+  ) => {
+    mocks.environments = [makeSettingsTarget(localEnvId, settings, overrides)];
+  };
+  const openList = (settings: ServerSettings) => {
+    connect(settings);
+    show(<SettingsTemplatesRouteScreen />);
+  };
+  const rolePage = (role: RoleTarget) => (
+    <SettingsRoleRouteScreen
+      route={
+        { params: { environmentId: localEnvId, role } } as ComponentProps<
+          typeof SettingsRoleRouteScreen
+        >["route"]
+      }
+    />
+  );
+  const openRole = (
+    role: RoleTarget,
+    settings: ServerSettings,
+    overrides?: Parameters<typeof makeSettingsTarget>[2],
+  ) => {
+    connect(settings, overrides);
+    settingsAtom = Atom.make<ServerSettings | null>(settings);
+    registry.mount(settingsAtom);
+    mocks.settingsAtom = settingsAtom;
+    show(rolePage(role));
+  };
+  const server = () => registry.get(settingsAtom)!;
+  /** The next command reaches the server. The reply arrives or gets lost. */
+  const answer = (reply: "arrives" | "lost") =>
+    mocks.update.mockImplementationOnce(
+      async ({ input }: { input: { patch: ServerSettingsPatch } }) => {
+        registry.set(settingsAtom, applyServerSettingsPatch(server(), input.patch));
+        return reply === "arrives"
+          ? { _tag: "Success" }
+          : { _tag: "Failure", cause: Cause.interrupt() };
+      },
+    );
+  const receive = (settings: ServerSettings | null) =>
+    act(() => registry.set(settingsAtom, settings));
+
+  const text = () => container.textContent ?? "";
+  const find = (label: string) =>
+    [...container.querySelectorAll<HTMLButtonElement>("button")].find(
+      (node) => node.textContent === label || node.getAttribute("aria-label") === label,
+    );
+  const button = (label: string) => {
+    const node = find(label);
+    if (!node) throw new Error(`No button ${label}. Found: ${text()}`);
     return node;
   };
-  const type = (name: string, value: string) => {
-    const input = named(name);
+  const press = (label: string) => act(async () => button(label).click());
+  const field = (label: string) => {
+    const node = container.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`);
+    if (!node) throw new Error(`No field ${label}. Found: ${text()}`);
+    return node;
+  };
+  const type = (label: string, value: string) => {
+    const input = field(label);
     const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
     act(() => {
       setter?.call(input, value);
@@ -731,176 +454,247 @@ describe("SettingsTemplatesRouteScreen field labels", () => {
     });
   };
 
-  it("copies the thread prompt, restrictions and tools to one machine", async () => {
-    act(() =>
-      root.render(
-        <SettingsTemplatesRouteScreen
-          key="copy"
-          seed={{
-            environmentId: localEnvId,
-            template: BUILTIN_ENVIRONMENT_TEMPLATES.owner,
-            threadRole: "owner",
-            prompt: "Check first.",
-            deny: ["merge"],
-          }}
-        />,
-      ),
-    );
-    expect(named("Role prompt").value).toBe("Check first.");
-    expect(mocks.writeSettings).not.toHaveBeenCalled();
-    type("Name", "Lead");
-    await act(async () => button("Create role").click());
-    expect(mocks.writeSettings.mock.calls[0]?.[1]).toMatchObject([
-      {
-        environmentId: localEnvId,
-        patch: {
-          environmentTemplates: { lead: { skills: BUILTIN_ENVIRONMENT_TEMPLATES.owner.skills } },
-          threadCustomRoles: [
-            {
-              id: "lead",
-              name: "Lead",
-              baseRole: "owner",
-              prompt: "Check first.",
-              deny: ["merge"],
-            },
-          ],
-        },
+  it("lists each role with one line of rights, and completes an old half", async () => {
+    openList({
+      ...withRole,
+      environmentTemplates: {
+        ...withRole.environmentTemplates,
+        nightly: { ...ownTools, id: "nightly", name: "Nightly check" },
+        docs_writer: { ...ownTools, id: "docs_writer", name: "Docs writer" },
       },
+      threadCustomRoles: [
+        ownPermissions,
+        { ...ownPermissions, id: "design", name: "Design review", baseRole: "reviewer", deny: [] },
+      ],
+      threadRoleDefaultPrompts: { worker: "Changed." },
+    });
+    button("Owner, Leads a project and starts other threads, Can write, merge and start threads");
+    button("Coder, Edited, Builds a change in the code, Can write");
+    button("Release helper, Prepares a release and merges it, Can write and merge");
+    expect(text()).not.toMatch(/template|\btok\b|KB/i);
+
+    await press("Add tools, Design review");
+    await press("Set permissions, Nightly check");
+    await press("Make a copy, Docs writer");
+    expect(mocks.navigate.mock.calls.map(([, params]) => params.role)).toMatchObject([
+      { kind: "own", id: "design" },
+      { kind: "own", id: "nightly" },
+      { kind: "copy", source: { id: "docs_writer" }, permissions: { baseRole: "worker" } },
     ]);
   });
 
-  it("offers accessible template choices without internal data and returns after selection", async () => {
-    const custom = {
-      ...BUILTIN_ENVIRONMENT_TEMPLATES.coder,
-      builtIn: false,
-      id: "notes",
-      name: "Notes",
-      description: "",
-      starterPrompt: "Private instructions",
-    };
-    mocks.targets = [
-      makeSettingsTarget(localEnvId, {
-        ...DEFAULT_SERVER_SETTINGS,
-        environmentTemplates: { notes: custom },
-      }),
-    ];
-    act(() => root.render(<SettingsTemplatesRouteScreen />));
-    act(() => button("Default role, Default").click());
-    expect(container.textContent).toContain("Your roles");
-    expect(container.textContent).not.toMatch(/\{\{|tok|KB|Private instructions/);
-    expect(button("Notes").textContent).toBe("Notes");
-    expect(button("Default").getAttribute("role")).toBe("radio");
+  it("changes the role for new threads and returns to the list", async () => {
+    openList(withRole);
+    await press("New threads start as, Default");
     expect(button("Default").getAttribute("aria-checked")).toBe("true");
-    expect(button("Coder").getAttribute("aria-checked")).toBe("false");
-    expect(button("Coder").getAttribute("aria-description")).toBe("Builds a change in the code");
-    await act(async () => button("Coder").click());
+    await press("Release helper");
     expect(mocks.writeSettings.mock.calls[0]?.[1]).toEqual([
-      { environmentId: localEnvId, patch: { defaultEnvironmentTemplateId: "coder" } },
-    ]);
-    expect(container.querySelector('[role="radio"]')).toBeNull();
-    button("Default role, Default");
-  });
-
-  it("blocks changes when the selected environment is read only", () => {
-    mocks.targets = [makeSettingsTarget(remoteEnvId, DEFAULT_SERVER_SETTINGS)];
-    act(() => root.render(<SettingsTemplatesRouteScreen />));
-    act(() => button("Default role, Default").click());
-    expect(button("Coder").getAttribute("aria-disabled")).toBe("true");
-    expect(button("Coder").disabled).toBe(true);
-    act(() => button("Coder").click());
-    expect(mocks.writeSettings).not.toHaveBeenCalled();
-  });
-
-  it("names the allowed MCP servers, native provider switches and child spawning in the editor", () => {
-    act(() => button("New custom role").click());
-
-    expect(texts()).toEqual(
-      expect.arrayContaining(["Allowed MCP servers", "Skills", "Child roles"]),
-    );
-    expect(named("Suppress native provider MCP servers").checked).toBe(true);
-    expect(named("Include native provider skills").checked).toBe(false);
-    expect(named("github").checked).toBe(false);
-    named("Additional allowed MCP servers");
-    named("Allowed skill names (comma-separated)");
-    named("Allowed skill tags (comma-separated)");
-    expect(button("Attenuated only").getAttribute("aria-checked")).toBe("true");
-    button("All roles");
-    button("Specific roles");
-  });
-
-  it("saves the same values under the new labels", async () => {
-    act(() => button("New custom role").click());
-    type("Name", "Reviewer");
-    act(() => named("Include native provider skills").click());
-    act(() => named("Suppress native provider MCP servers").click());
-    act(() => named("github").click());
-    type("Additional allowed MCP servers", "playwright");
-    type("Allowed skill names (comma-separated)", "test-t3-app, agent-browser");
-    type("Allowed skill tags (comma-separated)", "ui, review");
-    act(() => button("Specific roles").click());
-    act(() => button("Coder").click());
-    await act(async () => button("Create role").click());
-
-    expect(mocks.writeSettings).toHaveBeenCalledTimes(1);
-    const [, writes] = mocks.writeSettings.mock.calls[0] as [unknown, Array<{ patch: unknown }>];
-    expect(writes).toEqual([
       {
         environmentId: localEnvId,
-        patch: {
-          environmentTemplates: {
-            reviewer: expect.objectContaining({
-              mcpServers: ["github", "playwright"],
-              suppressNativeMcps: false,
-              skills: {
-                allowlist: ["test-t3-app", "agent-browser"],
-                tags: ["ui", "review"],
-                includeNativeSkills: true,
-              },
-              allowChildTemplates: ["coder"],
-            }),
-          },
-        },
+        patch: { defaultEnvironmentTemplateId: "release-helper" },
+      },
+    ]);
+    button("New threads start as, Default");
+  });
+
+  it("asks for an update when the server is too old for roles", () => {
+    connect(DEFAULT_SERVER_SETTINGS, { databaseMigration: 166 });
+    show(<SettingsTemplatesRouteScreen />);
+    expect(text()).toContain(
+      "The server on Office is too old for roles. Update it to change them.",
+    );
+    expect(find("New role")).toBeUndefined();
+
+    openRole(own, withRole, { databaseMigration: 166 });
+    expect(text()).toContain("The server on Office is too old for roles.");
+    expect(find("Save")).toBeUndefined();
+  });
+
+  it("shows the roles without a permission to change them", () => {
+    mocks.writable = new Set();
+    openList(withRole);
+    expect(button("New role").disabled).toBe(true);
+
+    openRole(own, withRole);
+    expect(text()).toContain("This connection lacks permission to change settings");
+    expect(field("Role prompt").disabled).toBe(true);
+    expect(find("Save")).toBeUndefined();
+    expect(find("Delete")).toBeUndefined();
+  });
+
+  it("says that a computer has no connection", () => {
+    connect(withRole, { phase: "offline" });
+    show(<SettingsTemplatesRouteScreen />);
+    expect(text()).toContain("Office is offline. Reconnect to view or change its roles.");
+  });
+
+  it("makes one role when the connection drops after the save", async () => {
+    openRole({ kind: "new" }, DEFAULT_SERVER_SETTINGS);
+    await press("Save");
+    expect(text()).toContain("Enter a role name.");
+    expect(mocks.update).not.toHaveBeenCalled();
+
+    type("Name", "Docs");
+    type("Role prompt", "Write docs.");
+    expect(mocks.guarded).toBe(true);
+    // The command does not reach the server.
+    mocks.update.mockResolvedValueOnce({ _tag: "Failure", cause: Cause.interrupt() });
+    await press("Save");
+    expect(text()).toContain("The connection dropped before this finished.");
+    expect(field("Role prompt").value).toBe("Write docs.");
+    // The next one does, but its reply gets lost.
+    answer("lost");
+    await press("Save");
+    expect(mocks.goBack).not.toHaveBeenCalled();
+    type("Role prompt", "Write good docs.");
+    answer("arrives");
+    await press("Save");
+    expect(mocks.goBack).toHaveBeenCalledOnce();
+    expect(Object.keys(server().environmentTemplates)).toEqual(["docs-1234abcd"]);
+    expect(server().threadCustomRoles).toMatchObject([
+      { id: "docs-1234abcd", name: "Docs", prompt: "Write good docs." },
+    ]);
+  });
+
+  it("stays usable when the save finishes under another page", async () => {
+    openRole(own, withRole);
+    type("Role prompt", "Mine.");
+    mocks.focused = false;
+    answer("arrives");
+    await press("Save");
+    expect(mocks.goBack).not.toHaveBeenCalled();
+    expect(mocks.guarded).toBe(false);
+    expect(field("Role prompt").disabled).toBe(false);
+  });
+
+  it("keeps the text and turns Save off while the connection is away", async () => {
+    openRole(own, withRole);
+    type("Role prompt", "Mine.");
+    mocks.environments = [makeSettingsTarget(localEnvId, withRole, { phase: "connecting" })];
+    receive(null);
+    show(rolePage(own));
+    expect(text()).toContain("Office is not connected. You can save when the connection returns.");
+    expect(button("Save").disabled).toBe(true);
+    expect(field("Role prompt").value).toBe("Mine.");
+    expect(field("Role prompt").disabled).toBe(false);
+
+    connect(withRole);
+    receive(withRole);
+    show(rolePage(own));
+    expect(button("Save").disabled).toBe(false);
+  });
+
+  it("asks before it overwrites a change of another device", async () => {
+    openRole(own, withRole);
+    type("Role prompt", "Mine.");
+    receive({ ...withRole, threadCustomRoles: [{ ...ownPermissions, prompt: "Theirs." }] });
+    expect(text()).toContain("Somebody changed this role while it was open.");
+    expect(button("Save").disabled).toBe(true);
+    await press("Keep my text");
+    answer("arrives");
+    await press("Save");
+    expect(server().threadCustomRoles).toMatchObject([{ prompt: "Mine." }]);
+  });
+
+  it("does not bring back a role that somebody deleted, and offers a copy", async () => {
+    openRole(own, withRole);
+    type("Role prompt", "Mine.");
+    receive(DEFAULT_SERVER_SETTINGS);
+    expect(text()).toContain("Somebody deleted this role while it was open.");
+    expect(button("Save").disabled).toBe(true);
+    await press("Make a copy");
+    answer("arrives");
+    await press("Save");
+    expect(server().threadCustomRoles).toMatchObject([
+      { id: "release-helper-copy-1234abcd", prompt: "Mine.", deny: ["spawn"] },
+    ]);
+  });
+
+  it("deletes both halves after a second tap, and first says what the threads lose", async () => {
+    const thread = {
+      environmentId: localEnvId,
+      projectId,
+      archivedAt: null,
+      settledOverride: null,
+      settledAt: null,
+      toolOverrides: { templateId: "release-helper" },
+      constitutionSummary: { threadRole: "owner", customRoleId: "release-helper" },
+    };
+    mocks.threads = [thread, { ...thread, archivedAt: "2026-12-01T00:00:00.000Z" }];
+    openRole(own, withRole);
+    await press("Delete");
+    expect(container.querySelector("main")?.getAttribute("aria-label")).toBe(
+      "Delete Release helper?",
+    );
+    expect(text()).toContain("2 threads use this role. 1 of them is open.");
+    expect(text()).toContain("2 threads may then not write, merge or start threads.");
+    expect(text()).toContain("2 threads lose the tools and skills of this role.");
+    expect(mocks.update).not.toHaveBeenCalled();
+    answer("arrives");
+    await press("Delete role");
+    expect(server().environmentTemplates).toEqual({});
+    expect(server().threadCustomRoles).toEqual([]);
+    expect(mocks.goBack).toHaveBeenCalledOnce();
+  });
+
+  it("sets the prompt of a built-in role back and saves no other field", async () => {
+    openRole(
+      { kind: "builtIn", id: "coder" },
+      { ...withRole, threadRoleDefaultPrompts: { worker: "Changed." } },
+    );
+    expect(button("Save").disabled).toBe(true);
+    expect(container.querySelector('input[aria-label="Name"]')).toBeNull();
+    await press("Set back");
+    answer("arrives");
+    await press("Save");
+    expect(Object.keys(mocks.update.mock.calls[0]![0].input.patch)).toEqual([
+      "threadRoleDefaultPrompts",
+    ]);
+    expect(server().threadRoleDefaultPrompts.worker).not.toBe("Changed.");
+  });
+
+  it("copies the role of a thread with its prompt, its rights and its tools", async () => {
+    openRole(
+      {
+        kind: "copy",
+        source: BUILTIN_ENVIRONMENT_TEMPLATES.owner,
+        permissions: { baseRole: "owner", prompt: "Check first.", deny: ["merge"] },
+      },
+      DEFAULT_SERVER_SETTINGS,
+    );
+    type("Name", "Lead");
+    answer("arrives");
+    await press("Save");
+    expect(server().environmentTemplates["lead-1234abcd"]?.skills).toEqual(
+      BUILTIN_ENVIRONMENT_TEMPLATES.owner.skills,
+    );
+    expect(server().threadCustomRoles).toEqual([
+      {
+        id: "lead-1234abcd",
+        name: "Lead",
+        baseRole: "owner",
+        prompt: "Check first.",
+        deny: ["merge"],
       },
     ]);
   });
 
-  it.each([
-    { option: "Attenuated only", saved: "attenuated" },
-    { option: "All roles", saved: "all" },
-  ])("saves allowChildTemplates $saved from the $option option", async ({ option, saved }) => {
-    act(() => button("New custom role").click());
-    type("Name", "Wide");
-    act(() => button(option).click());
-    await act(async () => button("Create role").click());
-
-    const [, writes] = mocks.writeSettings.mock.calls[0] as [unknown, Array<{ patch: unknown }>];
-    expect(writes).toEqual([
-      {
-        environmentId: localEnvId,
-        patch: {
-          environmentTemplates: { wide: expect.objectContaining({ allowChildTemplates: saved }) },
-        },
-      },
-    ]);
-  });
-
-  it("uses the editor names in the role details", () => {
-    const row = [...container.querySelectorAll("button")].find((candidate) =>
-      candidate.getAttribute("aria-label")?.startsWith("Coder, Allowlist, "),
+  it("saves the tools, the servers and the skills of a role", async () => {
+    openRole(own, { ...withRole, mcpServers: { github: { enabled: true } } } as never);
+    await press(
+      "Tools, " +
+        container.querySelector('[aria-label^="Tools, "]')!.getAttribute("aria-label")!.slice(7),
     );
-    if (row === undefined) throw new Error("The Coder preset row is missing.");
-    act(() => row.click());
-    expect(texts()).toEqual(
-      expect.arrayContaining([
-        "Allowed MCP servers",
-        "Native provider MCP servers: Suppressed where supported",
-        "Native provider skills: Suppressed where supported",
-        "Allowed skill names: None",
-        "Child roles",
-        "Attenuated only (same or narrower)",
-      ]),
-    );
-    expect(texts().some((text) => text.startsWith("Allowed skill tags: "))).toBe(true);
+    act(() => field("github").click());
+    await press("Skills, 2 tags");
+    act(() => field("Include native provider skills").click());
+    type("Allowed skill names", "test-t3-app, agent-browser");
+    answer("arrives");
+    await press("Save");
+    expect(server().environmentTemplates["release-helper"]).toMatchObject({
+      mcpServers: ["github"],
+      skills: { allowlist: ["test-t3-app", "agent-browser"], includeNativeSkills: true },
+    });
   });
 });
 

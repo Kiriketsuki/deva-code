@@ -35,6 +35,7 @@ const commands = vi.hoisted(() => ({
   denied: false,
   scope: true,
   barOverlap: 0,
+  hardwareBack: null as (() => boolean) | null,
   onLayout: null as ((event: { nativeEvent: { layout: { y: number } } }) => void) | null,
 }));
 
@@ -118,6 +119,11 @@ vi.mock("@react-navigation/native", () => ({
   useNavigation: () => ({ navigate: commands.navigate }),
 }));
 vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ bottom: 0 }) }));
+vi.mock("../../lib/backHandler", () => ({
+  useHardwareBack: (active: boolean, onBack: () => boolean) => {
+    commands.hardwareBack = active ? onBack : null;
+  },
+}));
 vi.mock("../../components/ui/AppBar", () => ({
   AppBar: ({
     confirm,
@@ -1138,6 +1144,12 @@ describe("ThreadConstitutionSheet", () => {
         constitution: expect.objectContaining({ [field]: "For the first message" }),
       }),
     );
+    // The Back key of Android leads to the same page as the arrow, and there it leaves the sheet.
+    expect(commands.hardwareBack).toBeNull();
+    await screen.tap(`Edit ${name}`);
+    await act(async () => expect(commands.hardwareBack?.()).toBe(true));
+    expect(screen.named(`Edit ${name}`)).toBeDefined();
+    expect(commands.hardwareBack).toBeNull();
   });
   it("sets a new draft without a server write", async () => {
     using screen = setup(null);

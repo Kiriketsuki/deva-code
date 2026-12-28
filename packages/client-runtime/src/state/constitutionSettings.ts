@@ -21,6 +21,8 @@ import {
   resolveEnvironmentTemplateById,
 } from "@deva/shared/environmentTemplates";
 import { clearProjectSettingsOverrides } from "@deva/shared/projectSettings";
+import { applyServerSettingsPatch } from "@deva/shared/serverSettings";
+import * as Equal from "effect/Equal";
 import * as Schema from "effect/Schema";
 import { msg, type M } from "gt-i18n";
 
@@ -192,6 +194,59 @@ export function planRoleSave(
         : [...roles, role],
     },
   };
+}
+
+/** The saved role that an editor started from. */
+export type OpenedRole = OwnRole | BuiltInRole;
+
+function findOpenedRole(settings: RoleSettings, role: OpenedRole | string): OpenedRole | undefined {
+  if (typeof role !== "string" && "template" in role) {
+    return listBuiltInRoles(settings).find((entry) => entry.template.id === role.template.id);
+  }
+  const id = typeof role === "string" ? role : role.id;
+  return listOwnRoles(settings).find((entry) => entry.id === id);
+}
+
+/** The role as the server stores it after `patch`, so that an editor knows its own save again. */
+export function roleAfterPatch(
+  settings: ServerSettings,
+  patch: ServerSettingsPatch,
+  role: OpenedRole | string,
+): OpenedRole | undefined {
+  return findOpenedRole(applyServerSettingsPatch(settings, patch), role);
+}
+
+export type RoleChange =
+  | { readonly kind: "none" }
+  /** Another client removed the role or one of its records. A save must not bring it back. */
+  | { readonly kind: "deleted" }
+  | { readonly kind: "changed"; readonly role: OpenedRole };
+
+/**
+ * What other clients did to a role since an editor opened it. `sent` is the role after the last
+ * save of this editor. The reply of a save can get lost, so its arrival is not a foreign change.
+ */
+export function findRoleChange(
+  settings: RoleSettings | null | undefined,
+  opened: OpenedRole,
+  sent: OpenedRole | null = null,
+): RoleChange {
+  if (!settings) return { kind: "none" };
+  const role = findOpenedRole(settings, opened);
+  if ("template" in opened) {
+    if (!role || !("template" in role)) return { kind: "none" };
+    const known = [opened, sent].some(
+      (entry) => entry !== null && "template" in entry && entry.prompt === role.prompt,
+    );
+    return known ? { kind: "none" } : { kind: "changed", role };
+  }
+  if (!role || "template" in role) return { kind: "deleted" };
+  if ((opened.tools && !role.tools) || (opened.permissions && !role.permissions)) {
+    return { kind: "deleted" };
+  }
+  return Equal.equals(role, opened) || Equal.equals(role, sent)
+    ? { kind: "none" }
+    : { kind: "changed", role };
 }
 
 /**

@@ -63,7 +63,18 @@ describe("filterSettingsSections", () => {
       ],
     },
     { query: "toolkits", expected: [["Server settings", ["Constitutions"]]] },
-    { query: "allowlist", expected: [["Server settings", ["Constitutions"]]] },
+    ...[
+      "allowlist",
+      "role",
+      "template",
+      "prompt",
+      "permission",
+      "constitution",
+      "Role defaults",
+      "Base role",
+      "custom roles",
+      "thread roles",
+    ].map((query) => ({ query, expected: [["Server settings", ["Constitutions"]]] })),
   ])("$query", ({ query, expected }) => {
     expect(visible(query)).toEqual(expected);
   });

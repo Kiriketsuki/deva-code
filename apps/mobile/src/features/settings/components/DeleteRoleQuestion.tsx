@@ -1,0 +1,168 @@
+import {
+  planRoleDelete,
+  previewRoleDelete,
+  type OwnRole,
+} from "@deva/client-runtime/state/constitution-settings";
+import type { EnvironmentId } from "@deva/contracts";
+import { RegistryContext, useAtomValue } from "@effect/atom-react";
+import { part, plural, useGT, useMessages } from "gt-react-native";
+import { use, useState } from "react";
+import { View } from "react-native";
+
+import { AppText as Text } from "../../../components/ui/AppText";
+import { Button } from "../../../components/ui/Button";
+import { useThreadShells } from "../../../state/entities";
+import { formatEnvironmentQueryError } from "../../../state/query";
+import { serverEnvironment } from "../../../state/server";
+import { useEnvironmentShellHasSnapshot } from "../../../state/shell";
+import { useAtomCommand } from "../../../state/use-atom-command";
+import { RolePageFrame } from "./RolePageFrame";
+import { SettingsScreen } from "./SettingsScreen";
+
+/** Takes the place of the role on its page. It says who uses the role and what they lose. */
+export function DeleteRoleQuestion(props: {
+  readonly environmentId: EnvironmentId;
+  readonly role: OwnRole;
+  /** Why nobody can delete now, such as a lost connection. */
+  readonly blocked: string | undefined;
+  readonly onCancel: () => void;
+  readonly onDeleted: () => void;
+}) {
+  const { environmentId, blocked, onCancel } = props;
+  const gt = useGT();
+  const m = useMessages();
+  const registry = use(RegistryContext);
+  const save = useAtomCommand(serverEnvironment.updateSettings, { reportFailure: false });
+  const settingsAtom = serverEnvironment.settingsValueAtom(environmentId);
+  const settings = useAtomValue(settingsAtom);
+  const threads = useThreadShells();
+  const threadsLoaded = useEnvironmentShellHasSnapshot(environmentId);
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState<string | null>(null);
+  const preview = previewRoleDelete(
+    settings,
+    threadsLoaded ? threads : null,
+    environmentId,
+    props.role,
+  );
+  const { role, count, builtInTools } = preview;
+  const gone = preview.gone && !busy;
+
+  const confirm = async () => {
+    const plan = planRoleDelete(registry.get(settingsAtom), role);
+    if ("refused" in plan) {
+      setFailure(
+        plan.refused === "changed"
+          ? gt`Somebody changed this role just now. Read the question again. Nothing was deleted.`
+          : gt`The settings of this machine are not loaded yet. Nothing was deleted.`,
+      );
+      return;
+    }
+    setBusy(true);
+    setFailure(null);
+    const result = await save({ environmentId, input: { patch: plan.patch } });
+    setBusy(false);
+    if (result._tag === "Failure") setFailure(formatEnvironmentQueryError(result.cause, m));
+    else props.onDeleted();
+  };
+
+  const headline = gone
+    ? gt`Somebody already deleted this role.`
+    : count === null
+      ? gt`The threads of this machine are not loaded yet, so their number is not known.`
+      : count.total === 0
+        ? gt`No thread uses this role.`
+        : gt`${plural(
+            { total: count.total },
+            {
+              one: part`${{ total: count.total }} thread uses this role.`,
+              other: part`${{ total: count.total }} threads use this role.`,
+            },
+          )} ${plural(
+            { open: count.open },
+            {
+              "=0": "None of them is open.",
+              one: part`${{ open: count.open }} of them is open.`,
+              other: part`${{ open: count.open }} of them are open.`,
+            },
+          )}`;
+  const losesRights =
+    count === null
+      ? gt`A thread without its role may not write, merge or start threads. Somebody must give it another role first.`
+      : gt`${plural(
+          { threads: count.withPermissions },
+          {
+            one: part`${{ threads: count.withPermissions }} thread may then not write, merge or start threads. Somebody must give it another role first.`,
+            other: part`${{ threads: count.withPermissions }} threads may then not write, merge or start threads. Somebody must give them another role first.`,
+          },
+        )}`;
+  const losesTools =
+    count === null
+      ? gt`The threads lose the tools and skills of this role.`
+      : gt`${plural(
+          { threads: count.withTools },
+          {
+            one: part`${{ threads: count.withTools }} thread loses the tools and skills of this role.`,
+            other: part`${{ threads: count.withTools }} threads lose the tools and skills of this role.`,
+          },
+        )}`;
+  const replacement =
+    builtInTools === null
+      ? gt`The default ones take their place.`
+      : gt`The default ones or those of the built-in role ${{ name: builtInTools }} take their place.`;
+  const losses =
+    gone || count?.total === 0
+      ? []
+      : [
+          ...(role.permissions && count?.withPermissions !== 0 ? [losesRights] : []),
+          ...(role.tools && count?.withTools !== 0 ? [`${losesTools} ${replacement}`] : []),
+        ];
+  const defaultNote =
+    preview.defaultOf === "machine"
+      ? gt`New threads start with this role now. They then start as Default.`
+      : preview.defaultOf === "project"
+        ? gt`New threads of a project start with this role now. They then start with the role of the machine.`
+        : null;
+
+  return (
+    <SettingsScreen title={gt`Delete ${{ name: role.name }}?`} onBack={onCancel} guardBack>
+      <RolePageFrame
+        message={failure ?? blocked ?? null}
+        failed={failure !== null}
+        buttons={[
+          <Button
+            key="cancel"
+            label={gt`Cancel`}
+            size="large"
+            fullWidth
+            disabled={busy}
+            onPress={onCancel}
+          />,
+          <Button
+            key="delete"
+            label={gt`Delete role`}
+            size="large"
+            tone="danger"
+            fullWidth
+            loading={busy}
+            disabled={gone || blocked !== undefined}
+            onPress={() => void confirm()}
+          />,
+        ]}
+      >
+        <Text className="font-t3-semibold text-foreground">{headline}</Text>
+        {losses.map((loss) => (
+          <View key={loss} accessible className="flex-row gap-2">
+            <Text className="text-foreground-muted">•</Text>
+            <Text className="min-w-0 flex-1 text-foreground-muted">{loss}</Text>
+          </View>
+        ))}
+        {gone ? null : (
+          <Text className="text-foreground-muted">
+            {[defaultNote, gt`You cannot undo the deletion.`].filter(Boolean).join(" ")}
+          </Text>
+        )}
+      </RolePageFrame>
+    </SettingsScreen>
+  );
+}
