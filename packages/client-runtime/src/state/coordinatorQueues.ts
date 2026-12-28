@@ -43,6 +43,9 @@ export interface CoordinatorQueuesEnvironmentSnapshot {
   readonly stale?: boolean;
 }
 
+/** A device clock that steps back a little must not keep new data stale until the next change. */
+const CLOCK_ERROR_MS = 5_000;
+
 /**
  * True for a result that did not arrive on the present connection. `connectedSince` is the start of
  * that connection, or null without one.
@@ -53,7 +56,9 @@ export function isQueueResultStale(
 ): boolean {
   if (connectedSince === null) return true;
   const data = AsyncResult.isFailure(result) ? Option.getOrNull(result.previousSuccess) : result;
-  return data !== null && AsyncResult.isSuccess(data) && data.timestamp < connectedSince;
+  return (
+    data !== null && AsyncResult.isSuccess(data) && data.timestamp < connectedSince - CLOCK_ERROR_MS
+  );
 }
 
 const EMPTY_COORDINATOR_QUEUE_COUNTS: CoordinatorQueuesAggregateCounts = Object.freeze({

@@ -833,6 +833,13 @@ describe("MergeApprovalNeedsYouCard (web)", () => {
       expect(declineRect.height).toBeGreaterThanOrEqual(48);
       expect(declineRect.top).toBeGreaterThanOrEqual(approveRect.bottom + 16);
 
+      harness.setConnected(false);
+      await expect.element(page.getByText("Not connected", { exact: true })).toBeVisible();
+      await expect.element(approveBtn).toBeDisabled();
+      await expect.element(declineBtn).toBeDisabled();
+      harness.setConnected(true);
+      await expect.element(approveBtn).toBeEnabled();
+
       // Live snapshot closes the approval while the digest is open -> digest card updates and removes buttons.
       seq += 1;
       harness.publishResolved(makeSnapshot(threadId, seq, [resolvedItem]));

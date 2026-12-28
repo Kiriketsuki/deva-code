@@ -8,12 +8,13 @@ import {
   type GovernanceMergeApproval,
   type ServerConfig,
 } from "@deva/contracts";
+import * as Option from "effect/Option";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 
 import { AVAILABLE_CONNECTION_STATE, type SupervisorConnectionState } from "../connection/model.ts";
 import type { EnvironmentCatalogState } from "./connections.ts";
 import { mergeScopedSnapshots } from "./coordinatorQueueItems.ts";
-import { createCoordinatorQueuesGlobalAtoms } from "./coordinatorQueues.ts";
+import { createCoordinatorQueuesGlobalAtoms, isQueueResultStale } from "./coordinatorQueues.ts";
 import {
   buildMergeApprovalCardModel,
   mergeApprovalFromLegacy,
@@ -134,10 +135,10 @@ function setup() {
     });
   };
 
-  connect(DESK, 100);
-  connect(LAPTOP, 100);
-  receive(DESK, 110, [FIRST, THIRD]);
-  receive(LAPTOP, 110, [SECOND]);
+  connect(DESK, 100_000);
+  connect(LAPTOP, 100_000);
+  receive(DESK, 110_000, [FIRST, THIRD]);
+  receive(LAPTOP, 110_000, [SECOND]);
   return {
     cards,
     connect,
@@ -161,12 +162,26 @@ describe("merge cards of a disconnected computer", () => {
     expect(screen.cards()).toEqual(DESK_OFF);
 
     // The connection is back, but the list is still the saved copy.
-    screen.connect(DESK, 200);
+    screen.connect(DESK, 200_000);
     expect(screen.cards()).toEqual(DESK_OFF);
 
     // The same list from the new connection is new data too.
-    screen.receive(DESK, 200, [FIRST, THIRD]);
+    screen.receive(DESK, 200_000, [FIRST, THIRD]);
     expect(screen.cards()).toEqual(ALL_ON);
+  });
+
+  it.each([
+    { age: 3_000, stale: false },
+    { age: 10_000, stale: true },
+  ])("allows a small clock error: data $age ms before the connection", ({ age, stale }) => {
+    const connectedSince = 200_000;
+    const data = AsyncResult.success({} as CoordinatorQueueSnapshot, {
+      timestamp: connectedSince - age,
+    });
+    expect(isQueueResultStale(data, connectedSince)).toBe(stale);
+    // A failed query still shows its last data, so the time of that data counts.
+    const failed = AsyncResult.fail(new Error("lost"), { previousSuccess: Option.some(data) });
+    expect(isQueueResultStale(failed, connectedSince)).toBe(stale);
   });
 
   it("turns off the cards of a list that opens during the loss", () => {
@@ -180,16 +195,16 @@ describe("merge cards of a disconnected computer", () => {
     screen.cards();
     screen.lose(DESK);
     screen.cards();
-    screen.connect(DESK, 200);
+    screen.connect(DESK, 200_000);
     expect(screen.cards()).toEqual(DESK_OFF);
-    screen.receive(DESK, 210, [THIRD]);
+    screen.receive(DESK, 210_000, [THIRD]);
     expect(screen.cards()).toEqual(["first closed off", "second ready on", "third ready on"]);
   });
 
   it("does not close a card because an older saved copy does not list it", () => {
     using screen = setup();
     screen.cards();
-    screen.receive(DESK, 105, [THIRD]);
+    screen.receive(DESK, 105_000, [THIRD]);
     screen.lose(DESK);
     expect(screen.cards()).toEqual(DESK_OFF);
   });
@@ -213,18 +228,18 @@ describe("merge cards of a disconnected computer", () => {
     screen.lose(DESK);
     const during = ["first connection_lost off", "second ready on", "third closed off"];
     expect(screen.cards()).toEqual(during);
-    screen.connect(DESK, 200);
+    screen.connect(DESK, 200_000);
     expect(screen.cards()).toEqual(during);
   });
 
   it("does not open a closed card again from an older saved copy", () => {
     using screen = setup();
     screen.cards();
-    screen.receive(DESK, 120, [THIRD]);
+    screen.receive(DESK, 120_000, [THIRD]);
     const closed = ["first closed off", "second ready on"];
     expect(screen.cards().slice(0, 2)).toEqual(closed);
     // The list with resolved items is a second query, so its saved copy can be older.
-    screen.receive(DESK, 115, [FIRST, THIRD]);
+    screen.receive(DESK, 115_000, [FIRST, THIRD]);
     screen.lose(DESK);
     expect(screen.cards().slice(0, 2)).toEqual(closed);
   });
