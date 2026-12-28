@@ -35,7 +35,7 @@ import {
 } from "../../testkit/PersistenceFixtures.ts";
 import * as ServerConfig from "../config.ts";
 import { readAntigravityChildWork } from "../provider/acp/AntigravityChildWork.ts";
-import { CHILD, LAUNCH, makeProfile, ROOT } from "../provider/acp/AntigravityChildWork.testkit.ts";
+import { LAUNCH, ROOT, transcriptLines } from "../provider/acp/AntigravityChildWork.testkit.ts";
 import * as AntigravityUsage from "../provider/Drivers/AntigravityUsage.ts";
 import { resolveAntigravityInstanceDirectories } from "../provider/antigravityAuthSupport.ts";
 import * as AntigravitySessionCleanup from "./AntigravitySessionCleanup.ts";
@@ -65,14 +65,14 @@ const layerTest = Layer.mergeAll(
 ).pipe(Layer.provideMerge(NodeServices.layer));
 
 const provideServices = (services: {
-  readonly isLive: (sessionId: ProviderSessionId) => Effect.Effect<boolean>;
+  readonly isLiveOrOpening: (sessionId: ProviderSessionId) => Effect.Effect<boolean>;
   readonly saveDatabases?: (paths: ReadonlyArray<string>) => Effect.Effect<ReadonlySet<string>>;
 }) => {
-  const { isLive, saveDatabases = (paths) => Effect.succeed(new Set(paths)) } = services;
+  const { isLiveOrOpening, saveDatabases = (paths) => Effect.succeed(new Set(paths)) } = services;
   return <A, E, R>(effect: Effect.Effect<A, E, R>) =>
     effect.pipe(
       Effect.provideService(ProviderSessionManager.ProviderSessionManagerV2, {
-        isLive,
+        isLiveOrOpening,
       } as unknown as ProviderSessionManager.ProviderSessionManagerV2["Service"]),
       Effect.provideService(AntigravityUsage.AntigravityUsage, {
         saveDatabases,
@@ -144,7 +144,7 @@ const setup = Effect.fn("setup")(function* () {
   const refuseSave = (refuse: typeof unsaved) => void (unsaved = refuse);
   const { run } = yield* AntigravitySessionCleanup.make.pipe(
     provideServices({
-      isLive: (sessionId) => Effect.sync(() => live.has(sessionId)),
+      isLiveOrOpening: (sessionId) => Effect.sync(() => live.has(sessionId)),
       saveDatabases: (paths) =>
         Effect.sync(() => {
           saves.push(paths.map((path) => NodePath.basename(path, ".db")));
@@ -165,9 +165,11 @@ const setup = Effect.fn("setup")(function* () {
   const files = (sessionId: string) =>
     (NodeFS.readdirSync(acp, { recursive: true, withFileTypes: true }) as Array<NodeFS.Dirent>)
       .filter((entry) => !entry.isDirectory())
-      .map((entry) => NodePath.join(entry.parentPath, entry.name))
-      .filter((path) => path.includes(sessionId))
-      .map((path) => NodePath.relative(acp, path).replaceAll("\\", "/").replaceAll(sessionId, "ID"))
+      .map((entry) => NodePath.relative(acp, NodePath.join(entry.parentPath, entry.name)))
+      .map((path) => path.replaceAll("\\", "/"))
+      // The second part names the session. The list of a parent also holds ids of others.
+      .filter((path) => path.split("/")[1]?.split(".")[0] === sessionId)
+      .map((path) => path.replace(sessionId, "ID"))
       .toSorted();
   return {
     fs,
@@ -322,6 +324,7 @@ it.effect("counts a session without a thread and never follows an id that is no 
           removedBytes: 120 + LARGE,
           sessionsWithoutThread: 1,
           sessionsWithoutThreadBytes: 120 + LARGE,
+          unreadSubagentLists: 0,
         },
       ],
     ]);
@@ -371,18 +374,26 @@ it.effect.each([
   }).pipe(Effect.scoped, Effect.provide(layerTest)),
 );
 
-it.effect("still shows the work of a subagent after the pass cleaned its settled parent", () =>
+it.effect("still names a subagent after the pass cleaned its transcript", () =>
   Effect.gen(function* () {
     const t = yield* setup();
-    yield* makeProfile({ profile: t.profile, steps: () => [] });
+    const subagent = id(2);
+    yield* t.writeSession(ROOT);
+    yield* t.writeSession(subagent);
+    // Only a real inbox counts, so the placeholder of the other tests goes.
+    yield* t.fs.remove(t.brain(subagent, ".system_generated", "messages", "record.json"));
+    yield* t.fs.writeFileString(
+      t.brain(subagent, ".system_generated", "logs", "transcript.jsonl"),
+      transcriptLines.map((line) => JSON.stringify(line)).join("\n"),
+    );
     const writeRecord = (path: string, record: unknown) =>
       t.write(path).pipe(Effect.andThen(t.fs.writeFileString(path, JSON.stringify(record))));
-    yield* writeRecord(t.brain(ROOT, ".system_generated", "subagents", `${CHILD}.json`), {
-      conversationId: CHILD,
+    yield* writeRecord(t.brain(ROOT, ".system_generated", "subagents", `${subagent}.json`), {
+      conversationId: subagent,
       subagentDescriptor: { role: LAUNCH.role },
       state: "SUBAGENT_STATE_ALIVE",
     });
-    yield* writeRecord(t.brain(CHILD, ".system_generated", "messages", "launch.json"), {
+    yield* writeRecord(t.brain(subagent, ".system_generated", "messages", "launch.json"), {
       sender: ROOT,
       content: LAUNCH.prompt,
       sourceMetadata: {
@@ -405,11 +416,12 @@ it.effect("still shows the work of a subagent after the pass cleaned its settled
       siblings: [],
     });
     const before = yield* readWork;
-    assert.equal(before[0]?.conversationId, CHILD);
+    assert.equal(before[0]?.conversationId, subagent);
     assert.isAbove(before[0]?.steps?.length ?? 0, 0);
     yield* t.pass;
     assert.isFalse(yield* t.fs.exists(t.conversation(ROOT)));
-    assert.deepEqual(yield* readWork, before);
+    assert.isFalse(yield* t.fs.exists(t.conversation(subagent)));
+    assert.deepEqual(yield* readWork, [{ ...before[0]!, steps: null }]);
   }).pipe(Effect.scoped, Effect.provide(layerTest)),
 );
 
@@ -435,7 +447,7 @@ it.effect("keeps the hourly pass after a defect and past a damaged thread row", 
     });
     yield* Layer.build(AntigravitySessionCleanup.layerWorker).pipe(
       provideServices({
-        isLive: () =>
+        isLiveOrOpening: () =>
           Effect.suspend(() => (checks++ === 0 ? Effect.die("defect") : Effect.succeed(false))),
       }),
       Effect.provide(Logger.layer([logger], { mergeWithExisting: false })),
@@ -475,6 +487,163 @@ it.effect("keeps a session until the usage of its present database is saved", ()
     t.live.clear();
     yield* t.pass;
     for (const n of [2, 3, 4]) assert.deepEqual(t.files(id(n)), []);
+  }).pipe(Effect.scoped, Effect.provide(layerTest)),
+);
+
+/** Writes `<parent>` with a list that names each subagent, as the runtime does. */
+const listSubagents = (
+  t: Effect.Success<ReturnType<typeof setup>>,
+  parent: string,
+  ...subagents: ReadonlyArray<string>
+) =>
+  Effect.forEach(subagents, (subagent) =>
+    t.write(t.brain(parent, ".system_generated", "subagents", `${subagent}.json`)),
+  );
+const MESSAGES = "brain/ID/.system_generated/messages/record.json";
+const lists = (...subagents: ReadonlyArray<string>) =>
+  subagents.map((subagent) => `brain/ID/.system_generated/subagents/${subagent}.json`);
+
+it.effect("cleans the subagents of a settled thread and keeps their inbox", () =>
+  Effect.gen(function* () {
+    const t = yield* setup();
+    for (const n of [1, 2, 3]) yield* t.writeSession(id(n));
+    // Thread, subagent, and a subagent of the subagent.
+    yield* t.saveThread("top", settled(2), id(1));
+    yield* listSubagents(t, id(1), id(2));
+    yield* listSubagents(t, id(2), id(3));
+    yield* t.pass;
+    assert.deepEqual(t.files(id(3)), ALL);
+
+    yield* TestClock.adjust("1 day");
+    t.live.add("provider-session:top");
+    yield* t.pass;
+    assert.deepEqual(t.files(id(3)), ALL);
+    assert.deepEqual(t.logs, []);
+
+    t.live.clear();
+    yield* t.pass;
+    assert.deepEqual(t.saves[0], [id(3), id(2), id(1)]);
+    assert.sameMembers([...t.files(id(1))], [...SMALL, ...lists(id(2))]);
+    assert.sameMembers([...t.files(id(3))], [...SMALL, MESSAGES]);
+    t.saves.length = 0;
+    yield* t.pass;
+    assert.deepEqual(t.saves, []);
+  }).pipe(Effect.scoped, Effect.provide(layerTest)),
+);
+
+it.effect("removes the subagents of a deleted thread before their proof", () =>
+  Effect.gen(function* () {
+    const t = yield* setup();
+    for (const n of [1, 2, 3]) yield* t.writeSession(id(n));
+    yield* t.saveThread("top", deleted, id(1));
+    yield* listSubagents(t, id(1), id(2));
+    yield* listSubagents(t, id(2), id(3));
+    // The usage of the last one is not saved, so both sessions above it wait with their lists.
+    t.refuseSave((sessionId) => sessionId === id(3));
+    yield* t.pass;
+    assert.deepEqual(t.files(id(3)), ALL);
+    assert.include(t.files(id(2)), lists(id(3))[0]);
+    assert.include(t.files(id(1)), lists(id(2))[0]);
+    t.refuseSave(() => false);
+    yield* t.pass;
+    for (const n of [1, 2, 3]) assert.deepEqual(t.files(id(n)), []);
+  }).pipe(Effect.scoped, Effect.provide(layerTest)),
+);
+
+it.effect("keeps a subagent without a sure proof of a finished owner", () =>
+  Effect.gen(function* () {
+    const t = yield* setup();
+    for (const n of [1, 2, 3, 4, 5, 6]) yield* t.writeSession(id(n));
+    yield* t.saveThread("deleted", deleted, id(1));
+    yield* t.saveThread("open", open, id(2));
+    // Two threads name session 3, and one of them is open. Sessions 4 and 5 name only each other.
+    yield* listSubagents(t, id(1), id(3), id(6));
+    yield* listSubagents(t, id(2), id(3));
+    yield* listSubagents(t, id(4), id(5));
+    yield* listSubagents(t, id(5), id(4));
+    // The list of the open thread cannot be read, so it could also name session 6.
+    let unreadable = "";
+    yield* watchFileCalls((name, path) => {
+      if (unreadable !== "" && name === "readdir" && path.includes(unreadable)) {
+        if (path.endsWith("subagents")) throw Object.assign(new Error("denied"), { code: "EIO" });
+      }
+    });
+    unreadable = id(2);
+    yield* t.pass;
+    for (const n of [3, 4, 5, 6]) assert.includeMembers(t.files(id(n)), ALL);
+    assert.include(t.files(id(1)), lists(id(6))[0]);
+
+    // Without the list of the deleted thread itself, nobody knows what the removal would lose.
+    unreadable = id(1);
+    yield* t.pass;
+    assert.include(t.files(id(1)), lists(id(6))[0]);
+    assert.deepInclude((t.logs.at(-1) as ReadonlyArray<unknown>)[1], { unreadSubagentLists: 1 });
+
+    unreadable = "";
+    yield* t.pass;
+    assert.deepEqual(t.files(id(1)), []);
+    assert.deepEqual(t.files(id(6)), []);
+    for (const n of [2, 3, 4, 5]) assert.includeMembers(t.files(id(n)), ALL);
+    assert.deepInclude((t.logs.at(-1) as ReadonlyArray<unknown>)[1], { sessionsWithoutThread: 2 });
+  }).pipe(Effect.scoped, Effect.provide(layerTest)),
+);
+
+it.effect("removes a deep tree, and keeps the proof of a subagent with two deleted parents", () =>
+  Effect.gen(function* () {
+    const t = yield* setup();
+    const deep = [1, 2, 3, 4, 5, 6, 7].map(id);
+    for (const sessionId of [...deep, id(8)]) yield* t.writeSession(sessionId);
+    yield* t.saveThread("top", deleted, id(1));
+    for (const [index, sessionId] of deep.slice(1).entries()) {
+      yield* listSubagents(t, deep[index]!, sessionId);
+    }
+    yield* t.saveThread("second", deleted, id(8));
+    yield* listSubagents(t, id(8), id(7));
+    t.refuseSave((sessionId) => sessionId === id(7));
+    yield* t.pass;
+    // Both lists that name the last session wait for it.
+    assert.include(t.files(id(6)), lists(id(7))[0]);
+    assert.include(t.files(id(8)), lists(id(7))[0]);
+    t.refuseSave(() => false);
+    yield* t.pass;
+    for (const sessionId of [...deep, id(8)]) assert.deepEqual(t.files(sessionId), []);
+  }).pipe(Effect.scoped, Effect.provide(layerTest)),
+);
+
+it.effect("removes nothing while a damaged provider row can hide an open thread", () =>
+  Effect.gen(function* () {
+    const t = yield* setup();
+    const sql = yield* SqlClient.SqlClient;
+    for (const n of [1, 2, 3]) yield* t.writeSession(id(n));
+    // Two threads name session 1. A finished parent lists session 3 of an open thread.
+    yield* t.saveThread("deleted", deleted, id(1));
+    yield* t.saveThread("open-1", open, id(1));
+    yield* t.saveThread("parent", deleted, id(2));
+    yield* listSubagents(t, id(2), id(3));
+    yield* t.saveThread("open-3", open, id(3));
+    const rows = yield* sql<{ readonly id: string; readonly payload: string }>`
+      SELECT provider_thread_id AS "id", payload_json AS "payload"
+      FROM orchestration_v2_projection_provider_threads
+      WHERE thread_id IN ('thread:open-1', 'thread:open-3')
+    `;
+    const setPayload = (rowId: string, payload: string) => sql`
+      UPDATE orchestration_v2_projection_provider_threads SET payload_json = ${payload}
+      WHERE provider_thread_id = ${rowId}
+    `;
+    assert.lengthOf(rows, 2);
+    for (const { id: rowId, payload } of rows) {
+      yield* setPayload(rowId, "{");
+      yield* t.pass;
+      for (const n of [1, 2, 3]) assert.includeMembers(t.files(id(n)), ALL);
+      assert.lengthOf(t.logs, 1);
+      assert.include(String((t.logs[0] as ReadonlyArray<unknown>)[0]), "damaged");
+      t.logs.length = 0;
+      yield* setPayload(rowId, payload);
+    }
+    yield* t.pass;
+    assert.includeMembers(t.files(id(1)), ALL);
+    assert.deepEqual(t.files(id(2)), []);
+    assert.includeMembers(t.files(id(3)), ALL);
   }).pipe(Effect.scoped, Effect.provide(layerTest)),
 );
 

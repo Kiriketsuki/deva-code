@@ -219,8 +219,11 @@ export const removeAntigravitySessionFiles = Effect.fn("removeAntigravitySession
   Effect.catch(() => Effect.logWarning("Could not remove temporary Antigravity session files.")),
 );
 
-/** `everything` of a session, only what the `runtime` made plus large files, or `nothing` to measure it. */
-export type AntigravitySessionSweep = "everything" | "runtime" | "nothing";
+/**
+ * `everything` of a session, only what the `runtime` made plus large files, or `nothing` to measure it.
+ * A `subagent` is like `runtime`, but its inbox stays: "Subagent work" finds the launch in there.
+ */
+export type AntigravitySessionSweep = "everything" | "runtime" | "subagent" | "nothing";
 
 interface SweepResult {
   readonly bytes: number;
@@ -233,6 +236,9 @@ const isRemoved = (removal: Promise<void>) =>
     () => true,
     (cause: NodeJS.ErrnoException) => cause.code === "ENOENT",
   );
+
+const keepsSmallFiles = (sweep: AntigravitySessionSweep) =>
+  sweep === "runtime" || sweep === "subagent";
 
 const isAbsent = (path: string) =>
   NodeFSP.lstat(path).then(
@@ -261,7 +267,7 @@ async function sweepFolder(
     }
     // A link has no size here. Its removal leaves the target alone.
     const size = (await antigravityManagedPath(folder, [name], "file"))?.info.size ?? 0;
-    if (sweep === "runtime" && size <= MAX_KEPT_FILE_BYTES) continue;
+    if (keepsSmallFiles(sweep) && size <= MAX_KEPT_FILE_BYTES) continue;
     if (sweep === "nothing" || (await isRemoved(NodeFSP.unlink(NodePath.join(folder, name))))) {
       bytes += size;
     } else {
@@ -300,7 +306,8 @@ async function sweepSession(
   const brainSegments = ["antigravity-acp", "brain", sessionId];
   let complete = true;
   // The runtime folders go as a whole. The rest of the folder follows the rule of the sweep.
-  for (const subfolder of sweep === "runtime" ? [...RUNTIME_FOLDERS, []] : [[]]) {
+  for (const subfolder of keepsSmallFiles(sweep) ? [...RUNTIME_FOLDERS, []] : [[]]) {
+    if (sweep === "subagent" && subfolder.at(-1) === "messages") continue;
     const segments = [...brainSegments, ...subfolder];
     const folder = await antigravityManagedPath(root, segments, "directory");
     if (folder === undefined) continue;
@@ -329,26 +336,52 @@ export const sweepAntigravitySession = Effect.fn("sweepAntigravitySession")(
     ),
 );
 
-/** All sessions in the profile by id, each with the path of its conversation database if it has one. */
+/**
+ * All sessions in the profile by id, each with the path of its conversation database if it has one.
+ * Undefined if a folder exists and cannot be read, because a missing session can be a parent in use.
+ */
 export const listAntigravitySessions = Effect.fn("listAntigravitySessions")(
   (profileDirectory: string) =>
     Effect.promise(async () => {
       const sessions = new Map<string, string | undefined>();
       const root = await antigravityProfileRoot(profileDirectory);
-      if (root === undefined) return sessions;
+      if (root === undefined) return undefined;
       // A sweep ends with the brain folder, so an annotation is never alone.
       for (const name of ["conversations", "brain"]) {
+        const path = NodePath.join(root, "antigravity-acp", name);
         const folder = await antigravityManagedPath(root, ["antigravity-acp", name], "directory");
-        if (folder === undefined) continue;
-        for (const entry of await NodeFSP.readdir(folder.path).catch(() => [])) {
+        const entries = folder && (await NodeFSP.readdir(path).catch(() => undefined));
+        if (entries === undefined && !(await isAbsent(path))) return undefined;
+        for (const entry of entries ?? []) {
           const id = entry.split(".", 1)[0]!;
           if (!isNativeSessionId(id)) continue;
           const isDatabase = name === "conversations" && entry === `${id}.db`;
-          if (isDatabase) sessions.set(id, NodePath.join(folder.path, entry));
+          if (isDatabase) sessions.set(id, NodePath.join(path, entry));
           else if (!sessions.has(id)) sessions.set(id, undefined);
         }
       }
       return sessions;
+    }),
+);
+
+/**
+ * The subagent sessions that a session lists, or undefined if the list exists and cannot be read.
+ * Only this list proves the parent of a session that no thread names.
+ */
+export const listAntigravitySubagents = Effect.fn("listAntigravitySubagents")(
+  (profileDirectory: string, sessionId: string) =>
+    Effect.promise(async (): Promise<ReadonlyArray<string> | undefined> => {
+      const root = await antigravityProfileRoot(profileDirectory);
+      if (root === undefined) return undefined;
+      const segments = ["antigravity-acp", "brain", sessionId, ".system_generated", "subagents"];
+      if (await isAbsent(NodePath.join(root, ...segments))) return [];
+      const folder = await antigravityManagedPath(root, segments, "directory");
+      if (folder === undefined) return undefined;
+      const names = await NodeFSP.readdir(folder.path).catch(() => undefined);
+      return names
+        ?.filter((name) => name.endsWith(".json"))
+        .map((name) => name.slice(0, -".json".length))
+        .filter(isNativeSessionId);
     }),
 );
 

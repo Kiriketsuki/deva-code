@@ -110,7 +110,7 @@ function NativeChild(props: { readonly child: OrchestrationV2NativeChildWork }) 
       ) : null}
       {child.steps === null ? (
         <p className="text-xs text-muted-foreground">
-          <T>No transcript yet.</T>
+          <T>There is no transcript.</T>
         </p>
       ) : (
         <ol className="m-0 flex list-none flex-col gap-2 border-s ps-3">
