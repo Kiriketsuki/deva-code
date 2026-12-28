@@ -270,6 +270,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   wsAckWindow: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))),
   /** Serves `memory.*` Kioku/SIM graph reads and mutations. */
   kiokuMemory: Schema.optionalKey(Schema.Boolean),
+  /** Serves `thread.answerer` with `tune` and the `constitutionProposal` card. */
+  constitutionTune: Schema.optionalKey(Schema.Boolean),
 });
 export type ExecutionEnvironmentCapabilities = typeof ExecutionEnvironmentCapabilities.Type;
 

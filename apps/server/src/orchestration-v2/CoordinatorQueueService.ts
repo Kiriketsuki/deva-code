@@ -10,7 +10,9 @@ import {
   CoordinatorNeedsYouQuestion,
   CoordinatorNeedsYouAnswer,
   needsYouQuestions,
+  CONSTITUTION_PROPOSAL_OPTION,
   CoordinatorNeedsYouCategory,
+  CoordinatorNeedsYouConstitutionProposal,
   CoordinatorNeedsYouId,
   CoordinatorNeedsYouOption,
   CoordinatorNeedsYouPriority,
@@ -72,6 +74,8 @@ import {
 } from "../attachmentStore.ts";
 import * as ServerConfig from "../config.ts";
 import { SAFE_IMAGE_FILE_EXTENSIONS } from "../imageMime.ts";
+import { PROPOSAL_RESULT, readProposalAnswer, saveProposalAnswer } from "./constitutionProposal.ts";
+import { endTunes, settleEndedTunes } from "./constitutionTune.ts";
 import * as GovernanceEventSink from "./GovernanceEventSink.ts";
 import {
   buildMergeApprovalNeedsYouItem,
@@ -80,6 +84,10 @@ import {
   type MergeApprovalQueueRow,
   parseMergeApprovalNeedsYouId,
 } from "./mergeApprovalNeedsYou.ts";
+import {
+  publishThreadConstitutionSummary,
+  ThreadConstitutionService,
+} from "./ThreadConstitutionService.ts";
 import * as ThreadGovernanceService from "./ThreadGovernanceService.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 
@@ -120,6 +128,8 @@ export interface AddNeedsYouInput {
   readonly allowCustomAnswer?: boolean | undefined;
   readonly defaultTaken?: string | null | undefined;
   readonly visualArtifact?: CoordinatorVisualArtifact | null | undefined;
+  /** Only the Constitution tool of a helper sets it. No tool or client input carries it. */
+  readonly constitutionProposal?: CoordinatorNeedsYouConstitutionProposal | undefined;
 }
 
 export interface ListNeedsYouInput {
@@ -202,6 +212,8 @@ export class CoordinatorQueueService extends Context.Service<
     readonly dismissNeedsYou: (
       input: CoordinatorQueuesDismissNeedsYouInput & { readonly maker?: QueueMaker | undefined },
     ) => Effect.Effect<CoordinatorQueuesDismissNeedsYouResult, CoordinatorQueueError>;
+    /** Ends, closes and settles each helper that is due, and the helper of a thread that closed. */
+    readonly closeEndedHelpers: (endedId?: ThreadId) => Effect.Effect<void, CoordinatorQueueError>;
     readonly listNeedsYou: (
       input?: ListNeedsYouInput,
     ) => Effect.Effect<ReadonlyArray<CoordinatorNeedsYouItem>, CoordinatorQueueError>;
@@ -262,6 +274,9 @@ const AnswersJson = Schema.fromJsonString(
 const encodeAnswers = Schema.encodeEffect(AnswersJson);
 const encodeQuestions = Schema.encodeEffect(QuestionsJson);
 
+const ProposalJson = Schema.fromJsonString(CoordinatorNeedsYouConstitutionProposal);
+const encodeProposal = Schema.encodeEffect(ProposalJson);
+
 const NeedsYouRow = Schema.Struct({
   id: CoordinatorNeedsYouId,
   threadId: ThreadId,
@@ -278,6 +293,7 @@ const NeedsYouRow = Schema.Struct({
   allowCustomAnswer: Schema.Number,
   defaultTaken: Schema.NullOr(Schema.String),
   visualArtifact: Schema.NullOr(Schema.fromJsonString(CoordinatorVisualArtifact)),
+  constitutionProposal: Schema.NullOr(ProposalJson),
   status: CoordinatorNeedsYouStatus,
   chosenOptionId: Schema.NullOr(Schema.String),
   humanNote: Schema.NullOr(Schema.String),
@@ -362,6 +378,7 @@ const toNeedsYouItem = (row: typeof NeedsYouRow.Type): CoordinatorNeedsYouItem =
   allowCustomAnswer: row.allowCustomAnswer === 1,
   defaultTaken: row.defaultTaken,
   visualArtifact: row.visualArtifact,
+  ...(row.constitutionProposal === null ? {} : { constitutionProposal: row.constitutionProposal }),
   status: row.status,
   chosenOptionId: row.chosenOptionId,
   humanNote: row.humanNote,
@@ -607,6 +624,7 @@ const NEEDS_YOU_SELECT_COLUMNS = `
   allow_custom_answer AS "allowCustomAnswer",
   default_taken AS "defaultTaken",
   visual_artifact_json AS "visualArtifact",
+  constitution_proposal_json AS "constitutionProposal",
   status,
   chosen_option_id AS "chosenOptionId",
   human_note AS "humanNote",
@@ -757,6 +775,7 @@ const make = Effect.gen(function* () {
   const governanceOption = yield* Effect.serviceOption(
     ThreadGovernanceService.ThreadGovernanceService,
   );
+  const constitutions = yield* Effect.serviceOption(ThreadConstitutionService);
   const governanceEventsOption = yield* Effect.serviceOption(
     GovernanceEventSink.GovernanceEventSink,
   );
@@ -1390,6 +1409,12 @@ const make = Effect.gen(function* () {
       visualArtifact === null
         ? null
         : yield* encodeVisualArtifact(visualArtifact).pipe(mapPersistenceError("addNeedsYou"));
+    const proposalJson =
+      input.constitutionProposal === undefined
+        ? null
+        : yield* encodeProposal(input.constitutionProposal).pipe(
+            mapPersistenceError("addNeedsYou"),
+          );
     const now = DateTime.formatIso(yield* DateTime.now);
     const projectId = yield* resolveProjectId(input.threadId, input.projectId);
     const priority = input.priority ?? "normal";
@@ -1407,21 +1432,25 @@ const make = Effect.gen(function* () {
       }
       const id = input.id ?? CoordinatorNeedsYouId.make(`needs-you:${yield* random.uuidV4()}`);
       const contentChanged = sql`(
-        (title, summary, priority, options_json, questions_json, allow_custom_answer, default_taken, visual_artifact_json)
+        (title, summary, priority, options_json, questions_json, allow_custom_answer, default_taken, visual_artifact_json,
+         constitution_proposal_json)
         IS NOT
         (excluded.title, excluded.summary, excluded.priority, excluded.options_json, excluded.questions_json,
-         excluded.allow_custom_answer, excluded.default_taken, excluded.visual_artifact_json)
+         excluded.allow_custom_answer, excluded.default_taken, excluded.visual_artifact_json,
+         excluded.constitution_proposal_json)
       )`;
       const inserted = yield* sql`
         INSERT INTO coordinator_needs_you_items (
           item_id, thread_id, project_id, title, summary, category, priority,
           questions_json, dedupe_key, options_json, allow_custom_answer, default_taken, visual_artifact_json,
+          constitution_proposal_json,
           status, chosen_option_id, human_note, steer_status, steer_delivery,
           steer_run_id, steer_error, created_at, updated_at, resolved_at
         )
         VALUES (
           ${id}, ${input.threadId}, ${projectId}, ${title}, ${input.summary}, ${input.category}, ${priority},
           ${questionsJson}, ${dedupeKey}, ${optionsJson}, ${allowCustomAnswer}, ${defaultTaken}, ${visualArtifactJson},
+          ${proposalJson},
           'open', NULL, NULL, 'none', NULL,
           NULL, NULL, ${now}, ${now}, NULL
         )
@@ -1431,6 +1460,7 @@ const make = Effect.gen(function* () {
           priority = excluded.priority, questions_json = excluded.questions_json,
           options_json = excluded.options_json, allow_custom_answer = excluded.allow_custom_answer,
           default_taken = excluded.default_taken, visual_artifact_json = excluded.visual_artifact_json,
+          constitution_proposal_json = excluded.constitution_proposal_json,
           updated_at = excluded.updated_at, revision = revision + ${contentChanged}
         WHERE ${contentChanged} OR category IS NOT excluded.category
         RETURNING ${sql.unsafe(NEEDS_YOU_SELECT_COLUMNS)}
@@ -1542,19 +1572,22 @@ const make = Effect.gen(function* () {
     });
   });
 
-  // Untraced: persists one coordinator decision row when a user merges or declines a merge approval.
-  const recordMergeApprovalDecision = Effect.fnUntraced(function* (input: {
+  // Untraced: persists one coordinator decision row when a user decides a merge approval or a
+  // proposed Constitution.
+  const recordUserDecision = Effect.fnUntraced(function* (input: {
     readonly item: CoordinatorNeedsYouItem;
-    readonly decision: "approved" | "rejected";
+    readonly threadId?: ThreadId;
+    readonly category: CoordinatorNeedsYouCategory;
+    readonly chosenOption: string;
+    readonly alternatives: ReadonlyArray<string>;
+    readonly reversible: boolean;
     readonly rationale: string;
   }) {
     const now = DateTime.formatIso(yield* DateTime.now);
     const decisionId = CoordinatorDecisionId.make(`decision:${yield* random.uuidV4()}`);
-    const chosenOption = input.decision === "approved" ? "Approve once" : "Decline";
-    const alternativesJson = yield* encodeAlternatives([
-      input.decision === "approved" ? "Decline" : "Approve once",
-    ]).pipe(mapPersistenceError("recordMergeApprovalDecision"));
-    const reversible = input.decision === "approved" ? 0 : 1;
+    const alternativesJson = yield* encodeAlternatives(input.alternatives).pipe(
+      mapPersistenceError("recordUserDecision"),
+    );
     const rows = yield* sql`
       INSERT INTO coordinator_decisions (
         decision_id, thread_id, project_id, source_needs_you_id, actor, category,
@@ -1564,16 +1597,16 @@ const make = Effect.gen(function* () {
         created_at, updated_at
       )
       VALUES (
-        ${decisionId}, ${input.item.threadId}, ${input.item.projectId}, ${input.item.id},
-        'user', 'risk', ${input.item.title}, ${chosenOption},
-        ${input.rationale}, ${alternativesJson}, ${reversible}, NULL,
+        ${decisionId}, ${input.threadId ?? input.item.threadId}, ${input.item.projectId}, ${input.item.id},
+        'user', ${input.category}, ${input.item.title}, ${input.chosenOption},
+        ${input.rationale}, ${alternativesJson}, ${input.reversible ? 1 : 0}, NULL,
         'active', 1, NULL, NULL, NULL,
         'none', NULL, NULL, NULL,
         ${now}, ${now}
       )
       ON CONFLICT(source_needs_you_id) DO NOTHING
       RETURNING ${sql.unsafe(DECISION_SELECT_COLUMNS)}
-    `.pipe(mapPersistenceError("recordMergeApprovalDecision"));
+    `.pipe(mapPersistenceError("recordUserDecision"));
     const selected =
       rows.length > 0
         ? rows
@@ -1582,17 +1615,101 @@ const make = Effect.gen(function* () {
             FROM coordinator_decisions
             WHERE source_needs_you_id = ${input.item.id}
             LIMIT 1
-          `.pipe(NodeSqliteClient.readOnly, mapPersistenceError("recordMergeApprovalDecision"));
+          `.pipe(NodeSqliteClient.readOnly, mapPersistenceError("recordUserDecision"));
     const [decoded] = yield* decodeDecisionRows(selected).pipe(
-      mapPersistenceError("recordMergeApprovalDecision"),
+      mapPersistenceError("recordUserDecision"),
     );
     if (decoded === undefined) {
       return yield* new CoordinatorQueuePersistenceError({
-        operation: "recordMergeApprovalDecision",
+        operation: "recordUserDecision",
       });
     }
     return toDecisionItem(decoded);
   });
+
+  const readProposalCard = Effect.fnUntraced(function* (id: CoordinatorNeedsYouId) {
+    const rows = yield* sql`
+      SELECT ${sql.unsafe(NEEDS_YOU_SELECT_COLUMNS)} FROM coordinator_needs_you_items
+      WHERE item_id = ${id} AND constitution_proposal_json IS NOT NULL
+    `.pipe(mapPersistenceError("readProposalCard"));
+    const [row] = yield* decodeNeedsYouRows(rows).pipe(mapPersistenceError("readProposalCard"));
+    if (row?.constitutionProposal == null) return undefined;
+    return { ...toNeedsYouItem(row), constitutionProposal: row.constitutionProposal };
+  });
+
+  const closeEndedHelpers = Effect.fn("CoordinatorQueueService.closeEndedHelpers")(function* (
+    endedId?: ThreadId,
+  ) {
+    const now = yield* DateTime.now;
+    const closedCards = yield* sql.withTransaction(
+      endTunes(sql, DateTime.formatIso(now), endedId ?? null),
+    );
+    if (closedCards > 0) yield* notifyChanged;
+    yield* settleEndedTunes(sql, threads, now);
+  }, mapPersistenceError("closeEndedHelpers"));
+
+  const decideProposal = Effect.fnUntraced(
+    function* (id: CoordinatorNeedsYouId, input: AnswerInput, maker: QueueMaker) {
+      const answer = yield* readProposalAnswer(input, maker.kind);
+      yield* closeEndedHelpers();
+      const saved = yield* sql.withTransaction(
+        Effect.gen(function* () {
+          const item = yield* readProposalCard(id);
+          if (item === undefined || Option.isNone(constitutions)) {
+            return yield* new CoordinatorQueueNotFoundError({ entity: "needs_you", id });
+          }
+          const result = yield* saveProposalAnswer(sql, constitutions.value, item, input, answer);
+          const chosenOption = PROPOSAL_RESULT[result.outcome];
+          const decision = yield* recordUserDecision({
+            item,
+            threadId:
+              result.outcome === "apply" ? item.constitutionProposal.targetThreadId : item.threadId,
+            category: "other",
+            chosenOption,
+            alternatives: [],
+            reversible: true,
+            rationale: `A person decided this. Helper thread ${item.threadId} made the proposal.`,
+          });
+          return { ...result, item, decision };
+        }),
+      );
+      yield* notifyChanged;
+      const { outcome, constitution, decision } = saved;
+      if (outcome === "outdated") {
+        yield* deliverSteer({
+          threadId: saved.item.threadId,
+          projectId: saved.item.projectId,
+          commandId: needsYouCommandId(id),
+          messageId: needsYouMessageId(id),
+          text: "The person chose Apply, but the Constitution changed after your proposal. Nothing was saved. Read the Constitution again and propose again.",
+          createdBy: "system",
+        });
+        return yield* new CoordinatorQueueConflictError({
+          entity: "needs_you",
+          id,
+          reason: `The Constitution of "${saved.item.constitutionProposal.targetTitle}" changed after this proposal. Nothing was saved. The helper makes a new proposal.`,
+        });
+      }
+      const item = (yield* readProposalCard(id)) ?? saved.item;
+      if (outcome === "change") {
+        const [steered] = yield* deliverNeedsYouSteer([item], maker);
+        return { item: steered ?? item, decision };
+      }
+      if (constitution !== undefined) {
+        const commandId = CommandId.make(`tune:${id}:summary`);
+        yield* publishThreadConstitutionSummary({
+          dispatch: threads.dispatch,
+          commandId,
+          constitution,
+        });
+      }
+      // The choice is saved. The sweep repeats a settlement that fails here.
+      yield* closeEndedHelpers().pipe(Effect.ignore({ log: true }));
+      return { item, decision };
+    },
+    mapPersistenceError("decideProposal"),
+    Effect.uninterruptible,
+  );
 
   const resolveBatch = Effect.fnUntraced(function* (
     batch: Omit<CoordinatorQueuesAnswerNeedsYouBatchInput, "threadId"> & {
@@ -1602,6 +1719,15 @@ const make = Effect.gen(function* () {
   ) {
     const first = batch.items[0];
     if (!first) return yield* invalid("items", "Provide at least one answer.");
+    for (const input of batch.items) {
+      const card = yield* readProposalCard(input.id);
+      if (card === undefined) continue;
+      if (batch.items.length > 1 || (batch.threadId ?? card.threadId) !== card.threadId) {
+        return yield* invalid("items", "Answer a proposed Constitution alone, on its own thread.");
+      }
+      const { item, decision } = yield* decideProposal(card.id, input, batch.maker);
+      return { items: [item], decisions: [decision] };
+    }
     const shouldSteer = batch.steerThread !== false;
     const initialSteerStatus: CoordinatorSteerStatus = shouldSteer ? "pending" : "skipped";
     const now = DateTime.formatIso(yield* DateTime.now);
@@ -1859,9 +1985,12 @@ const make = Effect.gen(function* () {
             updatedAt: fallbackNow,
           };
           // Never fail or stop later merges after a merge or decline already succeeded.
-          const decisionRecord = yield* recordMergeApprovalDecision({
+          const decisionRecord = yield* recordUserDecision({
             item: entry.item,
-            decision: entry.decision,
+            category: "risk",
+            chosenOption: fallbackDecision.chosenOption,
+            alternatives: fallbackDecision.alternatives,
+            reversible: fallbackDecision.reversible,
             rationale: result.threadMessage,
           }).pipe(
             Effect.catch((cause) =>
@@ -1974,6 +2103,12 @@ const make = Effect.gen(function* () {
   const dismissNeedsYou: CoordinatorQueueService["Service"]["dismissNeedsYou"] = Effect.fn(
     "CoordinatorQueueService.dismissNeedsYou",
   )(function* (input) {
+    const card = yield* readProposalCard(input.id);
+    if (card !== undefined) {
+      const discard = { id: input.id, chosenOptionId: CONSTITUTION_PROPOSAL_OPTION.discard };
+      const { item } = yield* decideProposal(card.id, discard, input.maker ?? { kind: "agent" });
+      return { item };
+    }
     const approvalId = parseMergeApprovalNeedsYouId(input.id);
     if (approvalId !== null) {
       if (input.maker === undefined || input.maker.kind !== "user") {
@@ -2482,6 +2617,7 @@ const make = Effect.gen(function* () {
     answerNeedsYouBatch,
     resolveNeedsYou,
     dismissNeedsYou,
+    closeEndedHelpers,
     listNeedsYou,
     recordDecision,
     overrideDecision,

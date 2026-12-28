@@ -14,6 +14,7 @@ import {
   type RuntimeRequestId,
   type ThreadConstitution,
   ThreadId,
+  type OrchestrationV2AppThread,
   type OrchestrationV2ThreadProjection,
   type RunId,
   OrchestratorMcpFailure,
@@ -21,6 +22,7 @@ import {
   ThreadMetadataMcpUpdateInput,
 } from "@deva/contracts";
 import { INDEFINITE_SNOOZE_UNTIL } from "@deva/contracts/settings";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -45,6 +47,15 @@ import { providerOptionDescriptors, refuseAgentModePick } from "../../delegatedT
 import { firstLineTitle } from "../../firstLineTitle.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import type * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
+import {
+  type ConstitutionChangeCaller,
+  decideConstitutionChange,
+} from "../../../orchestration-v2/constitutionChangeDecision.ts";
+import {
+  buildConstitutionProposal,
+  type ConstitutionProposalInput,
+} from "../../../orchestration-v2/constitutionProposal.ts";
+import * as CoordinatorQueueService from "../../../orchestration-v2/CoordinatorQueueService.ts";
 import * as PriorityQuotaService from "../../../orchestration-v2/PriorityQuotaService.ts";
 import * as ThreadMessageIntake from "../../../orchestration-v2/ThreadMessageIntake.ts";
 import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
@@ -260,57 +271,84 @@ const customRoleFor = Effect.fn("mcp.customRoleFor")(function* (constitution: Th
   return current.threadCustomRoles.find((role) => role.id === constitution.customRoleId) ?? null;
 });
 
-/** The caller directs another thread only as an Owner or Orch that can spawn. */
-const assertDirectingCaller = Effect.fn("mcp.assertDirectingCaller")(function* (
-  callerThreadId: ThreadId,
-  message: string,
-) {
-  const constitutions = yield* ThreadConstitutionService.ThreadConstitutionService;
-  const callerConstitution = yield* constitutions
-    .get(callerThreadId)
-    .pipe(Effect.mapError(unavailable));
-  const authority = resolveConstitutionAuthority(
-    callerConstitution.threadRole,
-    callerConstitution.customRoleId,
-    yield* customRoleFor(callerConstitution),
+const constitutionOf = (threadId: ThreadId) =>
+  ThreadConstitutionService.ThreadConstitutionService.pipe(
+    Effect.flatMap((constitutions) => constitutions.get(threadId)),
+    Effect.mapError(unavailable),
   );
-  const role = callerConstitution.threadRole;
-  if (!authority.canSpawn || (role !== "owner" && role !== "orch")) {
-    return yield* refuseAuthority(message);
-  }
-});
 
 /**
- * An agent edits another thread's constitution only when that thread descends from the caller and
- * the caller is an Owner or Orch that can spawn. A sibling, a parent, or an unrelated thread is
- * refused, so one thread cannot inject a prompt into another.
+ * Collects the facts for `decideConstitutionChange`. In a corrupt parent cycle each member counts as
+ * the other's ancestor. A walk that hits a cycle or the depth cap proves nothing, so only a clean
+ * one-way descent counts.
  */
-const assertConstitutionTarget = Effect.fn("mcp.assertConstitutionTarget")(function* (
-  targetThreadId: ThreadId,
+const authorizeConstitutionChange = Effect.fn("mcp.authorizeConstitutionChange")(function* (
+  targetId: ThreadId,
 ) {
   const { scope, threads } = yield* readCaller();
-  const callerThreadId = scope.thread?.threadId;
-  // A linked environment arrives as a client, so this server cannot check where its call began.
-  if (callerThreadId === undefined && scope.client?.linked === true) {
-    return yield* refuseAuthority(
-      "A linked environment does not edit a constitution on this machine.",
+  const callerId = scope.thread?.threadId;
+  let caller: ConstitutionChangeCaller = {
+    kind: scope.client?.linked === true ? "foreign" : "client",
+  };
+  if (callerId !== undefined) {
+    const constitution = yield* constitutionOf(callerId);
+    const { canSpawn } = resolveConstitutionAuthority(
+      constitution.threadRole,
+      constitution.customRoleId,
+      yield* customRoleFor(constitution),
     );
+    const targetDescends =
+      callerId !== targetId &&
+      (yield* descent(threads, targetId, callerId)) === "descends" &&
+      (yield* descent(threads, callerId, targetId)) === "unrelated";
+    caller = { kind: "thread", constitution, canSpawn, targetDescends };
   }
-  // An outside client acts on a user-granted token. The escalation guard still limits it.
-  if (callerThreadId === undefined || callerThreadId === targetThreadId) return;
-  yield* assertDirectingCaller(
-    callerThreadId,
-    "Only an Owner or Orch that can spawn edits another thread's constitution.",
-  );
-  // In a corrupt parent cycle each member counts as the other's ancestor. A walk that hits a
-  // cycle or the depth cap proves nothing, so only a clean one-way descent grants authority.
-  if (
-    (yield* descent(threads, targetThreadId, callerThreadId)) !== "descends" ||
-    (yield* descent(threads, callerThreadId, targetThreadId)) !== "unrelated"
-  ) {
-    return yield* refuseAuthority("The target thread does not descend from the calling thread.");
-  }
+  const now = DateTime.formatIso(yield* DateTime.now);
+  const decision = decideConstitutionChange(caller, targetId, now);
+  return "refuse" in decision ? yield* refuseAuthority(decision.refuse) : decision.allow;
 });
+
+/** Makes the card that a person applies. It saves nothing in the target thread. */
+const proposeConstitution = Effect.fn("mcp.proposeConstitution")(function* (
+  helperId: ThreadId,
+  target: Pick<OrchestrationV2AppThread, "id" | "title">,
+  input: ConstitutionProposalInput,
+) {
+  const constitution = yield* constitutionOf(target.id);
+  const customRole = yield* customRoleFor(constitution);
+  const built = buildConstitutionProposal(target, constitution, input, customRole);
+  if ("refuse" in built) {
+    return yield* new OrchestratorMcpFailure({ code: "invalid_request", message: built.refuse });
+  }
+  const queues = yield* CoordinatorQueueService.CoordinatorQueueService;
+  yield* queues
+    .addNeedsYou({
+      threadId: helperId,
+      title: `New rules for ${target.title}`,
+      summary: "Nothing changes until you apply it. Update the app if you do not see the change.",
+      category: "other",
+      dedupeKey: "constitution-proposal",
+      constitutionProposal: built.proposal,
+    })
+    .pipe(Effect.mapError(unavailable));
+  return {
+    constitution,
+    byteLength: NonNegativeInt.make(built.rendered.byteLength),
+    truncated: false,
+    overSoftLimit: built.rendered.overSoftLimit,
+    proposal:
+      "Nothing is saved yet. The person sees the change on a card and decides. End your turn.",
+  };
+});
+
+/** A helper is read-only, so the mode of its target does not limit a proposal. */
+const constitutionTargets = (threadId: ThreadId | undefined) =>
+  McpInvocationContext.McpInvocationContext.pipe(
+    Effect.flatMap(({ thread }) =>
+      thread === undefined ? Effect.undefined : constitutionOf(thread.threadId),
+    ),
+    Effect.map((caller) => (caller?.tunesThreadId === undefined ? [threadId] : [])),
+  );
 
 /**
  * Parents come from launch or from the user, never from an agent command. A thread caller or a
@@ -876,53 +914,48 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
         .pipe(Effect.mapError(governanceFailure));
     }),
   ),
-  deva_thread_constitution_update: writesThread((input) =>
-    Effect.gen(function* () {
-      const { threads, projection } = yield* readThread(input.threadId);
-      yield* assertConstitutionTarget(projection.thread.id);
-      const constitutions = yield* ThreadConstitutionService.ThreadConstitutionService;
-      const scope = yield* McpInvocationContext.McpInvocationContext;
-      const actor = {
-        kind: "agent",
-        ...(scope.thread === undefined ? {} : { threadId: scope.thread.threadId }),
-      } as const;
-      const constitution = yield* constitutions
-        .update(
-          {
-            threadId: projection.thread.id,
-            ...(input.threadRole === undefined ? {} : { threadRole: input.threadRole }),
-            ...(input.promptSnapshot === undefined ? {} : { promptSnapshot: input.promptSnapshot }),
-            ...(input.threadDoc === undefined ? {} : { threadDoc: input.threadDoc }),
-            ...(input.expectedRevision === undefined
-              ? {}
-              : { expectedRevision: input.expectedRevision }),
-          },
-          actor,
-        )
-        .pipe(
-          Effect.mapError((error) =>
-            error._tag === "ThreadConstitutionEscalationForbiddenError"
-              ? new OrchestratorMcpFailure({ code: "capability_denied", message: error.message })
-              : error._tag === "ThreadConstitutionRevisionConflictError" ||
-                  error._tag === "ThreadConstitutionValidationError"
-                ? new OrchestratorMcpFailure({ code: "invalid_request", message: error.message })
-                : unavailable(),
-          ),
-        );
-      yield* ThreadConstitutionService.publishThreadConstitutionSummary({
-        dispatch: threads.dispatch,
-        commandId: yield* newCommandId(),
-        constitution,
-      });
-      const rendered = renderThreadConstitutionPrompt(constitution, {
-        customRole: yield* customRoleFor(constitution),
-      });
-      return {
-        constitution,
-        byteLength: NonNegativeInt.make(rendered.byteLength),
-        truncated: rendered.truncated,
-        overSoftLimit: rendered.overSoftLimit,
-      };
-    }),
+  deva_thread_constitution_update: McpToolAccess.writesThreads(
+    (input) => ({ resolve: constitutionTargets(input.threadId) }),
+    (input) =>
+      Effect.gen(function* () {
+        const { threads, projection } = yield* readThread(input.threadId);
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        const allowed = yield* authorizeConstitutionChange(projection.thread.id);
+        if (allowed === "propose" && scope.thread !== undefined) {
+          return yield* proposeConstitution(scope.thread.threadId, projection.thread, input);
+        }
+        const { environmentId: _, ...fields } = input;
+        const constitutions = yield* ThreadConstitutionService.ThreadConstitutionService;
+        const actor = {
+          kind: "agent",
+          ...(scope.thread === undefined ? {} : { threadId: scope.thread.threadId }),
+        } as const;
+        const constitution = yield* constitutions
+          .update({ ...fields, threadId: projection.thread.id }, actor)
+          .pipe(
+            Effect.mapError((error) =>
+              error._tag === "ThreadConstitutionEscalationForbiddenError"
+                ? new OrchestratorMcpFailure({ code: "capability_denied", message: error.message })
+                : error._tag === "ThreadConstitutionRevisionConflictError" ||
+                    error._tag === "ThreadConstitutionValidationError"
+                  ? new OrchestratorMcpFailure({ code: "invalid_request", message: error.message })
+                  : unavailable(),
+            ),
+          );
+        yield* ThreadConstitutionService.publishThreadConstitutionSummary({
+          dispatch: threads.dispatch,
+          commandId: yield* newCommandId(),
+          constitution,
+        });
+        const rendered = renderThreadConstitutionPrompt(constitution, {
+          customRole: yield* customRoleFor(constitution),
+        });
+        return {
+          constitution,
+          byteLength: NonNegativeInt.make(rendered.byteLength),
+          truncated: rendered.truncated,
+          overSoftLimit: rendered.overSoftLimit,
+        };
+      }),
   ),
 });

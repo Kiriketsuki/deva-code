@@ -184,6 +184,36 @@ describe("F4 governance tool gate", () => {
     }
   });
 
+  it("a helper can only read, ask on its own thread, and propose", () => {
+    const check = (toolName: string, params: unknown = {}, remote = false) =>
+      governanceToolRefusal({
+        toolName,
+        params,
+        remote,
+        callerThreadId: CALLER,
+        roleLabel: "Answerer",
+        threadRole: "answerer",
+        tunesThreadId: ThreadId.make("target"),
+        authority: roleAuthority("answerer"),
+        readOnlyTool: isReadOnlyTool(toolName),
+      });
+    const writes = [...SERVED_TOOLS.keys()].filter(
+      (tool) => !isReadOnlyTool(tool) && check(tool, { action: "add" }) === undefined,
+    );
+    assert.deepStrictEqual(writes.toSorted(), [
+      "deva_needs_you",
+      "deva_thread_constitution_update",
+      "deva_thread_read",
+    ]);
+    for (const tool of ["deva_thread_constitution_update", "deva_needs_you"]) {
+      assert.isDefined(check(tool, { action: "add" }, true), tool);
+    }
+    assert.isUndefined(check("deva_needs_you", { action: "add", threadId: CALLER }));
+    assert.isDefined(check("deva_needs_you", { action: "add", threadId: "target" }));
+    assert.isDefined(check("deva_needs_you", { action: "dismiss", id: "card" }));
+    assert.isDefined(check("deva_thread_send", { threadId: "target", mode: "queue" }));
+  });
+
   it("a reviewer is read-only but can report, review, and settle itself", () => {
     const reviewer = roleAuthority("reviewer");
     assert.isFalse(reviewer.canWrite, GOVERNANCE_ROLE_PRESETS.reviewer.label);

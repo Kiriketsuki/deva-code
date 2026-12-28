@@ -73,8 +73,14 @@ export interface ThreadRolePromptSources {
 
 const decodeStanding = Schema.decodeUnknownOption(StandingAuthority);
 const decodeCustomRoleId = Schema.decodeUnknownOption(RoleDefinitionId);
-// An Answerer has no Owner scope. Its pairing uses the same nullable JSON slot.
-const Pairing = Schema.fromJsonString(Schema.Struct({ pairedOwnerThreadId: ThreadId }));
+// An Answerer has no Owner scope. Its pair, or the mark of a helper, uses the same nullable JSON slot.
+const Pairing = Schema.fromJsonString(
+  Schema.Struct({
+    pairedOwnerThreadId: Schema.optional(ThreadId),
+    tunesThreadId: Schema.optional(ThreadId),
+    tuneEndsAt: Schema.optional(IsoDateTime),
+  }),
+);
 const decodePairing = Schema.decodeUnknownOption(Pairing);
 export const encodePairingJson = Schema.encodeSync(Pairing);
 
@@ -134,8 +140,9 @@ export function summaryFromConstitutionRow(
   const ownerScope = decodeOptionalJson(row.owner_scope_json, decodeOwnerScope);
   const grant = decodeOptionalJson(row.main_merge_grant_json, decodeGrant);
   const standingAuthority = Option.getOrUndefined(decodeStanding(row.standing_authority));
+  const { tuneEndsAt: _, ...pairing } = pairingFromRow(row) ?? {};
   return {
-    ...pairingFromRow(row),
+    ...pairing,
     ...(standingAuthority && standingAuthority !== "ask-first" ? { standingAuthority } : {}),
     threadRole: normalizeGovernanceRoleId(row.thread_role) ?? "none",
     ...(customRoleId === undefined ? {} : { customRoleId }),

@@ -29,6 +29,7 @@ import * as ServerConfig from "../src/config.ts";
 import * as ServerEnvironment from "../src/environment/ServerEnvironment.ts";
 import * as GitWorkflow from "../src/git/GitWorkflowService.ts";
 import * as CommandReceiptStore from "../src/orchestration-v2/CommandReceiptStore.ts";
+import * as CoordinatorQueueService from "../src/orchestration-v2/CoordinatorQueueService.ts";
 import * as EventSink from "../src/orchestration-v2/EventSink.ts";
 import * as EventStore from "../src/orchestration-v2/EventStore.ts";
 import * as LegacyV1ThreadImporter from "../src/orchestration-v2/legacy/LegacyV1ThreadImporter.ts";
@@ -166,7 +167,10 @@ const layerLaunch = ThreadLaunch.layer.pipe(Layer.provideMerge(layerProjectOrche
  * environment's own SQLite database, settings, secrets, orchestration, and peer-link layers.
  * Tests that customize a service can provide their override before providing this layer.
  */
-export const layerMcpToolkitSupport = ScheduledTaskService.layer.pipe(
+export const layerMcpToolkitSupport = Layer.merge(
+  ScheduledTaskService.layer,
+  CoordinatorQueueService.layer,
+).pipe(
   Layer.provideMerge(
     Layer.fresh(PriorityQuotaService.layer.pipe(Layer.provide(QuotaHealthService.layer))),
   ),

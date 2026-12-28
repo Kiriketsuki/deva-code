@@ -42,6 +42,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as TerminalManager from "../terminal/Manager.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import * as CoordinatorQueueService from "./CoordinatorQueueService.ts";
 import { makeForegroundWorkTracker } from "./foregroundWork.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import { sourceControlDefinitions } from "../sourceControl/sourceControlDefinitions.ts";
@@ -382,6 +383,11 @@ export const make = Effect.gen(function* () {
   });
   const terminals = yield* TerminalManager.TerminalManager;
   const parentRunNotice = yield* ParentRunNotice.make;
+  const queues = yield* Effect.serviceOption(CoordinatorQueueService.CoordinatorQueueService);
+  const closeEndedHelpers = (endedId?: ThreadId) =>
+    Option.isNone(queues)
+      ? Effect.void
+      : queues.value.closeEndedHelpers(endedId).pipe(Effect.ignore({ log: true }));
   const projectScripts = yield* ProjectSetupScriptRunner.ProjectSetupScriptRunner;
   // Repeated thread.settled retains settledAt; run the action only once per settlement.
   const settleActionRunAt = new Map<ThreadId, number>();
@@ -850,7 +856,7 @@ export const make = Effect.gen(function* () {
   const fullSweeps = yield* makeDrainableWorker(() => {
     // Clear at the start so events during this sweep can request one follow-up.
     fullSweepPending = false;
-    return runSweep(null);
+    return closeEndedHelpers().pipe(Effect.andThen(runSweep(null)));
   });
   const enqueueFullSweep = () =>
     Effect.suspend(() => {
@@ -1089,13 +1095,17 @@ export const make = Effect.gen(function* () {
     const foreground = isForegroundItem(event);
     switch (event.type) {
       case "thread.settled":
-        return cleanUpSettledThread(event.threadId).pipe(
+        return closeEndedHelpers(event.threadId).pipe(
+          Effect.andThen(cleanUpSettledThread(event.threadId)),
           Effect.andThen(retryHeldSettleScripts),
           Effect.andThen(enqueueFullSweep()),
         );
       case "thread.archived":
       case "thread.deleted":
-        return retryHeldSettleScripts.pipe(Effect.andThen(enqueueFullSweep()));
+        return closeEndedHelpers(event.threadId).pipe(
+          Effect.andThen(retryHeldSettleScripts),
+          Effect.andThen(enqueueFullSweep()),
+        );
       case "thread.metadata-updated":
         return retryHeldSettleScripts;
       case "thread.pull-request-link-updated":

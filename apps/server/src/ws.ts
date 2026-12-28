@@ -73,6 +73,7 @@ import {
   ClientSurface,
   type DiscoveredLocalServerList,
   type EditorId,
+  EnvironmentAuthorizationError,
   type ExecutionEnvironmentCapabilities,
   type FileManagerRevealKind,
   type GitActionProgressEvent,
@@ -174,6 +175,7 @@ import * as HumanPresenceService from "./orchestration-v2/HumanPresenceService.t
 import * as ServerConfig from "./config.ts";
 import * as EnvironmentTheme from "./environmentTheme.ts";
 import * as HomeWidgets from "./homeWidgets.ts";
+import { decideConstitutionChange } from "./orchestration-v2/constitutionChangeDecision.ts";
 import * as CoordinatorQueueService from "./orchestration-v2/CoordinatorQueueService.ts";
 import * as QuotaRerouteService from "./orchestration-v2/QuotaRerouteService.ts";
 import * as PriorityQuotaService from "./orchestration-v2/PriorityQuotaService.ts";
@@ -1332,6 +1334,20 @@ export function isHumanWsSessionSubject(subject: string): boolean {
   }
   return true;
 }
+
+/** Asks the one decision for a socket session. A session that is no person is refused. */
+export const assertSessionChangesConstitution = Effect.fn("ws.assertSessionChangesConstitution")(
+  function* (subject: string, threadId: ThreadId) {
+    const kind = isHumanWsSessionSubject(subject) ? "person" : "foreign";
+    const now = DateTime.formatIso(yield* DateTime.now);
+    const decision = decideConstitutionChange({ kind }, threadId, now);
+    if ("allow" in decision) return;
+    return yield* new EnvironmentAuthorizationError({
+      message: decision.refuse,
+      requiredScope: AuthOrchestrationOperateScope,
+    });
+  },
+);
 
 export function updateMoneyForSession(
   money: MoneyManager["Service"],
@@ -3448,6 +3464,12 @@ export const layerOrchestrationDispatchWsRpc = (options: {
                   (command.type === "prepared-run.retry"
                     ? threadLaunch.retryPreparation(command)
                     : Effect.gen(function* () {
+                        if (command.type === "thread.tool-overrides.set") {
+                          yield* assertSessionChangesConstitution(
+                            currentSession.subject,
+                            command.threadId,
+                          );
+                        }
                         const channel =
                           "creationSource" in command && command.creationSource === "mobile"
                             ? ("mobile" as const)
@@ -4455,6 +4477,9 @@ const layerWsRpc = (
             ),
           [WS_METHODS.threadConstitutionUpdate]: (input) =>
             Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
+              Effect.andThen(
+                assertSessionChangesConstitution(currentSession.subject, input.threadId),
+              ),
               Effect.andThen(threadConstitutions.update(input, sessionActor)),
               Effect.tap((constitution) =>
                 serverCommandId("constitution-summary").pipe(
@@ -4471,6 +4496,9 @@ const layerWsRpc = (
             ),
           [WS_METHODS.threadConstitutionSyncDefault]: (input) =>
             Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
+              Effect.andThen(
+                assertSessionChangesConstitution(currentSession.subject, input.threadId),
+              ),
               Effect.andThen(threadConstitutions.syncDefault(input, sessionActor)),
               Effect.tap((constitution) =>
                 serverCommandId("constitution-summary").pipe(
