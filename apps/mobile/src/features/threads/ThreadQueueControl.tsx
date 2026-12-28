@@ -34,7 +34,7 @@ import { Image } from "expo-image";
 import * as Haptics from "expo-haptics";
 import { msg, T, useGT, useMessages } from "gt-react-native";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Pressable, View, type Insets } from "react-native";
+import { Pressable, View, useWindowDimensions, type Insets } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import ReanimatedSwipeable, {
   type SwipeableMethods,
@@ -50,10 +50,12 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { Menu } from "../../components/ui/Menu";
 import { ScreenContent } from "../../components/ui/ScreenContent";
+import { cn } from "../../lib/cn";
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import { NativeScrollView } from "../../native/NativeScrollViewMarker";
 import { useAssetUrl } from "../../state/assets";
 import { armAgentAwarenessLiveActivityForLocalWork } from "../agent-awareness/remoteRegistration";
+import { DirectDeliveryCard, SendAllButton, useQueueDelivery } from "./ThreadQueueHeader";
 import { useMissingWorkspace } from "./useThreadWorkspace";
 import { useQuietThreadShell } from "../../state/entities";
 import { useEnvironmentQuery } from "../../state/query";
@@ -75,7 +77,7 @@ import {
 
 const REMOVE_ACTION_WIDTH = 76;
 const THUMBNAIL_LIMIT = 3;
-const QUEUE_ROW_ESTIMATED_HEIGHT = 61;
+const QUEUE_ROW_ESTIMATED_HEIGHT = 68;
 // With this limit the end of the sentence stays on the screen, also with large text.
 const EVENT_LINES = 3;
 const EVENT_TITLE_LIMIT = 40;
@@ -123,38 +125,22 @@ function QueuedRunSender(props: {
   );
   const sender =
     attribution === "automation"
-      ? {
-          icon: "calendar.badge.clock" as const,
-          label:
-            tasks.data?.tasks.find((task) => task.id === scheduledTaskId)?.title ?? gt`Automation`,
-        }
+      ? (tasks.data?.tasks.find((task) => task.id === scheduledTaskId)?.title ?? gt`Automation`)
       : attribution === "agent"
-        ? {
-            icon: "bubble.left.and.bubble.right" as const,
-            label: senderShell?.title.trim() || linkedSender?.title.trim() || gt`Agent`,
-          }
+        ? senderShell?.title.trim() || linkedSender?.title.trim() || gt`Agent`
         : attribution === "t3code"
-          ? { icon: null, label: gt`Sent by Deva Code` }
-          : null;
-  if (sender === null) return null;
+          ? "Deva Code"
+          : gt({ context: "sender of a queued message" })`You`;
   return (
-    <View className="flex-row items-center gap-1">
-      {sender.icon ? (
-        <SymbolView
-          name={sender.icon}
-          size={11}
-          weight="medium"
-          tintColorClassName="accent-foreground-muted"
-          type="monochrome"
-        />
-      ) : null}
-      <Text
-        numberOfLines={1}
-        className="min-w-0 shrink font-t3-medium text-2xs text-foreground-muted"
-      >
-        {sender.label}
-      </Text>
-    </View>
+    <Text
+      numberOfLines={1}
+      className={cn(
+        "font-t3-medium text-2xs",
+        attribution === null ? "text-primary-text" : "text-foreground-muted",
+      )}
+    >
+      {sender}
+    </Text>
   );
 }
 
@@ -192,6 +178,7 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
   const visibleRunIds = useRef<ReadonlyArray<RunId>>([]);
   const [touch] = useState(createQueueTouchGuard);
   const queuedRuns = workflow?.queuedRuns ?? [];
+  const { fontScale } = useWindowDimensions();
   const canOperate = useEnvironmentScope(target.environmentId, AuthOrchestrationOperateScope);
   const movesFor = (index: number) => (canOperate ? queuedRunMoves(queuedRuns, index, m) : []);
 
@@ -205,7 +192,15 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
     if (hadQueuedRuns.current) navigation.goBack();
   }, [navigation, queuedRuns.length]);
 
-  const noticeShown = workflow?.isHeld === true || editBlockedReason !== null;
+  const delivery = useQueueDelivery({
+    target,
+    runIds: queuedRuns.map(queuedRunId),
+    editing: editing !== null,
+    canOperate,
+    workspaceMissing,
+  });
+  const { sending } = delivery;
+  const noticeShown = `${workflow?.isHeld === true}/${editBlockedReason !== null}/${delivery.statusLine !== null}`;
   const noticeWasShown = useRef(noticeShown);
   // oxlint-disable-next-line deva/no-unreasoned-state-sync -- Starts the imperative tap-guard timer when rows move under the finger.
   useLayoutEffect(() => {
@@ -216,7 +211,7 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
   }, [touch, queuedRuns, noticeShown]);
 
   const act = async (runId: RunId, action: QueueAction) => {
-    if (busyRef.current) return;
+    if (busyRef.current || sending) return;
     const index = queuedRuns.findIndex(({ run }) => run.id === runId);
     if (index < 0) return;
     if (action === "edit") {
@@ -295,7 +290,8 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
     workflow,
     workspaceMissing,
     canOperate,
-    busy: busyRunId !== null,
+    // While the server sends, a move or a removal would make the progress wrong.
+    busy: busyRunId !== null || sending,
     resuming,
     editBlockedReason,
     editingRunId: editing?.runId ?? null,
@@ -304,8 +300,32 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
     onPreview: setPreviewFile,
   };
 
+  // Large text leaves no room for the title and the button in one line.
+  const sendAllInList = fontScale >= 1.5;
+  const sendAllButton =
+    delivery.available && queuedRuns.length > 0 ? (
+      <SendAllButton
+        sending={sending}
+        disabled={!delivery.canSendAll || resuming || busyRunId !== null}
+        fullWidth={sendAllInList}
+        onPress={() => {
+          void Haptics.selectionAsync();
+          void delivery.sendAll();
+        }}
+      />
+    ) : null;
+
   const header = (
     <>
+      {sendAllInList && sendAllButton ? <View className="px-5 pt-2">{sendAllButton}</View> : null}
+      {delivery.available ? (
+        <DirectDeliveryCard
+          target={target}
+          workflow={workflow}
+          disabled={delivery.offReason !== null || workflow === null}
+          statusLine={delivery.statusLine}
+        />
+      ) : null}
       {workflow?.isHeld && queuedRuns.length > 0 ? (
         <View className="gap-2 px-5 py-3">
           <Text className="text-sm text-foreground-muted">
@@ -313,7 +333,7 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
           </Text>
           <Button
             label={gt`Resume queue`}
-            disabled={workspaceMissing || resuming || busyRunId !== null}
+            disabled={workspaceMissing || resuming || busyRunId !== null || sending}
             onPress={async () => {
               if (workspaceMissing || busyRef.current) return;
               busyRef.current = true;
@@ -401,6 +421,7 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
               : gt`Queued (${{ count: String(queuedRuns.length) }})`
           }
           onClose={() => navigation.goBack()}
+          trailing={sendAllInList ? undefined : sendAllButton}
         />
         <ScreenContent>{content}</ScreenContent>
       </View>
@@ -576,13 +597,9 @@ function QueueRow(props: {
               onPress={afterTouch(() => act("steer"))}
               className="shrink-0 justify-center self-stretch pl-4 active:opacity-70 disabled:opacity-40"
             >
-              <View className="min-h-9 flex-row items-center gap-1.5 rounded-full bg-primary px-4">
-                <SymbolView
-                  name="arrow.up"
-                  size={13}
-                  tintColorClassName="accent-primary-foreground"
-                />
-                <Text className="font-t3-medium text-sm text-primary-foreground">
+              <View className="min-h-9 flex-row items-center gap-1.5 rounded-full bg-subtle px-4">
+                <SymbolView name="arrow.up" size={13} tintColorClassName="accent-primary-text" />
+                <Text className="font-t3-medium text-sm text-primary-text">
                   <T>Send now</T>
                 </Text>
               </View>

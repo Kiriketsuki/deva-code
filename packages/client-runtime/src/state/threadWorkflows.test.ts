@@ -1,3 +1,4 @@
+import { mSource } from "gt-i18n";
 import { describe, expect, it } from "vite-plus/test";
 import { RunId, type OrchestrationV2ThreadProjection } from "@deva/contracts";
 
@@ -6,6 +7,7 @@ import {
   deriveThreadQueueWorkflowState,
   resolveLatestMergeBackRun,
   queuedRunMoves,
+  sentQueueText,
   threadCanSteer,
   threadSupportsProviderHandoff,
 } from "./threadWorkflows.ts";
@@ -34,6 +36,28 @@ const capabilities = (input?: {
   }) as never;
 
 describe("thread workflows", () => {
+  it.each([
+    [{ sent: 12, left: 0, started: false }, "12 sent."],
+    [{ sent: 12, left: 2, started: false }, "12 sent. The rest waits for the next turn."],
+    [{ sent: 0, left: 2, started: false }, "The messages wait for the next turn."],
+    [{ sent: 0, left: 5, started: true }, "The queue started."],
+    [{ sent: 0, left: 0, started: false }, "No messages wait."],
+    [
+      { sent: 12, left: 5, started: false, stoppedBy: "turn_busy" },
+      "12 sent. The turn is busy now. The rest waits.",
+    ],
+    [
+      { sent: 0, left: 5, started: false, stoppedBy: "turn_ended" },
+      "The turn ended. The messages wait.",
+    ],
+    [
+      { sent: 0, left: 5, started: false, stoppedBy: "unsupported" },
+      "This agent takes no messages in a running turn. They wait for the next turn.",
+    ],
+  ] as const)("says what Send all did: %o", (result, text) => {
+    expect(mSource(sentQueueText(result))).toBe(text);
+  });
+
   it.each([
     ["queue only", { queued: true }, false, false, false],
     ["session still attaching", undefined, false, false, true],
@@ -210,6 +234,34 @@ describe("thread workflows", () => {
     expect(
       state.queuedRuns.map(({ run, stopBlocksPromotion }) => [run.id, stopBlocksPromotion]),
     ).toEqual([["queued", blocked]]);
+  });
+
+  it.each([
+    ["no session", undefined, false, false],
+    ["steering with reads", { supportsActiveSteering: true, reportsSteerReads: true }, true, false],
+    ["steering without reads", { supportsActiveSteering: true }, true, true],
+    ["no steering", { reportsSteerReads: true }, true, true],
+    [
+      "steering that stops tools",
+      {
+        supportsActiveSteering: true,
+        reportsSteerReads: true,
+        activeSteeringInterruptsTools: true,
+      },
+      true,
+      true,
+    ],
+  ])("knows what a provider takes in a running turn: %s", (_, turns, agentKnown, nextTurnOnly) => {
+    const state = deriveThreadQueueWorkflowState({
+      thread: { id: "thread", activeProviderThreadId: null },
+      turnItems: [],
+      runs: [],
+      messages: [],
+      providerThreads: [],
+      providerSessions: turns ? [{ id: "s", status: "ready", capabilities: { turns } }] : [],
+      providerTurns: [],
+    } as unknown as OrchestrationV2ThreadProjection);
+    expect(state).toMatchObject({ agentKnown, takesNextTurnOnly: nextTurnOnly });
   });
 
   it("reads each message a fixed number of times, however many messages wait", () => {
