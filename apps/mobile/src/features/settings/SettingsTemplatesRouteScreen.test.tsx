@@ -41,6 +41,7 @@ const { Children, mocks } = vi.hoisted(() => ({
     alert: vi.fn(),
     guarded: false,
     focused: true,
+    projectKey: null as string | null,
   },
 }));
 
@@ -198,7 +199,7 @@ vi.mock("./settings-environment-filter", () => ({
       (entry) => (entry as { connection: { phase: string } }).connection.phase === "connected",
     ),
     projectGroups: [],
-    selectedProjectKey: null,
+    selectedProjectKey: mocks.projectKey,
     selectedIds: null,
   }),
 }));
@@ -376,6 +377,7 @@ describe("the pages for roles", () => {
     }
     mocks.writeSettings.mockResolvedValue(undefined);
     mocks.focused = true;
+    mocks.projectKey = null;
     mocks.threads = [];
     mocks.writable = new Set([localEnvId, remoteEnvId]);
   });
@@ -522,6 +524,31 @@ describe("the pages for roles", () => {
     expect(find("Delete")).toBeUndefined();
   });
 
+  it.each([
+    {
+      lock: "an organization",
+      reason: "Managed by Acme Corp.",
+      policy: { organization: "Acme Corp", lockedSettings: ["threadCustomRoles"] },
+      projectKey: null,
+    },
+    {
+      lock: "a selected project",
+      reason: "Roles belong to the machine. Select All projects to change them.",
+      policy: undefined,
+      projectKey: "project",
+    },
+  ])(
+    "shows the reason and no Save when $lock locks the roles",
+    ({ reason, policy, projectKey }) => {
+      mocks.projectKey = projectKey;
+      openRole(own, withRole, policy ? { managedPolicy: policy } : {});
+      expect(text()).toContain(reason);
+      expect(field("Role prompt").disabled).toBe(true);
+      expect(find("Save")).toBeUndefined();
+      expect(find("Delete")).toBeUndefined();
+    },
+  );
+
   it("says that a computer has no connection", () => {
     connect(withRole, { phase: "offline" });
     show(<SettingsTemplatesRouteScreen />);
@@ -542,17 +569,20 @@ describe("the pages for roles", () => {
     await press("Save");
     expect(text()).toContain("The connection dropped before this finished.");
     expect(field("Role prompt").value).toBe("Write docs.");
+    // The ID comes from the first try, so a new name never makes a second role.
+    type("Name", "Guide");
     // The next one does, but its reply gets lost.
     answer("lost");
     await press("Save");
     expect(mocks.goBack).not.toHaveBeenCalled();
     type("Role prompt", "Write good docs.");
+    type("Name", "Guides");
     answer("arrives");
     await press("Save");
     expect(mocks.goBack).toHaveBeenCalledOnce();
     expect(Object.keys(server().environmentTemplates)).toEqual(["docs-1234abcd"]);
     expect(server().threadCustomRoles).toMatchObject([
-      { id: "docs-1234abcd", name: "Docs", prompt: "Write good docs." },
+      { id: "docs-1234abcd", name: "Guides", prompt: "Write good docs." },
     ]);
   });
 
