@@ -1,5 +1,6 @@
 import {
   EnvironmentId,
+  ProjectId,
   ProviderInstanceId,
   RunId,
   THREAD_GROUP_MAX_DEPTH,
@@ -13,6 +14,7 @@ import {
 } from "@deva/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
+import { filterVisibleThreadListThreads } from "./threadList.ts";
 import {
   buildThreadGroupTree,
   canNestThreadGroup,
@@ -983,6 +985,31 @@ describe("threadTopology", () => {
         ...overrides,
       };
     }
+
+    it("an idle helper row adds no visible row and no count to its parent", () => {
+      // The server sends such a row while the helper has an open item.
+      const rootThreadId = ThreadId.make("p-items");
+      const base = { archivedAt: null, projectId: ProjectId.make("project") };
+      const parent = {
+        ...makeCoordThread(rootThreadId),
+        ...base,
+        lineage: { parentThreadId: null, rootThreadId, relationshipToParent: null },
+      };
+      const helper = {
+        ...makeCoordThread("c-items"),
+        ...base,
+        lineage: {
+          parentThreadId: rootThreadId,
+          rootThreadId,
+          relationshipToParent: "subagent" as const,
+        },
+      };
+      const parentKey = `${ENV_A}:${rootThreadId}`;
+      expect(filterVisibleThreadListThreads([parent, helper])).toEqual([parent]);
+      expect(resolveThreadCoordinationStates([parent, helper]).get(parentKey)).toEqual(
+        resolveThreadCoordinationStates([parent]).get(parentKey),
+      );
+    });
 
     it("resolves all 6 coordination statuses with exact precedence", () => {
       const parentAttention = makeCoordThread("p-attn", {

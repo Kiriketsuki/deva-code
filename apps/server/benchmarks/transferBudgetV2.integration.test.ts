@@ -56,6 +56,7 @@ import * as SqlitePersistence from "../src/persistence/Sqlite.ts";
 import * as OrchestrationCommandReceipts from "../src/persistence/OrchestrationCommandReceipts.ts";
 import * as OrchestrationEventStore from "../src/persistence/OrchestrationEventStore.ts";
 import * as CommandReceiptStore from "../src/orchestration-v2/CommandReceiptStore.ts";
+import * as CoordinatorQueueService from "../src/orchestration-v2/CoordinatorQueueService.ts";
 import * as EventSink from "../src/orchestration-v2/EventSink.ts";
 import * as LegacyV1ThreadImporter from "../src/orchestration-v2/legacy/LegacyV1ThreadImporter.ts";
 import * as ProjectionStore from "../src/orchestration-v2/ProjectionStore.ts";
@@ -241,6 +242,9 @@ const makeLayerServices = (provider: ProviderDriverKind) => {
     layerRuntime,
     ProjectStore.layer,
     OrchestrationEventStore.layer,
+    CoordinatorQueueService.layer.pipe(
+      Layer.provide(Layer.mergeAll(layerManagement, layerConfig, NodeCrypto.layerSecureRandom)),
+    ),
     Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
       getEnvironmentId: Effect.succeed(EnvironmentId.make("transfer-test")),
     }),

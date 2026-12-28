@@ -144,6 +144,7 @@ import {
   JAVASCRIPT_TRIM_WHITESPACE,
 } from "./deferredCommandMessage.ts";
 import { cjkSearchPairs, readableSearchText } from "./messageSearchIndex.ts";
+import { openItemThreadIdsSql } from "./openItemThreads.ts";
 import {
   isFoldableTurnItemCandidate,
   isFoldableWorkItem,
@@ -736,6 +737,8 @@ export interface ActiveShellIndexEntry extends Pick<
   readonly mayBeLive: boolean;
   /** Whether it delegated a task to a linked environment, whose clients nest that task under it. */
   readonly hasRemoteTasks: boolean;
+  /** Whether the "Needs You" list shows an open item of it. */
+  readonly hasOpenItem: boolean;
 }
 
 /** What thread listings filter and order an active thread by, without building its shell. */
@@ -13596,6 +13599,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         readonly snoozed_until: string | null;
         readonly may_be_live: number;
         readonly has_remote_tasks: number;
+        readonly has_open_item: number;
       }>`
         SELECT
           t.thread_id,
@@ -13623,7 +13627,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             WHERE subagent.origin = 'app_owned'
               AND subagent.child_thread_id IS NULL
               AND json_type(subagent.payload_json, '$.remoteChild') = 'object'
-          ) AS has_remote_tasks
+          ) AS has_remote_tasks,
+          t.thread_id IN (${openItemThreadIdsSql(sql)}) AS has_open_item
         FROM orchestration_v2_projection_threads t
         WHERE t.deleted_at IS NULL
           AND t.archived_at IS NULL
@@ -13652,6 +13657,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         snoozedUntil: row.snoozed_until === null ? null : DateTime.makeUnsafe(row.snoozed_until),
         mayBeLive: row.may_be_live === 1,
         hasRemoteTasks: row.has_remote_tasks === 1,
+        hasOpenItem: row.has_open_item === 1,
       }));
     }, Effect.mapError(shellSnapshotReadError));
 
