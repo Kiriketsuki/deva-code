@@ -98,6 +98,7 @@ import { ScreenContent } from "../../components/ui/ScreenContent";
 import { SelectionRow } from "../../components/ui/SelectionRow";
 import { SheetHeader } from "../../components/ui/SheetHeader";
 import { useBarOverlap } from "../../components/ui/useBarInset";
+import { useHardwareBack } from "../../lib/backHandler";
 import { useQuietThreadShell } from "../../state/entities";
 import { serverEnvironment } from "../../state/server";
 import { threadConstitutionEnvironment } from "../../state/threadConstitution";
@@ -362,6 +363,11 @@ function ConstitutionEditor({
               ? gt`Rules for this thread`
               : gt`Constitution`;
   const close = () => (page === "home" || focusSection ? navigation.goBack() : setPage("home"));
+  // Without this, Android Back leaves the whole sheet from an inner page.
+  useHardwareBack(page !== "home" && !focusSection, () => {
+    setPage("home");
+    return true;
+  });
   const fail = (reason: NonNullable<WorkingCopy["failure"]>) => {
     registry.update(workingCopy(key), (current) => ({
       ...current,
@@ -748,14 +754,16 @@ function ConstitutionEditor({
                       label={gt`Save as my own role`}
                       disabled={!editable}
                       onPress={() => {
-                        selectSettingsEnvironment?.(environmentId);
-                        navigation.navigate("SettingsTemplates", {
-                          seed: {
-                            environmentId,
-                            template,
-                            threadRole: draft.threadRole,
-                            prompt: draft.promptSnapshot,
-                            deny: customRole?.deny ?? [],
+                        navigation.navigate("SettingsRole", {
+                          environmentId,
+                          role: {
+                            kind: "copy",
+                            source: template,
+                            permissions: {
+                              baseRole: draft.threadRole,
+                              prompt: draft.promptSnapshot,
+                              deny: customRole?.deny ?? [],
+                            },
                           },
                         });
                       }}

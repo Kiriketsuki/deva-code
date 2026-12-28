@@ -581,53 +581,30 @@ describe("SettingsServerControlsRouteScreen", () => {
         const title = element.getAttribute("data-title");
         return title === null ? [] : [title];
       });
-    const type = (input: HTMLInputElement, text: string) =>
-      act(() => {
-        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
-          input,
-          text,
-        );
-        input.dispatchEvent(new Event("input", { bubbles: true }));
-      });
 
     it("opens Rules from the Threads page", () => {
       act(() => root.render(<SettingsThreadsRouteScreen />));
       const row = control('[data-action-row="Rules"]');
-      expect(row.dataset.description).toBe("Merge rules and Role defaults.");
+      expect(row.dataset.description).toBe("Merge rules and local merge guard.");
       act(() => row.click());
       expect(mocks.navigate).toHaveBeenCalledExactlyOnceWith("SettingsGovernance");
     });
 
     it("names the Rules screen, its sections and the selected machine", () => {
       mocks.targets = [environment("local", "Local"), environment("remote", "Remote")];
-      mocks.targets[0]!.serverConfig.settings.threadCustomRoles = [
-        { id: "release-orch", name: "Release Orch", baseRole: "worker", deny: [], prompt: "" },
-      ];
       act(() => root.render(<SettingsGovernanceRouteScreen route={{ params: undefined }} />));
 
       expect(
         container.querySelector("[data-screen-title]")?.getAttribute("data-screen-title"),
       ).toBe("Rules");
       expect(container.textContent).toContain("Changes here apply to Local only.");
-      expect(sectionTitles()).toEqual([
-        "Merge rules",
-        "Owners",
-        "Role defaults",
-        "Release Orch, Base role: Worker",
-        "New custom role",
-      ]);
+      expect(sectionTitles()).toEqual(["Merge rules", "Owners"]);
       const mergeRules = section("Merge rules")!;
       expect(mergeRules.dataset.footer).toBe(
         "While paused, Deva Code on Local merges nothing into the default branch or a protected branch. This includes merges that you approve. Merges on GitHub still work. Each Owner keeps its saved rule.",
       );
       expect(mergeRules.textContent).toContain("Active on Local");
       expect(section("Owners")!.textContent).toContain("No Owner threads on this machine.");
-      expect(section("Role defaults")!.dataset.footer).toBe(
-        "Role prompts give new threads their starting instructions. Each thread keeps its copy until you sync it from the default.",
-      );
-      expect(container.querySelector('input[aria-label="Owner default prompt"]')).not.toBeNull();
-      expect(container.querySelector('input[aria-label="Release Orch prompt"]')).not.toBeNull();
-      expect(container.querySelector('input[aria-label="Custom role name"]')).not.toBeNull();
     });
 
     it("lists active then settled Owner rows for the selected machine and opens their Constitution", () => {
@@ -1105,51 +1082,6 @@ describe("SettingsServerControlsRouteScreen", () => {
       });
     });
 
-    it("names the Base role choices and saves the chosen role", async () => {
-      act(() => root.render(<SettingsGovernanceRouteScreen route={{ params: undefined }} />));
-      expect(
-        [...container.querySelectorAll('[role="radio"]')].map((radio) =>
-          radio.getAttribute("aria-label"),
-        ),
-      ).toEqual([
-        "Base role: None",
-        "Base role: Owner",
-        "Base role: Orch",
-        "Base role: Worker",
-        "Base role: Reviewer",
-        "Base role: Answerer",
-      ]);
-      expect(section("New custom role")!.dataset.footer).toBe(
-        "A named role extends one built-in role, its Base role. Deny toggles can only remove authority, never add it.",
-      );
-      type(
-        container.querySelector<HTMLInputElement>('input[aria-label="New custom role name"]')!,
-        "Release Manager",
-      );
-      act(() => control('[role="radio"][aria-label="Base role: Owner"]').click());
-      await act(async () =>
-        [...container.querySelectorAll<HTMLButtonElement>("button")]
-          .find((button) => button.textContent === "Add custom role")!
-          .click(),
-      );
-      expect(mocks.updateSettings).toHaveBeenCalledExactlyOnceWith({
-        environmentId: "local",
-        input: {
-          patch: {
-            threadCustomRoles: [
-              {
-                id: expect.any(String),
-                name: "Release Manager",
-                baseRole: "owner",
-                deny: [],
-                prompt: "",
-              },
-            ],
-          },
-        },
-      });
-    });
-
     it("names the Settlement rows and the day input", async () => {
       mocks.targets[0]!.serverConfig.settings.sidebarAutoSettleAfterDays = 7;
       act(() => root.render(<SettingsThreadsRouteScreen />));
@@ -1193,8 +1125,6 @@ describe("SettingsServerControlsRouteScreen", () => {
       // Web names for the fields on this page.
       "Rules",
       "Merge rules",
-      "Role defaults",
-      "Base role",
       "Local merge guard",
       "Pause main merges",
       "Resume main merges",
@@ -1222,9 +1152,6 @@ describe("SettingsServerControlsRouteScreen", () => {
       "Inactive days",
       "Days before auto-settle",
       "settle",
-      "role prompts",
-      "custom roles",
-      "thread roles",
     ])("finds the Threads page for %s", (query) => {
       expect(searchResults(query)).toEqual(["Threads"]);
     });

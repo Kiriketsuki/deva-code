@@ -1,7 +1,8 @@
 import {
+  describeOwnRole,
+  isRoleOnEachMachine,
   listBuiltInRoles,
   listOwnRoles,
-  type OwnRole,
 } from "@deva/client-runtime/state/constitution-settings";
 import { groupTemplateTiles } from "@deva/client-runtime/state/constitution-role";
 import {
@@ -22,7 +23,7 @@ import type { ReactNode } from "react";
 
 import { serverEnvironment } from "../../state/server";
 import { renderRoleIcon } from "../chat/RolePicker";
-import { formatRoleAuthority, resolveThreadRoleLabel } from "../chat/threadRoleCopy";
+import { formatRoleAuthority } from "../chat/threadRoleCopy";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import {
@@ -94,15 +95,12 @@ function DefaultRole() {
   const current = settings.defaultEnvironmentTemplateId;
   const shown = resolveEnvironmentTemplateById(settings, current) ?? roles[0];
   const projectScoped = scope.kind === "project" || scope.kind === "checkout";
-  // An old own role can have the ID of a built-in role, so the same ID on two machines can name
-  // two roles. A machine without the role would start its threads with other tools.
-  const everyMachineHas = (id: string) => {
-    const role = resolveEnvironmentTemplateById(settings, id);
-    return targets.every((target) => {
-      const found = resolveEnvironmentTemplateById(target.settings, id);
-      return found?.name === role?.name && found?.builtIn === role?.builtIn;
-    });
-  };
+  const everyMachineHas = (id: string) =>
+    isRoleOnEachMachine(
+      settings,
+      targets.map((target) => target.settings),
+      id,
+    );
   const offered = roles.filter((role) => everyMachineHas(role.id));
   const mixed = differs || !everyMachineHas(current);
 
@@ -190,20 +188,6 @@ function RoleSections({ environmentId }: { readonly environmentId: EnvironmentId
   });
   const ownRoles = listOwnRoles(settings);
   const builtInRoles = listBuiltInRoles(settings);
-  const describeOwn = (role: OwnRole) => {
-    if (role.tools && role.permissions) {
-      return (
-        role.tools.description.trim() ||
-        gt`Based on ${{ role: resolveThreadRoleLabel(role.permissions.baseRole, m) }}`
-      );
-    }
-    if (role.canComplete) {
-      return role.tools ? gt`This role has no permissions yet.` : gt`This role has no tools yet.`;
-    }
-    return role.tools
-      ? gt`This role has an old ID and cannot get permissions.`
-      : gt`This role has an old ID and cannot get tools.`;
-  };
 
   return (
     <>
@@ -257,7 +241,7 @@ function RoleSections({ environmentId }: { readonly environmentId: EnvironmentId
               key={role.id}
               id={role.id}
               name={role.name}
-              sentence={describeOwn(role)}
+              sentence={describeOwnRole(role, m)}
               authority={
                 role.permissions
                   ? resolveEffectiveAuthority(role.permissions.baseRole, role.permissions)
