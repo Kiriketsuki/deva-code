@@ -436,16 +436,12 @@ export function markdownWithoutEmbeds(markdown: string): string {
     } else if (node.type === "image" || node.type === "imageReference") {
       const target = node.type === "image" ? node.url : node.identifier;
       const label = literalMarkdown(node.alt?.trim() || target);
-      const link =
-        node.type === "image"
-          ? `[${label}](${markdownDestination(target)})`
-          : `[${label}][${target}]`;
+      const address = node.type === "image" ? `(${markdownDestination(target)})` : `[${target}]`;
       if (!inLink && bangBefore(source, start))
         edits.push({ start: start - 1, end: start, content: "\\!" });
-      edits.push({ start, end, content: inLink ? label : link });
+      edits.push({ start, end, content: inLink ? label : `[${label}]${address}` });
     } else if ("children" in node) {
-      const holdsBlocks =
-        node.type === "root" || node.type === "blockquote" || node.type === "listItem";
+      const holdsBlocks = ["root", "blockquote", "listItem"].includes(node.type);
       const isLink = inLink || node.type === "link" || node.type === "linkReference";
       for (const child of node.children) visit(child, isLink, holdsBlocks);
     }
