@@ -9,6 +9,7 @@ import type {
 } from "@deva/contracts";
 import { diffArrays } from "diff";
 import { Atom, type AtomRegistry } from "effect/reactivity";
+import emojiRegex from "emoji-regex";
 
 import { scopedThreadKey, scopeThreadRef } from "../environment/scoped.ts";
 import { isCoordinatorQueueConflictError } from "./coordinatorQueueItems.ts";
@@ -43,16 +44,37 @@ export interface ConstitutionChange {
 const CONTEXT_LINES = 2;
 /** The time of a comparison grows with the square of its edits. */
 const MAX_EDITS = 1_500;
+const MAX_COMPARE_MS = 300;
 
 // An agent wrote the text. These characters can hide a part of it or show it in another order.
-const HIDDEN_CHARACTERS =
-  /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u061c\u115f\u1160\u180e\u200b\u200e\u200f\u2028-\u202e\u2060-\u206f\u3164\ufeff\uffa0\ufff9-\ufffb\u{e0000}-\u{e0fff}]/gu;
+const HIDDEN =
+  "[\\u0000-\\u0008\\u000b-\\u001f\\u007f-\\u009f\\u00ad\\u034f\\u061c\\u115f\\u1160\\u17b4\\u17b5\\u180b-\\u180f\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u206f\\u3164\\ufe00-\\ufe0f\\ufeff\\uffa0\\ufff9-\\ufffb\\u{1d173}-\\u{1d17a}\\u{e0000}-\\u{e0fff}]";
+const HAS_HIDDEN = new RegExp(HIDDEN, "u");
+/** Scripts whose letters take another shape with one joiner or non-joiner between them. */
+const JOINING = `[${"Arabic Syriac Nko Mongolian Devanagari Bengali Gurmukhi Gujarati Oriya Tamil Telugu Kannada Malayalam Sinhala Khmer Myanmar"
+  .split(" ")
+  .map((script) => `\\p{Script=${script}}`)
+  .join("")}]`;
+const NEEDED_OR_HIDDEN = new RegExp(
+  `(?<=${JOINING})([\\u200c\\u200d])(?=${JOINING})|${HIDDEN}`,
+  "gu",
+);
 
-export function markHiddenCharacters(text: string): string {
-  return text.replace(
-    HIDDEN_CHARACTERS,
-    (character) => `[U+${character.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}]`,
+const markOutsideEmoji = (text: string) =>
+  text.replace(
+    NEEDED_OR_HIDDEN,
+    (character, needed?: string) =>
+      needed ?? `[U+${character.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}]`,
   );
+
+/** Shows hidden characters as text. A real emoji and a joined word keep the ones they need. */
+export function markHiddenCharacters(text: string): string {
+  if (!HAS_HIDDEN.test(text)) return text;
+  const emoji = text.match(emojiRegex()) ?? [];
+  return text
+    .split(emojiRegex())
+    .map((part, index) => markOutsideEmoji(part) + (emoji[index] ?? ""))
+    .join("");
 }
 
 const linesOf = (text: string) => (text === "" ? [] : text.split("\n"));
@@ -61,7 +83,10 @@ const linesOf = (text: string) => (text === "" ? [] : text.split("\n"));
 export function constitutionChange(before: string, after: string): ConstitutionChange {
   const oldLines = linesOf(before);
   const newLines = linesOf(after);
-  const parts = diffArrays(oldLines, newLines, { maxEditLength: MAX_EDITS });
+  const parts = diffArrays(oldLines, newLines, {
+    maxEditLength: MAX_EDITS,
+    timeout: MAX_COMPARE_MS,
+  });
   const all = parts ?? [
     { removed: true, added: false, value: oldLines, count: oldLines.length },
     { removed: false, added: true, value: newLines, count: newLines.length },

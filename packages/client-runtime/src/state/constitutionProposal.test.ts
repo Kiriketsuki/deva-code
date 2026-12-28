@@ -1,5 +1,5 @@
 import { NonNegativeInt, ThreadId, type CoordinatorNeedsYouItem } from "@deva/contracts";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
   constitutionChange,
@@ -71,6 +71,19 @@ describe("constitutionChange", () => {
     expect(lines).toHaveLength(8_001 + 2_000);
     expect(constitutionChange("One", "Two").whole).toBe(false);
   });
+
+  it("gives the same result when the comparison takes too much time", () => {
+    // Each look at the clock is one minute later than the one before.
+    let minutes = 0;
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => (minutes += 1) * 60_000);
+    try {
+      const { lines, whole } = constitutionChange("One\nTwo\nThree", "One\n2\nThree\nFour");
+      expect(whole).toBe(true);
+      expect(show(lines)).toEqual(["-One", "-Two", "-Three", "+One", "+2", "+Three", "+Four"]);
+    } finally {
+      clock.mockRestore();
+    }
+  });
 });
 
 describe("markHiddenCharacters", () => {
@@ -80,9 +93,40 @@ describe("markHiddenCharacters", () => {
     );
   });
 
-  it("keeps normal text, tabs and joined emoji", () => {
-    const text = "\tÜber 規則 مرحبا \u{1F468}\u200D\u{1F4BB} e\u0301";
+  it.each([
+    ["accents, scripts and tabs", "\tÜber 規則 مرحبا e\u0301"],
+    ["a family", "\u{1F468}\u200D\u{1F469}\u200D\u{1F467}\u200D\u{1F466}"],
+    ["a skin tone and a job", "\u{1F469}\u{1F3FD}\u200D\u{1F4BB}"],
+    ["a red heart, a keycap and a flag", "\u2764\uFE0F 1\uFE0F\u20E3 \u{1F1F8}\u{1F1EC}"],
+    ["a Persian word", "\u0645\u06CC\u200C\u062E\u0648\u0627\u0647\u0645"],
+    ["a Sinhala word", "\u0DC1\u0DCA\u200D\u0DBB\u0DD3"],
+  ])("keeps %s", (_name, text) => {
     expect(markHiddenCharacters(text)).toBe(text);
+  });
+
+  it.each([
+    ["\u200C", "200C"],
+    ["\u200D", "200D"],
+    ["\uFE00", "FE00"],
+    ["\uFE0F", "FE0F"],
+    ["\u034F", "034F"],
+    ["\u17B4", "17B4"],
+    ["\u17B5", "17B5"],
+    ["\u180B", "180B"],
+    ["\u180D", "180D"],
+    ["\u180F", "180F"],
+    ["\u{1D173}", "1D173"],
+    ["\u{1D17A}", "1D17A"],
+    ["\u{E0101}", "E0101"],
+  ])("marks a single hidden character %# in a Latin word", (character, code) => {
+    expect(markHiddenCharacters(`mer${character}ge`)).toBe(`mer[U+${code}]ge`);
+  });
+
+  it("marks each run, also next to an emoji and between joining letters", () => {
+    expect(markHiddenCharacters("a\uFE00\uFE01\u200Db")).toBe("a[U+FE00][U+FE01][U+200D]b");
+    expect(markHiddenCharacters("\u0645\u200C\u200C\u0646")).toBe("\u0645[U+200C][U+200C]\u0646");
+    expect(markHiddenCharacters("\u2764\uFE0F\uFE0F\uFE01")).toBe("\u2764\uFE0F[U+FE0F][U+FE01]");
+    expect(markHiddenCharacters("\u{1F468}\u200D now")).toBe("\u{1F468}[U+200D] now");
   });
 });
 

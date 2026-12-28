@@ -38,6 +38,9 @@ const mocks = vi.hoisted(() => ({
     onScroll?: (event: object) => void;
     scrollEventThrottle?: number;
   },
+  marker: undefined as undefined | ((event: object) => void),
+  /** The handlers of each button in the last render. */
+  buttons: new Map<string, { onPressIn?: () => void; onPress: () => void }>(),
 }));
 
 type Children = { children?: ReactNode };
@@ -50,9 +53,16 @@ vi.mock("react-native", () => ({
     announceForAccessibilityWithOptions: (text: string) => mocks.announce(text),
   },
   useWindowDimensions: () => ({ width: 390, height: 844, scale: 2, fontScale: mocks.fontScale }),
-  View: ({ children, accessibilityLabel }: Children & { accessibilityLabel?: string }) => (
-    <div aria-label={accessibilityLabel}>{children}</div>
-  ),
+  View: (
+    props: Children & {
+      accessibilityLabel?: string;
+      className?: string;
+      onLayout?: (event: object) => void;
+    },
+  ) => {
+    if (props.className === "absolute bottom-0") mocks.marker = props.onLayout;
+    return <div aria-label={props.accessibilityLabel}>{props.children}</div>;
+  },
   ScrollView: (props: Children & typeof mocks.scroll) => {
     mocks.scroll = props;
     return <section>{props.children}</section>;
@@ -64,17 +74,20 @@ vi.mock("react-native", () => ({
       onPress: () => void;
       onPressIn?: () => void;
     },
-  ) => (
-    <button
-      type="button"
-      disabled={props.disabled}
-      aria-label={props.accessibilityLabel}
-      onMouseDown={props.onPressIn}
-      onClick={props.onPress}
-    >
-      {props.children}
-    </button>
-  ),
+  ) => {
+    if (props.accessibilityLabel) mocks.buttons.set(props.accessibilityLabel, props);
+    return (
+      <button
+        type="button"
+        disabled={props.disabled}
+        aria-label={props.accessibilityLabel}
+        onMouseDown={props.onPressIn}
+        onClick={props.onPress}
+      >
+        {props.children}
+      </button>
+    );
+  },
 }));
 vi.mock("../../state/coordinatorQueues", () => ({
   coordinatorQueuesEnvironment: {},
@@ -240,6 +253,26 @@ async function setup(
         target.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
         target.click();
       }),
+    /** The finger goes down on a button. */
+    press: (label: string) => act(async () => mocks.buttons.get(label)!.onPressIn?.()),
+    /** The finger goes up. React Native does not look at `disabled` here, as a browser does. */
+    release: (label: string) => act(async () => mocks.buttons.get(label)!.onPress()),
+    /** The heights that the phone reports for the lines on the screen now. */
+    measure: (view: number, lines: number) =>
+      act(async () => {
+        mocks.scroll.onLayout!({ nativeEvent: { layout: { height: view } } });
+        mocks.marker!({ nativeEvent: { layout: { y: lines, height: 0 } } });
+      }),
+    scroll: (y: number, content: number, view = 250) =>
+      act(async () =>
+        mocks.scroll.onScroll!({
+          nativeEvent: {
+            contentOffset: { y },
+            contentSize: { height: content },
+            layoutMeasurement: { height: view },
+          },
+        }),
+      ),
     type: (value: string) =>
       act(async () => {
         const input = container.querySelector("textarea")!;
@@ -477,6 +510,19 @@ describe("ConstitutionProposalCard", () => {
     expect(card.button(APPLY).disabled).toBe(false);
   });
 
+  it("lets the person write without a connection, and sends only after it is back", async () => {
+    using card = await setup();
+    await card.connect(null);
+    await card.tap("Change it");
+    await card.type("Keep the first rule.");
+    expect(card.button("Send to the helper").disabled).toBe(true);
+    await card.tap("Send to the helper");
+    expect(card.sent()).toEqual([]);
+    await card.connect(0);
+    expect(card.container.querySelector("textarea")!.value).toBe("Keep the first rule.");
+    expect(card.button("Send to the helper").disabled).toBe(false);
+  });
+
   it("is read-only without the right to answer", async () => {
     using card = await setup(proposalItem(), {}, { canAnswer: false });
     expect(card.text()).toContain("This connection is read-only.");
@@ -496,37 +542,116 @@ describe("ConstitutionProposalCard", () => {
 
   it("keeps Apply off above the composer until the last line was on the screen", async () => {
     using card = await setup(proposalItem(), { maxHeight: 400 });
-    const scrollTo = vi.fn();
-    mocks.scroll.ref!.current = { scrollTo };
-    const measure = (view: number, content: number) =>
-      act(async () => {
-        mocks.scroll.onLayout!({ nativeEvent: { layout: { height: view } } });
-        mocks.scroll.onContentSizeChange!(300, content);
-      });
-    const scroll = (y: number) =>
-      act(async () =>
-        mocks.scroll.onScroll!({
-          nativeEvent: {
-            contentOffset: { y },
-            contentSize: { height: 900 },
-            layoutMeasurement: { height: 250 },
-          },
-        }),
-      );
     expect(mocks.scroll.scrollEventThrottle).toBeLessThan(17);
-    await measure(250, 900);
-    await scroll(300);
+    await card.measure(250, 900);
+    await card.scroll(300, 900);
     expect(card.button(APPLY).disabled).toBe(true);
     expect(card.text()).toContain("Read to the last line. Then you can apply it.");
-    await scroll(650);
-    await scroll(0);
+    await card.scroll(650, 900);
+    await card.scroll(0, 900);
     expect(card.button(APPLY).disabled).toBe(false);
+  });
 
-    await card.publish(proposalItem({ revision: 2 as never }));
-    expect(card.button(APPLY).disabled).toBe(true);
-    expect(scrollTo).toHaveBeenCalledWith({ y: 0, animated: false });
-    await measure(250, 200);
-    expect(card.button(APPLY).disabled).toBe(false);
+  describe("when a newer proposal arrives", () => {
+    const second = (extra = "") =>
+      proposalItem(
+        { revision: 2 as never },
+        { threadDoc: { before: "Ask first.", after: `Never ask.${extra}` } },
+      );
+    async function readFirst() {
+      const card = await setup(proposalItem(), { maxHeight: 400 });
+      const scrollTo = vi.fn();
+      mocks.scroll.ref!.current = { scrollTo };
+      await card.measure(250, 900);
+      await card.scroll(650, 900);
+      expect(card.button(APPLY).disabled).toBe(false);
+      return Object.assign(card, { scrollTo });
+    }
+
+    it("starts at its first line, with Apply off", async () => {
+      using card = await readFirst();
+      card.scrollTo.mockClear();
+      await card.publish(second());
+      expect(card.scrollTo).toHaveBeenCalledExactlyOnceWith({ y: 0, animated: false });
+      expect(card.button(APPLY).disabled).toBe(true);
+    });
+
+    it("ignores a late scroll event and an old height of the first proposal", async () => {
+      using card = await readFirst();
+      const oldMarker = mocks.marker!;
+      await card.publish(second());
+      await card.scroll(650, 900);
+      await act(async () => oldMarker({ nativeEvent: { layout: { y: 200, height: 0 } } }));
+      expect(card.button(APPLY).disabled).toBe(true);
+
+      // The new lines have the same height, and the last scroll event is still on its way.
+      await card.measure(250, 900);
+      await card.scroll(650, 900);
+      expect(card.button(APPLY).disabled).toBe(true);
+      await card.scroll(0, 900);
+      await card.scroll(650, 900);
+      expect(card.button(APPLY).disabled).toBe(false);
+    });
+
+    it("ignores an event with the height of fewer lines", async () => {
+      const long = { threadDoc: { before: "", after: numbered(40).join("\n") } };
+      using card = await setup(proposalItem({}, long), { maxHeight: 400 });
+      await card.measure(250, 900);
+      await card.tap("Show the other 10 lines");
+      await card.measure(250, 1_200);
+      await card.scroll(650, 900);
+      expect(card.button(APPLY).disabled).toBe(true);
+      await card.scroll(950, 1_200);
+      expect(card.button(APPLY).disabled).toBe(false);
+    });
+
+    it("needs no scroll when all lines fit", async () => {
+      using card = await readFirst();
+      await card.publish(second());
+      await card.measure(250, 200);
+      expect(card.button(APPLY).disabled).toBe(false);
+    });
+
+    it.each([
+      ["Apply", APPLY],
+      ["Discard", "Discard"],
+    ])("sends nothing for a finger that is down on %s", async (_name, label) => {
+      using card = await readFirst();
+      mocks.answer.mockReturnValue(saves(closedAs("apply")));
+      await card.press(label);
+      await card.publish(second());
+      // Everything else allows the tap: the lines fit, and the pause after a change is over.
+      await card.measure(250, 200);
+      card.wait(MERGE_ACTION_SETTLE_MS * 4);
+      await card.release(label);
+      expect(card.sent()).toEqual([]);
+
+      await card.press(label);
+      await card.release(label);
+      expect(card.sent()[0].input.items[0].expectedRevision).toBe(2);
+    });
+
+    it("does not send words that were for the first proposal", async () => {
+      using card = await setup(proposalItem(), {}, { words: "Shorter, please." });
+      await card.press("Send to the helper");
+      await card.publish(second());
+      card.wait(MERGE_ACTION_SETTLE_MS * 4);
+      await card.release("Send to the helper");
+      expect(card.sent()).toEqual([]);
+      expect(card.container.querySelector("textarea")!.value).toBe("Shorter, please.");
+    });
+  });
+
+  it("never applies lines that are out of sight, also when the press skips the button state", async () => {
+    using card = await setup(proposalItem(), { maxHeight: 400 });
+    await card.measure(250, 900);
+    // A screen reader sends no start of the press.
+    await card.release(APPLY);
+    expect(card.sent()).toEqual([]);
+    await card.scroll(650, 900);
+    mocks.answer.mockReturnValue(saves(closedAs("apply")));
+    await card.release(APPLY);
+    expect(card.sent()).toHaveLength(1);
   });
 
   it("shows the text field and Send when the keyboard takes room", async () => {

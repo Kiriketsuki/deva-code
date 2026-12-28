@@ -262,17 +262,23 @@ function ProposalCard({
   const [guard] = useState(() => createMergeActionTapGuard());
   const layoutRef = useRef<{ readonly height: number; readonly y: number } | null>(null);
   const scrollRef = useRef<ScrollViewInstance>(null);
+  // `fresh`: the scroll view was at the start of this version, so its events belong to this version.
+  const placeRef = useRef({ y: 0, fresh: true });
   // oxlint-disable-next-line deva/no-unreasoned-state-sync -- starts the imperative timer of the tap guard and shows the start of a newer proposal
   useLayoutEffect(() => {
     guard.syncKeys(version);
+    placeRef.current = { ...placeRef.current, fresh: placeRef.current.y <= END_TOLERANCE };
     scrollRef.current?.scrollTo({ y: 0, animated: false });
   }, [guard, version]);
   // The buttons stay under the scrolling change, so the end of the change can be out of sight.
   const pinned = maxHeight !== undefined && !work.editing && fontScale <= PINNED_MAX_FONT_SCALE;
-  const [heights, setHeights] = useState({ view: 0, content: 0 });
-  const [endSeen, setEndSeen] = useState<string | null>(null);
   const linesKey = `${version}:${shown}`;
-  const fits = heights.content > 0 && heights.content <= heights.view + END_TOLERANCE;
+  const [viewHeight, setViewHeight] = useState(0);
+  const [measured, setMeasured] = useState({ linesKey: "", height: 0 });
+  const [endSeen, setEndSeen] = useState<string | null>(null);
+  /** The height of the lines on the screen now, or null while only an older height is there. */
+  const linesHeight = measured.linesKey === linesKey ? measured.height : null;
+  const fits = linesHeight !== null && linesHeight <= viewHeight + END_TOLERANCE;
   const unread = left > 0 || (pinned && !fits && endSeen !== linesKey);
   const focused = useRef(false);
 
@@ -295,7 +301,8 @@ function ProposalCard({
 
   const off = !canAnswer || offline || locked || snapshot === null;
   const decide = (choice: ConstitutionProposalChoice) => {
-    if (off) return;
+    // A press that began earlier gets here also when its button is off now.
+    if (off || (choice === "apply" && unread)) return;
     void answerConstitutionProposal(registry, {
       environmentId,
       item,
@@ -305,11 +312,32 @@ function ProposalCard({
       formatError: (error) => errorDisplayMessage(error, m) ?? gt`Could not save your decision.`,
     });
   };
+  // A screen reader presses without a start, and at once, so null counts as this version.
+  const pressedRef = useRef<string | null>(null);
+  const pressStart = () => {
+    pressedRef.current = version;
+  };
+  const pressCancel = () => {
+    pressedRef.current = null;
+  };
+  /** False when the proposal changed under the finger. */
+  const pressEnd = () => {
+    const pressed = pressedRef.current;
+    pressCancel();
+    return pressed === null || pressed === version;
+  };
   const guarded = (choice: ConstitutionProposalChoice) => ({
-    onPressIn: () => void guard.beginPress(undefined, layoutGuard?.isBlocked()),
-    onPressCancel: guard.cancelPress,
+    onPressIn: () => {
+      pressStart();
+      guard.beginPress(undefined, layoutGuard?.isBlocked());
+    },
+    onPressCancel: () => {
+      pressCancel();
+      guard.cancelPress();
+    },
     onPress: () => {
-      if (guard.allowPressAction(undefined, layoutGuard?.isBlocked())) decide(choice);
+      const settled = guard.allowPressAction(undefined, layoutGuard?.isBlocked());
+      if (pressEnd() && settled) decide(choice);
     },
   });
   const revealEditor = () => {
@@ -388,7 +416,11 @@ function ProposalCard({
           label={gt`Send to the helper`}
           loading={running && command.choice === "change"}
           disabled={off || !work.words.trim()}
-          onPress={() => decide("change")}
+          onPressIn={pressStart}
+          onPressCancel={pressCancel}
+          onPress={() => {
+            if (pressEnd()) decide("change");
+          }}
         />
         <Button
           size="large"
@@ -508,20 +540,33 @@ function ProposalCard({
             // From 17 ms on, Android drops events, and the end of the scroll can be one of them.
             scrollEventThrottle={16}
             onLayout={({ nativeEvent: { layout } }) => {
-              setHeights((latest) => ({ ...latest, view: layout.height }));
+              setViewHeight(layout.height);
               // The keyboard takes room after the focus.
               revealEditor();
             }}
-            onContentSizeChange={(_width, content) => {
-              setHeights((latest) => ({ ...latest, content }));
-              revealEditor();
-            }}
+            onContentSizeChange={revealEditor}
             onScroll={({ nativeEvent: { contentOffset, contentSize, layoutMeasurement } }) => {
-              const end = contentOffset.y + layoutMeasurement.height;
-              if (end >= contentSize.height - END_TOLERANCE) setEndSeen(linesKey);
+              const { y } = contentOffset;
+              const fresh = placeRef.current.fresh || y <= END_TOLERANCE;
+              placeRef.current = { y, fresh };
+              // A late event of older lines has their height.
+              const current =
+                linesHeight !== null && Math.abs(contentSize.height - linesHeight) <= END_TOLERANCE;
+              const end = y + layoutMeasurement.height >= contentSize.height - END_TOLERANCE;
+              if (fresh && current && end) setEndSeen(linesKey);
             }}
           >
-            {body}
+            <View className="gap-2">
+              {body}
+              {/* New lines get a new marker, so their height arrives also when it is the same. */}
+              <View
+                key={linesKey}
+                className="absolute bottom-0"
+                onLayout={({ nativeEvent: { layout } }) =>
+                  setMeasured({ linesKey, height: layout.y + layout.height })
+                }
+              />
+            </View>
             {pinned ? null : actions}
           </ScrollView>
           {pinned ? actions : null}
