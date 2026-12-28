@@ -3672,6 +3672,7 @@ export const OrchestrationV2Command = Schema.Union([
     settledAt: Schema.optional(Schema.DateTimeUtc),
     /** Only the server sets this: the parent that used the result of `expectedLatestRunId`. */
     settledByThreadId: Schema.optional(ThreadId),
+    /** Refuses the settle when a newer run, a queued run, a schedule or an open pull request exists. */
     expectedLatestRunId: Schema.optional(RunId),
   }),
   Schema.Struct({

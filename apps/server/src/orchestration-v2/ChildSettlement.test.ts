@@ -24,6 +24,7 @@ import * as NodeSqliteClient from "@deva/shared/nodeSqliteClient";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
@@ -146,6 +147,12 @@ const layerFileStores = layerStoresOf(
 interface Outside {
   terminalBusy: boolean;
   changedFiles: boolean;
+  /** How often the service asked git for changed files. */
+  statusReads?: number;
+  /** Git waits for this before it answers for the present folder of the process. */
+  slowGit?: Effect.Effect<void>;
+  /** Runs once, after the service asked for the programs in the terminal of a thread. */
+  afterTerminalCheck?: ((threadId: ThreadId) => Effect.Effect<unknown>) | null;
   /** Runs once, after the reader loaded a message of the parent and before its next read. */
   afterMessageRead: Effect.Effect<unknown> | null;
   /** The calls that end the Constitution helpers of closed threads, and of each sweep. */
@@ -160,15 +167,26 @@ const layerOutside = (outside: Outside) =>
     } as unknown as CoordinatorQueueService.CoordinatorQueueService["Service"]),
     Layer.succeed(GitManager.GitManager, {
       invalidateStatus: () => Effect.void,
-      localStatus: () =>
-        Effect.sync(() => ({ isRepo: true, hasWorkingTreeChanges: outside.changedFiles })),
+      localStatus: ({ cwd }: { readonly cwd: string }) =>
+        Effect.gen(function* () {
+          outside.statusReads = (outside.statusReads ?? 0) + 1;
+          if (cwd === process.cwd()) yield* outside.slowGit ?? Effect.void;
+          return { isRepo: true, hasWorkingTreeChanges: outside.changedFiles };
+        }),
     } as unknown as GitManager.GitManager["Service"]),
     Layer.succeed(PullRequestService.PullRequestService, {
       subscribeMerges: Effect.succeed(Stream.never),
       subscribeRefreshes: Stream.never,
     } as unknown as PullRequestService.PullRequestService["Service"]),
     Layer.succeed(TerminalManager.TerminalManager, {
-      hasActiveSubprocess: () => Effect.sync(() => outside.terminalBusy),
+      hasActiveSubprocess: ({ threadId }: { readonly threadId: string }) =>
+        Effect.gen(function* () {
+          const busy = outside.terminalBusy;
+          const hook = outside.afterTerminalCheck;
+          outside.afterTerminalCheck = null;
+          if (hook) yield* hook(ThreadId.make(threadId));
+          return busy;
+        }),
       closeOnSettle: () => Effect.void,
     } as unknown as TerminalManager.TerminalManager["Service"]),
     Layer.succeed(ProjectStore.ProjectStoreV2, {
@@ -274,6 +292,12 @@ const makeHarness = (outside: Outside) =>
     const sweep = Effect.gen(function* () {
       yield* TestClock.adjust("1 minute");
       yield* server.settlement.drain;
+    });
+
+    /** Lets time pass with the sweep of each minute. */
+    const pass = Effect.fnUntraced(function* (duration: Duration.Input) {
+      yield* TestClock.adjust(duration);
+      yield* sweep;
     });
 
     const startRun = Effect.fnUntraced(function* (
@@ -489,6 +513,7 @@ const makeHarness = (outside: Outside) =>
       thread,
       deliverNotices,
       sweep,
+      pass,
       sweepsDone: Effect.suspend(() => server.settlement.drain),
       startRun,
       endRun,
@@ -941,7 +966,7 @@ describe("the settle of a launched child", () => {
     });
   const background = (
     harness: Harness,
-    pendingBackgroundTasks: ReadonlyArray<{ taskId: string; kind: "background_task" }>,
+    pendingBackgroundTasks: ReadonlyArray<{ taskId: string; kind: "background_task" | "command" }>,
   ) =>
     Effect.gen(function* () {
       const now = yield* DateTime.now;
@@ -954,6 +979,9 @@ describe("the settle of a launched child", () => {
         ),
       );
     });
+  /** A command that runs keeps the child from the quiet hour, so only a proof can settle it. */
+  const holdOnlyTheHour = (harness: Harness) =>
+    background(harness, [{ taskId: "command-1", kind: "command" }]);
   const request = (harness: Harness, status: "pending" | "resolved") =>
     Effect.gen(function* () {
       const now = yield* DateTime.now;
@@ -991,37 +1019,44 @@ describe("the settle of a launched child", () => {
     ),
   );
 
+  /** The open run of the child reaches its usage limit. */
+  const reachLimit = (harness: Harness, resetIn: { readonly hours: number }) =>
+    Effect.gen(function* () {
+      const runId = (yield* harness.runs(childId)).at(-1)!.id;
+      const now = yield* DateTime.now;
+      yield* harness.write(
+        turnItemUpdatedEvent(harness.nextId("limit"), {
+          id: TurnItemId.make("item:limit"),
+          type: "error",
+          threadId: childId,
+          runId,
+          nodeId: null,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 2,
+          status: "failed",
+          title: "Usage limit reached",
+          startedAt: now,
+          completedAt: now,
+          updatedAt: now,
+          failure: {
+            class: "usage_limit",
+            message: "Plan limit reached.",
+            code: "usageLimitExceeded",
+            retryable: null,
+            resetAt: DateTime.formatIso(DateTime.add(now, resetIn)),
+          },
+        }),
+      );
+    });
+
   it.effect("keeps a child that waits for the reset of its usage limit", () =>
     withServer((harness) =>
       Effect.gen(function* () {
-        const runId = yield* harness.launch(childId);
-        const now = yield* DateTime.now;
-        yield* harness.write(
-          turnItemUpdatedEvent(harness.nextId("limit"), {
-            id: TurnItemId.make("item:limit"),
-            type: "error",
-            threadId: childId,
-            runId,
-            nodeId: null,
-            providerThreadId: null,
-            providerTurnId: null,
-            nativeItemRef: null,
-            parentItemId: null,
-            ordinal: 2,
-            status: "failed",
-            title: "Usage limit reached",
-            startedAt: now,
-            completedAt: now,
-            updatedAt: now,
-            failure: {
-              class: "usage_limit",
-              message: "Plan limit reached.",
-              code: "usageLimitExceeded",
-              retryable: null,
-              resetAt: DateTime.formatIso(DateTime.add(now, { hours: 1 })),
-            },
-          }),
-        );
+        yield* harness.launch(childId);
+        yield* reachLimit(harness, { hours: 1 });
         yield* harness.endRun(childId, "failed");
         yield* harness.deliverNotices;
         assert.lengthOf(yield* harness.wakes, 1);
@@ -1103,6 +1138,7 @@ describe("the settle of a launched child", () => {
         yield* harness.launch(childId, { notify: false });
         yield* harness.send(childId, parentId, "child");
         yield* harness.endRun(childId);
+        yield* holdOnlyTheHour(harness);
         yield* harness.patchThread(childId, { pullRequests: [pullRequestLink({})] });
         yield* harness.endRun(parentId);
         yield* harness.sweep;
@@ -1135,6 +1171,7 @@ describe("the settle of a launched child", () => {
           yield* harness.endRun(childId);
         }
         yield* harness.deliverNotices;
+        yield* holdOnlyTheHour(harness);
         yield* harness.patchThread(childId, { pinnedAt: start });
         yield* harness.endRun(parentId);
         yield* harness.sweep;
@@ -1444,6 +1481,470 @@ describe("the settle of a launched child", () => {
       }),
     ),
   );
+  /** The child ended. Its parent asked for no notice and still works on its own turn. */
+  const endedInLongTurn = Effect.fnUntraced(function* (
+    harness: Harness,
+    overrides: Partial<OrchestrationV2AppThread> = {},
+  ) {
+    yield* harness.startRun(parentId, {});
+    yield* harness.launch(childId, { notify: false, overrides });
+    yield* harness.endRun(childId);
+  });
+
+  /** An agent queues a second turn behind the running one and cancels it. */
+  const withdrawTurn = Effect.fnUntraced(function* (harness: Harness, threadId: ThreadId) {
+    const now = yield* DateTime.now;
+    const queued = makeRun(threadId, RunId.make(harness.nextId("withdrawn")), now, {
+      ordinal: 2,
+      status: "queued",
+      queuePosition: 1,
+      startedAt: null,
+    });
+    yield* harness.write(
+      messageUpdatedEvent(
+        harness.nextId("withdrawn"),
+        makeMessage(threadId, MessageId.make(harness.nextId("withdrawn")), now, {
+          role: "user",
+          runId: queued.id,
+          createdBy: "agent",
+          creationSource: "mcp",
+        }),
+      ),
+      runEvent(harness.nextId("withdrawn"), "run.created", queued),
+      runEvent(harness.nextId("withdrawn"), "run.updated", {
+        ...queued,
+        status: "cancelled",
+        queuePosition: null,
+        completedAt: now,
+      }),
+    );
+  });
+
+  it.effect("settles ten children one quiet hour after their end while the parent works", () =>
+    withServer((harness) =>
+      Effect.gen(function* () {
+        const children = Array.from({ length: 10 }, (_, index) => ThreadId.make(`child:${index}`));
+        yield* harness.startRun(parentId, {});
+        for (const child of children) yield* harness.launch(child, { notify: false });
+        for (const child of children) yield* harness.endRun(child);
+        yield* harness.pass("58 minutes");
+        for (const child of children) assert.isFalse(yield* harness.isSettled(child));
+        yield* harness.pass("2 minutes");
+        for (const child of children) assert.isTrue(yield* harness.isSettled(child));
+        yield* harness.deliverNotices;
+        assert.lengthOf(yield* harness.wakes, 0);
+        assert.lengthOf(yield* harness.runs(parentId), 1);
+      }),
+    ),
+  );
+
+  it.effect.each(["failed", "cancelled", "interrupted"] as const)(
+    "settles a child one quiet hour after a run that ended as %s",
+    (status) =>
+      withServer((harness) =>
+        Effect.gen(function* () {
+          yield* harness.startRun(parentId, {});
+          yield* harness.launch(childId, { notify: false });
+          yield* harness.endRun(childId, status);
+          yield* harness.pass("61 minutes");
+          assert.isTrue(yield* harness.isSettled(childId));
+        }),
+      ),
+  );
+
+  const hourHolds: typeof holds = [
+    ...holds.filter(
+      ({ name }) =>
+        name !== "a snooze" &&
+        name !== "changed files in a worktree that it shares with its parent",
+    ),
+    {
+      name: "a command that it left running",
+      set: (harness) => background(harness, [{ taskId: "command-1", kind: "command" }]),
+      end: (harness) => background(harness, []),
+    },
+  ];
+  it.effect.each(hourHolds)("keeps an ended child for hours for $name", (hold) =>
+    withServer((harness, outside) =>
+      Effect.gen(function* () {
+        yield* endedInLongTurn(harness);
+        yield* hold.set(harness, outside);
+        yield* harness.pass("2 hours");
+        assert.isFalse(yield* harness.isSettled(childId));
+        yield* hold.end(harness, outside);
+        yield* harness.pass("61 minutes");
+        assert.isTrue(yield* harness.isSettled(childId));
+      }),
+    ),
+  );
+
+  it.effect("starts the hour again at the end of a snooze", () =>
+    withServer((harness) =>
+      Effect.gen(function* () {
+        yield* endedInLongTurn(harness);
+        yield* harness.patchThread(childId, {
+          snoozedAt: DateTime.add(start, { minutes: 1 }),
+          snoozedUntil: DateTime.add(start, { hours: 3 }),
+        });
+        yield* harness.pass("210 minutes");
+        assert.isFalse(yield* harness.isSettled(childId));
+        yield* harness.pass("31 minutes");
+        assert.isTrue(yield* harness.isSettled(childId));
+      }),
+    ),
+  );
+
+  it.effect("starts the hour again after a message, and opens a settled child for one run", () =>
+    withServer((harness) =>
+      Effect.gen(function* () {
+        yield* endedInLongTurn(harness);
+        yield* harness.pass("50 minutes");
+        yield* harness.send(parentId, childId, "parent", false);
+        yield* harness.endRun(childId);
+        yield* harness.pass("50 minutes");
+        assert.isFalse(yield* harness.isSettled(childId));
+        yield* harness.pass("10 minutes");
+        assert.isTrue(yield* harness.isSettled(childId));
+        yield* harness.send(parentId, childId, "parent", false);
+        assert.isFalse(yield* harness.isSettled(childId));
+        assert.lengthOf(yield* harness.runs(childId), 3);
+        yield* harness.pass("2 hours");
+        assert.isFalse(yield* harness.isSettled(childId));
+        yield* harness.endRun(childId);
+        yield* harness.pass("61 minutes");
+        assert.isTrue(yield* harness.isSettled(childId));
+      }),
+    ),
+  );
+
+  it.effect("counts the hour from the last end, not from the end of a cancelled queued turn", () =>
+    withServer((harness) =>
+      Effect.gen(function* () {
+        yield* harness.startRun(parentId, {});
+        yield* harness.launch(childId, { notify: false });
+        yield* withdrawTurn(harness, childId);
+        yield* harness.pass("2 hours");
+        yield* harness.endRunOf(childId, 1, "completed");
+        yield* harness.pass("50 minutes");
+        assert.isFalse(yield* harness.isSettled(childId));
+        yield* harness.pass("10 minutes");
+        assert.isTrue(yield* harness.isSettled(childId));
+      }),
+    ),
+  );
+
+  it.effect("settles a child that ended before a restart of the server", () =>
+    withServer((harness) =>
+      Effect.gen(function* () {
+        yield* endedInLongTurn(harness);
+        yield* harness.pass("30 minutes");
+        yield* harness.stopServer;
+        yield* TestClock.adjust("20 minutes");
+        yield* harness.startServer;
+        yield* harness.sweep;
+        assert.isFalse(yield* harness.isSettled(childId));
+        yield* harness.pass("10 minutes");
+        assert.isTrue(yield* harness.isSettled(childId));
+      }),
+    ),
+  );
+
+  it.effect("keeps the threads of a person and settles only those that an agent drives", () =>
+    withServer((harness) =>
+      Effect.gen(function* () {
+        const started = ThreadId.make("thread:started-by-person");
+        const steered = ThreadId.make("thread:steered-by-person");
+        const remote = ThreadId.make("thread:parent-elsewhere");
+        const alone = ThreadId.make("thread:without-parent");
+        const overtaken = ThreadId.make("thread:asked-by-person-behind-agents");
+        const withdrawn = ThreadId.make("thread:asked-by-person-before-a-cancelled-turn");
+        yield* endedInLongTurn(harness);
+        for (const [threadId, overrides] of [
+          [started, { createdBy: "user", creationSource: "web" }],
+          [steered, {}],
+          [remote, { hierarchyParentThreadId: ThreadId.make("thread:on-another-server") }],
+          [alone, { hierarchyParentThreadId: null }],
+          [overtaken, {}],
+        ] as const) {
+          yield* harness.launch(threadId, { notify: false, overrides });
+          yield* harness.endRun(threadId);
+        }
+        // The person asks, and then a wake of the server starts the last run.
+        yield* harness.startRun(steered, {});
+        yield* harness.endRun(steered);
+        yield* harness.startRun(steered, { createdBy: "agent", creationSource: "server" });
+        yield* harness.endRun(steered);
+        // The queued message of an agent never started a run, so the person asked last.
+        const askedRunId = yield* harness.launch(withdrawn, { notify: false });
+        const now = yield* DateTime.now;
+        yield* withdrawTurn(harness, withdrawn);
+        yield* harness.write(
+          messageUpdatedEvent(
+            harness.nextId("ask"),
+            makeMessage(withdrawn, MessageId.make(harness.nextId("ask")), now, {
+              role: "user",
+              runId: askedRunId,
+            }),
+          ),
+        );
+        yield* harness.endRun(withdrawn);
+        // A message of the agent joined an earlier turn. That gave it a later time than the request.
+        yield* harness.startRun(overtaken, {});
+        yield* harness.endRun(overtaken);
+        const { messages } = yield* harness.orchestrator.getThreadProjection(overtaken);
+        const joined = messages.find((message) => message.createdBy === "agent")!;
+        yield* harness.write(
+          messageUpdatedEvent(harness.nextId("joined"), {
+            ...joined,
+            updatedAt: yield* DateTime.now,
+          }),
+        );
+        yield* harness.pass("3 hours");
+        for (const threadId of [childId, remote, alone]) {
+          assert.isTrue(yield* harness.isSettled(threadId), threadId);
+        }
+        for (const threadId of [parentId, started, steered, overtaken, withdrawn]) {
+          assert.isFalse(yield* harness.isSettled(threadId), threadId);
+        }
+        yield* harness.send(parentId, steered, "parent", false);
+        yield* harness.endRun(steered);
+        yield* harness.pass("61 minutes");
+        assert.isTrue(yield* harness.isSettled(steered));
+      }),
+    ),
+  );
+
+  it.effect("asks git only after the hour, and then at most each 15 minutes", () =>
+    withServer((harness, outside) =>
+      Effect.gen(function* () {
+        outside.changedFiles = true;
+        yield* endedInLongTurn(harness, { worktreePath: process.cwd() });
+        yield* harness.pass("58 minutes");
+        assert.isUndefined(outside.statusReads);
+        yield* harness.pass("10 minutes");
+        assert.strictEqual(outside.statusReads, 1);
+        outside.changedFiles = false;
+        yield* harness.pass("10 minutes");
+        assert.isTrue(yield* harness.isSettled(childId));
+        assert.strictEqual(outside.statusReads, 2);
+      }),
+    ),
+  );
+
+  it.effect.each(["its parent", "another open thread"] as const)(
+    "does not count changed files in a folder that the child shares with %s",
+    (owner) =>
+      withServer((harness, outside) =>
+        Effect.gen(function* () {
+          outside.changedFiles = true;
+          yield* endedInLongTurn(harness, { worktreePath: process.cwd() });
+          if (owner === "its parent") {
+            yield* harness.patchThread(parentId, { worktreePath: process.cwd() });
+          } else {
+            yield* harness.createThread(ThreadId.make("thread:same-folder"), {
+              worktreePath: process.cwd(),
+            });
+          }
+          yield* harness.pass("61 minutes");
+          assert.isTrue(yield* harness.isSettled(childId));
+          assert.isUndefined(outside.statusReads);
+        }),
+      ),
+  );
+
+  it.effect("leaves one of the children open that share a folder with changed files", () =>
+    withServer((harness, outside) =>
+      Effect.gen(function* () {
+        const children = Array.from({ length: 5 }, (_, index) => ThreadId.make(`child:${index}`));
+        const settled = Effect.forEach(children, harness.isSettled).pipe(
+          Effect.map((all) => all.filter(Boolean).length),
+        );
+        outside.changedFiles = true;
+        yield* harness.startRun(parentId, {});
+        for (const child of children) {
+          yield* harness.launch(child, {
+            notify: false,
+            overrides: { worktreePath: process.cwd() },
+          });
+        }
+        for (const child of children) yield* harness.endRun(child);
+        yield* harness.stopServer;
+        yield* TestClock.adjust("2 hours");
+        yield* harness.startServer;
+        yield* harness.sweep;
+        assert.strictEqual(yield* settled, 4);
+        assert.strictEqual(outside.statusReads, 1);
+        outside.changedFiles = false;
+        yield* harness.pass("16 minutes");
+        assert.strictEqual(yield* settled, 5);
+      }),
+    ),
+  );
+
+  it.effect("asks git for a folder right before its settle, not before the other folders", () =>
+    withServer((harness, outside) =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const folder = yield* fileSystem.makeTempDirectoryScoped({ prefix: "child-settlement-" });
+        const quick = ThreadId.make("thread:quick-folder");
+        const answer = yield* Deferred.make<void>();
+        outside.slowGit = Deferred.await(answer);
+        yield* endedInLongTurn(harness, { worktreePath: process.cwd() });
+        yield* harness.launch(quick, { notify: false, overrides: { worktreePath: folder } });
+        yield* harness.endRun(quick);
+        yield* TestClock.adjust("2 hours");
+        const [first] = yield* harness.settledAtOnce(1);
+        assert.strictEqual(first?.threadId, quick);
+        assert.isFalse(yield* harness.isSettled(childId));
+        yield* Deferred.succeed(answer, undefined);
+        yield* harness.sweepsDone;
+        assert.isTrue(yield* harness.isSettled(childId));
+      }),
+    ),
+  );
+
+  it.effect.each([
+    { name: "is archived before its own settle", leaves: "same" },
+    { name: "leaves while the server looks at the terminal", leaves: "other" },
+  ] as const)("keeps changed files when one child of the folder $name", ({ leaves }) =>
+    withServer((harness, outside) =>
+      Effect.gen(function* () {
+        const children = [childId, ThreadId.make("thread:same-folder")];
+        const overrides = { worktreePath: process.cwd() };
+        outside.changedFiles = true;
+        yield* harness.startRun(parentId, {});
+        for (const child of children) yield* harness.launch(child, { notify: false, overrides });
+        for (const child of children) yield* harness.endRun(child);
+        yield* harness.stopServer;
+        yield* TestClock.adjust("2 hours");
+        outside.afterTerminalCheck = (checkedId) =>
+          harness.orchestrator
+            .dispatch({
+              type: "thread.archive",
+              commandId: CommandId.make("archive:same-folder"),
+              threadId: children.find((child) => (child === checkedId) === (leaves === "same"))!,
+            })
+            .pipe(Effect.orDie);
+        yield* harness.startServer;
+        yield* harness.sweep;
+        const threads = yield* Effect.forEach(children, harness.thread);
+        assert.lengthOf(
+          threads.filter((thread) => thread.archivedAt !== null),
+          1,
+        );
+        assert.lengthOf(
+          threads.filter((thread) => thread.settledOverride === "settled"),
+          0,
+        );
+      }),
+    ),
+  );
+
+  it.effect("keeps a child whose terminal starts a program while git reads its folder", () =>
+    withServer((harness, outside) =>
+      Effect.gen(function* () {
+        outside.slowGit = Effect.sync(() => void (outside.terminalBusy = true));
+        yield* endedInLongTurn(harness, { worktreePath: process.cwd() });
+        yield* harness.pass("2 hours");
+        assert.isAtLeast(outside.statusReads ?? 0, 1);
+        assert.isFalse(yield* harness.isSettled(childId));
+        outside.slowGit = Effect.void;
+        outside.terminalBusy = false;
+        yield* harness.pass("16 minutes");
+        assert.isTrue(yield* harness.isSettled(childId));
+      }),
+    ),
+  );
+
+  it.effect("sends no wake to a parent that the child got right after its settle", () =>
+    withServer((harness) =>
+      Effect.gen(function* () {
+        const laterId = ThreadId.make("thread:later-parent");
+        yield* harness.createThread(laterId);
+        const runId = yield* harness.launch(childId, { notify: false });
+        yield* harness.endRun(childId);
+        yield* harness.deliverNotices;
+        yield* harness.stopServer;
+        yield* harness.orchestrator.dispatch({
+          type: "thread.auto-settle",
+          commandId: CommandId.make(harness.nextId("auto-settle")),
+          threadId: childId,
+          snapshotAt: yield* DateTime.now,
+          expectedLatestRunId: runId,
+        });
+        yield* harness.patchThread(childId, { hierarchyParentThreadId: laterId });
+        yield* harness.startServer;
+        yield* harness.deliverNotices;
+        assert.isTrue(yield* harness.isSettled(childId));
+        assert.lengthOf(yield* harness.wakes, 0);
+        assert.lengthOf(yield* harness.runs(laterId), 0);
+      }),
+    ),
+  );
+
+  it.effect("sends no wake to a parent that the child got after the sweep read it", () =>
+    withServer((harness) =>
+      Effect.gen(function* () {
+        const runId = yield* harness.launch(childId, {
+          notify: false,
+          overrides: { hierarchyParentThreadId: null },
+        });
+        yield* harness.endRun(childId);
+        yield* harness.patchThread(childId, { hierarchyParentThreadId: parentId });
+        yield* harness.orchestrator.dispatch({
+          type: "thread.auto-settle",
+          commandId: CommandId.make(harness.nextId("auto-settle")),
+          threadId: childId,
+          snapshotAt: yield* DateTime.now,
+          expectedLatestRunId: runId,
+        });
+        assert.isTrue(yield* harness.isSettled(childId));
+        yield* harness.deliverNotices;
+        assert.lengthOf(yield* harness.wakes, 0);
+      }),
+    ),
+  );
+
+  it.effect("keeps a child at its usage limit while the server will resume it", () =>
+    withServer((harness) =>
+      Effect.gen(function* () {
+        const failed = ThreadId.make("thread:failed");
+        yield* harness.startRun(parentId, {});
+        yield* harness.launch(childId, { notify: false });
+        yield* reachLimit(harness, { hours: 5 });
+        yield* harness.endRun(childId, "failed");
+        yield* harness.launch(failed, { notify: false });
+        yield* harness.endRun(failed, "failed");
+        yield* harness.pass("2 hours");
+        assert.isTrue(yield* harness.isSettled(failed));
+        assert.isFalse(yield* harness.isSettled(childId));
+      }),
+    ),
+  );
+
+  it.effect("refuses the settle of the hour when a newer run came first", () =>
+    withServer((harness) =>
+      Effect.gen(function* () {
+        const { orchestrator } = harness;
+        const firstRunId = yield* harness.launch(childId, { notify: false });
+        yield* harness.endRun(childId);
+        yield* harness.startRun(childId, fromProvider);
+        yield* harness.endRun(childId);
+        const error = yield* orchestrator
+          .dispatch({
+            type: "thread.auto-settle",
+            commandId: CommandId.make(harness.nextId("auto-settle")),
+            threadId: childId,
+            snapshotAt: yield* DateTime.now,
+            expectedLatestRunId: firstRunId,
+          })
+          .pipe(Effect.flip);
+        assert.instanceOf(error, Orchestrator.OrchestratorDispatchError);
+        assert.isFalse(yield* harness.isSettled(childId));
+      }),
+    ),
+  );
+
   it.effect("ends the Constitution helper of each thread that closes, and in each sweep", () =>
     withServer((harness, outside) =>
       Effect.gen(function* () {

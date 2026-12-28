@@ -182,6 +182,8 @@ interface DeliveryRow {
 
 interface TranslatedBusEvent {
   readonly repeat?: boolean;
+  /** The parent at the time of the settle needs no news. A parent that came later gets none too. */
+  readonly parentKnows?: boolean;
   readonly event: OrchestrationBusEvent;
   readonly dedupeKey: string;
 }
@@ -946,6 +948,7 @@ const make = Effect.gen(function* () {
       let hierarchyParentId: ThreadId | null = null;
       if (
         !translated.repeat &&
+        !translated.parentKnows &&
         AUTO_HIERARCHY_EVENT_TYPES.has(event.type) &&
         sourceThreadId !== null
       ) {
@@ -1279,7 +1282,9 @@ const make = Effect.gen(function* () {
           title: event.payload.title,
           settledAt,
         };
-        return [{ event: busEvent, dedupeKey: `${event.threadId}:${settledAt}` }];
+        const parentKnows =
+          resolveParentThreadId(event.payload) === (event.settledByThreadId ?? null);
+        return [{ event: busEvent, dedupeKey: `${event.threadId}:${settledAt}`, parentKnows }];
       }
 
       case "runtime-request.updated": {
