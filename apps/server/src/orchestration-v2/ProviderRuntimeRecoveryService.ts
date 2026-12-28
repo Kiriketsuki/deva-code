@@ -2,7 +2,6 @@ import { resolveProjectSettings } from "@deva/shared/projectSettings";
 import {
   CommandId,
   isProviderNativeSubagentThread,
-  OrchestrationBusEventType,
   type OrchestrationV2DomainEvent,
   type ProviderThreadId,
   type RunAttemptId,
@@ -33,6 +32,7 @@ import {
 } from "./RestartContinuation.ts";
 import { isBufferedProviderNotification } from "./NotificationMailbox.ts";
 import { queuedRunsInDeliveryOrder } from "./QueuedRunOrder.ts";
+import { isBusEvent } from "./SharedQueuedTurn.ts";
 import {
   endOrphanedNativeSubagent,
   endRunlessRootTurns,
@@ -62,7 +62,6 @@ export class ProviderRuntimeRecoveryError extends Schema.TaggedError<ProviderRun
 const isProviderRuntimeRecoveryError = Schema.is(ProviderRuntimeRecoveryError);
 
 const MAX_RESENDS = 3;
-const BUS_EVENTS = new Set<string>([...OrchestrationBusEventType.literals, "event_bus.batch"]);
 
 export interface ProviderRuntimeRecoverySummary {
   readonly terminalizedRuns: number;
@@ -459,9 +458,7 @@ export const make = Effect.gen(function* () {
                 message.delegatedCompletion === undefined &&
                 (message.scheduledTaskId !== undefined ||
                   message.creationSource === "mcp" ||
-                  (message.creationSource === "server" &&
-                    message.envelope?.origin === "system_event" &&
-                    BUS_EVENTS.has(message.envelope.eventType))),
+                  isBusEvent(message)),
             ),
           )
         : [];

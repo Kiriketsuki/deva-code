@@ -247,6 +247,7 @@ import * as HandheldCompactionStore from "./HandheldCompactionStore.ts";
 import { ProviderSessionManagerV2 } from "./ProviderSessionManager.ts";
 import { ProviderSwitchServiceV2 } from "./ProviderSwitchService.ts";
 import { isAutomaticCompletionRun, queuedRunsInDeliveryOrder } from "./QueuedRunOrder.ts";
+import { messagesThatJoin } from "./SharedQueuedTurn.ts";
 import { isRuntimePolicyAboveCeilingError, RuntimePolicyV2 } from "./RuntimePolicy.ts";
 import {
   endOrphanedNativeSubagent,
@@ -2968,6 +2969,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         /** Treat the latest executed run as the one that just ended, as its run-end handler would. */
         readonly latestRunEnded?: boolean;
         readonly userStarted?: boolean;
+        /** The next steer can still be on its way back, so this start takes no other message. */
+        readonly steerReturned?: boolean;
       },
     ) {
       if (!(yield* projectionStore.canStartQueuedRun(threadId))) return;
@@ -3631,40 +3634,35 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           queueDelivery,
         ),
       };
+      const userItem = (message: OrchestrationV2ConversationMessage, itemOrdinal: number) => ({
+        id: idAllocator.derive.userTurnItem({ messageId: message.id }),
+        threadId,
+        runId: queuedRun.id,
+        nodeId: rootNodeId,
+        providerThreadId: queuedProviderThread.id,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: itemOrdinal,
+        status: "completed" as const,
+        title: null,
+        type: "user_message" as const,
+        messageId: message.id,
+        text: message.text,
+        attachments: message.attachments,
+        ...(message.context ? { context: message.context } : {}),
+        createdBy: message.createdBy,
+        creationSource: message.creationSource,
+        ...(message.scheduledTaskId === undefined
+          ? {}
+          : { scheduledTaskId: message.scheduledTaskId }),
+        ...(message.senderThreadId === undefined ? {} : { senderThreadId: message.senderThreadId }),
+        ...(message.linkedSender === undefined ? {} : { linkedSender: message.linkedSender }),
+        ...(message.envelope === undefined ? {} : { envelope: message.envelope }),
+        ...(message.idleCompaction === undefined ? {} : { idleCompaction: message.idleCompaction }),
+      });
       const userTurnItem: OrchestrationV2TurnItem = {
-        ...(legacyQueuedTurnItem ?? {
-          id: idAllocator.derive.userTurnItem({ messageId: queuedMessage.id }),
-          threadId,
-          runId: queuedRun.id,
-          nodeId: rootNodeId,
-          providerThreadId: queuedProviderThread.id,
-          providerTurnId: null,
-          nativeItemRef: null,
-          parentItemId: null,
-          ordinal: ordinal * 100,
-          status: "completed",
-          title: null,
-          type: "user_message",
-          messageId: queuedMessage.id,
-          text: queuedMessage.text,
-          attachments: queuedMessage.attachments,
-          ...(queuedMessage.context ? { context: queuedMessage.context } : {}),
-          createdBy: queuedMessage.createdBy,
-          creationSource: queuedMessage.creationSource,
-          ...(queuedMessage.scheduledTaskId === undefined
-            ? {}
-            : { scheduledTaskId: queuedMessage.scheduledTaskId }),
-          ...(queuedMessage.senderThreadId === undefined
-            ? {}
-            : { senderThreadId: queuedMessage.senderThreadId }),
-          ...(queuedMessage.linkedSender === undefined
-            ? {}
-            : { linkedSender: queuedMessage.linkedSender }),
-          ...(queuedMessage.envelope === undefined ? {} : { envelope: queuedMessage.envelope }),
-          ...(queuedMessage.idleCompaction === undefined
-            ? {}
-            : { idleCompaction: queuedMessage.idleCompaction }),
-        }),
+        ...(legacyQueuedTurnItem ?? userItem(queuedMessage, ordinal * 100)),
         ...(freshContext ? { freshContext: true } : {}),
         providerThreadId: queuedProviderThread.id,
         inputIntent: "queued_turn",
@@ -3721,6 +3719,47 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               strategy: activeHandoff.strategy,
               summary: activeHandoff.summaryText,
             };
+      // The messages behind this one join its first prompt. From here on they are one input.
+      // The runs of a delegated child decide the state of its task, so they stay apart.
+      const joined =
+        options?.steerReturned === true ||
+        projection.thread.lineage.relationshipToParent === "subagent"
+          ? []
+          : messagesThatJoin(
+              { run: queuedRun, message: queuedMessage },
+              queuedRunsInDeliveryOrder(projection),
+              projection.messages,
+              (run) =>
+                modelSelectionsEqual(queuedRunModelSelection(projection, run), modelSelection),
+            );
+      const joinedEvents = joined.flatMap(({ run, message }, index) => {
+        const event = {
+          threadId,
+          runId: queuedRun.id,
+          nodeId: rootNodeId,
+          providerInstanceId: queuedRun.providerInstanceId,
+          occurredAt: now,
+        };
+        return [
+          ...queuedRunCancellationEvents(projection, run, now),
+          {
+            ...event,
+            type: "message.updated" as const,
+            payload: { ...message, runId: queuedRun.id, nodeId: rootNodeId, updatedAt: now },
+          },
+          {
+            ...event,
+            type: "turn-item.updated" as const,
+            payload: {
+              ...userItem(message, ordinal * 100 + index + 1),
+              inputIntent: "promoted_queued_to_steer" as const,
+              startedAt: now,
+              completedAt: now,
+              updatedAt: now,
+            },
+          },
+        ];
+      });
       const executionIdentityEvents: ReadonlyArray<Omit<OrchestrationV2DomainEvent, "id">> =
         reusableCheckpointScope === undefined ||
         storedProviderThread.id !== queuedProviderThread.id ||
@@ -3903,6 +3942,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               yield* notificationTasks(threadId, queuedMessage, projection.subagents),
             ),
           },
+          ...joinedEvents,
           {
             type: "run.updated",
             threadId,
@@ -20071,7 +20111,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         (command.handoff === null || command.handoff.state === "failed"))
     ) {
       yield* mapDispatchError(command)(
-        startNextQueuedRun(command.threadId, { latestRunEnded: true }),
+        startNextQueuedRun(command.threadId, {
+          latestRunEnded: true,
+          steerReturned: command.type === "message.dispatch",
+        }),
       );
     }
 
@@ -20490,7 +20533,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       if (terminal) checkedSteers.delete(threadId);
       const awaitingCapture = terminal && (yield* awaitsCheckpointCapture(run));
       if (awaitingCapture) yield* reactAfterFailedCapture(stored);
-      if (terminal && !awaitingCapture) {
+      // The run that took this one's message decides on the queue when it ends.
+      const moved =
+        run.status === "cancelled" &&
+        run.startedAt === null &&
+        ((yield* projectionStore.getRunMessage(threadId, run.id))?.runId ?? run.id) !== run.id;
+      if (terminal && !awaitingCapture && !moved) {
         if (run.restartContinuationOfRunId !== undefined) {
           // Before the parent hears of the failure: a pending continuation keeps the task open.
           const retries =
