@@ -37,6 +37,8 @@ import {
   type OrchestrationV2ThreadShellSnapshot,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2ThreadTranscript,
+  type OrchestrationV2SendQueuedMessagesInput,
+  type OrchestrationV2SendQueuedMessagesResult,
   type OrchestrationV2TurnItem,
   ProjectId,
   PROVIDER_SEND_TURN_MAX_FILE_BYTES,
@@ -65,18 +67,19 @@ import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
+import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 
 import * as CommandOutputHub from "./CommandOutputHub.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
-import { providerTurnCapabilities } from "./CommandPolicy.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as HistoryReads from "../diagnostics/HistoryReads.ts";
 import { projectedRowEncodedBytes } from "./threadHistoryPaging.ts";
 import { threadPullRequestsOf } from "../sourceControl/threadPullRequests.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
+import * as QueueDelivery from "./QueueDelivery.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import { DispatchModeLimit, exceededDispatchModeLimit } from "./DispatchModeLimit.ts";
 import { projectTurnItemForDetail } from "./WireProjection.ts";
@@ -593,6 +596,14 @@ export interface ThreadManagementServiceShape {
     boolean,
     Orchestrator.OrchestratorV2Error | ThreadManagementProviderInstanceDisabledError
   >;
+  /** "Send all": the running turn takes each waiting message that can join it, in queue order. */
+  readonly sendQueuedMessages: (
+    input: OrchestrationV2SendQueuedMessagesInput,
+  ) => Effect.Effect<
+    OrchestrationV2SendQueuedMessagesResult,
+    Orchestrator.OrchestratorV2Error | ThreadManagementProviderInstanceDisabledError
+  >;
+  readonly startQueueDelivery: Effect.Effect<void, never, Scope.Scope>;
   /** Stores what the thread's running turn returns, once it fits the schema that turn declared. */
   readonly submitRunOutput: (input: {
     readonly threadId: ThreadId;
@@ -1194,41 +1205,21 @@ const make = Effect.gen(function* () {
     };
   });
 
+  const queueDelivery = QueueDelivery.make(
+    orchestrator,
+    dispatch,
+    isProviderInstanceEnabledForProject,
+  );
+
   const steerQueuedRun: ThreadManagementServiceShape["steerQueuedRun"] = Effect.fn(
     "ThreadManagementService.steerQueuedRun",
-  )(function* (input) {
-    const target = yield* orchestrator.getThreadRecords(input.threadId, [
-      "runs",
-      "providerTurns",
-      "runtimeRequests",
-      "providerThreads",
-      "providerSessions",
-    ]);
-    const steerableRun = latestSteerableRun(target);
-    // Early exits only; the orchestrator decides again under the thread lock.
-    if (steerableRun === undefined) return false;
-    const turns = providerTurnCapabilities(target, steerableRun);
-    if (
-      turns?.supportsActiveSteering !== true ||
-      turns.activeSteeringInterruptsTools === true ||
-      target.runtimeRequests.some((request) => request.status === "pending") ||
-      !(yield* isProviderInstanceEnabledForProject({
-        projectId: target.thread.projectId,
-        instanceId: steerableRun.providerInstanceId,
-      }))
-    ) {
-      return false;
-    }
-    yield* dispatch({
-      type: "queued-message.promote-to-steer",
-      commandId: input.commandId,
-      threadId: input.threadId,
-      queuedRunId: input.queuedRunId,
-      targetRunId: steerableRun.id,
-      unattended: true,
-    });
-    return true;
-  });
+  )((input) => Effect.map(queueDelivery.steer(input), (outcome) => outcome === "sent"));
+
+  // The rest of the queue still goes when the client that asked for it closes.
+  const sendQueuedMessages: ThreadManagementServiceShape["sendQueuedMessages"] = (input) =>
+    queueDelivery
+      .sendAll(input)
+      .pipe(Effect.forkIn(layerScope, { startImmediately: true }), Effect.flatMap(Fiber.join));
 
   const submitRunOutput: ThreadManagementServiceShape["submitRunOutput"] = Effect.fn(
     "ThreadManagementService.submitRunOutput",
@@ -2461,6 +2452,8 @@ const make = Effect.gen(function* () {
     listProjectThreads,
     sendToThread,
     steerQueuedRun,
+    sendQueuedMessages,
+    startQueueDelivery: queueDelivery.start(),
     submitRunOutput,
     assertProviderInstanceEnabled,
     isProviderInstanceEnabledForProject,

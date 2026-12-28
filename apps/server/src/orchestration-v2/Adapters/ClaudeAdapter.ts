@@ -17086,11 +17086,8 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 Effect.tap(() => Effect.sync(commitOffer)),
               ),
             ).pipe(
-              Effect.onError(() =>
-                currentTurn.pendingSteers.delete(steerUuid)
-                  ? emitSteerStatus(currentTurn, messageId, "completed")
-                  : Effect.void,
-              ),
+              // Claude did not take it, so it stays unread and goes back to the queue.
+              Effect.onError(() => Effect.sync(() => currentTurn.pendingSteers.delete(steerUuid))),
             );
             yield* scheduleSteerBackgroundMoves(currentTurn, existing);
           },

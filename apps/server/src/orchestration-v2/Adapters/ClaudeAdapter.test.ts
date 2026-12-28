@@ -4070,6 +4070,35 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
     }).pipe(Effect.provide(layerAdapterTest)),
   );
 
+  it.effect("leaves a steer that Claude could not take unread", () =>
+    Effect.gen(function* () {
+      const h = yield* makeClaudeHarness({
+        query: {
+          manual: true,
+          onOffer: (message) =>
+            JSON.stringify(message).includes("Steer refused")
+              ? Effect.fail(
+                  new ClaudeAdapter.ClaudeAgentSdkQueryRunnerError({
+                    method: "offer",
+                    cause: "The query is closed.",
+                  }),
+                )
+              : Effect.void,
+        },
+      });
+      const turn = yield* h.startTurn("Run the slow build.");
+      const steered = yield* h.steerTurn(turn, "Steer refused").pipe(Effect.exit);
+      assert.isTrue(Exit.isFailure(steered));
+      // The next steer comes after each report about the refused one.
+      yield* h.steerTurn(turn, "Steer taken");
+      yield* h.harness.awaitMatchingEvent(() => h.harness.eventsOf("steer.updated").length === 2);
+      assert.deepEqual(
+        h.harness.eventsOf("steer.updated").map(({ status }) => status),
+        ["pending", "pending"],
+      );
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
   // regression: #23948 steers stay pending until command_lifecycle: started and keep the turn open
   it.effect("keeps a steer pending until Claude starts it", () =>
     Effect.gen(function* () {

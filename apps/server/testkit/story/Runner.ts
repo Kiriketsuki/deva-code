@@ -27,6 +27,7 @@ import * as SqlitePersistence from "../../src/persistence/Sqlite.ts";
 import * as EffectWorker from "../../src/orchestration-v2/EffectWorker.ts";
 import * as EventSink from "../../src/orchestration-v2/EventSink.ts";
 import * as Orchestrator from "../../src/orchestration-v2/Orchestrator.ts";
+import * as QueueDelivery from "../../src/orchestration-v2/QueueDelivery.ts";
 import * as ProviderAdapterRegistry from "../../src/orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ProviderRuntimeRecoveryService from "../../src/orchestration-v2/ProviderRuntimeRecoveryService.ts";
 import * as ProviderReplayHarness from "../ProviderReplayHarness.ts";
@@ -57,6 +58,8 @@ export interface StoryOptions extends Pick<
   readonly name?: string;
   readonly defaultModel?: ModelSelection;
   readonly settings?: { readonly backgroundCompactionEnabled?: boolean };
+  /** Runs the service that brings waiting messages of agents, events and schedules to a turn. */
+  readonly queueDelivery?: boolean;
 }
 
 export interface StoryRunner<Key extends string> {
@@ -80,6 +83,7 @@ const run = Effect.fn("Story.run")(function* (
     defaultModel,
     providers,
     settings,
+    queueDelivery,
     ...harnessOptions
   }: StoryOptions & {
     readonly providers: ReadonlyArray<readonly [string, StubAdapter.StoryProviderConfig]>;
@@ -128,6 +132,16 @@ const run = Effect.fn("Story.run")(function* (
     ).pipe(Layer.provide(Layer.succeed(Quiescence.Quiescence, quiescence.tracker))),
   ).pipe(Effect.orDie);
   const orchestrator = Context.get(runtime, Orchestrator.OrchestratorV2);
+  const { busy } = quiescence.tracker;
+  const delivery = QueueDelivery.make(
+    {
+      streamDomainEvents: orchestrator.streamDomainEvents,
+      getThreadRecords: (...args) => busy(orchestrator.getThreadRecords(...args)),
+    },
+    (command) => busy(orchestrator.dispatch(command)),
+    () => Effect.succeed(true),
+  );
+  if (queueDelivery === true) yield* delivery.start();
   const eventSink = Context.get(runtime, EventSink.EventSinkV2);
   const worker = Context.get(runtime, EffectWorker.OrchestrationEffectWorkerV2);
   const recovery = Context.get(
@@ -252,6 +266,19 @@ const run = Effect.fn("Story.run")(function* (
           }
         }
         return yield* settle;
+      }
+      case "SendAll": {
+        const threadId = resolve(step.threadId);
+        const { commandId } = step;
+        const result = yield* delivery
+          .sendAll({ commandId, threadId })
+          .pipe(Effect.mapError((cause) => new StepFailed({ message: cause.message })));
+        yield* settle;
+        return yield* Effect.try({
+          try: () => step.check(result),
+          catch: (cause) =>
+            new StepFailed({ message: cause instanceof Error ? cause.message : String(cause) }),
+        });
       }
       case "Rejected": {
         if (lastOutcome?._tag !== "Rejected") {

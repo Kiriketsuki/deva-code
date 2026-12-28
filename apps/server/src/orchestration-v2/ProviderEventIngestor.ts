@@ -34,6 +34,7 @@ import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.
 import { UsageLimitResetFallback } from "../usage/UsageLimitSources.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import { returnsToQueue } from "./SharedQueuedTurn.ts";
 import * as IdAllocator from "@deva/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@deva/provider-core/server/ProviderAdapter";
 import { makeProviderFailureTurnItem } from "@deva/provider-core/server/failure";
@@ -800,6 +801,8 @@ export const layer: Layer.Layer<
                 threadId: input.event.threadId,
                 itemId: idAllocator.derive.userTurnItem({ messageId: input.event.messageId }),
               });
+              if (input.event.status === "cancelled" && item !== null && returnsToQueue(item))
+                return [];
               // A steered delegated completion or notification is shown as a notification item.
               if (
                 (item?.type !== "user_message" && item?.type !== "notification") ||

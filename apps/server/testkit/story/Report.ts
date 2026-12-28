@@ -34,6 +34,8 @@ export const describeStep = (step: Step): string => {
   switch (step._tag) {
     case "When":
       return step.commands.map((command) => `${command.threadId}: ${command.label}`).join(" + ");
+    case "SendAll":
+      return `${step.threadId}: send all`;
     case "Rejected":
       return step.message === undefined
         ? step.errorTag

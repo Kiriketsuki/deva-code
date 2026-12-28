@@ -1581,7 +1581,8 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
         })),
         [
           { messageId: steerMessageId, status: "pending", runId: turn.runId },
-          ...(scenario.rejected || scenario.recorded
+          // Codex did not read a rejected steer, so nothing says that it did.
+          ...(scenario.recorded
             ? [{ messageId: steerMessageId, status: "completed", runId: turn.runId }]
             : []),
         ],

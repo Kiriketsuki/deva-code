@@ -991,6 +991,35 @@ export const ProviderEvents = {
       }),
     ),
 
+  /** The provider reports each steer that waited for its read. */
+  steersRead: (threadId: ThreadId) =>
+    builder(
+      threadId,
+      "steers read",
+      Effect.fn("Story.Provider.steersRead")(function* (turn, ctx) {
+        const { turnItems } = yield* projectionOf(ctx.orchestrator, turn.threadId);
+        const unread = turnItems.flatMap((item) =>
+          item.type === "user_message" && item.status === "pending" && item.runId !== null
+            ? [{ runId: item.runId, messageId: item.messageId, itemId: item.id }]
+            : [],
+        );
+        return {
+          events: unread.map(({ runId, messageId }) => ({
+            type: "steer.updated" as const,
+            driver: turn.driver,
+            threadId: turn.threadId,
+            runId,
+            messageId,
+            status: "completed" as const,
+          })),
+          ingested: (event) =>
+            event.type === "turn-item.updated" &&
+            event.payload.id === unread.at(-1)?.itemId &&
+            event.payload.status === "completed",
+        };
+      }),
+    ),
+
   /** The provider reports the thread's latest steer as queued (`pending`), read (`completed`) or dropped (`cancelled`). */
   steerUpdated: (
     threadId: ThreadId,
@@ -1026,10 +1055,15 @@ export const ProviderEvents = {
               ...(input.atPromptStart === undefined ? {} : { atPromptStart: input.atPromptStart }),
             },
           ],
-          ingested: (event) =>
-            event.type === "turn-item.updated" &&
-            event.payload.id === steer.id &&
-            event.payload.status === input.status,
+          // A promoted message waits for its read from the start, so `pending` changes nothing.
+          ...(steer.status === input.status
+            ? {}
+            : {
+                ingested: (event: OrchestrationV2DomainEvent) =>
+                  event.type === "turn-item.updated" &&
+                  event.payload.id === steer.id &&
+                  event.payload.status === input.status,
+              }),
         };
       }),
     ),
