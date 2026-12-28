@@ -133,6 +133,29 @@ describe("orchestrationBus contracts", () => {
   });
 
   describe("formatTurnMessageWithEnvelope", () => {
+    it.each([
+      { minutes: 9.9, line: undefined },
+      { minutes: 14, line: "waited: 14 min" },
+      { minutes: 134, line: "waited: 2 h 14 min" },
+      { minutes: 1_500, line: "waited: 25 h 0 min" },
+    ])("tells an agent that a message waited $minutes minutes", ({ minutes, line }) => {
+      const linesFor = (
+        envelope: Parameters<typeof formatTurnMessageWithEnvelope>[0]["envelope"],
+      ) =>
+        formatTurnMessageWithEnvelope({
+          text: "Report",
+          envelope,
+          messageId: "msg-waited",
+          waitedMs: minutes * 60_000,
+        })
+          .split("\n")
+          .filter((text) => text.startsWith("waited:"));
+      expect(linesFor({ origin: "system_event", eventType: "scheduled_task" })).toEqual(
+        line === undefined ? [] : [line],
+      );
+      expect(linesFor({ origin: "human", channel: "web" })).toEqual([]);
+    });
+
     it("renders deterministic boundary framing with human presence and accurate prefixLength", () => {
       const input = {
         text: "Please check the failing test.",

@@ -4394,3 +4394,141 @@ it.effect(
     }).pipe(Effect.provide(layer));
   },
 );
+
+it.effect(
+  "the end of a queued run whose message joined a turn starts nothing past the failure of that turn",
+  () => {
+    const threadId = ThreadId.make("shared-turn-race");
+    const quiescence = Quiescence.makeController();
+    const release = Deferred.makeUnsafe<void>();
+    let joinedRunId: RunId | undefined;
+    // Holds the reaction to the end of the joined queue entry until the shared turn has failed.
+    const layer = makeTestLayer((store) => ({
+      ...store,
+      getRunMessage: (id, runId) =>
+        runId === joinedRunId
+          ? Deferred.await(release).pipe(Effect.andThen(store.getRunMessage(id, runId)))
+          : store.getRunMessage(id, runId),
+    })).pipe(Layer.provide(Layer.succeed(Quiescence.Quiescence, quiescence.tracker)));
+    return Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const eventSink = yield* EventSink.EventSinkV2;
+      const now = yield* DateTime.now;
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("race:create"),
+        threadId,
+        projectId: ProjectId.make("project:race"),
+        title: "Race",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "web",
+      });
+      for (const name of ["work", "agent 1", "agent 2", "person"]) {
+        const agent = name.startsWith("agent");
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make(`race:${name}`),
+          threadId,
+          messageId: MessageId.make(`race:${name}`),
+          text: name,
+          attachments: [],
+          dispatchMode: { type: name === "work" ? "start_immediately" : "queue_after_active" },
+          createdBy: agent ? "agent" : "user",
+          creationSource: agent ? "mcp" : "web",
+        });
+      }
+      const runOf = (text: string) =>
+        orchestrator.getThreadProjection(threadId).pipe(
+          Effect.map(({ messages, runs }) => {
+            const id = messages.find((message) => message.text === text)!.id;
+            return runs.findLast((run) => run.userMessageId === id)!;
+          }),
+        );
+      const write = (id: string, payload: OrchestrationV2Run) =>
+        eventSink.write({
+          events: [
+            {
+              id: EventId.make(`race:${id}`),
+              type: "run.updated",
+              threadId,
+              runId: payload.id,
+              occurredAt: now,
+              payload,
+            },
+          ],
+        });
+      joinedRunId = (yield* runOf("agent 2")).id;
+      yield* write("work-ended", {
+        ...(yield* runOf("work")),
+        status: "completed",
+        startedAt: now,
+        completedAt: now,
+      });
+      const { id: hostId } = yield* runOf("agent 1");
+      yield* orchestrator
+        .streamStoredEventsFrom({ threadId, afterSequence: 0, eventType: "run.updated" })
+        .pipe(
+          Stream.filter(
+            ({ event }) =>
+              event.type === "run.updated" &&
+              event.payload.id === hostId &&
+              event.payload.status !== "queued",
+          ),
+          Stream.runHead,
+        );
+      const host = yield* runOf("agent 1");
+      assert.equal((yield* runOf("agent 2")).status, "cancelled");
+      const failed = { ...host, status: "failed", startedAt: now, completedAt: now } as const;
+      yield* eventSink.write({
+        events: [
+          {
+            id: EventId.make("race:error"),
+            type: "turn-item.updated",
+            threadId,
+            runId: host.id,
+            occurredAt: now,
+            payload: {
+              id: TurnItemId.make("item:race:error"),
+              threadId,
+              runId: host.id,
+              nodeId: host.rootNodeId,
+              providerThreadId: host.providerThreadId,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 2_000_050,
+              status: "failed",
+              title: null,
+              startedAt: now,
+              completedAt: now,
+              updatedAt: now,
+              type: "error",
+              failure: {
+                class: "provider_error",
+                message: "The provider did not start.",
+                code: null,
+                retryable: false,
+              },
+            },
+          },
+        ],
+      });
+      yield* write("failed", failed);
+      yield* Deferred.succeed(release, undefined);
+      yield* quiescence.awaitIdle;
+      const { messages, runs } = yield* orchestrator.getThreadProjection(threadId);
+      const waiting = runs
+        .filter((run) => run.status === "queued")
+        .map((run) => [
+          messages.find((message) => message.id === run.userMessageId)?.text,
+          run.queueHeld === true,
+        ]);
+      assert.deepEqual(waiting, [["person", true]]);
+    }).pipe(Effect.provide(layer));
+  },
+);

@@ -2183,6 +2183,47 @@ describe("OrchestrationEventBus parent run notice (#208)", () => {
       ),
   );
 
+  // A waiting message that joins the turn before it ends its queued run as cancelled.
+  const joined = (id: string, ordinal: number, host: OrchestrationV2Run, sender: ThreadId) => {
+    const queued = running(id, ordinal, 3, { status: "queued", startedAt: null });
+    const from = { sender, relation: "parent" } as const;
+    return [
+      message(`m-${id}`, queued.id, 3, from),
+      started(queued),
+      {
+        ...message(`m-${id}`, host.id, 4, from),
+        id: EventId.make(`joined:${id}`),
+      },
+      ended(queued, 4, "cancelled"),
+    ];
+  };
+
+  it.effect("sends each sender one notice when their messages shared one turn", () =>
+    withBus(({ write, flush, wakes, bus }) =>
+      Effect.gen(function* () {
+        yield* write(ended(launchRun, 2));
+        yield* flush;
+        yield* bus.subscribe({
+          subscriberThreadId: ownerId,
+          sourceThreadId: childId,
+          eventTypes: ["thread.run_completed"],
+        });
+        const host = running("r2", 2, 2);
+        yield* write(message("m-r2", host.id, 2, fromParent), started(host));
+        yield* write(...joined("r3", 3, host, peerId), ...joined("r4", 4, host, peerId));
+        yield* flush;
+        // The end of a queued run whose message moved on is no news, also not for a subscriber.
+        assert.lengthOf([parentId, peerId, ownerId].flatMap(wakes), 0);
+        yield* write(ended(host, 9));
+        yield* flush;
+        for (const thread of [parentId, peerId, ownerId]) {
+          assert.lengthOf(wakes(thread), 1);
+          assert.include(wakes(thread)[0], "r2");
+        }
+      }),
+    ),
+  );
+
   it.effect("sends one notice for a queued second run, when that run ends", () =>
     withBus(({ write, flush, wakes }) =>
       Effect.gen(function* () {

@@ -10,6 +10,7 @@ import {
   buildBase,
   buildMessages,
   needsYouGatePrompt,
+  waitedAgentPrompt,
   failedEarly,
   executeCodex,
   gradeSample,
@@ -286,6 +287,12 @@ it("frames the needs-you gate's check as the server event a provider reads", () 
   assert.include(prompt, "origin: system_event (event=needs_you_gate");
   assert.include(prompt, "not typed directly by the human");
   assert.include(prompt, "deva_needs_you");
+});
+
+it("frames a report that waited in the queue with its age", () => {
+  const prompt = waitedAgentPrompt("PR #57 is ready.", 134);
+  assert.include(prompt, "origin: inter_thread (relation=child");
+  assert.include(prompt, "\nwaited: 2 h 14 min\n</deva_envelope>");
 });
 
 it("loads an Owner's or Orch's queue tools up front and keeps them deferred for others", () => {

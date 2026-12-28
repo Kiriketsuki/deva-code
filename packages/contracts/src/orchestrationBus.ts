@@ -287,6 +287,8 @@ export interface FormatTurnMessageWithEnvelopeInput {
   readonly envelope: MessageEnvelope;
   readonly presence?: HumanPresenceSnapshot | ThreadHumanPresenceSnapshot | null | undefined;
   readonly messageId: MessageId | string;
+  /** How long the message waited in the queue. A message of a person never tells it. */
+  readonly waitedMs?: number | undefined;
   readonly inheritedPolicy?: InheritedHierarchyPolicy | "cleared" | undefined;
   readonly boundaryNonce?: string | undefined;
 }
@@ -305,6 +307,10 @@ export function formatTurnMessageWithEnvelopeDetails(
 ): FormattedTurnMessageWithEnvelope {
   const token = deriveBoundaryToken(input.messageId, input.boundaryNonce);
   const envelopeLines = [...formatEnvelopeLines(input.envelope, input.presence)];
+  const waitedMinutes = Math.floor((input.waitedMs ?? 0) / 60_000);
+  const waitedHours = waitedMinutes < 60 ? "" : `${Math.floor(waitedMinutes / 60)} h `;
+  if (input.envelope.origin !== "human" && waitedMinutes >= 10)
+    envelopeLines.push(`waited: ${waitedHours}${waitedMinutes % 60} min`);
   if (input.inheritedPolicy === "cleared") envelopeLines.push("inherited_policy: cleared");
   else if (input.inheritedPolicy)
     envelopeLines.push(...renderInheritedPolicyLines(input.inheritedPolicy.entries).lines);
