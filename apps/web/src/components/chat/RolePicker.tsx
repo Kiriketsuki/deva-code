@@ -102,7 +102,10 @@ function roleIcon(id: EnvironmentTemplateId | null): LucideIcon {
 }
 
 /** The icon of the role, or a neutral one when the role and the tools do not fit. */
-export function renderRoleIcon(picker: Pick<RolePicker, "matches" | "template">) {
+export function renderRoleIcon(picker: {
+  readonly matches: boolean;
+  readonly template: Pick<EnvironmentTemplate, "id">;
+}) {
   const Icon = roleIcon(picker.matches ? picker.template.id : null);
   return <Icon aria-hidden className="size-4.5" />;
 }

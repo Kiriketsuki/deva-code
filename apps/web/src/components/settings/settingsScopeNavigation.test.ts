@@ -89,6 +89,21 @@ describe("settings scope navigation", () => {
     );
   });
 
+  it.each(["roles", "thread-role-prompts", "thread-custom-roles"])(
+    "sends the old rules anchor #%s to the page for roles",
+    (hash) => {
+      const location = { pathname: "/settings/threads", hash } as ParsedLocation;
+      expect(() => redirectSettingsEntry({ location })).toThrow(
+        expect.objectContaining({
+          options: expect.objectContaining({ to: "/settings/templates", hash: true }),
+        }),
+      );
+      expect(() =>
+        redirectSettingsEntry({ location: { ...location, hash: "governance" } }),
+      ).not.toThrow();
+    },
+  );
+
   it("clears a checkout when selecting all environments and all projects", async () => {
     const router = createSettingsRouter();
     await router.navigate({ to: "/settings/general", search: checkoutSearch, hash: "old-setting" });

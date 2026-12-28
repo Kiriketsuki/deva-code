@@ -1,0 +1,260 @@
+import {
+  BUILTIN_ENVIRONMENT_TEMPLATES,
+  DEFAULT_ENVIRONMENT_TEMPLATE_ID,
+  EnvironmentTemplateId,
+  GOVERNANCE_ROLE_DEFAULT_PROMPTS,
+  isBuiltInEnvironmentTemplateId,
+  ProjectId,
+  resolveGovernanceRoleDefaultPrompt,
+  RoleDefinition,
+  RoleDefinitionId,
+  type BuiltInEnvironmentTemplateId,
+  type EnvironmentId,
+  type EnvironmentTemplate,
+  type GovernanceRoleId,
+  type ServerSettings,
+  type ServerSettingsPatch,
+} from "@deva/contracts";
+import {
+  listEnvironmentTemplates,
+  resolveEffectiveEnvironmentTemplateId,
+  resolveEnvironmentTemplateById,
+} from "@deva/shared/environmentTemplates";
+import { clearProjectSettingsOverrides } from "@deva/shared/projectSettings";
+import * as Schema from "effect/Schema";
+
+import { constitutionRole, hasEditedPrompt } from "./constitutionRole.ts";
+import { isThreadSettled } from "./mergeRules.ts";
+import type { EnvironmentThreadShell } from "./models.ts";
+
+const isRoleDefinition = Schema.is(RoleDefinition);
+const isRoleDefinitionId = Schema.is(RoleDefinitionId);
+const isEnvironmentTemplateId = Schema.is(EnvironmentTemplateId);
+
+type RoleSettings = Pick<
+  ServerSettings,
+  "environmentTemplates" | "threadCustomRoles" | "threadRoleDefaultPrompts"
+>;
+
+/** False for an id that names a built-in role, also if an old settings file has a record for it. */
+const hasOwnTools = (settings: Pick<ServerSettings, "environmentTemplates">, id: string) =>
+  resolveEnvironmentTemplateById(settings, id)?.builtIn === false;
+
+/** A role that a person made. Its tools and its permissions are two records with one id. */
+export interface OwnRole {
+  readonly id: string;
+  readonly name: string;
+  readonly tools: EnvironmentTemplate | undefined;
+  readonly permissions: RoleDefinition | undefined;
+  /** False when the missing record cannot have this id. Only a copy can then hold both. */
+  readonly canComplete: boolean;
+}
+
+export function listOwnRoles(settings: RoleSettings): ReadonlyArray<OwnRole> {
+  const templates = listEnvironmentTemplates(settings).filter((template) => !template.builtIn);
+  const withTools = templates.map((tools) => ({
+    id: tools.id,
+    name: tools.name,
+    tools,
+    permissions: settings.threadCustomRoles.find((role) => role.id === tools.id),
+    canComplete: isRoleDefinitionId(tools.id),
+  }));
+  const withoutTools = settings.threadCustomRoles
+    .filter((role) => !templates.some((template) => template.id === role.id))
+    .map((permissions) => ({
+      id: permissions.id,
+      name: permissions.name,
+      tools: undefined,
+      permissions,
+      canComplete:
+        isEnvironmentTemplateId(permissions.id) && !isBuiltInEnvironmentTemplateId(permissions.id),
+    }));
+  // Hermes lacks Array.prototype.toSorted.
+  return [...withTools, ...withoutTools].sort((left, right) => left.name.localeCompare(right.name));
+}
+
+export interface BuiltInRole {
+  readonly template: EnvironmentTemplate;
+  readonly baseRole: GovernanceRoleId;
+  readonly prompt: string;
+  readonly shippedPrompt: string;
+  readonly edited: boolean;
+  /** False for a role without a role prompt. An old text for "None" stays reachable in Default. */
+  readonly hasPrompt: boolean;
+}
+
+export function listBuiltInRoles(settings: RoleSettings): ReadonlyArray<BuiltInRole> {
+  return listEnvironmentTemplates(settings)
+    .filter((template) => template.builtIn)
+    .map((template) => {
+      const baseRole = constitutionRole(template, settings).threadRole;
+      const shippedPrompt = GOVERNANCE_ROLE_DEFAULT_PROMPTS[baseRole];
+      const stored = resolveGovernanceRoleDefaultPrompt(
+        baseRole,
+        settings.threadRoleDefaultPrompts,
+      );
+      const hasPrompt =
+        baseRole !== "none" ||
+        (template.id === DEFAULT_ENVIRONMENT_TEMPLATE_ID && stored !== shippedPrompt);
+      const prompt = hasPrompt ? stored : "";
+      return {
+        template,
+        baseRole,
+        prompt,
+        shippedPrompt,
+        edited: hasPrompt && hasEditedPrompt(prompt, shippedPrompt),
+        hasPrompt,
+      };
+    });
+}
+
+export type RolePermissions = Pick<RoleDefinition, "baseRole" | "deny" | "prompt">;
+
+/** The permissions that an own role starts from while it has only tools. */
+export function initialRolePermissions(tools: EnvironmentTemplate): RolePermissions {
+  return { baseRole: constitutionRole(tools, null).threadRole, deny: [], prompt: "" };
+}
+
+const TOOLS_OF_BASE_ROLE = {
+  none: "default",
+  owner: "owner",
+  orch: "orchestrator",
+  worker: "coder",
+  reviewer: "review",
+  answerer: "answerer",
+} as const satisfies Record<GovernanceRoleId, BuiltInEnvironmentTemplateId>;
+
+/** The tools that an own role starts from while it has only permissions. */
+export function initialRoleTools(role: RoleDefinition): EnvironmentTemplate {
+  const tools = BUILTIN_ENVIRONMENT_TEMPLATES[TOOLS_OF_BASE_ROLE[role.baseRole]];
+  return { ...tools, id: role.id, name: role.name, description: "", builtIn: false };
+}
+
+export type RoleSaveResult =
+  | { readonly patch: ServerSettingsPatch }
+  | { readonly refused: "not-loaded" | "deleted" | "invalid" };
+
+/**
+ * Writes both records of an own role in one patch. The patch replaces the whole list of custom
+ * roles, so `settings` must be the settings of that server at this moment.
+ */
+export function planRoleSave(
+  settings: RoleSettings | null | undefined,
+  input: {
+    /** The role as the person opened it, or the ID of a new one. A retry must pass the same ID. */
+    readonly role: OwnRole | string;
+    readonly tools: EnvironmentTemplate;
+    readonly permissions: RolePermissions;
+  },
+): RoleSaveResult {
+  if (!settings) return { refused: "not-loaded" };
+  const { tools, permissions } = input;
+  const opened = typeof input.role === "string" ? null : input.role;
+  const id = typeof input.role === "string" ? input.role : input.role.id;
+  const roles = settings.threadCustomRoles;
+  const stored = roles.some((role) => role.id === id);
+  if ((opened?.tools && !hasOwnTools(settings, id)) || (opened?.permissions && !stored)) {
+    return { refused: "deleted" };
+  }
+  const { baseRole, deny, prompt } = permissions;
+  const role = { id, name: tools.name, baseRole, deny, prompt };
+  // The settings decoder drops a bad entry without a word, so refuse it here instead.
+  if (!isRoleDefinition(role)) return { refused: "invalid" };
+  return {
+    patch: {
+      environmentTemplates: { [id]: { ...tools, id } },
+      threadCustomRoles: stored
+        ? roles.map((entry) => (entry.id === id ? role : entry))
+        : [...roles, role],
+    },
+  };
+}
+
+/**
+ * Removes each record of an own role in one patch, and each default that names it. `shown` is the
+ * role that the question described, so a half that arrived later needs a new question.
+ */
+export function planRoleDelete(
+  settings:
+    | (RoleSettings &
+        Pick<ServerSettings, "defaultEnvironmentTemplateId" | "projectSettingsOverrides">)
+    | null
+    | undefined,
+  shown: OwnRole,
+): { readonly patch: ServerSettingsPatch } | { readonly refused: "not-loaded" | "changed" } {
+  if (!settings) return { refused: "not-loaded" };
+  const { id } = shown;
+  const now = listOwnRoles(settings).find((role) => role.id === id);
+  if (!now?.tools !== !shown.tools || !now?.permissions !== !shown.permissions) {
+    return { refused: "changed" };
+  }
+  const roles = settings.threadCustomRoles.filter((role) => role.id !== id);
+  const withoutRole =
+    roles.length === settings.threadCustomRoles.length ? {} : { threadCustomRoles: roles };
+  // Without own tools the same id can name a built-in role, so the defaults stay.
+  if (!shown.tools) return { patch: withoutRole };
+  const projects = Object.entries(settings.projectSettingsOverrides)
+    .filter(([, project]) => project.defaultEnvironmentTemplateId === id)
+    .map(([projectId]) => [
+      projectId,
+      clearProjectSettingsOverrides(settings, ProjectId.make(projectId), [
+        "defaultEnvironmentTemplateId",
+      ]),
+    ]);
+  return {
+    patch: {
+      environmentTemplates: { [id]: null },
+      ...withoutRole,
+      ...(settings.defaultEnvironmentTemplateId === id
+        ? { defaultEnvironmentTemplateId: DEFAULT_ENVIRONMENT_TEMPLATE_ID }
+        : {}),
+      ...(projects.length > 0 ? { projectSettingsOverrides: Object.fromEntries(projects) } : {}),
+    },
+  };
+}
+
+type RoleThread = Pick<
+  EnvironmentThreadShell,
+  | "environmentId"
+  | "projectId"
+  | "archivedAt"
+  | "settledOverride"
+  | "settledAt"
+  | "toolOverrides"
+  | "constitutionSummary"
+>;
+
+export interface RoleThreadCount {
+  readonly total: number;
+  readonly open: number;
+  /** A thread can have the permissions of one role and the tools of another. */
+  readonly withPermissions: number;
+  readonly withTools: number;
+}
+
+/** The threads of one machine that take their permissions or their tools from an own role. */
+export function countRoleThreads(
+  threads: ReadonlyArray<RoleThread>,
+  environmentId: EnvironmentId,
+  settings: RoleSettings & Parameters<typeof resolveEffectiveEnvironmentTemplateId>[0],
+  id: string,
+): RoleThreadCount {
+  const hasTools = hasOwnTools(settings, id);
+  const using = threads
+    .filter((thread) => thread.environmentId === environmentId)
+    .map((thread) => ({
+      open: thread.archivedAt === null && !isThreadSettled(thread),
+      permissions: thread.constitutionSummary?.customRoleId === id,
+      tools:
+        hasTools &&
+        resolveEffectiveEnvironmentTemplateId(settings, thread.projectId, thread.toolOverrides) ===
+          id,
+    }))
+    .filter((thread) => thread.permissions || thread.tools);
+  return {
+    total: using.length,
+    open: using.filter((thread) => thread.open).length,
+    withPermissions: using.filter((thread) => thread.permissions).length,
+    withTools: using.filter((thread) => thread.tools).length,
+  };
+}

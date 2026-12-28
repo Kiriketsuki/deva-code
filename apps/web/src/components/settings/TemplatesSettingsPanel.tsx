@@ -1,38 +1,39 @@
 import {
-  AuthSettingsWriteScope,
-  isLegacyOverridableBuiltInEnvironmentTemplateId,
+  listBuiltInRoles,
+  listOwnRoles,
+  type OwnRole,
+} from "@deva/client-runtime/state/constitution-settings";
+import { groupTemplateTiles } from "@deva/client-runtime/state/constitution-role";
+import {
   DEFAULT_ENVIRONMENT_TEMPLATE_ID,
+  resolveEffectiveAuthority,
   type EnvironmentId,
-  type EnvironmentTemplate,
+  type GovernanceAuthority,
 } from "@deva/contracts";
 import {
-  resolveTemplateTitlePreview,
-  estimateTemplateStartupBudget,
   listEnvironmentTemplates,
+  resolveEnvironmentTemplateById,
 } from "@deva/shared/environmentTemplates";
+import { templatePickerDescription } from "@deva/shared/environmentTemplatesCopy";
 import { useAtomValue } from "@effect/atom-react";
-import { T, useGT, useMessages, Var } from "gt-react";
-import { CopyIcon, EyeIcon, PencilIcon, PlusIcon, Trash2Icon } from "lucide-react";
-import { useState } from "react";
+import { T, useGT, useMessages } from "gt-react";
+import { ChevronRightIcon, PlusIcon } from "lucide-react";
+import type { ReactNode } from "react";
 
-import { formatEnvironmentQueryError } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
-import { useEnvironmentScope } from "../../state/session";
-import { useAtomCommand } from "../../state/use-atom-command";
-import {
-  AlertDialog,
-  AlertDialogClose,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogPopup,
-  AlertDialogTitle,
-} from "../ui/alert-dialog";
+import { renderRoleIcon } from "../chat/RolePicker";
+import { formatRoleAuthority, resolveThreadRoleLabel } from "../chat/threadRoleCopy";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
-import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
-import { Spinner } from "../ui/spinner";
-import { toastManager } from "../ui/toast";
+import {
+  Select,
+  SelectGroup,
+  SelectGroupLabel,
+  SelectItem,
+  SelectPopup,
+  SelectTrigger,
+  SelectValue,
+} from "../ui/select";
 import {
   SettingResetButton,
   SettingsPageContainer,
@@ -46,269 +47,240 @@ import {
   useScopedSettingsWriteAllowed,
   useUpdateScopedSettings,
 } from "./useScopedSettings";
-import { TemplateBudgetDescription, useTemplateEditorDialog } from "./TemplateEditorDialog";
-import {
-  countKnownProviderSkills,
-  formatCompactTemplateBudget,
-  formatTemplateBudget,
-  summarizeTemplateToolkits,
-} from "./templatesSettings.logic";
+import { useRoleLocks } from "./useRoleLocks";
+import { useTemplateEditorDialog } from "./TemplateEditorDialog";
+import { countKnownProviderSkills } from "./templatesSettings.logic";
 
-/**
- * Settings -> Templates: manage the default environment template (environment or project scoped),
- * inspect/clone built-in templates, and create/edit/delete custom templates.
- */
+/** Links from the time when the roles had a section on the page for rules. */
+const EARLIER_TARGETS = {
+  roles: "environment-templates",
+  "thread-role-prompts": "environment-templates",
+  "thread-custom-roles": "custom-environment-templates",
+} as const;
+
+/** Settings -> Constitutions: the role for new threads, the built-in roles and the own roles. */
 export function TemplatesSettingsPanel() {
   const gt = useGT();
   const { environment } = useSettingsScope();
   if (environment === null) {
     return (
       <SettingsPageContainer>
-        <SettingsSection id="environment-templates" title={gt`Environment templates`}>
+        <SettingsSection id="environment-templates" title={gt`Constitutions`}>
           <SettingsRow
             title={<T>No connected environment</T>}
-            description={<T>Connect an environment to view and manage environment templates.</T>}
+            description={<T>Connect an environment to view and manage its roles.</T>}
           />
         </SettingsSection>
       </SettingsPageContainer>
     );
   }
   return (
-    <TemplatesSections key={environment.environmentId} environmentId={environment.environmentId} />
+    <SettingsPageContainer searchTargetFallbacks={EARLIER_TARGETS}>
+      <DefaultRole />
+      <RoleSections key={environment.environmentId} environmentId={environment.environmentId} />
+    </SettingsPageContainer>
   );
 }
 
-function TemplatesSections({ environmentId }: { readonly environmentId: EnvironmentId }) {
+function DefaultRole() {
   const gt = useGT();
   const m = useMessages();
-  const { scope } = useSettingsScope();
-  const scopedSettings = useScopedSettings();
-  const updateScopedSettings = useUpdateScopedSettings();
-  const canWriteScopedSettings = useScopedSettingsWriteAllowed();
-  const defaultTemplateMixed = useScopedSettingsMixed(["defaultEnvironmentTemplateId"]);
+  const { scope, targets } = useSettingsScope();
+  const settings = useScopedSettings();
+  const updateSettings = useUpdateScopedSettings();
+  const canWrite = useScopedSettingsWriteAllowed();
+  const differs = useScopedSettingsMixed(["defaultEnvironmentTemplateId"]);
+  const roles = listEnvironmentTemplates(settings);
+  const current = settings.defaultEnvironmentTemplateId;
+  const shown = resolveEnvironmentTemplateById(settings, current) ?? roles[0];
+  const projectScoped = scope.kind === "project" || scope.kind === "checkout";
+  // An old own role can have the ID of a built-in role, so the same ID on two machines can name
+  // two roles. A machine without the role would start its threads with other tools.
+  const everyMachineHas = (id: string) => {
+    const role = resolveEnvironmentTemplateById(settings, id);
+    return targets.every((target) => {
+      const found = resolveEnvironmentTemplateById(target.settings, id);
+      return found?.name === role?.name && found?.builtIn === role?.builtIn;
+    });
+  };
+  const offered = roles.filter((role) => everyMachineHas(role.id));
+  const mixed = differs || !everyMachineHas(current);
 
+  return (
+    <SettingsSection id="default-environment-template" title={gt`New threads start as`} hideTitle>
+      <SettingsRow
+        title={gt`New threads start as`}
+        description={
+          <T>You can choose another role for each thread. A project can have its own default.</T>
+        }
+        serverScoped
+        settingKeys={["defaultEnvironmentTemplateId"]}
+        mixed={mixed}
+        resetAction={
+          !projectScoped && canWrite && current !== DEFAULT_ENVIRONMENT_TEMPLATE_ID ? (
+            <SettingResetButton
+              ariaLabel={gt`Reset the role for new threads to Default`}
+              tooltip={gt`Reset to Default`}
+              onClick={() =>
+                updateSettings({ defaultEnvironmentTemplateId: DEFAULT_ENVIRONMENT_TEMPLATE_ID })
+              }
+            />
+          ) : undefined
+        }
+        control={
+          <Select
+            disabled={!canWrite}
+            value={mixed ? "__mixed__" : current}
+            onValueChange={(next, { reason }) => {
+              // The select picks another entry by itself when its present one leaves the list.
+              if (reason !== "none" && next && next !== "__mixed__") {
+                updateSettings({ defaultEnvironmentTemplateId: next });
+              }
+            }}
+          >
+            <SelectTrigger size="sm" aria-label={gt`New threads start as`}>
+              <SelectValue>{mixed ? gt`Mixed` : (shown?.name ?? current)}</SelectValue>
+            </SelectTrigger>
+            <SelectPopup>
+              {groupTemplateTiles(offered).map((group) => (
+                <SelectGroup key={group.templates[0]!.id}>
+                  <SelectGroupLabel>{m(group.title)}</SelectGroupLabel>
+                  {group.templates.map((role) => (
+                    <SelectItem key={role.id} value={role.id}>
+                      {role.name}
+                    </SelectItem>
+                  ))}
+                </SelectGroup>
+              ))}
+            </SelectPopup>
+          </Select>
+        }
+      />
+    </SettingsSection>
+  );
+}
+
+function RoleSections({ environmentId }: { readonly environmentId: EnvironmentId }) {
+  const gt = useGT();
+  const m = useMessages();
+  const { scope, environment, connectedEnvironments } = useSettingsScope();
+  const scopedSettings = useScopedSettings();
   const serverSettings = useAtomValue(serverEnvironment.settingsValueAtom(environmentId));
   const providers = useAtomValue(serverEnvironment.providersValueAtom(environmentId));
-  const canWriteEnvironmentSettings = useEnvironmentScope(environmentId, AuthSettingsWriteScope);
+  const locks = useRoleLocks(environmentId);
+  const settings = serverSettings ?? scopedSettings;
 
-  const projectScoped = scope.kind === "project" || scope.kind === "checkout";
-  const canEditCustomTemplates =
-    canWriteEnvironmentSettings && serverSettings !== null && !projectScoped;
-  const customEditNotice = !canWriteEnvironmentSettings
-    ? gt`This connection lacks permission to change settings on the selected environment.`
-    : projectScoped
-      ? gt`Custom templates are defined on the environment. Select All projects to create, edit, or delete them.`
+  const projectReason =
+    scope.kind === "project" || scope.kind === "checkout"
+      ? gt`Roles belong to the machine. Select All projects to change them.`
       : undefined;
-
-  const templateSettingsSource = serverSettings ?? scopedSettings;
-  const allTemplates = listEnvironmentTemplates(templateSettingsSource);
-  const builtInTemplates = allTemplates.filter((template) => template.builtIn === true);
-  const customTemplates = allTemplates.filter((template) => template.builtIn !== true);
-  const existingCustomIds = new Set(customTemplates.map((template) => template.id));
-
-  const configuredMcpServerNames = Object.keys(serverSettings?.mcpServers ?? {});
-  const knownSkillCount = countKnownProviderSkills(providers);
+  const lockedReason = locks.lockedReason ?? projectReason;
+  const promptLockedReason = locks.promptLockedReason ?? projectReason;
+  const locked = lockedReason !== undefined || serverSettings === null;
+  // The default above goes to each selected machine, but the roles are those of one machine.
+  const machine = connectedEnvironments.length > 1 ? environment?.label : undefined;
 
   const editor = useTemplateEditorDialog({
     environmentId,
-    allTemplates,
-    existingCustomIds,
-    configuredMcpServerNames,
-    knownSkillCount,
-    canCreateCustom: canEditCustomTemplates,
+    settings,
+    configuredMcpServerNames: Object.keys(settings.mcpServers),
+    knownSkillCount: countKnownProviderSkills(providers),
+    lockedReason,
+    promptLockedReason,
   });
-
-  const activeDefaultTemplateId = scopedSettings.defaultEnvironmentTemplateId;
-  const activeDefaultTemplate =
-    allTemplates.find((candidate) => candidate.id === activeDefaultTemplateId) ?? allTemplates[0];
-  const isCustomDefaultInEnvScope =
-    !projectScoped && activeDefaultTemplateId !== DEFAULT_ENVIRONMENT_TEMPLATE_ID;
+  const ownRoles = listOwnRoles(settings);
+  const builtInRoles = listBuiltInRoles(settings);
+  const describeOwn = (role: OwnRole) => {
+    if (role.tools && role.permissions) {
+      return (
+        role.tools.description.trim() ||
+        gt`Based on ${{ role: resolveThreadRoleLabel(role.permissions.baseRole, m) }}`
+      );
+    }
+    if (role.canComplete) {
+      return role.tools ? gt`This role has no permissions yet.` : gt`This role has no tools yet.`;
+    }
+    return role.tools
+      ? gt`This role has an old ID and cannot get permissions.`
+      : gt`This role has an old ID and cannot get tools.`;
+  };
 
   return (
-    <SettingsPageContainer>
-      <SettingsSection
-        id="default-environment-template"
-        title={gt`Default template`}
-        description={
-          <T>
-            New threads start with this capability profile unless a different template is chosen in
-            the composer.
-          </T>
-        }
-      >
-        <SettingsRow
-          title={gt`Default template`}
-          description={
-            <T>
-              Applies to new threads in this scope. Projects can override the environment default.
-            </T>
-          }
-          serverScoped
-          settingKeys={["defaultEnvironmentTemplateId"]}
-          resetAction={
-            isCustomDefaultInEnvScope && canWriteScopedSettings ? (
-              <SettingResetButton
-                ariaLabel={gt`Reset default template to Default`}
-                tooltip={gt`Reset to Default`}
-                onClick={() =>
-                  updateScopedSettings({
-                    defaultEnvironmentTemplateId: DEFAULT_ENVIRONMENT_TEMPLATE_ID,
-                  })
-                }
-              />
-            ) : undefined
-          }
-          control={
-            <Select
-              disabled={!canWriteScopedSettings}
-              value={defaultTemplateMixed ? "__mixed__" : activeDefaultTemplateId}
-              onValueChange={(next) => {
-                if (next && next !== "__mixed__") {
-                  updateScopedSettings({ defaultEnvironmentTemplateId: next });
-                }
-              }}
-            >
-              <SelectTrigger size="sm" aria-label={gt`Default template`}>
-                <SelectValue>
-                  {defaultTemplateMixed
-                    ? gt`Mixed`
-                    : (activeDefaultTemplate?.name ?? activeDefaultTemplateId)}
-                </SelectValue>
-              </SelectTrigger>
-              <SelectPopup>
-                {allTemplates.map((template) => {
-                  const budget = estimateTemplateStartupBudget({
-                    template,
-                    configuredMcpServerNames,
-                    knownSkillCount,
-                  });
-                  return (
-                    <SelectItem key={template.id} value={template.id}>
-                      <span className="flex min-w-0 items-center justify-between gap-3">
-                        <span className="truncate">{template.name}</span>
-                        <span className="shrink-0 text-xs text-muted-foreground">
-                          {formatCompactTemplateBudget(budget, m)}
-                        </span>
-                      </span>
-                    </SelectItem>
-                  );
-                })}
-              </SelectPopup>
-            </Select>
-          }
-        />
-      </SettingsSection>
-
+    <>
       <SettingsSection
         id="environment-templates"
-        title={gt`Built-in templates`}
-        description={
-          <T>
-            Immutable presets tuned for common workflows. Inspect their startup budgets or clone one
-            to customize.
-          </T>
-        }
+        title={machine ? gt`Built-in roles on ${{ machine }}` : gt`Built-in roles`}
+        description={promptLockedReason ?? gt`You can change the prompt of a built-in role.`}
       >
-        {builtInTemplates.map((template) => (
-          <TemplateListRow
-            key={template.id}
-            template={template}
-            configuredMcpServerNames={configuredMcpServerNames}
-            knownSkillCount={knownSkillCount}
-            actions={
-              <div className="flex items-center gap-2">
-                <Button size="sm" variant="outline" onClick={() => editor.inspect(template)}>
-                  <EyeIcon aria-hidden />
-                  <T>Inspect</T>
-                </Button>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={!canEditCustomTemplates}
-                  onClick={() => editor.clone(template)}
-                >
-                  <CopyIcon aria-hidden />
-                  <T>Clone</T>
-                </Button>
-              </div>
-            }
-          />
+        {groupTemplateTiles(builtInRoles.map((role) => role.template)).map((group) => (
+          <div key={group.templates[0]!.id} className="py-1.5">
+            <h3 className="px-3 pt-1.5 pb-0.5 text-xs font-medium text-muted-foreground sm:px-4">
+              {m(group.title)}
+            </h3>
+            {group.templates
+              .flatMap((template) => builtInRoles.filter((role) => role.template === template))
+              .map((role) => (
+                <RoleRow
+                  key={role.template.id}
+                  id={role.template.id}
+                  builtIn
+                  name={role.template.name}
+                  sentence={templatePickerDescription(role.template, m)}
+                  edited={role.edited}
+                  authority={resolveEffectiveAuthority(role.baseRole)}
+                  onOpen={() => editor.openBuiltIn(role)}
+                />
+              ))}
+          </div>
         ))}
       </SettingsSection>
 
       <SettingsSection
         id="custom-environment-templates"
-        title={gt`Custom templates`}
-        description={
-          <T>
-            Define reusable allowlists of Deva toolkits, MCP servers, and skills for this
-            environment.
-          </T>
-        }
+        title={machine ? gt`Your roles on ${{ machine }}` : gt`Your roles`}
+        description={lockedReason}
         headerAction={
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={!canEditCustomTemplates}
-            onClick={editor.create}
-          >
+          <Button size="sm" variant="outline" disabled={locked} onClick={editor.create}>
             <PlusIcon aria-hidden />
-            <T>Create template</T>
+            <T>New role</T>
           </Button>
         }
       >
-        {customEditNotice ? (
-          <p className="px-4 py-2 text-xs text-muted-foreground first:rounded-t-xl">
-            {customEditNotice}
-          </p>
-        ) : null}
-        {customTemplates.length === 0 ? (
+        {ownRoles.length === 0 ? (
           <SettingsRow
-            title={<T>No custom templates yet</T>}
-            description={
-              <T>
-                Create a custom template or clone a built-in preset above to tailor toolkits, MCP
-                servers, and skills.
-              </T>
-            }
+            title={<T>No roles of your own yet</T>}
+            description={<T>Make a new role, or open a built-in role and save it as your own.</T>}
           />
         ) : (
-          customTemplates.map((template) => (
-            <TemplateListRow
-              key={template.id}
-              template={template}
-              configuredMcpServerNames={configuredMcpServerNames}
-              knownSkillCount={knownSkillCount}
-              showId
-              actions={
-                <div className="flex items-center gap-2">
+          ownRoles.map((role) => (
+            <RoleRow
+              key={role.id}
+              id={role.id}
+              name={role.name}
+              sentence={describeOwn(role)}
+              authority={
+                role.permissions
+                  ? resolveEffectiveAuthority(role.permissions.baseRole, role.permissions)
+                  : null
+              }
+              onOpen={() => editor.openOwn(role)}
+              action={
+                role.tools && role.permissions ? null : (
                   <Button
                     size="sm"
                     variant="outline"
-                    disabled={!canEditCustomTemplates}
-                    onClick={() => editor.edit(template)}
+                    disabled={locked}
+                    onClick={() => (role.canComplete ? editor.openOwn(role) : editor.copyOwn(role))}
                   >
-                    <PencilIcon aria-hidden />
-                    <T>Edit</T>
+                    {!role.canComplete ? (
+                      <T>Make a copy</T>
+                    ) : role.tools ? (
+                      <T>Set permissions</T>
+                    ) : (
+                      <T>Add tools</T>
+                    )}
                   </Button>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={!canEditCustomTemplates}
-                    onClick={() => editor.clone(template)}
-                  >
-                    <CopyIcon aria-hidden />
-                    <T>Clone</T>
-                  </Button>
-                  <DeleteTemplateButton
-                    environmentId={environmentId}
-                    template={template}
-                    isEnvironmentDefault={
-                      serverSettings?.defaultEnvironmentTemplateId === template.id
-                    }
-                    disabled={!canEditCustomTemplates}
-                  />
-                </div>
+                )
               }
             />
           ))
@@ -316,186 +288,64 @@ function TemplatesSections({ environmentId }: { readonly environmentId: Environm
       </SettingsSection>
 
       {editor.dialog}
-    </SettingsPageContainer>
-  );
-}
-
-function TemplateListRow({
-  template,
-  configuredMcpServerNames,
-  knownSkillCount,
-  showId = false,
-  actions,
-}: {
-  readonly template: EnvironmentTemplate;
-  readonly configuredMcpServerNames: ReadonlyArray<string>;
-  readonly knownSkillCount: number;
-  readonly showId?: boolean;
-  readonly actions: React.ReactNode;
-}) {
-  const m = useMessages();
-  const budget = estimateTemplateStartupBudget({
-    template,
-    configuredMcpServerNames,
-    knownSkillCount,
-  });
-  const toolkits = summarizeTemplateToolkits(template);
-  const titlePreview = resolveTemplateTitlePreview({ template }).preview;
-  const starterPrompt = template.starterPrompt?.trim();
-
-  return (
-    <SettingsRow
-      title={
-        <span className="flex min-w-0 flex-wrap items-center gap-1.5">
-          <span className="truncate">{template.name}</span>
-          {showId ? (
-            <span className="font-mono text-xs font-normal text-muted-foreground">
-              {template.id}
-            </span>
-          ) : null}
-          <Badge variant={template.mode === "inherit" ? "secondary" : "info"} size="sm">
-            {template.mode === "inherit" ? (
-              <T context="environment template mode">Inherit</T>
-            ) : (
-              <T context="environment template mode">Allowlist</T>
-            )}
-          </Badge>
-          <Badge variant="outline" size="sm">
-            {formatTemplateBudget(budget, m)}
-          </Badge>
-        </span>
-      }
-      description={
-        <>
-          {template.description ? (
-            <span>{template.description}</span>
-          ) : (
-            <T>Custom capability profile.</T>
-          )}
-          {titlePreview ? (
-            <span className="mt-1 block truncate font-mono text-xs">{titlePreview}</span>
-          ) : null}
-          {starterPrompt ? (
-            <span className="mt-1 flex min-w-0 items-center gap-1.5">
-              <Badge variant="outline" size="sm">
-                <T>Starter prompt</T>
-              </Badge>
-              <span className="min-w-0 truncate">{starterPrompt}</span>
-            </span>
-          ) : null}
-        </>
-      }
-      status={
-        <TemplateBudgetDescription
-          eager={toolkits.eager}
-          deferred={toolkits.deferred}
-          hidden={toolkits.hidden}
-        />
-      }
-      control={actions}
-    />
-  );
-}
-
-function DeleteTemplateButton({
-  environmentId,
-  template,
-  isEnvironmentDefault,
-  disabled,
-}: {
-  readonly environmentId: EnvironmentId;
-  readonly template: EnvironmentTemplate;
-  readonly isEnvironmentDefault: boolean;
-  readonly disabled: boolean;
-}) {
-  const gt = useGT();
-  const m = useMessages();
-  const updateSettings = useAtomCommand(serverEnvironment.updateSettings, { reportFailure: false });
-  const [state, setState] = useState<"confirm" | "busy" | null>(null);
-
-  const confirmDelete = async () => {
-    setState("busy");
-    const result = await updateSettings({
-      environmentId,
-      input: {
-        patch: {
-          environmentTemplates: {
-            [template.id]: null,
-          },
-          ...(isEnvironmentDefault
-            ? { defaultEnvironmentTemplateId: DEFAULT_ENVIRONMENT_TEMPLATE_ID }
-            : {}),
-        },
-      },
-    });
-    setState(null);
-    toastManager.add(
-      result._tag === "Failure"
-        ? {
-            type: "error",
-            title: gt`Couldn't delete ${{ name: template.name }}`,
-            description: formatEnvironmentQueryError(result.cause, m),
-          }
-        : {
-            type: "success",
-            title: gt`Deleted template ${{ name: template.name }}`,
-          },
-    );
-  };
-
-  return (
-    <>
-      <Button
-        size="sm"
-        variant="outline"
-        disabled={disabled}
-        aria-label={gt`Delete template ${{ name: template.name }}`}
-        onClick={() => setState("confirm")}
-      >
-        <Trash2Icon aria-hidden />
-        <T>Delete</T>
-      </Button>
-      <AlertDialog
-        open={state !== null}
-        onOpenChange={(open) => {
-          if (!open && state !== "busy") setState(null);
-        }}
-      >
-        <AlertDialogPopup>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{gt`Delete ${{ name: template.name }}?`}</AlertDialogTitle>
-            <AlertDialogDescription>
-              {isLegacyOverridableBuiltInEnvironmentTemplateId(template.id) ? (
-                <T>
-                  Threads pinned to <Var>{template.id}</Var> will use the built-in template with the
-                  same ID. This may change which tools they can use.
-                </T>
-              ) : (
-                <T>
-                  This removes custom template <Var>{template.id}</Var> from this environment.
-                  Threads that referenced it will fall back to the default template.
-                </T>
-              )}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogClose
-              disabled={state === "busy"}
-              render={<Button variant="outline" disabled={state === "busy"} />}
-            >
-              <T>Cancel</T>
-            </AlertDialogClose>
-            <Button
-              variant="destructive"
-              disabled={state === "busy"}
-              onClick={() => void confirmDelete()}
-            >
-              {state === "busy" && <Spinner size="sm" />}
-              <T>Delete</T>
-            </Button>
-          </AlertDialogFooter>
-        </AlertDialogPopup>
-      </AlertDialog>
     </>
+  );
+}
+
+function RoleRow({
+  id,
+  builtIn = false,
+  name,
+  sentence,
+  edited = false,
+  authority,
+  action,
+  onOpen,
+}: {
+  readonly id: string;
+  readonly builtIn?: boolean;
+  readonly name: string;
+  readonly sentence: string;
+  readonly edited?: boolean;
+  readonly authority: GovernanceAuthority | null;
+  readonly action?: ReactNode;
+  readonly onOpen: () => void;
+}) {
+  const m = useMessages();
+  return (
+    <div
+      data-role-row={id}
+      className="flex flex-col gap-2 px-3 py-2.5 sm:flex-row sm:items-center sm:gap-4 sm:px-4"
+    >
+      <button
+        type="button"
+        className="flex min-w-0 flex-1 cursor-pointer items-center gap-3 rounded-md text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+        onClick={onOpen}
+      >
+        <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-muted">
+          {renderRoleIcon({ matches: builtIn, template: { id } })}
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="flex min-w-0 items-center gap-1.5 text-sm font-medium">
+            <span className="truncate">{name}</span>
+            {edited ? (
+              <Badge size="sm" variant="warning">
+                <T context="badge, prompt differs from the shipped default">Edited</T>
+              </Badge>
+            ) : null}
+          </span>
+          <span className="block text-xs text-foreground/80">{sentence}</span>
+          {authority ? (
+            <span className="block text-xs text-muted-foreground">
+              {formatRoleAuthority(authority, m)}
+            </span>
+          ) : null}
+        </span>
+        {action ? null : (
+          <ChevronRightIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+        )}
+      </button>
+      {action ? <div className="flex ps-12 sm:ps-0">{action}</div> : null}
+    </div>
   );
 }

@@ -93,7 +93,6 @@ import { localSidebarRowLayoutSetAt } from "../../hooks/useDefaultTheme";
 import { scopedIdleCompaction } from "./scopedSettings";
 import { ProjectDefaultsSettings } from "./ProjectDefaultsSettings";
 import { ThreadTitleInstructionsSettings } from "./ThreadTitleInstructionsSettings";
-import { ThreadRolesSettings } from "./ThreadRolesSettings";
 import { GovernanceSettings } from "./GovernanceSettings";
 import { SnoozePresetsRow, sameSnoozePresets } from "./SnoozePresetsSettings";
 import { useDesktopUpdateState } from "../../state/desktopUpdate";
@@ -2474,10 +2473,6 @@ export function ThreadsSettingsPanel() {
           ) : null}
         </SettingsSection>
       ) : null}
-
-      <SettingsSection id="roles" title={gt`Role defaults`}>
-        <ThreadRolesSettings />
-      </SettingsSection>
 
       <SettingsSection
         id="governance"

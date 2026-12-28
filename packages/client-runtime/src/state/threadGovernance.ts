@@ -211,9 +211,18 @@ export function makeCustomRoleId(name: string, existing: ReadonlyArray<string>):
       .slice(0, CUSTOM_ROLE_ID_MAX_LENGTH) || "role";
   let candidate = base;
   for (let suffix = 2; existing.includes(candidate); suffix += 1) {
-    candidate = `${base}-${suffix}`;
+    candidate = `${base.slice(0, CUSTOM_ROLE_ID_MAX_LENGTH - 1 - String(suffix).length)}-${suffix}`;
   }
   return candidate;
+}
+
+/**
+ * Makes the ID of a new role from its name and a random end. A thread keeps the ID of a deleted
+ * role, so a new role with the same name must never get that ID and its rights.
+ */
+export function makeNewRoleId(name: string, uuid: string): string {
+  const end = uuid.slice(0, 8);
+  return `${makeCustomRoleId(name, []).slice(0, CUSTOM_ROLE_ID_MAX_LENGTH - 1 - end.length)}-${end}`;
 }
 
 export function createThreadGovernanceEnvironmentAtoms<R, E>(

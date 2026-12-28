@@ -402,7 +402,7 @@ export interface OwnerMergeRuleThreadItem<T extends OwnerMergeRuleThreadCandidat
   readonly settled: boolean;
 }
 
-function isOwnerThreadSettled(
+export function isThreadSettled(
   thread: Pick<OwnerMergeRuleThreadCandidate, "settledOverride" | "settledAt">,
 ): boolean {
   return (
@@ -423,7 +423,7 @@ export function selectEnvironmentOwnerThreads<T extends OwnerMergeRuleThreadCand
         thread.archivedAt === null &&
         thread.constitutionSummary?.threadRole === "owner",
     )
-    .map((thread) => ({ thread, settled: isOwnerThreadSettled(thread) }));
+    .map((thread) => ({ thread, settled: isThreadSettled(thread) }));
 
   // Hermes lacks Array.prototype.toSorted.
   return owners.sort((left, right) => {

@@ -592,6 +592,10 @@
       "types": "./src/state/constitutionRole.ts",
       "default": "./src/state/constitutionRole.ts"
     },
+    "./state/constitution-settings": {
+      "types": "./src/state/constitutionSettings.ts",
+      "default": "./src/state/constitutionSettings.ts"
+    },
     "./state/role-choice": {
       "types": "./src/state/roleChoice.ts",
       "default": "./src/state/roleChoice.ts"

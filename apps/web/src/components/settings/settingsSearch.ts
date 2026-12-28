@@ -114,7 +114,7 @@ export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string>> = {
   "/settings/scheduled-tasks": msg("Scheduled tasks"),
   "/settings/tools": msg("Tools"),
   "/settings/skills": msg("Skills"),
-  "/settings/templates": msg("Templates"),
+  "/settings/templates": msg("Constitutions"),
   "/settings/source-control": msg("Source control & issues"),
   "/settings/worktrees": msg("Worktrees"),
   "/settings/connections": msg("Environments"),
@@ -1074,26 +1074,6 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("generated thread titles prompt custom style naming rename regenerate")],
   },
   {
-    id: "thread-role-prompts",
-    title: msg("Role prompts"),
-    to: "/settings/threads",
-    scope: "environment-defaults",
-    searchTerms: [
-      msg("thread roles owner orch worker reviewer default prompt constitution governance"),
-      msg("rules role defaults Roles & governance"),
-    ],
-  },
-  {
-    id: "thread-custom-roles",
-    title: msg("Custom roles"),
-    to: "/settings/threads",
-    scope: "environment-defaults",
-    searchTerms: [
-      msg("named role base role deny write merge spawn constitution governance"),
-      msg("rules role defaults Roles & governance"),
-    ],
-  },
-  {
     id: "governance-kill-switch",
     title: msg("Pause main merges"),
     to: "/settings/threads",
@@ -1693,24 +1673,37 @@ const SETTINGS_SEARCH_ITEMS = [
   },
   {
     id: "default-environment-template",
-    title: msg("Default template"),
+    title: msg("New threads start as"),
     to: "/settings/templates",
     scope: "project-defaults",
     searchTerms: [
+      msg("Default role"),
+      msg("Default template"),
       msg("Default environment template"),
-      msg(
-        "environment template profile default minimal coder orchestrator browser qa research allowlist inherit toolkits mcp skills suppression budget",
-      ),
+      msg("role profile prompt permission tools mcp skills default minimal coder orchestrator"),
     ],
   },
   {
     id: "environment-templates",
-    title: msg("Environment templates"),
+    title: msg("Built-in roles"),
     to: "/settings/templates",
     searchTerms: [
-      msg(
-        "templates built-in custom clone create allowlist toolkits mcp servers skills native suppression token startup budget",
-      ),
+      msg("Environment templates"),
+      msg("Role prompts"),
+      msg("role defaults Roles & governance"),
+      msg("owner orch worker reviewer answerer permission write merge start threads tools skills"),
+    ],
+  },
+  {
+    id: "custom-environment-templates",
+    title: msg("Your roles"),
+    to: "/settings/templates",
+    searchTerms: [
+      msg("Custom roles"),
+      msg("Custom templates"),
+      msg("role defaults Roles & governance"),
+      msg("new own role prompt permission base role deny write merge spawn clone copy create"),
+      msg("allowlist toolkits mcp servers skills native suppression"),
     ],
   },
   {
@@ -1762,6 +1755,7 @@ const SPLIT_SETTINGS_PATHS: ReadonlySet<string> = new Set([
   "/settings/appearance",
   "/settings/source-control",
   "/settings/connections",
+  "/settings/threads",
   ...RENAMED_SETTINGS_PATHS.keys(),
 ]);
 // Section anchors that moved but are not search results themselves.
@@ -1769,6 +1763,9 @@ const MOVED_SECTION_ANCHORS: ReadonlyMap<string, SettingsPath> = new Map([
   ["authorized-clients", "/settings/access"],
   ["text-generation", "/settings/threads"],
   ["about", "/settings/about"],
+  ["roles", "/settings/templates"],
+  ["thread-role-prompts", "/settings/templates"],
+  ["thread-custom-roles", "/settings/templates"],
 ]);
 
 /** Where an old settings link now lives. Its anchor finds the page its row moved to. */

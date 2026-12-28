@@ -25,10 +25,14 @@ export function resolveThreadRoleDescription(role: GovernanceRoleId, m: M): stri
   return m(THREAD_ROLE_DESCRIPTIONS[role]);
 }
 
-/** One line naming what the effective authority allows and denies. */
-export function formatAuthoritySummary(authority: GovernanceAuthority, m: M): string {
-  const state = (allowed: boolean) => (allowed ? m(msg("allowed")) : m(msg("denied")));
-  return m(
-    msg`Write ${{ write: state(authority.canWrite) }}, merge ${{ merge: state(authority.canMerge) }}, spawn ${{ spawn: state(authority.canSpawn) }}.`,
-  );
+/** One quiet line for a list of roles. It names only what a role may do. */
+export function formatRoleAuthority(authority: GovernanceAuthority, m: M): string {
+  const { canWrite, canMerge, canSpawn } = authority;
+  if (canWrite && canMerge && canSpawn) return m(msg("Can write, merge and start threads"));
+  if (canWrite && canMerge) return m(msg("Can write and merge"));
+  if (canWrite && canSpawn) return m(msg("Can write and start threads"));
+  if (canMerge && canSpawn) return m(msg("Can merge and start threads"));
+  if (canWrite) return m(msg("Can write"));
+  if (canMerge) return m(msg("Can merge"));
+  return canSpawn ? m(msg("Can start threads")) : m(msg("Only reads"));
 }
