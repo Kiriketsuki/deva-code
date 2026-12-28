@@ -6,7 +6,7 @@ import type * as SqlClient from "effect/sql/SqlClient";
 /** The threads with an open item in the "Needs You" list, each branch through its status index. */
 export const openItemThreadIdsSql = (sql: SqlClient.SqlClient) => sql`
   SELECT thread_id FROM coordinator_needs_you_items WHERE status = 'open'
-  UNION
+  UNION ALL
   SELECT thread_id FROM governance_merge_approvals
   WHERE status = 'pending' AND json_array_length(capping_owner_thread_ids_json) = 0
 `;
