@@ -37,7 +37,7 @@ export function ConstitutionText(props: { readonly title: string; readonly value
   // oxlint-disable-next-line deva/no-unreasoned-state-sync -- the toggle depends on the rendered height; measuring before paint keeps the cards below in place
   useLayoutEffect(() => {
     setHeight(bodyRef.current?.getBoundingClientRect().height ?? 0);
-  }, [value, line]);
+  }, []);
 
   return (
     <>
@@ -71,9 +71,7 @@ export function ConstitutionText(props: { readonly title: string; readonly value
       {long ? (
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel={
-            expanded ? gt`Show less, ${{ title }}` : gt`Show more, ${{ title }}`
-          }
+          accessibilityLabel={expanded ? gt`Show less, ${{ title }}` : gt`Show more, ${{ title }}`}
           accessibilityState={{ expanded }}
           hitSlop={12}
           className="min-h-[22px] self-start justify-center active:opacity-70"

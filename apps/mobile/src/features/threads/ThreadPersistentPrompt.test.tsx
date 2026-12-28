@@ -39,7 +39,9 @@ const commands = vi.hoisted(() => ({
   onLayout: null as
     | ((event: { nativeEvent: { layout: { y: number; height?: number } } }) => void)
     | null,
-  markdown: null as import("../../native/SelectableMarkdownText.types").SelectableMarkdownTextProps | null,
+  markdown: null as
+    | import("../../native/SelectableMarkdownText.types").SelectableMarkdownTextProps
+    | null,
 }));
 
 type ButtonProps = {
