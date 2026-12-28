@@ -553,12 +553,18 @@ const formatAnswerLines = (item: CoordinatorNeedsYouItem) => {
   return lines;
 };
 
+/**
+ * The clients hide a card mark at the start of a line. With the indent only a real mark starts a
+ * line, so a note or a title cannot hide words from the person. The breaks are those of `^` with `m`.
+ */
+const indentExtraLines = (text: string) => text.replace(/\r\n|[\n\r\u2028\u2029]/g, "\n  ");
+
 const formatNeedsYouSteerText = (items: readonly CoordinatorNeedsYouItem[]) =>
   `Answers to open questions:\n${items
     .map((item) =>
       [
-        `${needsYouAnswerMark(item.id, item.revision ?? 1)}${item.title}`,
-        ...formatAnswerLines(item).map((line) => `- ${line}`),
+        `${needsYouAnswerMark(item.id, item.revision ?? 1)}${indentExtraLines(item.title)}`,
+        ...formatAnswerLines(item).map((line) => `- ${indentExtraLines(line)}`),
       ].join("\n"),
     )
     // Without the empty line, Markdown puts the next title into the list item above it.
