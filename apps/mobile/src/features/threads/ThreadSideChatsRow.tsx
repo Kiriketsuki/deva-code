@@ -1,5 +1,5 @@
-import { resolveThreadRequest } from "@deva/client-runtime/state/thread-status";
 import type { EnvironmentThreadShell } from "@deva/client-runtime/state/shell";
+import { useAtomValue } from "@effect/atom-react";
 import { T, useGT } from "gt-react-native";
 import { Pressable, ScrollView, View } from "react-native";
 
@@ -7,6 +7,8 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { Menu } from "../../components/ui/Menu";
 import { cn } from "../../lib/cn";
+import { openQuestionCountsAtom } from "../../state/coordinatorQueues";
+import { sideChatRequest } from "../../state/openQuestionCounts";
 import { useThreadListActions } from "../home/useThreadListActions";
 import { useOpenLinkedThread } from "./useOpenLinkedThread";
 
@@ -21,6 +23,7 @@ export function ThreadSideChatsRow(props: {
   const { sideChats } = props;
   const openLinkedThread = useOpenLinkedThread();
   const { confirmDeleteThread } = useThreadListActions();
+  const questionCounts = useAtomValue(openQuestionCountsAtom);
   const gt = useGT();
   if (sideChats.length === 0) return null;
   return (
@@ -51,7 +54,7 @@ export function ThreadSideChatsRow(props: {
       <ScrollView horizontal showsHorizontalScrollIndicator={false} className="flex-1">
         <View className="flex-row gap-1 pr-4">
           {sideChats.map((sideChat) => {
-            const needs = resolveThreadRequest(sideChat);
+            const needs = sideChatRequest(sideChat, questionCounts);
             return (
               <Menu
                 key={sideChat.id}

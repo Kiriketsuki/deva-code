@@ -486,7 +486,7 @@ describe("the states of a tile", () => {
     expect(rollUp([parent]).tiles[0]!.needsYou).toBe(1);
     const rollup = rollUp([parent, child]);
     expect(ids(rollup.needsYou).toSorted()).toEqual(["child", "farm-1"]);
-    expect(rollup.stateByThreadKey.get("desk:farm-1")).toBe("quiet");
+    expect(rollup.stateByThreadKey.get("desk:farm-1")).toBe("needs-you");
     expect(rollup.tiles).toMatchObject([{ groupId: "farm", count: 2, needsYou: 2 }]);
     expect(threadGroupContent(rollup, "farm").sections[0]!.stateCounts.needsYou).toBe(1);
     // A listed child that failed does not ask, so it cannot stand in for the request.
