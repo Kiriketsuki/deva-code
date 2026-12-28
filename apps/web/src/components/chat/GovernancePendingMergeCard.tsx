@@ -1,3 +1,4 @@
+import { isQueueResultStale } from "@deva/client-runtime/state/coordinator-queues";
 import {
   clearLegacyApprovedUnmerged,
   compareMergeApprovalOrder,
@@ -133,6 +134,8 @@ export function GovernancePendingMergeCard({
 
   const snapshotResult = useAtomValue(queues.threadSnapshotAtom(environmentId, threadId));
   const snapshot = AsyncResult.isSuccess(snapshotResult) ? snapshotResult.value : null;
+  const connectedSince = useAtomValue(queuesContext.global.connectedSinceAtom(environmentId));
+  const offline = isQueueResultStale(snapshotResult, connectedSince);
   const closedNotices = useAtomValue(mergeApprovalClosedNoticesAtom);
   const legacyApproved = useAtomValue(legacyApprovedUnmergedAtom);
   const outcomes = useAtomValue(mergeApprovalOutcomesAtom);
@@ -335,6 +338,7 @@ export function GovernancePendingMergeCard({
           key={item.mergeApproval.approvalId}
           environmentId={environmentId}
           item={item}
+          offline={offline}
           trackClosedNotice
           layoutGuard={listGuard}
           onResult={(feedback) => showMergeApprovalResultToast(gt, feedback)}
@@ -362,6 +366,7 @@ export function GovernancePendingMergeCard({
           key={approval.id}
           environmentId={environmentId}
           item={item}
+          offline={offline}
           layoutGuard={listGuard}
           onResult={(feedback) => showMergeApprovalResultToast(gt, feedback)}
           legacyActions={{

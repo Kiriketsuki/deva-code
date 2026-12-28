@@ -43,6 +43,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 type Children = { children?: ReactNode };
+const connectedSince = Atom.make<number | null>(0).pipe(Atom.keepAlive);
 
 /* oxlint-disable deva/no-mock-soup-in-tests -- jsdom needs substitutes for React Native views and native accessibility announcements. The registry and card state are real. */
 vi.mock("react-native", () => ({
@@ -119,6 +120,7 @@ vi.mock("../../state/entities", () => ({
 vi.mock("../../state/coordinatorQueues", () => ({
   coordinatorQueuesEnvironment: {},
   queueConnectedAtom: () => Atom.make(true),
+  queueConnectedSinceAtom: () => connectedSince,
 }));
 vi.mock("../../state/threadConstitution", () => ({
   threadConstitutionEnvironment: {},
@@ -574,6 +576,42 @@ describe("MergeApprovalNeedsYouCard (mobile)", () => {
         decision: {},
       });
     });
+  });
+
+  it("turns off the thread card while its computer is not connected or its data is a saved copy", async () => {
+    using h = createHarness([makeMergeItem()]);
+    const governance = {
+      listApprovals: { run: mocks.listApprovals, permissionAtom: () => Atom.make(false) },
+      decideApproval: { run: mocks.decideApproval, permissionAtom: () => Atom.make(true) },
+      executeMerge: { run: mocks.executeMerge, permissionAtom: () => Atom.make(true) },
+      approvalEvents: () => Atom.make(AsyncResult.initial()),
+    } as unknown as Parameters<typeof GovernanceMergeApprovalCard>[0]["governance"];
+    const constitution = {
+      get: { run: mocks.constitutionGet },
+      update: { run: mocks.constitutionUpdate, permissionAtom: () => Atom.make(true) },
+      cachedAtom: () => Atom.make(null),
+    } as unknown as Parameters<typeof GovernanceMergeApprovalCard>[0]["constitution"];
+    await h.render(
+      <GovernanceMergeApprovalCard
+        environmentId={ENV}
+        threadId={THREAD}
+        queues={h.queues}
+        governance={governance}
+        constitution={constitution}
+      />,
+    );
+    expect(h.buttonByText("Approve and merge")?.disabled).toBe(false);
+
+    for (const start of [null, Number.MAX_SAFE_INTEGER]) {
+      await act(async () => h.registry.set(connectedSince, start));
+      expect(h.container.textContent).toContain("Not connected");
+      expect(h.buttonByText("Approve and merge")?.disabled).toBe(true);
+      expect(h.buttonByText("Decline")?.disabled).toBe(true);
+    }
+
+    await act(async () => h.registry.set(connectedSince, 0));
+    expect(h.container.textContent).not.toContain("Not connected");
+    expect(h.buttonByText("Approve and merge")?.disabled).toBe(false);
   });
 
   it("shows read-only state without permission and keeps 48 dp buttons at font scales 1.0 and 1.5", async () => {

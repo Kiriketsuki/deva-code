@@ -411,10 +411,13 @@ export function createPanelTestHarness(options: {
     reply(reply: Reply) {
       held.shift()!(reply);
     },
-    setConnected(connected: boolean) {
+    /** Data that arrived before `connectedSince` is a saved copy from an earlier connection. */
+    setConnected(connected: boolean, connectedSince = 0) {
       registry.set(
         connectionAtom,
-        AsyncResult.success(connected ? connectedState : AVAILABLE_CONNECTION_STATE),
+        AsyncResult.success(
+          connected ? { ...connectedState, connectedSince } : AVAILABLE_CONNECTION_STATE,
+        ),
       );
     },
     publish(next: CoordinatorQueueSnapshot) {

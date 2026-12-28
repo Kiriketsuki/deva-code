@@ -244,9 +244,11 @@ vi.mock("../../state/coordinatorQueues", async () => {
   return {
     coordinatorQueuesGlobal,
     queueConnectedAtom: () => Atom.make(true),
+    queueConnectedSinceAtom: coordinatorQueuesGlobal.connectedSinceAtom,
     threadGroupNameAtom: groupQueues.groupNameAtom,
     queueViewAtom: createQueueViewAtom({
       listedEnvironmentIdsAtom: coordinatorQueuesGlobal.listedEnvironmentIdsAtom,
+      connectedSinceAtom: coordinatorQueuesGlobal.connectedSinceAtom,
       groupMembershipAtom: groupQueues.membershipAtom,
       globalSnapshotAtom,
       threadSnapshotAtom,
@@ -285,11 +287,13 @@ const catalog = Atom.make(
 const phase = Atom.family((_id: EnvironmentId) =>
   Atom.make<"connected" | "reconnecting">("connected").pipe(Atom.keepAlive),
 );
+const connectedSince = Atom.make(0).pipe(Atom.keepAlive);
 const connection = Atom.family((id: EnvironmentId) =>
   Atom.make((get) =>
     AsyncResult.success<SupervisorConnectionState>({
       ...AVAILABLE_CONNECTION_STATE,
       phase: get(phase(id)) === "connected" ? "connected" : "backoff",
+      connectedSince: get(connectedSince),
     }),
   ),
 );
@@ -1602,6 +1606,33 @@ it("keeps a merge card open as Not connected when its computer goes offline, and
   expect(screen.text()).not.toContain("Closed");
   expect(screen.text()).not.toContain("Not connected");
   expect(screen.button("Approve and merge #420 into main, shop-app")?.disabled).toBe(false);
+});
+
+it("keeps the merge buttons off after a lost connection until new data arrives", async () => {
+  const first = mergeItem("m-saved", 421, "2026-12-24T08:00:00.000Z");
+  using screen = setup({ needsYou: [first] });
+  screen.registry.set(alwaysOn, true);
+  await screen.render(screenFor("needs-you"));
+  const approve = () => screen.button("Approve and merge #421 into main, shop-app");
+  expect(approve()?.disabled).toBe(false);
+
+  await act(async () => screen.registry.set(phase(environmentId), "reconnecting"));
+  expect(approve()?.disabled).toBe(true);
+  expect(screen.button("Decline #421 into main, shop-app")?.disabled).toBe(true);
+  expect(screen.text()).toContain("Not connected");
+
+  // The connection starts after the saved copy arrived.
+  await act(async () => {
+    screen.registry.set(connectedSince, Number.MAX_SAFE_INTEGER);
+    screen.registry.set(phase(environmentId), "connected");
+  });
+  expect(approve()?.disabled).toBe(true);
+
+  await act(async () => {
+    screen.registry.set(connectedSince, 0);
+    screen.publish({ needsYou: [first] });
+  });
+  expect(approve()?.disabled).toBe(false);
 });
 
 it("blocks taps for 500 ms when a new merge arrives above a question and keeps Merged when reply beats push (F2, F4)", async () => {
