@@ -8,7 +8,11 @@ import { Atom } from "effect/reactivity";
 
 import { environmentCatalog } from "../connection/catalog";
 import { connectionAtomRuntime } from "../connection/runtime";
-import { countOpenQuestionsByThread, makeOpenQuestionPathsAtom } from "./openQuestionCounts";
+import {
+  countOpenQuestionsByThread,
+  makeOpenQuestionPathsAtom,
+  requestPaths,
+} from "./openQuestionCounts";
 import { createQueueViewAtom } from "./queueView";
 import { serverEnvironment } from "./server";
 import { environmentThreadShells } from "./threads";
@@ -36,7 +40,21 @@ export const openQuestionPathsAtom = makeOpenQuestionPathsAtom(
 ).pipe(Atom.withLabel("mobile-open-question-paths"));
 export const openQuestionCountsAtom = Atom.make((get) =>
   countOpenQuestionsByThread(get(openQuestionPathsAtom)),
-).pipe(Atom.withLabel("mobile-open-question-counts"));
+).pipe(
+  Atom.withEquality<ReadonlyMap<string, number>>(
+    (left, right) =>
+      left.size === right.size && [...left].every(([key, count]) => right.get(key) === count),
+  ),
+  Atom.withLabel("mobile-open-question-counts"),
+);
+export const requestPathsAtom = Atom.make((get) =>
+  requestPaths(get(environmentThreadShells.quietThreadShellsAtom)),
+).pipe(
+  Atom.withEquality<ReturnType<typeof requestPaths>>(
+    (left, right) => left === right || JSON.stringify(left) === JSON.stringify(right),
+  ),
+  Atom.withLabel("mobile-request-paths"),
+);
 
 const groupQueues = createGroupQueueAtoms({
   threadShellsAtom: environmentThreadShells.quietThreadShellsAtom,

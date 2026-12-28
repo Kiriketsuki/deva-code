@@ -13,7 +13,6 @@ import { armAgentAwarenessLiveActivityForLocalWork } from "../agent-awareness/re
 import { useWorktreeSetup } from "./use-worktree-setup";
 import { worktreeSetupAgentStarted } from "@deva/client-runtime/worktree-setup";
 import { AppBar, type AppBarMenu, type AppBarMenuItem } from "../../components/ui/AppBar";
-import { resolveThreadRequest } from "@deva/client-runtime/state/thread-status";
 import { handheldCompactionClosesComposer } from "@deva/client-runtime/state/handheld-compaction";
 import { threadHandoffClosesComposer } from "@deva/client-runtime/state/peerLinks";
 import { useHandheldCompactionSession } from "../../state/handheldCompaction";
@@ -151,7 +150,9 @@ import {
 } from "../../state/threads";
 import { threadErrorText, type ThreadSyncError } from "@deva/client-runtime/state/threads";
 import { workspacePreparationRetryRunIds } from "@deva/client-runtime/state/turn-item-presentation";
+import { openQuestionCountsAtom } from "../../state/coordinatorQueues";
 import { useProjects, useSideChats } from "../../state/entities";
+import { openSideChatKeys, sideChatRequest } from "../../state/openQuestionCounts";
 import { useMobileProjectGroupingSettings } from "../../state/project-grouping";
 import {
   projectThreadContentPresentation,
@@ -1601,7 +1602,10 @@ function ThreadRouteContent(
     contentPresentation.kind === "ready" &&
     !syncError;
   const sideChats = useSideChats(selectedThreadDetailRef);
-  const pendingSideChats = sideChats.filter(resolveThreadRequest);
+  const openKeys = useAtomValue(openQuestionCountsAtom, (counts) =>
+    openSideChatKeys(sideChats, counts),
+  );
+  const pendingSideChats = sideChats.filter((chat) => sideChatRequest(chat, openKeys));
   const tasks = selectedThread?.pendingBackgroundTasks ?? [];
   const handheldCompactionSession = useHandheldCompactionSession(
     selectedThread?.environmentId ?? null,
