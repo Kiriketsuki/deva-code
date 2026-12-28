@@ -2,7 +2,13 @@ import type { SubagentPillSegment } from "@deva/client-runtime/state/thread-suba
 import { GlassContainer, GlassView } from "expo-glass-effect";
 import { useGT, plural, part } from "gt-react-native";
 import { Fragment, type ReactNode, useEffect, useRef, useState } from "react";
-import { type LayoutChangeEvent, Pressable, useWindowDimensions, View } from "react-native";
+import {
+  type LayoutChangeEvent,
+  Platform,
+  Pressable,
+  useWindowDimensions,
+  View,
+} from "react-native";
 import Animated, {
   Easing,
   FadeIn,
@@ -20,6 +26,7 @@ import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { ControlPill } from "../../components/ui/ControlPill";
+import { selfEntrance } from "../../lib/selfEntrance";
 import { NATIVE_LIQUID_GLASS_SUPPORTED } from "../../native/native-glass";
 import type { FloatingStatusAction, FloatingWorkingStatus } from "./floating-working-status";
 import { ShimmeringWorkContent } from "./thread-work-log";
@@ -28,7 +35,10 @@ const CONTROL_HEIGHT = 44;
 const CONTROL_GAP = 10;
 const COMPOSER_CAPSULE_INSET = 6;
 const GLASS_MERGE_SPACING = 12;
-const CONTROL_ENTERING = FadeIn.duration(180).reduceMotion(ReduceMotion.System);
+const CONTROL_ENTERING = selfEntrance(
+  Platform.OS,
+  FadeIn.duration(180).reduceMotion(ReduceMotion.System),
+);
 const CONTROL_EXITING = FadeOut.duration(120).reduceMotion(ReduceMotion.System);
 const CONTROL_TIMING = {
   duration: 240,
@@ -38,7 +48,10 @@ const CONTROL_TIMING = {
 const SCROLL_BUTTON_WIDTH = 44;
 const CONTROL_ROW_GAP = 16;
 const CONTROL_SEPARATION = (CONTROL_ROW_GAP + SCROLL_BUTTON_WIDTH) / 2;
-const LABEL_ENTERING = FadeIn.duration(160).delay(80).reduceMotion(ReduceMotion.System);
+const LABEL_ENTERING = selfEntrance(
+  Platform.OS,
+  FadeIn.duration(160).delay(80).reduceMotion(ReduceMotion.System),
+);
 const LABEL_EXITING = FadeOut.duration(100).reduceMotion(ReduceMotion.System);
 
 // Expo reapplies glass after layout or reattachment, restoring material UIKit can lose behind visible labels.
