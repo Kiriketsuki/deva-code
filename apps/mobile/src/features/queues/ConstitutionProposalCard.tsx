@@ -4,6 +4,7 @@ import {
   constitutionChange,
   constitutionProposalVersion,
   constitutionProposalWorkAtom,
+  currentConstitutionProposal,
   hasConstitutionProposal,
   unsentConstitutionWords,
   type ConstitutionChange,
@@ -279,6 +280,8 @@ function ProposalCard({
 
   const snapshot = AsyncResult.getOrElse(result, () => null);
   const live = snapshot?.needsYou.find((entry) => entry.id === listed.id) ?? listed;
+  const isLast =
+    snapshot !== null && currentConstitutionProposal(snapshot.needsYou, threadId)?.id === listed.id;
   const current = hasConstitutionProposal(live) ? live : listed;
   const item = current.status === "open" && work.closed?.id === current.id ? work.closed : current;
   const version = constitutionProposalVersion(item);
@@ -591,7 +594,7 @@ function ProposalCard({
       {!open ? (
         <ClosedProposal
           item={item}
-          unsent={unsentConstitutionWords(item, work)}
+          unsent={unsentConstitutionWords(item, work, isLast)}
           onOpenTarget={onOpenTarget}
         />
       ) : maxHeight === undefined ? (

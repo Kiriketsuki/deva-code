@@ -153,7 +153,7 @@ export type ConstitutionProposalChoice = "apply" | "change" | "discard";
 export interface ConstitutionProposalWork {
   /** The words of "Change it". They stay until the server has them, also for a newer proposal. */
   readonly words: string;
-  /** The card on which the person wrote or sent the words. Another card of the helper hides them. */
+  /** The card on which the person wrote or sent the words last. */
   readonly wordsCard: CoordinatorNeedsYouItem["id"] | null;
   readonly editing: boolean;
   /** `checking` lost the reply and reads the state of the server. `unconfirmed` read an open card. */
@@ -186,11 +186,15 @@ export const constitutionProposalVersion = (item: CoordinatorNeedsYouItem): stri
 const holdsWords = (item: CoordinatorNeedsYouItem, words: string) =>
   item.chosenOptionId === "change" && item.humanNote?.trim() === words.trim();
 
-/** Words of this card that the server did not take, so the closed card must still show them. */
+/**
+ * Words that the server did not take, for a closed card. Its own card shows them, and so does the
+ * last proposal of the helper, because some places show only that one.
+ */
 export const unsentConstitutionWords = (
   item: CoordinatorNeedsYouItem,
   { words, wordsCard }: Pick<ConstitutionProposalWork, "words" | "wordsCard">,
-): string => (wordsCard !== item.id || holdsWords(item, words) ? "" : words.trim());
+  isLast: boolean,
+): string => ((wordsCard === item.id || isLast) && !holdsWords(item, words) ? words.trim() : "");
 
 /**
  * Sends one decision for the version of the card that the person sees. It never sends again. After

@@ -203,12 +203,12 @@ async function setup(
       editing: true,
     }));
   }
-  const snapshotOf = (item: CoordinatorNeedsYouItem) =>
+  const snapshotOf = (...items: CoordinatorNeedsYouItem[]) =>
     ({
       sequence: 1,
       waits: [],
       decisions: [],
-      needsYou: [item],
+      needsYou: items,
     }) as unknown as CoordinatorQueueSnapshot;
   const snapshots = Atom.make<AsyncResult.AsyncResult<CoordinatorQueueSnapshot, Error>>(
     AsyncResult.success(snapshotOf(first)),
@@ -223,11 +223,11 @@ async function setup(
   // Only an element of the document can take the focus.
   document.body.append(container);
   const root = createRoot(container);
-  const render = () =>
+  const render = (item = first) =>
     act(async () =>
       root.render(
         <RegistryContext.Provider value={registry}>
-          <ConstitutionProposalCard environmentId={ENV} item={first} queues={queues} {...props} />
+          <ConstitutionProposalCard environmentId={ENV} item={item} queues={queues} {...props} />
         </RegistryContext.Provider>,
       ),
     );
@@ -251,8 +251,10 @@ async function setup(
       ),
     wait: (ms: number) => (now += ms),
     settled: () => (now += MERGE_ACTION_SETTLE_MS),
-    publish: (item: CoordinatorNeedsYouItem) =>
-      act(async () => registry.set(snapshots, AsyncResult.success(snapshotOf(item)))),
+    publish: (...items: CoordinatorNeedsYouItem[]) =>
+      act(async () => registry.set(snapshots, AsyncResult.success(snapshotOf(...items)))),
+    /** The thread view and the alert sheet show one card at a time. */
+    show: render,
     connect: (since: number | null) => act(async () => registry.set(connectedSince, since)),
     tap: (label: string) =>
       act(async () => {
@@ -475,6 +477,29 @@ describe("ConstitutionProposalCard", () => {
     using card = await setup(proposalItem(), {}, { words: "Shorter, please." });
     await card.publish(closedAs("outdated"));
     expect(card.text()).toContain("Not applied");
+    expect(card.text()).toContain("The helper did not get your words:Shorter, please.");
+  });
+
+  it("shows unsent words on the last closed card, where only that card is on the screen", async () => {
+    const next = (overrides: Partial<CoordinatorNeedsYouItem> = {}) =>
+      proposalItem({
+        id: "card-2" as never,
+        createdAt: "2026-12-29T01:00:00.000Z" as never,
+        ...overrides,
+      });
+    using card = await setup();
+    await card.tap("Change it");
+    await card.type("Shorter, please.");
+    await card.publish(closedAs("outdated"), next());
+    await card.show(next());
+    expect(card.container.querySelector("textarea")!.value).toBe("Shorter, please.");
+    await card.tap("Cancel");
+    expect(card.text()).not.toContain("Shorter, please.");
+
+    // Another device discards the second card. No text field can show the words now.
+    const discarded = next({ status: "dismissed", chosenOptionId: "discard" as never });
+    await card.publish(closedAs("outdated"), discarded);
+    expect(card.text()).toContain("Discarded");
     expect(card.text()).toContain("The helper did not get your words:Shorter, please.");
   });
 
