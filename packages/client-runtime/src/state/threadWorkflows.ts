@@ -84,9 +84,11 @@ export function sentQueueText({
         ? msg("The turn is busy now. The messages wait.")
         : msg`${{ sent }} sent. The turn is busy now. The rest waits.`;
     case "turn_ended":
+      // Unread messages go back to the queue, so `sent` can be higher than what the agent read.
+      if (left === 0) return msg("The turn ended.");
       return none
         ? msg("The turn ended. The messages wait.")
-        : msg`${{ sent }} sent. The turn ended. The rest waits.`;
+        : msg("The turn ended. The rest waits.");
     case "unsupported":
       return msg("This agent takes no messages in a running turn. They wait for the next turn.");
     default:

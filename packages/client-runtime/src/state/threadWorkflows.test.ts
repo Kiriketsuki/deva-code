@@ -47,6 +47,11 @@ describe("thread workflows", () => {
       "12 sent. The turn is busy now. The rest waits.",
     ],
     [
+      { sent: 12, left: 5, started: false, stoppedBy: "turn_ended" },
+      "The turn ended. The rest waits.",
+    ],
+    [{ sent: 12, left: 0, started: false, stoppedBy: "turn_ended" }, "The turn ended."],
+    [
       { sent: 0, left: 5, started: false, stoppedBy: "turn_ended" },
       "The turn ended. The messages wait.",
     ],

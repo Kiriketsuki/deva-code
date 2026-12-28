@@ -31,6 +31,15 @@ const sendAllAtom = Atom.make<Readonly<Record<string, SendAllState>>>({}).pipe(
   Atom.withLabel("mobile-send-all-queued"),
 );
 
+function setSendAll(
+  registry: AtomRegistry.AtomRegistry,
+  key: string,
+  next: SendAllState | null,
+): void {
+  const { [key]: _old, ...others } = registry.get(sendAllAtom);
+  registry.set(sendAllAtom, next === null ? others : { ...others, [key]: next });
+}
+
 function connected(registry: AtomRegistry.AtomRegistry, environmentId: EnvironmentId) {
   const atom = queueConnectedAtom(environmentId);
   return new Promise<void>((resolve) => {
@@ -61,10 +70,7 @@ export function useSendAllQueued(target: {
 
   const sendAll = async (runIds: ReadonlyArray<RunId>) => {
     if (registry.get(sendAllAtom)[key]?.phase === "sending") return;
-    const set = (next: SendAllState | null) => {
-      const { [key]: _old, ...others } = registry.get(sendAllAtom);
-      registry.set(sendAllAtom, next === null ? others : { ...others, [key]: next });
-    };
+    const set = (next: SendAllState | null) => setSendAll(registry, key, next);
     set({ phase: "sending", runIds: new Set(runIds) });
     const call = {
       environmentId: target.environmentId,
