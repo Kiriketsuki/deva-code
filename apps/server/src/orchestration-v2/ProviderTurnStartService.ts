@@ -1866,6 +1866,9 @@ export const layer: Layer.Layer<
         attempts: projection.attempts,
         providerMessage: promptMessage,
         manualResume,
+        firstRun: followUp.ordinal === 1,
+        turnItems: projection.turnItems,
+        deliveredAttemptIds,
         session,
       }).pipe(Effect.provideService(ProjectionStore.ProjectionStoreV2, projectionStore));
       const {
@@ -2180,13 +2183,30 @@ export const layer: Layer.Layer<
           ...loadedProviderThread,
           contextUsage: handoffUsage,
         };
+        const lastDeliveredRun = projection.runs.findLast(
+          (source) =>
+            source.providerThreadId === providerThread.id &&
+            deliveredRunIds().has(source.id) &&
+            // A command can leave the history for the turn after it.
+            !slashCommandMessageIds.has(source.userMessageId),
+        );
         const missedRuns = projection.runs.filter(
           (source) =>
             source.ordinal < run.ordinal &&
             source.providerThreadId === providerThread.id &&
             (source.status === "failed" ||
               source.status === "interrupted" ||
-              (source.status === "cancelled" && droppedAttemptIds.has(source.activeAttemptId))) &&
+              // A server restart can end a run before its start. Continuations go out again anyway,
+              // but not the message of a person who restarted one.
+              (source.status === "cancelled" &&
+                (droppedAttemptIds.has(source.activeAttemptId) ||
+                  (((source.restartContinuationOfRunId === undefined &&
+                    source.usageLimitContinuationOfRunId === undefined) ||
+                    projection.attempts.some(
+                      ({ id, reason }) =>
+                        id === source.activeAttemptId && reason === "steering_restart",
+                    )) &&
+                    source.ordinal >= (lastDeliveredRun?.ordinal ?? 0))))) &&
             !deliveredAttemptIds.has(source.activeAttemptId),
         );
         const missedRunIds = new Set(missedRuns.map((source) => source.id));
@@ -2218,12 +2238,28 @@ export const layer: Layer.Layer<
       const prepareRetryHandoff = Effect.fn("ProviderTurnStartService.prepareRetryHandoff")(
         function* (context: ReturnType<typeof handoffContextForThread>) {
           const { missedRunIds, coveredItemIds, missedRuns, acceptedAttempts } = context;
+          // The provider has what an earlier attempt of a cut run gave it.
+          const keptNodeIds = new Set(
+            projection.attempts.flatMap(({ id, runId, rootNodeId }) =>
+              deliveredAttemptIds.has(id) &&
+              missedRuns.some((source) => source.id === runId && source.status === "cancelled")
+                ? [rootNodeId]
+                : [],
+            ),
+          );
           const missedHistory =
             missedRunIds.size === 0
               ? []
               : (yield* projectionStore.getTurnStartHistory(input.threadId, [
                   ...missedRunIds,
-                ])).filter((item) => item.runId !== null && missedRunIds.has(item.runId));
+                ])).filter(
+                  (item) =>
+                    item.runId !== null &&
+                    missedRunIds.has(item.runId) &&
+                    (item.nodeId === null || !keptNodeIds.has(item.nodeId)) &&
+                    // A message that a person removed from the queue stays out.
+                    !(item.type === "user_message" && item.status === "pending"),
+                );
           const missedItems = missedHistory.filter(
             (item) => !coveredItemIds.has(item.id) && historicalMessage(item) !== null,
           );

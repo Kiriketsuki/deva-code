@@ -2,6 +2,7 @@ import { resolveProjectSettings } from "@deva/shared/projectSettings";
 import {
   CommandId,
   isProviderNativeSubagentThread,
+  OrchestrationBusEventType,
   type OrchestrationV2DomainEvent,
   type ProviderThreadId,
   type RunAttemptId,
@@ -61,6 +62,7 @@ export class ProviderRuntimeRecoveryError extends Schema.TaggedError<ProviderRun
 const isProviderRuntimeRecoveryError = Schema.is(ProviderRuntimeRecoveryError);
 
 const MAX_RESENDS = 3;
+const BUS_EVENTS = new Set<string>([...OrchestrationBusEventType.literals, "event_bus.batch"]);
 
 export interface ProviderRuntimeRecoverySummary {
   readonly terminalizedRuns: number;
@@ -455,7 +457,11 @@ export const make = Effect.gen(function* () {
                 !retryableMessageIds.has(message.id) &&
                 message.notification === undefined &&
                 message.delegatedCompletion === undefined &&
-                (message.scheduledTaskId !== undefined || message.creationSource === "mcp"),
+                (message.scheduledTaskId !== undefined ||
+                  message.creationSource === "mcp" ||
+                  (message.creationSource === "server" &&
+                    message.envelope?.origin === "system_event" &&
+                    BUS_EVENTS.has(message.envelope.eventType))),
             ),
           )
         : [];
