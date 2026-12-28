@@ -24,6 +24,7 @@ export const restartSteerPrompt = Effect.fn("ProviderTurnStartService.restartSte
     readonly attempts: ReadonlyArray<OrchestrationV2RunAttempt>;
     readonly providerMessage: OrchestrationV2ConversationMessage;
     readonly manualResume: boolean;
+    readonly firstRun?: boolean;
     readonly turnItems?: ReadonlyArray<OrchestrationV2TurnItem>;
     readonly deliveredAttemptIds?: ReadonlySet<OrchestrationV2RunAttempt["id"] | null>;
     readonly session: ProviderAdapterSessionRuntime;
@@ -51,21 +52,19 @@ export const restartSteerPrompt = Effect.fn("ProviderTurnStartService.restartSte
     const droppedNodes = earlierAttempts
       .filter((other) => other.attemptOrdinal > (lastKept?.attemptOrdinal ?? 0))
       .map((other) => other.rootNodeId);
-    const droppedIds = (input.turnItems ?? []).flatMap((item) =>
-      carriesMessages &&
-      item.type === "user_message" &&
-      droppedNodes.some((id) => id === item.nodeId) &&
-      item.status === "completed" &&
-      // A steer names its turn. Its own effect delivers it.
-      item.providerTurnId === null &&
-      !isSlashCommandMessage({ role: "user", text: item.text })
-        ? [item.messageId]
-        : [],
-    );
-    const messages = yield* store.getMessagesById(providerMessage.threadId, droppedIds);
-    const dropped = droppedIds.flatMap((id) => {
-      const message = messages.get(id);
-      return message === undefined ? [] : [withMessageReferences(message, input.session, false)];
+    const dropped = (input.turnItems ?? []).flatMap((item) => {
+      if (
+        !carriesMessages ||
+        item.type !== "user_message" ||
+        !droppedNodes.some((id) => id === item.nodeId) ||
+        item.status !== "completed" ||
+        // A steer names its turn. Its own effect delivers it.
+        item.providerTurnId !== null ||
+        isSlashCommandMessage({ role: "user", text: item.text })
+      )
+        return [];
+      const opensThread = input.firstRun === true && item.nodeId === earlierAttempts[0]?.rootNodeId;
+      return [withMessageReferences(item, input.session, opensThread)];
     });
     // Read after the interrupt settles so late receipts from the previous turn are visible.
     const carriedSteers =
@@ -81,20 +80,21 @@ export const restartSteerPrompt = Effect.fn("ProviderTurnStartService.restartSte
             turnItemTypes: ["user_message"],
             turnItemStatuses: ["pending"],
             turnItemRunIds: [attempt.runId],
-          })).turnItems
-            .flatMap((item) =>
-              item.type === "user_message" &&
-              item.providerThreadId === attempt.providerThreadId &&
-              item.messageId !== providerMessage.id &&
-              !item.textOmitted &&
-              !isSlashCommandMessage({ role: "user", text: item.text }) &&
-              (item.inputIntent === "steer" || item.inputIntent === "promoted_queued_to_steer")
-                ? [withMessageReferences(item, input.session, false)]
-                : [],
-            )
-            .toSorted((a, b) => a.ordinal - b.ordinal)
+          })).turnItems.flatMap((item) =>
+            item.type === "user_message" &&
+            item.providerThreadId === attempt.providerThreadId &&
+            item.messageId !== providerMessage.id &&
+            !item.textOmitted &&
+            !isSlashCommandMessage({ role: "user", text: item.text }) &&
+            (item.inputIntent === "steer" || item.inputIntent === "promoted_queued_to_steer")
+              ? [withMessageReferences(item, input.session, false)]
+              : [],
+          )
         : [];
-    const promptMessages = [...dropped, ...carriedSteers, providerMessage];
+    const promptMessages = [
+      ...[...dropped, ...carriedSteers].toSorted((a, b) => a.ordinal - b.ordinal),
+      providerMessage,
+    ];
     const providerMessageEnvelope = resolveMessageEnvelope(providerMessage);
     // Provider control commands (/compact, /logout, /goal) are parsed verbatim by adapters only for
     // human turns or server-initiated idle compaction so non-human text cannot bypass envelope escaping.

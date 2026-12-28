@@ -1866,6 +1866,7 @@ export const layer: Layer.Layer<
         attempts: projection.attempts,
         providerMessage: promptMessage,
         manualResume,
+        firstRun: followUp.ordinal === 1,
         turnItems: projection.turnItems,
         deliveredAttemptIds,
         session,
@@ -2195,11 +2196,16 @@ export const layer: Layer.Layer<
             source.providerThreadId === providerThread.id &&
             (source.status === "failed" ||
               source.status === "interrupted" ||
-              // A server restart can end a run before its start. Continuations go out again anyway.
+              // A server restart can end a run before its start. Continuations go out again anyway,
+              // but not the message of a person who restarted one.
               (source.status === "cancelled" &&
                 (droppedAttemptIds.has(source.activeAttemptId) ||
-                  (source.restartContinuationOfRunId === undefined &&
-                    source.usageLimitContinuationOfRunId === undefined &&
+                  (((source.restartContinuationOfRunId === undefined &&
+                    source.usageLimitContinuationOfRunId === undefined) ||
+                    projection.attempts.some(
+                      ({ id, reason }) =>
+                        id === source.activeAttemptId && reason === "steering_restart",
+                    )) &&
                     source.ordinal >= (lastDeliveredRun?.ordinal ?? 0))))) &&
             !deliveredAttemptIds.has(source.activeAttemptId),
         );

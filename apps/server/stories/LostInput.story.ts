@@ -48,15 +48,15 @@ const interrupted = (thread: ThreadId, prompt: "kept" | "dropped") => [
   Story.succeed(Provider.interruptTurn),
   Story.emit(Provider.turnInterrupted(thread, prompt === "dropped" ? { promptDropped: true } : {})),
 ];
-/** A prompt that has each lost text one time and ends with the last text. */
+/** A prompt that has these texts in this order, and each lost text one time. The last one ends it. */
 const prompt = (...texts: ReadonlyArray<string>) => {
-  const lost = texts
-    .slice(0, -1)
-    .map((text) => String.raw`(?=[\s\S]*${text})(?!(?:[\s\S]*${text}){2})`);
-  return new RegExp(String.raw`^${lost.join("")}[\s\S]*${texts.at(-1)}$`);
+  const once = texts.slice(0, -1).map((text) => String.raw`(?!(?:[\s\S]*${text}){2})`);
+  return new RegExp(String.raw`^${once.join("")}[\s\S]*${texts.join(String.raw`[\s\S]*`)}$`);
 };
-const without = (text: string, last: string) =>
-  new RegExp(String.raw`^(?![\s\S]*${text})[\s\S]*${last}$`);
+const without = (texts: ReadonlyArray<string>, last: string) =>
+  new RegExp(
+    String.raw`^${texts.map((text) => String.raw`(?![\s\S]*${text})`).join("")}[\s\S]*${last}$`,
+  );
 const answered = (thread: ThreadId, text: RegExp) => [
   ...Story.turnStarts(thread, text),
   Story.emit(Provider.turnCompleted(thread)),
@@ -66,7 +66,7 @@ const nextBrings = (thread: ThreadId, ...lost: ReadonlyArray<string>) => [
   Story.when(Thread.send(thread, "next")),
   ...answered(thread, prompt(...lost, "next")),
   Story.when(Thread.send(thread, "last")),
-  ...answered(thread, without(lost[0]!, "last")),
+  ...answered(thread, without(lost, "last")),
 ];
 
 describe("Regressions: an input that the provider did not get (#500)", () => {
@@ -79,7 +79,7 @@ describe("Regressions: an input that the provider did not get (#500)", () => {
         crash,
         ...answered(t1, /^the input$/),
         Story.when(Thread.send(t1, "next")),
-        ...answered(t1, without("the input", "next")),
+        ...answered(t1, without(["the input"], "next")),
       );
     },
   );
@@ -112,7 +112,7 @@ describe("Regressions: an input that the provider did not get (#500)", () => {
       ...interrupted(t1, "dropped"),
       ...answered(t1, prompt("the input", "replacement")),
       Story.when(Thread.send(t1, "next")),
-      ...answered(t1, without("the input", "next")),
+      ...answered(t1, without(["the input"], "next")),
     );
   });
 
@@ -135,6 +135,40 @@ describe("Regressions: an input that the provider did not get (#500)", () => {
       );
     },
   );
+
+  it.effect("a second restart keeps the order of a waiting steer and a dropped message", () => {
+    const t1 = Thread.ref("lost-order");
+    return story(
+      ...opens(t1),
+      ...accepted(t1),
+      Story.when(Thread.steer(t1, "steer")),
+      Story.call(Provider.steerTurn, { threadId: t1 }),
+      Story.succeed(Provider.steerTurn),
+      Story.emit(Provider.steerUpdated(t1, { status: "pending" })),
+      Story.when(Thread.restart(t1, "second")),
+      ...interrupted(t1, "kept"),
+      ...Story.turnStarts(t1, /^steer\n\nsecond$/),
+      Story.when(Thread.restart(t1, "third")),
+      ...interrupted(t1, "dropped"),
+      ...Story.turnStarts(t1, /^steer\n\nsecond\n\nthird$/),
+    );
+  });
+
+  it.effect("a restart gives Codex the full first message of a thread again", () => {
+    const t1 = Thread.ref("lost-long-task");
+    const task = `TASK ${"part of the task ".repeat(80)}END`;
+    return Story.make({
+      name: "lost-input-references",
+      providers: { codex: { prefersMessageReferences: true } },
+    })(
+      Story.when(Thread.create(t1)),
+      Story.when(Thread.queue(t1, task, senders["agent message"])),
+      ...Story.turnStarts(t1, task),
+      Story.when(Thread.restart(t1, "replacement")),
+      ...interrupted(t1, "dropped"),
+      ...answered(t1, prompt("TASK part", "END", "replacement")),
+    );
+  });
 
   it.effect("a restart that goes back to the first provider gets the input one time", () => {
     const t1 = Thread.ref("lost-there-and-back");
@@ -173,6 +207,23 @@ describe("Regressions: an input that the provider did not get (#500)", () => {
     },
   );
 
+  it.effect("a person's restart of an automatic continuation keeps the new message too", () => {
+    const t1 = Thread.ref("lost-cut-continuation");
+    return story(
+      ...opens(t1),
+      ...accepted(t1),
+      Story.reconcile("startup"),
+      ...Story.turnStarts(t1, /^Continue where you left off/),
+      Story.when(Thread.restart(t1, "replacement")),
+      ...interrupted(t1, "kept"),
+      Story.call(Provider.startTurn, { threadId: t1 }),
+      // The server knows each of its restarts by the time.
+      Story.advance("5 seconds"),
+      crash,
+      ...nextBrings(t1, "replacement"),
+    );
+  });
+
   // These rules hold on main too.
   it.effect("a person's restart does not repeat an input that the provider has", () => {
     const t1 = Thread.ref("lost-kept-restart");
@@ -199,7 +250,7 @@ describe("Regressions: an input that the provider did not get (#500)", () => {
       Story.when(Thread.cancelQueued(t1, 0)),
       Story.emit(Provider.turnCompleted(t1)),
       Story.when(Thread.send(t1, "next")),
-      ...answered(t1, without("removed", "next")),
+      ...answered(t1, without(["removed"], "next")),
     );
   });
 });
