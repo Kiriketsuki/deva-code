@@ -1,3 +1,4 @@
+import { delegatedTaskRank } from "@deva/client-runtime/state/thread-topology";
 import { useRef } from "react";
 import type { GroupCardDelegatedTaskItem, GroupCardItem } from "../home/home-group-items";
 import type { ThreadListRowItem } from "./threadList";
@@ -169,11 +170,11 @@ function prepareGroupCardAnchorTransition<ItemT extends ScrollAnchorItem>(
     if (order === undefined || index === undefined) continue;
     const old = prev[index]!;
     if (groupCardOrderKey(old) !== order) continue;
-    // A new state moves a task. In a two-row swap, positions alone would keep that task.
+    // A new sort rank moves a task. In a two-row swap, positions alone would keep that task.
     if (
       old.type === "group-card-delegated-task" &&
       row.type === "group-card-delegated-task" &&
-      old.row.item.bucket !== row.row.item.bucket
+      delegatedTaskRank(old.row.item) !== delegatedTaskRank(row.row.item)
     ) {
       continue;
     }

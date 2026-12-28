@@ -1900,6 +1900,7 @@ export {
   collectDelegatedTaskAncestorKeys,
   collectDelegatedTaskAncestorKeysFromTasks,
   delegatedTaskMapsEqual,
+  delegatedTaskRank,
   delegatedTasksCoverCoordination,
   delegatedTasksEqual,
   isAppOwnedDelegatedThread,

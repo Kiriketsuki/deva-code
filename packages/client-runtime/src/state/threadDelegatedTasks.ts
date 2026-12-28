@@ -133,8 +133,13 @@ function activityMs(thread: DelegatedTaskThreadLike): number {
   return Number.isFinite(parsed) ? parsed : 0;
 }
 
+/** The sort rank of a task in its list. Tasks with the same rank sort by time. */
+export function delegatedTaskRank(task: Pick<DelegatedTaskItem, "bucket">): number {
+  return BUCKET_RANK[task.bucket];
+}
+
 function compareItems(a: DelegatedTaskItem, b: DelegatedTaskItem): number {
-  const rank = BUCKET_RANK[a.bucket] - BUCKET_RANK[b.bucket];
+  const rank = delegatedTaskRank(a) - delegatedTaskRank(b);
   if (rank !== 0) return rank;
   const recency = activityMs(b.thread) - activityMs(a.thread);
   if (recency !== 0) return recency;

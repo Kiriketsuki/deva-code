@@ -957,9 +957,9 @@ it("anchors a scrolled group screen on steady items across data changes and refu
     expanded[1]!,
   );
 
-  // A task is an anchor only while it keeps its order, its state and its steady parent row.
-  const taskList = (tasks: ReadonlyArray<EnvironmentThreadShell>) =>
-    buildCards([parent, shell("other", null, done)], {
+  // A task is an anchor only while it keeps its order, its sort rank and its steady parent row.
+  const taskList = (tasks: ReadonlyArray<EnvironmentThreadShell>, owner = parent) =>
+    buildCards([owner, shell("other", null, done)], {
       tasks,
       expandedTasks: ["finish", "other", "t1", "t2"].map((id) => `environment-1:${id}`),
     }).filter(
@@ -991,7 +991,24 @@ it("anchors a scrolled group screen on steady items across data changes and refu
   // The first of two running tasks ends. Then the next visible row is a task or a thread.
   checkTasks([t1, t2], [ended("t1"), t2], "finish t2 t1 other", "t1 t2", "finish t2 other");
   checkTasks([t1, t2], [ended("t1"), t2], "finish t2 t1 other", "t1 other", "finish t2 other");
-  // New activity moves a task to the top and leaves its state.
+  // A task that starts to wait keeps its rank and its place.
+  checkTasks(
+    [t1, t2],
+    [{ ...t1, blockedOnThreadWait: true }, t2],
+    "finish t1 t2 other",
+    "t1 t2",
+    "finish t1 t2 other",
+  );
+  // The pin of the parent row changes. Its tasks are no anchors, although no row moves.
+  const unpinned = taskList([t1, t2]);
+  checkAnchor(
+    taskList([t1, t2], { ...parent, pinnedAt: NOW }),
+    unpinned,
+    unpinned,
+    unpinned.slice(-1),
+    unpinned.at(-1)!,
+  );
+  // New activity moves a task to the top and leaves its rank.
   checkTasks(
     [t1, t2, t3],
     [t1, t2, { ...t3, updatedAt: "2026-12-20T12:01:00.000Z" }],
