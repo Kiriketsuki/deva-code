@@ -97,9 +97,13 @@ describe("text without embeds", () => {
 
   it("shows raw HTML as the text that the author wrote", () => {
     const tree = parseMarkdownDocument(
-      markdownWithoutEmbeds("a <b class='x'>b</b>\n\n<!-- # c -->\n# d"),
+      markdownWithoutEmbeds("a <b class='x'>b</b>\n\n<!-- # c -->\n---"),
     );
-    expect(tree.children.map((node) => node.type)).toEqual(["paragraph", "paragraph", "heading"]);
+    expect(tree.children.map((node) => node.type)).toEqual([
+      "paragraph",
+      "paragraph",
+      "thematicBreak",
+    ]);
     expect(tree.children[0]).toMatchObject({ children: [{ value: "a <b class='x'>b</b>" }] });
     expect(tree.children[1]).toMatchObject({ children: [{ value: "<!-- # c -->" }] });
   });
