@@ -155,7 +155,9 @@ export const STEER_STATUS_LABELS: Readonly<Record<CoordinatorSteerStatus, string
 
 const isConflict = Schema.is(CoordinatorQueueConflictError);
 
-export function isCoordinatorQueueConflictError(error: unknown): boolean {
+export function isCoordinatorQueueConflictError(
+  error: unknown,
+): error is CoordinatorQueueConflictError {
   return isConflict(error);
 }
 

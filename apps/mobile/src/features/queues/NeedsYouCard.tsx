@@ -4,7 +4,11 @@ import {
   NEEDS_YOU_PRIORITY_LABELS,
   type ScopedCoordinatorNeedsYouItem,
 } from "@deva/client-runtime/state/coordinator-queue-items";
-import { hasCompleteMergeApproval } from "@deva/client-runtime/state/merge-approval-card";
+import { hasConstitutionProposal } from "@deva/client-runtime/state/constitution-proposal";
+import {
+  hasCompleteMergeApproval,
+  type MergeActionTapGuard,
+} from "@deva/client-runtime/state/merge-approval-card";
 import { needsYouQuestions, type CoordinatorNeedsYouItem } from "@deva/contracts";
 import { useGT, useMessages } from "gt-react-native";
 import { use } from "react";
@@ -13,6 +17,7 @@ import { View } from "react-native";
 import { AppText as Text } from "../../components/ui/AppText";
 import { queueItemKey } from "@deva/client-runtime/state/queue-items-in-flight";
 import { answerDeliveryLabel, ThreadQuestionsCard } from "../threads/ThreadQuestionsCard";
+import { ConstitutionProposalCard } from "./ConstitutionProposalCard";
 import { MergeApprovalNeedsYouCard } from "./MergeApprovalNeedsYouCard";
 import {
   QueueBadge,
@@ -72,25 +77,35 @@ type NeedsYouCardProps = {
   readonly onOpenThread: OpenQueueThread | null;
   readonly onOpenPullRequest?: (url: string) => void;
   readonly onOpenMergeRules?: () => void;
+  readonly layoutGuard?: MergeActionTapGuard;
   readonly onUndelivered: () => void;
 };
 
 export function NeedsYouCard(props: NeedsYouCardProps) {
   const { environmentId, item } = props.entry;
+  const threadHeader = props.onOpenThread ? (
+    <QueueThreadLink
+      thread={scopeThreadRef(environmentId, item.threadId)}
+      onOpen={props.onOpenThread}
+    />
+  ) : null;
+  if (hasConstitutionProposal(item)) {
+    return (
+      <ConstitutionProposalCard
+        environmentId={environmentId}
+        item={item}
+        threadHeader={threadHeader}
+        layoutGuard={props.layoutGuard}
+      />
+    );
+  }
   if (hasCompleteMergeApproval(item)) {
     return (
       <MergeApprovalNeedsYouCard
         environmentId={environmentId}
         item={item}
         dismissible={false}
-        threadHeader={
-          props.onOpenThread ? (
-            <QueueThreadLink
-              thread={scopeThreadRef(environmentId, item.threadId)}
-              onOpen={props.onOpenThread}
-            />
-          ) : null
-        }
+        threadHeader={threadHeader}
         {...(props.onOpenPullRequest ? { onOpenPullRequest: props.onOpenPullRequest } : {})}
         {...(props.onOpenMergeRules ? { onOpenMergeRules: props.onOpenMergeRules } : {})}
       />

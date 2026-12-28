@@ -252,6 +252,7 @@ import {
   type ThreadComposerProps,
 } from "./ThreadComposer";
 import { GovernanceMergeApprovalCard } from "./GovernanceMergeApprovalCard";
+import { ThreadConstitutionProposal } from "./ThreadConstitutionProposal";
 import { ThreadQuestionsCard } from "./ThreadQuestionsCard";
 import { ComposerPopoverHost } from "./ComposerPopoverHost";
 import { ThreadFeed, type ThreadFeedProps, type ThreadFeedHistoryControls } from "./ThreadFeed";
@@ -2242,6 +2243,24 @@ function ThreadDetailBody(
                           <ThreadMoney
                             environmentId={props.environmentId}
                             threadId={props.selectedThread.id}
+                          />
+                        </View>
+                      ) : null}
+                      {!props.draftMode &&
+                      props.selectedThread.constitutionSummary?.tunesThreadId ? (
+                        <View className="w-full self-center" style={{ maxWidth: contentMaxWidth }}>
+                          <ThreadConstitutionProposal
+                            key={selectedThreadKey}
+                            environmentId={props.environmentId}
+                            threadId={props.selectedThread.id}
+                            maxHeight={Math.max(
+                              220,
+                              Math.min(
+                                screenAreaHeight * 0.62,
+                                draftViewportHeight - composerOverlapHeight - 56,
+                              ),
+                            )}
+                            onInputFocusChange={handleOwnedInputFocusChange}
                           />
                         </View>
                       ) : null}

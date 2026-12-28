@@ -8,6 +8,7 @@ import {
   type ScopedCoordinatorNeedsYouItem,
   type ScopedCoordinatorWaitItem,
 } from "@deva/client-runtime/state/coordinator-queue-items";
+import { hasConstitutionProposal } from "@deva/client-runtime/state/constitution-proposal";
 import {
   createMergeActionTapGuard,
   MERGE_ACTION_SETTLE_MS,
@@ -372,7 +373,13 @@ function Queues(props: {
     setMergeEntries(nextMergeEntries);
   }
   const splitNeedsYou = splitNeedsYouListItems(needsYou, nextMergeEntries, showResolved);
-  const mergeKeysSignature = splitNeedsYou.merges.map((entry) => entry.key).join("\n");
+  // A question above a proposal moves its buttons too.
+  const movable = splitNeedsYou.others.some(({ item }) => hasConstitutionProposal(item))
+    ? splitNeedsYou.others.map(({ item }) => item.id)
+    : [];
+  const mergeKeysSignature = [...splitNeedsYou.merges.map((entry) => entry.key), ...movable].join(
+    "\n",
+  );
   // oxlint-disable-next-line deva/no-unreasoned-state-sync -- Updates the imperative tap-guard timer when the rendered merge card list changes.
   useLayoutEffect(() => {
     listGuard.syncKeys(mergeKeysSignature);
@@ -631,6 +638,7 @@ function Queues(props: {
               ) : row.kind === "needs-you" ? (
                 <NeedsYouCard
                   entry={row.entry}
+                  layoutGuard={listGuard}
                   onOpenThread={onOpenThread}
                   onOpenPullRequest={(url) => {
                     const projectId =

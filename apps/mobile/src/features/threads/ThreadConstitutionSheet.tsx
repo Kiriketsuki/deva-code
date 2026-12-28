@@ -48,6 +48,7 @@ import * as Dialog from "../../components/ui/Dialog";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { TemplatePicker, TemplatePickerRow } from "../settings/TemplatePicker";
 import { ConstitutionText } from "./ConstitutionText";
+import { TuneWithAgent } from "./TuneWithAgent";
 import { RoleIdentity } from "./ThreadPersistentPromptCard";
 import {
   DEVA_TOOLKIT_LABELS,
@@ -72,6 +73,7 @@ import {
   constitutionDraftFrom,
   isConstitutionDraftDirty,
   isThreadConstitutionRevisionConflictError,
+  shouldFetchThreadConstitution,
   type ConstitutionDraft,
 } from "@deva/client-runtime/state/thread-constitution";
 import {
@@ -177,7 +179,9 @@ function ConstitutionEditor({
   const allowed = useAtomValue(threadConstitutionEnvironment.update.permissionAtom(environmentId));
   const operates = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const denied = useEnvironmentScopeDenied(environmentId, AuthOrchestrationOperateScope);
-  const canEdit = !queued && (draftKey ? !denied : allowed);
+  // The server refuses each change on a helper thread, so it cannot get other rights.
+  const isHelper = summary?.tunesThreadId !== undefined;
+  const canEdit = !queued && !isHelper && (draftKey ? !denied : allowed);
   const canSetTools = draftKey ? !denied : operates;
   const update = useAtomCommand(threadConstitutionEnvironment.update, { reportFailure: false });
   const setTools = useAtomCommand(threadEnvironment.setToolOverrides, { reportFailure: false });
@@ -234,6 +238,22 @@ function ConstitutionEditor({
       open = false;
     };
   }, [registry, environmentId, threadId, reloadIndex, previewOnly]);
+
+  // The person applied a proposal, or another device saved. The load above shows its own errors.
+  const newRevision =
+    !previewOnly && !loading && shouldFetchThreadConstitution(cached, summary)
+      ? (summary?.revision ?? null)
+      : null;
+  // oxlint-disable-next-line deva/no-unreasoned-state-sync -- reads the new text from the server when the thread list has a higher revision
+  useEffect(() => {
+    if (newRevision === null) return;
+    void runAtomCommand(
+      registry,
+      threadConstitutionEnvironment.get,
+      { environmentId, input: { threadId } },
+      { reportFailure: false },
+    );
+  }, [registry, environmentId, threadId, newRevision]);
 
   const input = queued
     ? (queued.constitution ?? { threadRole: "none" as const })
@@ -747,6 +767,9 @@ function ConstitutionEditor({
                     onPress={() => setPage("tools")}
                   />
                 </View>
+                {canEdit && !previewOnly ? (
+                  <TuneWithAgent environmentId={environmentId} threadId={threadId} />
+                ) : null}
                 {canEdit ? (
                   <View className="items-start">
                     <Button
