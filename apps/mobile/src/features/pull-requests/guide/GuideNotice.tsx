@@ -1,14 +1,18 @@
 import { Button } from "../../../components/ui/Button";
 import { T, useGT, useMessages, Var } from "gt-react-native";
-import { View } from "react-native";
+import { Platform, View } from "react-native";
 import Animated, { FadeIn, ReduceMotion } from "react-native-reanimated";
 import { AppText as Text } from "../../../components/ui/AppText";
 import { SymbolView } from "../../../components/ui/AppSymbol";
+import { selfEntrance } from "../../../lib/selfEntrance";
 import { PR_ROW_EXIT, PR_ROW_LAYOUT } from "../pullRequestAnimations";
 import { guideNoticeState } from "./reviewGuideState";
 import type { useReviewGuide } from "./useReviewGuide";
 
-const NOTICE_ENTER = FadeIn.delay(180).duration(120).reduceMotion(ReduceMotion.System);
+const NOTICE_ENTER = selfEntrance(
+  Platform.OS,
+  FadeIn.delay(180).duration(120).reduceMotion(ReduceMotion.System),
+);
 
 export function GuideNotice({ state }: { readonly state: ReturnType<typeof useReviewGuide> }) {
   const gt = useGT();

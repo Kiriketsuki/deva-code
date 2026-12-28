@@ -1,6 +1,7 @@
 import { useGT } from "gt-react-native";
 import { cn } from "../../lib/cn";
 import { MOBILE_MOTION, MOBILE_SHAPE } from "../../lib/designTokens";
+import { selfEntrance } from "../../lib/selfEntrance";
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useState } from "react";
 import {
   AccessibilityInfo,
@@ -326,7 +327,11 @@ function SwipeableToast(props: ToastProps & { readonly onDismiss: () => void }) 
       }}
     >
       <GestureDetector gesture={gesture}>
-        <Animated.View collapsable={false} entering={toastEntering} style={animatedStyle}>
+        <Animated.View
+          collapsable={false}
+          entering={selfEntrance(Platform.OS, toastEntering)}
+          style={animatedStyle}
+        >
           {Platform.OS === "android" ? (
             // Keep the dismiss target separate so TalkBack can also focus the action button.
             <View

@@ -14,7 +14,7 @@ import {
 import type { WorkflowQuestion } from "@deva/contracts";
 import { useGT, useMessages, plural, part as gtPart } from "gt-react-native";
 import type { ReactNode } from "react";
-import { Pressable, StyleSheet, View } from "react-native";
+import { Platform, Pressable, StyleSheet, View } from "react-native";
 import Animated, { FadeIn } from "react-native-reanimated";
 import Svg, { Circle, Path } from "react-native-svg";
 import { useResolveClassNames } from "uniwind";
@@ -22,6 +22,7 @@ import { useResolveClassNames } from "uniwind";
 import { AppText as Text } from "../../components/ui/AppText";
 import { useFormattingLocale } from "../../i18n/formattingLocale";
 import { cn } from "../../lib/cn";
+import { selfEntrance } from "../../lib/selfEntrance";
 
 type StepTone = "working" | "input" | "quiet" | "done" | "failed" | "ended";
 
@@ -392,7 +393,7 @@ export function WorkflowTimeline(props: {
   const timeOf = (beat: WorkflowBeat) =>
     beat.status === "running" ? null : workflowStepTime(beat.endMs - beat.startMs, m, locale);
   const enters = (startMs: number) =>
-    startMs > props.openedAtMs ? FadeIn.duration(180) : undefined;
+    startMs > props.openedAtMs ? selfEntrance(Platform.OS, FadeIn.duration(180)) : undefined;
 
   const beatRow = (beat: WorkflowBeat, sub = false) => (
     <TimelineRow
