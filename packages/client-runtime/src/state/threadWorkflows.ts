@@ -216,13 +216,15 @@ export function deriveThreadQueueWorkflowState(
       (turn) => turn.runAttemptId === activeRun.activeAttemptId && turn.status === "running",
     );
   const stopRequested = runStopRequested(projection, activeRun?.id) && !promoteSkipsCompaction;
+  // Looked up once for each waiting run, so hundreds of them do not each scan the whole thread.
+  const messagesById = new Map(projection.messages.map((message) => [message.id, message]));
   const queuedRuns = copySorted(
     getUserQueuedThreadRuns(projection),
     (left, right) =>
       (left.queuePosition ?? left.ordinal) - (right.queuePosition ?? right.ordinal) ||
       left.ordinal - right.ordinal,
   ).map((run) => {
-    const message = projection.messages.find((candidate) => candidate.id === run.userMessageId);
+    const message = messagesById.get(run.userMessageId);
     return {
       run,
       text: message?.text ?? resolve(msg("Queued message")),
