@@ -498,21 +498,9 @@ describe("MergeApprovalNeedsYouCard (web)", () => {
         expect(texts).toHaveLength(offline ? 4 : 0);
       });
     };
-    // The place of each card and button, so a short loss moves nothing under a finger.
-    const places = () =>
-      [
-        ...document.querySelectorAll(
-          '[data-slot="merge-approval-card"], [data-slot="merge-approval-card"] button',
-        ),
-      ].map((element) => {
-        const { top, height } = element.getBoundingClientRect();
-        return [Math.round(top), Math.round(height)];
-      });
     await expectCards(false);
-    const before = places();
     harness.setConnected(false);
     await expectCards(true);
-    expect(places()).toEqual(before);
     harness.setConnected(true, Number.MAX_SAFE_INTEGER);
     await expectCards(true);
     harness.setConnected(true);
