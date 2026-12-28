@@ -30,18 +30,16 @@ const commands = vi.hoisted(() => ({
   local: vi.fn(),
   navigate: vi.fn(),
   openLink: vi.fn(),
+  markdown: null as
+    | import("../../native/SelectableMarkdownText.types").SelectableMarkdownTextProps
+    | null,
   selectEnvironment: vi.fn(),
   shell: vi.fn(),
   scrollTo: vi.fn(),
   denied: false,
   scope: true,
   barOverlap: 0,
-  onLayout: null as
-    | ((event: { nativeEvent: { layout: { y: number; height?: number } } }) => void)
-    | null,
-  markdown: null as
-    | import("../../native/SelectableMarkdownText.types").SelectableMarkdownTextProps
-    | null,
+  onLayout: null as ((event: { nativeEvent: { layout: { y: number } } }) => void) | null,
 }));
 
 type ButtonProps = {
@@ -96,7 +94,7 @@ vi.mock("react-native", () => ({
     accessibilityLabel?: string;
     accessibilityRole?: string;
     className?: string;
-    onLayout?: (event: { nativeEvent: { layout: { y: number; height?: number } } }) => void;
+    onLayout?: (event: { nativeEvent: { layout: { y: number } } }) => void;
   }) => {
     if (onLayout) commands.onLayout = onLayout;
     return (
@@ -1172,11 +1170,13 @@ describe("ThreadConstitutionSheet", () => {
     onLinkPress!("https://example.com/a.png");
     expect(commands.openLink).toHaveBeenCalledWith("https://example.com/a.png");
 
-    const layout = (height: number) =>
-      act(async () => commands.onLayout!({ nativeEvent: { layout: { y: 0, height } } }));
-    await layout(60);
+    const measure = (height: number) => {
+      const layout = { y: 0, height };
+      return act(async () => commands.onLayout!({ nativeEvent: { layout } }));
+    };
+    await measure(60);
     expect(screen.button("Show more")).toBeUndefined();
-    await layout(600);
+    await measure(600);
     await screen.tap("Show more, Rules for this thread");
     expect(screen.named("Show less, Rules for this thread")).toBeDefined();
 
