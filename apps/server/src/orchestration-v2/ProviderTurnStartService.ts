@@ -1866,6 +1866,8 @@ export const layer: Layer.Layer<
         attempts: projection.attempts,
         providerMessage: promptMessage,
         manualResume,
+        turnItems: projection.turnItems,
+        deliveredAttemptIds,
         session,
       }).pipe(Effect.provideService(ProjectionStore.ProjectionStoreV2, projectionStore));
       const {
@@ -2180,13 +2182,25 @@ export const layer: Layer.Layer<
           ...loadedProviderThread,
           contextUsage: handoffUsage,
         };
+        const lastDeliveredRun = projection.runs.findLast(
+          (source) =>
+            source.providerThreadId === providerThread.id &&
+            deliveredRunIds().has(source.id) &&
+            // A command can leave the history for the turn after it.
+            !slashCommandMessageIds.has(source.userMessageId),
+        );
         const missedRuns = projection.runs.filter(
           (source) =>
             source.ordinal < run.ordinal &&
             source.providerThreadId === providerThread.id &&
             (source.status === "failed" ||
               source.status === "interrupted" ||
-              (source.status === "cancelled" && droppedAttemptIds.has(source.activeAttemptId))) &&
+              // A server restart can end a run before its start. Continuations go out again anyway.
+              (source.status === "cancelled" &&
+                (droppedAttemptIds.has(source.activeAttemptId) ||
+                  (source.restartContinuationOfRunId === undefined &&
+                    source.usageLimitContinuationOfRunId === undefined &&
+                    source.ordinal >= (lastDeliveredRun?.ordinal ?? 0))))) &&
             !deliveredAttemptIds.has(source.activeAttemptId),
         );
         const missedRunIds = new Set(missedRuns.map((source) => source.id));
@@ -2223,7 +2237,13 @@ export const layer: Layer.Layer<
               ? []
               : (yield* projectionStore.getTurnStartHistory(input.threadId, [
                   ...missedRunIds,
-                ])).filter((item) => item.runId !== null && missedRunIds.has(item.runId));
+                ])).filter(
+                  (item) =>
+                    item.runId !== null &&
+                    missedRunIds.has(item.runId) &&
+                    // A message that a person removed from the queue stays out.
+                    !(item.type === "user_message" && item.status === "pending"),
+                );
           const missedItems = missedHistory.filter(
             (item) => !coveredItemIds.has(item.id) && historicalMessage(item) !== null,
           );

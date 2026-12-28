@@ -2,6 +2,7 @@ import {
   formatTurnMessageWithEnvelopeDetails,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2RunAttempt,
+  type OrchestrationV2TurnItem,
   resolveMessageEnvelope,
 } from "@deva/contracts";
 import type { ProviderAdapterSessionRuntime } from "@deva/provider-core/server/ProviderAdapter";
@@ -23,6 +24,8 @@ export const restartSteerPrompt = Effect.fn("ProviderTurnStartService.restartSte
     readonly attempts: ReadonlyArray<OrchestrationV2RunAttempt>;
     readonly providerMessage: OrchestrationV2ConversationMessage;
     readonly manualResume: boolean;
+    readonly turnItems?: ReadonlyArray<OrchestrationV2TurnItem>;
+    readonly deliveredAttemptIds?: ReadonlySet<OrchestrationV2RunAttempt["id"] | null>;
     readonly session: ProviderAdapterSessionRuntime;
   }) {
     const { attempt, providerMessage } = input;
@@ -31,16 +34,45 @@ export const restartSteerPrompt = Effect.fn("ProviderTurnStartService.restartSte
     const presence = Option.isSome(humanPresenceOption)
       ? yield* humanPresenceOption.value.getThreadPresence(providerMessage.threadId)
       : null;
-    // Read after the interrupt settles so late receipts from the previous turn are visible.
-    const carriedSteers =
+    const carriesMessages =
       attempt.reason === "steering_restart" &&
-      input.session.supportsRestartSteerReceipts?.() === true &&
       !input.manualResume &&
       !isSlashCommandMessage(providerMessage) &&
-      !isProviderCommand(providerMessage) &&
-      input.attempts.some(
+      !isProviderCommand(providerMessage);
+    const earlierAttempts = input.attempts.filter(
+      (other) => other.runId === attempt.runId && other.attemptOrdinal < attempt.attemptOrdinal,
+    );
+    // The provider has the messages up to here, or the handoff to another provider thread has them.
+    const lastKept = earlierAttempts.findLast(
+      (other) =>
+        input.deliveredAttemptIds?.has(other.id) === true ||
+        other.providerThreadId !== attempt.providerThreadId,
+    );
+    const droppedNodes = earlierAttempts
+      .filter((other) => other.attemptOrdinal > (lastKept?.attemptOrdinal ?? 0))
+      .map((other) => other.rootNodeId);
+    const droppedIds = (input.turnItems ?? []).flatMap((item) =>
+      carriesMessages &&
+      item.type === "user_message" &&
+      droppedNodes.some((id) => id === item.nodeId) &&
+      item.status === "completed" &&
+      // A steer names its turn. Its own effect delivers it.
+      item.providerTurnId === null &&
+      !isSlashCommandMessage({ role: "user", text: item.text })
+        ? [item.messageId]
+        : [],
+    );
+    const messages = yield* store.getMessagesById(providerMessage.threadId, droppedIds);
+    const dropped = droppedIds.flatMap((id) => {
+      const message = messages.get(id);
+      return message === undefined ? [] : [withMessageReferences(message, input.session, false)];
+    });
+    // Read after the interrupt settles so late receipts from the previous turn are visible.
+    const carriedSteers =
+      carriesMessages &&
+      input.session.supportsRestartSteerReceipts?.() === true &&
+      earlierAttempts.some(
         (previous) =>
-          previous.runId === attempt.runId &&
           previous.attemptOrdinal === attempt.attemptOrdinal - 1 &&
           previous.providerInstanceId === attempt.providerInstanceId &&
           previous.providerThreadId === attempt.providerThreadId,
@@ -62,7 +94,7 @@ export const restartSteerPrompt = Effect.fn("ProviderTurnStartService.restartSte
             )
             .toSorted((a, b) => a.ordinal - b.ordinal)
         : [];
-    const promptMessages = [...carriedSteers, providerMessage];
+    const promptMessages = [...dropped, ...carriedSteers, providerMessage];
     const providerMessageEnvelope = resolveMessageEnvelope(providerMessage);
     // Provider control commands (/compact, /logout, /goal) are parsed verbatim by adapters only for
     // human turns or server-initiated idle compaction so non-human text cannot bypass envelope escaping.
