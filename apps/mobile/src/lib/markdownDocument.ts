@@ -417,6 +417,43 @@ export function markdownWithHtml(markdown: string): string {
   return applyMarkdownEdits(markdown, edits);
 }
 
+// A character reference never opens Markdown syntax, a link or math, unlike a backslash escape.
+const literalMarkdown = (text: string) =>
+  text.replace(/[!-/:-@[-`{-~]/g, (character) => `&#${character.charCodeAt(0)};`);
+
+/** Shows raw HTML as its text and an image as a link, for text that must not load anything by itself. */
+export function markdownWithoutEmbeds(markdown: string): string {
+  if (!/<[!/?a-z]|!\[/i.test(markdown)) return markdown;
+  const [, source] = splitLeadingBom(markdown);
+  const edits: MarkdownEdit[] = [];
+  const visit = (node: MarkdownNode, inLink: boolean, isBlock: boolean) => {
+    const start = node.position?.start.offset ?? 0;
+    const end = node.position?.end.offset ?? 0;
+    if (node.type === "html") {
+      const lines = node.value.trim().replace(/\s*[\r\n]\s*/g, "\n");
+      // The blank line keeps the next block out of this paragraph.
+      edits.push({ start, end, content: literalMarkdown(lines) + (isBlock ? "\n" : "") });
+    } else if (node.type === "image" || node.type === "imageReference") {
+      const target = node.type === "image" ? node.url : node.identifier;
+      const label = literalMarkdown(node.alt?.trim() || target);
+      const link =
+        node.type === "image"
+          ? `[${label}](${markdownDestination(target)})`
+          : `[${label}][${target}]`;
+      if (!inLink && bangBefore(source, start))
+        edits.push({ start: start - 1, end: start, content: "\\!" });
+      edits.push({ start, end, content: inLink ? label : link });
+    } else if ("children" in node) {
+      const holdsBlocks =
+        node.type === "root" || node.type === "blockquote" || node.type === "listItem";
+      const isLink = inLink || node.type === "link" || node.type === "linkReference";
+      for (const child of node.children) visit(child, isLink, holdsBlocks);
+    }
+  };
+  visit(parse(markdown), false, false);
+  return applyMarkdownEdits(markdown, edits);
+}
+
 /** Reference definitions as authored, one line each, so a Windows destination keeps its backslashes. */
 export function markdownReferenceDefinitions(markdown: string): string[] {
   if (!markdown.includes("]:")) return [];

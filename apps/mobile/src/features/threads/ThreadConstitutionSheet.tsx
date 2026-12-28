@@ -47,6 +47,7 @@ import { threadEnvironment } from "../../state/threads";
 import * as Dialog from "../../components/ui/Dialog";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { TemplatePicker, TemplatePickerRow } from "../settings/TemplatePicker";
+import { ConstitutionText } from "./ConstitutionText";
 import { RoleIdentity } from "./ThreadPersistentPromptCard";
 import {
   DEVA_TOOLKIT_LABELS,
@@ -992,8 +993,6 @@ function TextCard({
   open: () => void;
 }) {
   const gt = useGT();
-  const [expanded, setExpanded] = useState(false);
-  const [long, setLong] = useState(false);
   return (
     <View className="gap-1 rounded-2xl bg-grouped-card px-4 py-3">
       <View className="-my-3 flex-row items-center justify-between gap-2 py-3">
@@ -1011,36 +1010,11 @@ function TextCard({
           </Pressable>
         ) : null}
       </View>
-      <Text
-        selectable
-        onTextLayout={({ nativeEvent: { lines } }) => {
-          setLong(
-            lines.length > 3 ||
-              (lines.length === 3 &&
-                lines
-                  .map((line) => line.text)
-                  .join("")
-                  .trimEnd().length < value.replace(/\n/g, "").trimEnd().length),
-          );
-        }}
-        numberOfLines={expanded ? undefined : 3}
-        className="text-sm text-foreground-secondary"
-      >
-        {value || gt`None`}
-      </Text>
-      {value && (long || expanded) ? (
-        <Pressable
-          accessibilityRole="button"
-          accessibilityState={{ expanded }}
-          hitSlop={12}
-          className="min-h-[22px] self-start justify-center active:opacity-70"
-          onPress={() => setExpanded(!expanded)}
-        >
-          <Text className="font-t3-medium text-primary-text">
-            {expanded ? gt`Show less` : gt`Show more`}
-          </Text>
-        </Pressable>
-      ) : null}
+      {value.trim() ? (
+        <ConstitutionText title={title} value={value} />
+      ) : (
+        <Text className="text-sm text-foreground-secondary">{gt`None`}</Text>
+      )}
     </View>
   );
 }

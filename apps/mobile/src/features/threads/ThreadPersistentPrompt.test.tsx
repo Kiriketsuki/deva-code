@@ -29,13 +29,17 @@ const commands = vi.hoisted(() => ({
   draft: vi.fn(),
   local: vi.fn(),
   navigate: vi.fn(),
+  openLink: vi.fn(),
   selectEnvironment: vi.fn(),
   shell: vi.fn(),
   scrollTo: vi.fn(),
   denied: false,
   scope: true,
   barOverlap: 0,
-  onLayout: null as ((event: { nativeEvent: { layout: { y: number } } }) => void) | null,
+  onLayout: null as
+    | ((event: { nativeEvent: { layout: { y: number; height?: number } } }) => void)
+    | null,
+  markdown: null as import("../../native/SelectableMarkdownText.types").SelectableMarkdownTextProps | null,
 }));
 
 type ButtonProps = {
@@ -90,7 +94,7 @@ vi.mock("react-native", () => ({
     accessibilityLabel?: string;
     accessibilityRole?: string;
     className?: string;
-    onLayout?: (event: { nativeEvent: { layout: { y: number } } }) => void;
+    onLayout?: (event: { nativeEvent: { layout: { y: number; height?: number } } }) => void;
   }) => {
     if (onLayout) commands.onLayout = onLayout;
     return (
@@ -135,8 +139,19 @@ vi.mock("../../components/ui/AppBar", () => ({
   ),
 }));
 vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
-  useAppearancePreferences: () => ({ themeVariables: {} }),
+  useAppearancePreferences: () => ({ appearance: { baseFontSize: 16 }, themeVariables: {} }),
 }));
+vi.mock("../files/FileMarkdownPreview", () => ({
+  useMarkdownPreviewStyles: () => ({ nativeTextStyle: {} }),
+}));
+vi.mock("../../native/useOpenPullRequest", () => ({ useOpenPullRequest: () => commands.openLink }));
+vi.mock("../../native/SelectableMarkdownText", () => ({
+  SelectableMarkdownText: (props: NonNullable<typeof commands.markdown>) => {
+    commands.markdown = props;
+    return <div>{props.markdown}</div>;
+  },
+}));
+vi.mock("../../lib/mobileTheme", () => ({ themeColorWithAlpha: () => "transparent" }));
 vi.mock("../../components/ui/useAndroidControlSizing", () => ({
   useAndroidControlSizing: () => ({ smallIconSize: 16 }),
 }));
@@ -281,6 +296,7 @@ function setup(
   commands.denied = false;
   commands.barOverlap = 0;
   commands.onLayout = null;
+  commands.openLink.mockReset();
   const container = document.createElement("div");
   const root = createRoot(container);
   const render = (element: ReactNode) =>
@@ -1138,6 +1154,33 @@ describe("ThreadConstitutionSheet", () => {
         constitution: expect.objectContaining({ [field]: "For the first message" }),
       }),
     );
+  });
+  it("shows the rules formatted without a request, and edits the plain text", async () => {
+    const threadDoc = "# Rules\n\n- One  \n![pixel](https://example.com/a.png)\n<b>raw</b>\n";
+    using screen = setup({ ...original, threadDoc });
+    await screen.sheet();
+    const { markdown, resolveImageSource, onLinkPress } = commands.markdown!;
+    expect(markdown).toContain("# Rules");
+    expect(markdown).not.toMatch(/!\[|<b>/);
+    // An empty address is the one answer that keeps the native view from the original address.
+    expect(
+      resolveImageSource!({ href: "https://example.com/a.png", alt: null, title: null }),
+    ).toEqual({ uri: "" });
+    expect(commands.openLink).not.toHaveBeenCalled();
+    onLinkPress!("https://example.com/a.png");
+    expect(commands.openLink).toHaveBeenCalledWith("https://example.com/a.png");
+
+    const layout = (height: number) =>
+      act(async () => commands.onLayout!({ nativeEvent: { layout: { y: 0, height } } }));
+    await layout(60);
+    expect(screen.button("Show more")).toBeUndefined();
+    await layout(600);
+    await screen.tap("Show more, Rules for this thread");
+    expect(screen.named("Show less, Rules for this thread")).toBeDefined();
+
+    await screen.tap("Edit Rules for this thread");
+    expect(screen.container.querySelector("textarea")!.value).toBe(threadDoc);
+    expect(screen.button("Save")?.disabled).toBe(true);
   });
   it("sets a new draft without a server write", async () => {
     using screen = setup(null);
