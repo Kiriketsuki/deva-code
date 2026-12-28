@@ -127,6 +127,7 @@ function setup() {
         closedOutcome: entry.closedOutcome,
       })!;
       const active = !model.primaryDisabled;
+      expect(entry.offline).toBe(model.state === "offline");
       expect(model.declineDisabled).toBe(!active);
       expect(model.switchAutonomousDisabled).toBe(!active);
       return `${model.approvalId} ${model.state} ${active ? "on" : "off"}`;
@@ -185,6 +186,14 @@ describe("merge cards of a disconnected computer", () => {
     expect(screen.cards()).toEqual(["first closed off", "second ready on", "third ready on"]);
   });
 
+  it("does not close a card because an older saved copy does not list it", () => {
+    using screen = setup();
+    screen.cards();
+    screen.receive(DESK, 105, [THIRD]);
+    screen.lose(DESK);
+    expect(screen.cards()).toEqual(DESK_OFF);
+  });
+
   it("keeps an action in flight and a recorded result during the loss", () => {
     using screen = setup();
     screen.cards();
@@ -200,9 +209,9 @@ describe("merge cards of a disconnected computer", () => {
       outcome: "merged",
       cause: null,
     });
-    const during = ["first connection_lost off", "second ready on", "third closed off"];
-    expect(screen.cards()).toEqual(during);
+    // The loss comes before the next render, so no earlier closed entry protects the result.
     screen.lose(DESK);
+    const during = ["first connection_lost off", "second ready on", "third closed off"];
     expect(screen.cards()).toEqual(during);
     screen.connect(DESK, 200);
     expect(screen.cards()).toEqual(during);
