@@ -9409,50 +9409,45 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
     // An agent's automatic send must not overtake its own earlier message still queued
     // (e.g. behind /compact), or the agent receives them out of send order. A message it
-    // explicitly queued as a later turn is no such barrier until it has waited too long:
-    // then no agent's auto send steers, so steady steers cannot keep the active run alive.
+    // explicitly queued as a later turn is no such barrier. A person's message that waited too
+    // long stops every agent's auto send, so steady steers cannot keep the active run alive.
     if (
       command.deliveryIntent === "auto" &&
       command.createdBy === "agent" &&
       (dispatchMode.type === "steer_active" || dispatchMode.type === "restart_active")
     ) {
-      const pendingRuns = projection.runs.filter(
+      const queuedRuns = projection.runs.filter(
         (run) => run.status === "queued" && run.queueHeld !== true,
       );
       const now = DateTime.toEpochMillis(yield* DateTime.now);
-      const queuedRuns = pendingRuns.filter((run) => run.explicitQueue !== true);
-      if (
-        pendingRuns.some(
-          (run) =>
-            run.steerWhenReadyRunId === undefined &&
-            now - DateTime.toEpochMillis(run.requestedAt) >= QUEUED_TURN_STEER_WINDOW_MS,
+      const queuedMessages = yield* projectionStore
+        .getMessagesById(
+          command.threadId,
+          queuedRuns.map((run) => run.userMessageId),
         )
+        .pipe(mapDispatchError(command));
+      if (
+        queuedRuns.some((run) => {
+          const message = queuedMessages.get(run.userMessageId);
+          if (message?.createdBy === "user" && message.scheduledTaskId === undefined) {
+            return (
+              run.steerWhenReadyRunId === undefined &&
+              now - DateTime.toEpochMillis(run.requestedAt) >= QUEUED_TURN_STEER_WINDOW_MS
+            );
+          }
+          if (message?.createdBy !== "agent" || run.explicitQueue === true) return false;
+          if (command.linkedSender !== undefined) {
+            return (
+              message.linkedSender?.environmentId === command.linkedSender.environmentId &&
+              message.linkedSender.threadId === command.linkedSender.threadId
+            );
+          }
+          return (
+            message.linkedSender === undefined && message.senderThreadId === command.senderThreadId
+          );
+        })
       ) {
         dispatchMode = { type: "queue_after_active" };
-      } else if (queuedRuns.length > 0) {
-        const queuedMessages = yield* projectionStore
-          .getMessagesById(
-            command.threadId,
-            queuedRuns.map((run) => run.userMessageId),
-          )
-          .pipe(mapDispatchError(command));
-        if (
-          [...queuedMessages.values()].some((message) => {
-            if (message.createdBy !== "agent") return false;
-            if (command.linkedSender !== undefined) {
-              return (
-                message.linkedSender?.environmentId === command.linkedSender.environmentId &&
-                message.linkedSender.threadId === command.linkedSender.threadId
-              );
-            }
-            return (
-              message.linkedSender === undefined &&
-              message.senderThreadId === command.senderThreadId
-            );
-          })
-        ) {
-          dispatchMode = { type: "queue_after_active" };
-        }
       }
     }
     // An explicit restart that Stop reached has only its start left, so it
