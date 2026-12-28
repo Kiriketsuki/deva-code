@@ -2,7 +2,13 @@ import type { SubagentPillSegment } from "@deva/client-runtime/state/thread-suba
 import { GlassContainer, GlassView } from "expo-glass-effect";
 import { useGT, plural, part } from "gt-react-native";
 import { Fragment, type ReactNode, useEffect, useRef, useState } from "react";
-import { type LayoutChangeEvent, Pressable, useWindowDimensions, View } from "react-native";
+import {
+  type LayoutChangeEvent,
+  Platform,
+  Pressable,
+  useWindowDimensions,
+  View,
+} from "react-native";
 import Animated, {
   Easing,
   FadeIn,
@@ -20,6 +26,7 @@ import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { ControlPill } from "../../components/ui/ControlPill";
+import { selfEntrance } from "../../lib/selfEntrance";
 import { NATIVE_LIQUID_GLASS_SUPPORTED } from "../../native/native-glass";
 import type { FloatingStatusAction, FloatingWorkingStatus } from "./floating-working-status";
 import { ShimmeringWorkContent } from "./thread-work-log";
@@ -28,7 +35,10 @@ const CONTROL_HEIGHT = 44;
 const CONTROL_GAP = 10;
 const COMPOSER_CAPSULE_INSET = 6;
 const GLASS_MERGE_SPACING = 12;
-const CONTROL_ENTERING = FadeIn.duration(180).reduceMotion(ReduceMotion.System);
+const CONTROL_ENTERING = selfEntrance(
+  Platform.OS,
+  FadeIn.duration(180).reduceMotion(ReduceMotion.System),
+);
 const CONTROL_EXITING = FadeOut.duration(120).reduceMotion(ReduceMotion.System);
 const CONTROL_TIMING = {
   duration: 240,
@@ -285,7 +295,12 @@ export function FloatingWorkingControl(props: {
       style={[{ top: -CONTROL_OVERLAY_OFFSET }, liftStyle]}
       onLayout={(event) => setOverlayWidth(event.nativeEvent.layout.width)}
       entering={useGlass || extensionOnly || reducedMotion ? undefined : CONTROL_ENTERING}
-      exiting={useGlass || extensionOnly || reducedMotion ? undefined : CONTROL_EXITING}
+      // On Android the next control shows at once, so an old control that still fades would overlap it.
+      exiting={
+        useGlass || extensionOnly || reducedMotion || Platform.OS === "android"
+          ? undefined
+          : CONTROL_EXITING
+      }
     >
       {hasCapsule && useGlass ? (
         <UniwindGlassContainer
@@ -523,12 +538,14 @@ function StatusLabelRow(props: {
   readonly onPress?: () => void;
 }) {
   const reducedMotion = useReducedMotion();
+  // On Android a new label shows at once, so an old label that still fades would overlap it.
+  const swapsAtOnce = props.animated === false || reducedMotion || Platform.OS === "android";
   const rowClassName = `h-11 flex-row items-center px-4 ${props.className ?? ""}`;
   return (
     <Animated.View
       className="absolute max-w-full"
-      entering={props.animated === false || reducedMotion ? undefined : LABEL_ENTERING}
-      exiting={props.animated === false || reducedMotion ? undefined : LABEL_EXITING}
+      entering={swapsAtOnce ? undefined : LABEL_ENTERING}
+      exiting={swapsAtOnce ? undefined : LABEL_EXITING}
       onLayout={props.onLayout}
     >
       {props.onPress ? (

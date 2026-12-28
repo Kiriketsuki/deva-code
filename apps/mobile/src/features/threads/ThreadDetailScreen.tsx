@@ -176,6 +176,7 @@ import { previewEnvironment } from "../../state/preview";
 import { useHtmlRenderTheme } from "./HtmlRenderWebView";
 import type { QueuedThreadMessage } from "../../state/thread-outbox-model";
 import { scopedThreadKey } from "../../lib/scopedEntities";
+import { selfEntrance } from "../../lib/selfEntrance";
 import {
   finishThreadMessageJump,
   pendingThreadMessageJump,
@@ -2074,7 +2075,7 @@ function ThreadDetailBody(
                     {composerError !== null ? (
                       <Animated.View
                         className="shrink-0"
-                        entering={FadeInDown.duration(180)}
+                        entering={selfEntrance(Platform.OS, FadeInDown.duration(180))}
                         exiting={FadeOut.duration(120)}
                       >
                         <ComposerErrorNotice
@@ -2103,7 +2104,7 @@ function ThreadDetailBody(
                       <Animated.View
                         className="shrink-0 px-4"
                         style={{ paddingBottom: composerBottomInset }}
-                        entering={FadeInDown.duration(220)}
+                        entering={selfEntrance(Platform.OS, FadeInDown.duration(220))}
                         exiting={FadeOut.duration(140)}
                       >
                         <ThreadCreationFailedCard
@@ -2125,7 +2126,7 @@ function ThreadDetailBody(
                             ? (event) => userInputPanelsTop.set(event.nativeEvent.layout.y)
                             : undefined
                         }
-                        entering={FadeInDown.duration(220)}
+                        entering={selfEntrance(Platform.OS, FadeInDown.duration(220))}
                         exiting={FadeOut.duration(140)}
                       >
                         {props.activePendingApproval ? (

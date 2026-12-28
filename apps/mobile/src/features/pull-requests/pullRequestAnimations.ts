@@ -1,3 +1,4 @@
+import { Platform } from "react-native";
 import {
   FadeIn,
   FadeOut,
@@ -7,8 +8,13 @@ import {
   type LayoutAnimationFunction,
 } from "react-native-reanimated";
 
+import { selfEntrance } from "../../lib/selfEntrance";
+
 export const PR_ROW_LAYOUT = LinearTransition.duration(180).reduceMotion(ReduceMotion.System);
-export const PR_ROW_ENTER = FadeIn.duration(140).reduceMotion(ReduceMotion.System);
+export const PR_ROW_ENTER = selfEntrance(
+  Platform.OS,
+  FadeIn.duration(140).reduceMotion(ReduceMotion.System),
+);
 export const PR_ROW_EXIT = FadeOut.duration(100).reduceMotion(ReduceMotion.System);
 
 export const PR_DISCLOSURE_ENTER = FadeIn.delay(80).duration(120).reduceMotion(ReduceMotion.System);
