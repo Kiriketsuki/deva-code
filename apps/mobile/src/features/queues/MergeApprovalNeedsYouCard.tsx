@@ -415,7 +415,12 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
         </Text>
       ) : null}
       <View className="flex-row flex-wrap items-center gap-x-2 gap-y-0.5">
-        {stats !== null ? (
+        {/* In the place of the counts, so a short loss moves nothing. */}
+        {model.state === "offline" ? (
+          <Text textRole="footnote" className="font-t3-medium text-foreground">
+            {gt`Not connected`}
+          </Text>
+        ) : stats !== null ? (
           <Text textRole="footnote" className="text-foreground-secondary">
             {stats}
           </Text>
@@ -436,14 +441,7 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
           </Text>
         </View>
       ) : null}
-      {model.state === "offline" ? (
-        <View className="rounded-xl bg-subtle-strong px-3 py-2">
-          <Text textRole="footnote" className="font-t3-medium text-foreground-secondary">
-            {gt`Not connected`}
-          </Text>
-        </View>
-      ) : null}
-      {model.state === "not_merged" && model.errorText ? (
+      {(model.state === "not_merged" || model.state === "offline") && model.errorText ? (
         <View className="rounded-xl border border-danger-border bg-danger px-3 py-2">
           <Text textRole="footnote" className="font-t3-medium text-danger-foreground">
             {prefixNotMerged ? gt`Not merged: ${{ cause: model.errorText }}` : model.errorText}
