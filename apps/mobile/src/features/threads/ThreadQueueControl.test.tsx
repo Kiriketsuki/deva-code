@@ -4,6 +4,7 @@ import { EnvironmentId, ThreadId } from "@deva/contracts";
 import { RegistryContext } from "@effect/atom-react";
 import * as Cause from "effect/Cause";
 import { Atom, AtomRegistry } from "effect/reactivity";
+import { RpcClientError } from "effect/rpc";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
@@ -15,6 +16,7 @@ type NativeProps = {
   onPressIn?: () => void;
   onPressOut?: () => void;
   onPress?: () => void;
+  onLayout?: (event: { nativeEvent: { layout: { height: number } } }) => void;
 };
 type MenuItem = { id: string; title: string; attributes?: { disabled?: boolean } };
 
@@ -27,6 +29,8 @@ const mocks = vi.hoisted(() => ({
   sendAll: vi.fn(),
   updateMetadata: vi.fn(),
   alert: vi.fn(),
+  announce: vi.fn(),
+  headerLayout: (_event: { nativeEvent: { layout: { height: number } } }) => {},
   firstDrawn: 0,
   canOperate: true,
   editing: null as { runId: string } | null,
@@ -40,7 +44,11 @@ const DRAWN_ROWS = 12;
 vi.mock("react-native", () => ({
   Platform: { OS: "android" },
   useWindowDimensions: () => ({ fontScale: mocks.fontScale }),
-  View: ({ children }: NativeProps) => <div>{children}</div>,
+  AccessibilityInfo: { announceForAccessibilityWithOptions: mocks.announce },
+  View: ({ children, onLayout }: NativeProps) => {
+    if (onLayout) mocks.headerLayout = onLayout;
+    return <div>{children}</div>;
+  },
   Pressable: (props: NativeProps) => (
     <button
       type="button"
@@ -245,7 +253,7 @@ const queueOf = (ids: readonly string[], message: object = {}) =>
       messageId: `m${id}`,
       stopBlocksPromotion: false,
       startsOwnTurn: false,
-      message: { role: "user", text: `Message ${id}`, ...message },
+      message: { role: "user", createdBy: "user", text: `Message ${id}`, ...message },
     })),
   }) as unknown as ThreadQueueWorkflowState;
 
@@ -306,6 +314,7 @@ beforeEach(async () => {
   mocks.sendAll.mockResolvedValue(success({ sent: 0, left: 500, started: true }));
   mocks.updateMetadata.mockReset().mockResolvedValue({ _tag: "Success", value: { sequence: 2 } });
   mocks.alert.mockReset();
+  mocks.announce.mockReset();
   registry = AtomRegistry.make();
   registry.set(workflow, queueOf(range(1, 500)));
   await openSheet();
@@ -474,16 +483,35 @@ it("does not show an answer that came before the sheet opened", async () => {
   expect(sendAllButton()!.disabled).toBe(false);
 });
 
+const closedSocket = new RpcClientError.RpcClientError({
+  reason: new RpcClientError.RpcClientDefect({ message: "Socket closed", cause: null }),
+});
 it.each([
-  ["had arrived", { sent: 0, left: 9, started: false }, "The connection was lost for a moment."],
-  ["never arrived", { sent: 9, left: 1, started: false }, "9 sent. The rest waits"],
-])("repeats the same call after a lost reply that %s", async (_, value, text) => {
+  [
+    "had arrived",
+    lostReply,
+    { sent: 0, left: 9, started: false },
+    "The connection was lost for a moment. The server can still be sending.",
+  ],
+  [
+    "never arrived",
+    failure(closedSocket),
+    { sent: 9, left: 1, started: false },
+    "9 sent. The rest",
+  ],
+  [
+    "met a busy turn",
+    failure(closedSocket),
+    { sent: 0, left: 9, started: false, stoppedBy: "turn_busy" },
+    "The turn is busy now. The messages wait.",
+  ],
+])("repeats the same call after a lost reply that %s", async (_, lost, value, text) => {
   vi.useFakeTimers({ toFake: ["setTimeout"] });
   const answer = replyLater(mocks.sendAll);
   mocks.sendAll.mockResolvedValueOnce(success(value));
   await tap(sendAllButton()!);
   await act(async () => registry.set(connected, false));
-  await answer(lostReply);
+  await answer(lost);
   await act(async () => vi.advanceTimersByTime(5000));
   expect(mocks.sendAll).toHaveBeenCalledTimes(1);
   expect(host.textContent).toContain("Not connected to Desk");
@@ -493,6 +521,36 @@ it.each([
   expect(new Set(callIds()).size).toBe(1);
   expect(mocks.sendAll).toHaveBeenCalledTimes(2);
   expect(host.textContent).toContain(text);
+  await show(queueOf([]));
+  expect(host.textContent).not.toContain(text);
+});
+
+it("speaks only the start and the end of Send all", async () => {
+  const answer = replyLater(mocks.sendAll);
+  await tap(sendAllButton()!);
+  for (const first of [2, 3, 4]) await show(queueOf(range(first, 500)));
+  await answer(success({ sent: 3, left: 497, started: false, stoppedBy: "turn_busy" }));
+  expect(mocks.announce.mock.calls.map(([text]) => text)).toEqual([
+    "The messages are being sent.",
+    "3 sent. The turn is busy now. The rest waits.",
+  ]);
+});
+
+it("ignores a touch just after the header changed its height", async () => {
+  const layout = (height: number) =>
+    act(async () => mocks.headerLayout({ nativeEvent: { layout: { height } } }));
+  await layout(120);
+  await release(sendNow("3"));
+  expect(sentRuns()).toEqual(["3"]);
+  await layout(120);
+  await press(sendNow("4"));
+  await release(sendNow("4"));
+  expect(sentRuns()).toEqual(["3", "4"]);
+  await layout(140);
+  now += 300;
+  await press(sendNow("5"));
+  await release(sendNow("5"));
+  expect(sentRuns()).toEqual(["3", "4"]);
 });
 
 it("tells that Send all failed, also after the sheet closed", async () => {
@@ -583,13 +641,27 @@ it.each([
   expect(host.textContent).toContain(text);
 });
 
-it("names the person, the sender and the server on a row", async () => {
-  await show(queueOf(["1"], { createdBy: "user" }));
-  expect(row("1").textContent).toContain("You");
-  await show(queueOf(["1"], { createdBy: "agent", creationSource: "server" }));
-  expect(row("1").textContent).toContain("Deva Code");
-  await show(
-    queueOf(["1"], { createdBy: "agent", creationSource: "mcp", senderThreadId: "known" }),
-  );
-  expect(row("1").textContent).toContain("Sample build");
+it.each([
+  ["a person", { createdBy: "user" }, "You"],
+  ["the server", { createdBy: "system", creationSource: "server" }, "Deva Code"],
+  [
+    "an event",
+    {
+      createdBy: "agent",
+      creationSource: "server",
+      envelope: { origin: "system_event", eventType: "wait.resolved" },
+    },
+    "Deva Code",
+  ],
+  [
+    "a known thread",
+    { createdBy: "agent", creationSource: "mcp", senderThreadId: "known" },
+    "Sample build",
+  ],
+  ["an unknown thread", { createdBy: "agent", creationSource: "mcp" }, "Agent"],
+])("names %s on a row, also with an old server", async (_, message, sender) => {
+  mocks.serverCapabilities = {};
+  await show(queueOf(["1"], message));
+  const texts = [...host.querySelectorAll("article span")].map((item) => item.textContent);
+  expect(texts[0]).toBe(sender);
 });

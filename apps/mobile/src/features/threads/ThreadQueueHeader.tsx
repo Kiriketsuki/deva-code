@@ -60,7 +60,7 @@ export function useQueueDelivery(input: {
     : (sendAllBlocked ??
       (sending !== null
         ? gt`Sent ${{ done: sending.size - left }} of ${{ total: sending.size }}. You can close this sheet.`
-        : result === null
+        : result === null || input.runIds.length === 0
           ? null
           : m(result)));
   return {
@@ -158,9 +158,7 @@ export function DirectDeliveryCard(props: {
         />
       </View>
       {props.statusLine === null ? null : (
-        <Text accessibilityLiveRegion="polite" className="px-5 pb-2 text-sm text-foreground-muted">
-          {props.statusLine}
-        </Text>
+        <Text className="px-5 pb-2 text-sm text-foreground-muted">{props.statusLine}</Text>
       )}
     </>
   );

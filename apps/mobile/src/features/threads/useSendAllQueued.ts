@@ -9,6 +9,7 @@ import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { Atom, type AtomRegistry } from "effect/reactivity";
 import { msg, useMessages } from "gt-react-native";
 import { useContext, useState } from "react";
+import { AccessibilityInfo } from "react-native";
 
 import * as Dialog from "../../components/ui/Dialog";
 import { scopedThreadKey } from "../../lib/scopedEntities";
@@ -38,6 +39,11 @@ function setSendAll(
 ): void {
   const { [key]: _old, ...others } = registry.get(sendAllAtom);
   registry.set(sendAllAtom, next === null ? others : { ...others, [key]: next });
+}
+
+/** Only the start and the end. The progress changes with each message, too often to hear it. */
+function announce(text: string): void {
+  AccessibilityInfo.announceForAccessibilityWithOptions(text, { queue: true });
 }
 
 function connected(registry: AtomRegistry.AtomRegistry, environmentId: EnvironmentId) {
@@ -72,6 +78,7 @@ export function useSendAllQueued(target: {
     if (registry.get(sendAllAtom)[key]?.phase === "sending") return;
     const set = (next: SendAllState | null) => setSendAll(registry, key, next);
     set({ phase: "sending", runIds: new Set(runIds) });
+    announce(m(msg("The messages are being sent.")));
     const call = {
       environmentId: target.environmentId,
       input: { commandId: CommandId.make(uuidv4()), threadId: target.threadId },
@@ -91,15 +98,14 @@ export function useSendAllQueued(target: {
       result = await send(call);
     }
     if (result._tag === "Success") {
-      const { sent, started } = result.value;
-      set({
-        phase: "done",
-        at: Date.now(),
-        text:
-          replyLost && sent === 0 && !started
-            ? msg("The connection was lost for a moment. The title shows how many messages wait.")
-            : sentQueueText(result.value),
-      });
+      const { sent, started, stoppedBy } = result.value;
+      // A repeated call answers at once, and the first one can still run.
+      const firstCallArrived = replyLost && sent === 0 && !started && stoppedBy === undefined;
+      const text = firstCallArrived
+        ? msg("The connection was lost for a moment. The server can still be sending.")
+        : sentQueueText(result.value);
+      announce(m(text));
+      set({ phase: "done", at: Date.now(), text });
       return;
     }
     set(null);

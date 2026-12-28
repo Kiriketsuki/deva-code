@@ -34,7 +34,13 @@ import { Image } from "expo-image";
 import * as Haptics from "expo-haptics";
 import { msg, T, useGT, useMessages } from "gt-react-native";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Pressable, View, useWindowDimensions, type Insets } from "react-native";
+import {
+  Pressable,
+  View,
+  useWindowDimensions,
+  type Insets,
+  type LayoutChangeEvent,
+} from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import ReanimatedSwipeable, {
   type SwipeableMethods,
@@ -78,8 +84,8 @@ import {
 const REMOVE_ACTION_WIDTH = 76;
 const THUMBNAIL_LIMIT = 3;
 const QUEUE_ROW_ESTIMATED_HEIGHT = 68;
-// With this limit the end of the sentence stays on the screen, also with large text.
-const EVENT_LINES = 3;
+// Large text needs many lines, and the end of the sentence tells what happened. So the title has a
+// limit, and the lines have none.
 const EVENT_TITLE_LIMIT = 40;
 const VIEWABILITY_CONFIG = { viewAreaCoveragePercentThreshold: 0 };
 const EMPTY_QUEUED_COUNT_ATOM = Atom.make(0).pipe(
@@ -123,20 +129,22 @@ function QueuedRunSender(props: {
       ? serverEnvironment.scheduledTasksLive({ environmentId: props.environmentId, input: {} })
       : null,
   );
+  // The server writes some messages without an attribution, so only this field names the person.
+  const fromPerson = attribution === null && props.message.createdBy === "user";
   const sender =
     attribution === "automation"
       ? (tasks.data?.tasks.find((task) => task.id === scheduledTaskId)?.title ?? gt`Automation`)
       : attribution === "agent"
         ? senderShell?.title.trim() || linkedSender?.title.trim() || gt`Agent`
-        : attribution === "t3code"
-          ? "Deva Code"
-          : gt({ context: "sender of a queued message" })`You`;
+        : fromPerson
+          ? gt({ context: "sender of a queued message" })`You`
+          : "Deva Code";
   return (
     <Text
       numberOfLines={1}
       className={cn(
         "font-t3-medium text-2xs",
-        attribution === null ? "text-primary-text" : "text-foreground-muted",
+        fromPerson ? "text-primary-text" : "text-foreground-muted",
       )}
     >
       {sender}
@@ -200,15 +208,16 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
     workspaceMissing,
   });
   const { sending } = delivery;
-  const noticeShown = `${workflow?.isHeld === true}/${editBlockedReason !== null}/${delivery.statusLine !== null}`;
-  const noticeWasShown = useRef(noticeShown);
   // oxlint-disable-next-line deva/no-unreasoned-state-sync -- Starts the imperative tap-guard timer when rows move under the finger.
   useLayoutEffect(() => {
-    const noticeChanged = noticeWasShown.current !== noticeShown;
-    noticeWasShown.current = noticeShown;
-    if (noticeChanged || visibleRowsMoved(visibleRunIds.current, queuedRuns.map(queuedRunId)))
-      touch.rowsMoved();
-  }, [touch, queuedRuns, noticeShown]);
+    if (visibleRowsMoved(visibleRunIds.current, queuedRuns.map(queuedRunId))) touch.rowsMoved();
+  }, [touch, queuedRuns]);
+  const headerHeight = useRef<number | null>(null);
+  const onHeaderLayout = ({ nativeEvent }: LayoutChangeEvent) => {
+    const { height } = nativeEvent.layout;
+    if (headerHeight.current !== null && headerHeight.current !== height) touch.rowsMoved();
+    headerHeight.current = height;
+  };
 
   const act = async (runId: RunId, action: QueueAction) => {
     if (busyRef.current || sending) return;
@@ -316,7 +325,8 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
     ) : null;
 
   const header = (
-    <>
+    // Each change of its height moves the rows below it.
+    <View onLayout={onHeaderLayout}>
       {sendAllInList && sendAllButton ? <View className="px-5 pt-2">{sendAllButton}</View> : null}
       {delivery.available ? (
         <DirectDeliveryCard
@@ -370,7 +380,7 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
       {editBlockedReason !== null && queuedRuns.length > 0 ? (
         <Text className="px-5 py-3 text-sm text-foreground-muted">{editBlockedReason}</Text>
       ) : null}
-    </>
+    </View>
   );
 
   const content = (
@@ -576,7 +586,7 @@ function QueueRow(props: {
                   className={
                     controls.isEditing ? "text-sm text-foreground-muted" : "text-sm text-foreground"
                   }
-                  numberOfLines={eventText === null ? 1 : EVENT_LINES}
+                  numberOfLines={eventText === null ? 1 : undefined}
                 >
                   {(message &&
                     queuedEventText(message, eventThread?.title, m, EVENT_TITLE_LIMIT)) ??
