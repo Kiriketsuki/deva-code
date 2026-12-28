@@ -458,7 +458,9 @@ describe("ConstitutionProposalCard", () => {
       chosenOptionId: "change",
       humanNote: "Keep the merge rule.",
     });
-    expect(card.text()).toContain("You asked for a changeKeep the merge rule.");
+    expect(card.text()).toContain(
+      "You asked for a changeNothing was saved. The helper makes a new proposal.Keep the merge rule.",
+    );
     expect(card.text()).not.toContain("The helper did not get your words");
     // The next proposal starts with an empty field.
     expect(card.work()).toMatchObject({ words: "", editing: false });

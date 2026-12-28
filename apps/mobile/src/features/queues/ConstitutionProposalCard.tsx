@@ -163,7 +163,7 @@ function ClosedProposal(props: {
     chosenOptionId === "apply"
       ? [gt`Applied`, gt`${{ title }} has the new text.`]
       : chosenOptionId === "change"
-        ? [gt`You asked for a change`, humanNote]
+        ? [gt`You asked for a change`, gt`Nothing was saved. The helper makes a new proposal.`]
         : chosenOptionId === "discard"
           ? [gt`Discarded`, gt`Nothing was saved.`]
           : chosenOptionId === "outdated"
@@ -177,7 +177,7 @@ function ClosedProposal(props: {
               ];
   // The helper still works, so the person stays here for its next proposal.
   const continues = chosenOptionId === "change" || chosenOptionId === "outdated";
-  useSpokenOnce(`${props.item.id}:closed`, [result, reason].filter(Boolean).join(". "));
+  useSpokenOnce(`${props.item.id}:closed`, [result, reason].join(". "));
   return (
     <>
       <View
@@ -200,7 +200,12 @@ function ClosedProposal(props: {
         >
           {result}
         </Text>
-        {reason ? <Text textRole="footnote">{reason}</Text> : null}
+        <Text textRole="footnote">{reason}</Text>
+        {humanNote ? (
+          <Text textRole="footnote" className="text-foreground-secondary">
+            {humanNote}
+          </Text>
+        ) : null}
       </View>
       {props.unsent ? (
         <View className="gap-0.5">
