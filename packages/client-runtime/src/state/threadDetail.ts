@@ -143,6 +143,8 @@ function queueWorkflowStatesEqual(
     left.canSendNow === right.canSendNow &&
     left.canPromoteToSteer === right.canPromoteToSteer &&
     left.promoteSkipsCompaction === right.promoteSkipsCompaction &&
+    left.agentKnown === right.agentKnown &&
+    left.takesNextTurnOnly === right.takesNextTurnOnly &&
     left.queuedRuns.length === right.queuedRuns.length &&
     left.queuedRuns.every(
       (queued, index) =>

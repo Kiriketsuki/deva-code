@@ -174,6 +174,13 @@ describe("V2 environment commands", () => {
         });
       }
       expect(commands).toHaveLength(3);
+      yield* updateThreadMetadata({ threadId: v2ThreadId, directDelivery: false }).pipe(
+        Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+      );
+      expect(commands.at(-1)).toMatchObject({
+        type: "thread.metadata.update",
+        directDelivery: false,
+      });
     }).pipe(Effect.provide(layerTestRandom)),
   );
 

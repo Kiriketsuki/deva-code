@@ -2,11 +2,12 @@ import {
   type ChatAttachment,
   isCompactionCommandMessage,
   type OrchestrationV2ProviderCapabilities,
+  type OrchestrationV2SendQueuedMessagesResult,
 } from "@deva/contracts";
 import { copySorted } from "@deva/shared/Array";
 import { isSlashCommand } from "@deva/shared/composerTrigger";
 import { mSource, msg } from "gt-i18n";
-import type { M } from "gt-i18n";
+import type { M, Msg } from "gt-i18n";
 
 import { compactionBlocksSteering } from "./composerDispatch.ts";
 import type { ThreadStructure } from "./models.ts";
@@ -47,6 +48,8 @@ export interface QueuedThreadRun {
 }
 
 export interface ThreadQueueWorkflowState {
+  /** False until the thread has a provider session, so nobody can say what the agent takes. */
+  readonly agentKnown: boolean;
   readonly activeRun: Run | null;
   readonly queuedRuns: ReadonlyArray<QueuedThreadRun>;
   readonly isHeld: boolean;
@@ -54,6 +57,47 @@ export interface ThreadQueueWorkflowState {
   /** The active run is a compaction, so promoting a queued message stops it instead of steering. */
   readonly promoteSkipsCompaction: boolean;
   readonly canSendNow: boolean;
+  /** The server puts no message of another thread into a running turn of this agent. */
+  readonly takesNextTurnOnly: boolean;
+}
+
+export const DIRECT_DELIVERY_COPY = {
+  label: msg("Messages from other threads arrive at once"),
+  nextTurnOnly: msg("This agent takes them in the next turn."),
+  failure: msg("Could not change the delivery of messages"),
+};
+
+/**
+ * What "Send all" did. It names no number of waiting messages, because new ones arrive meanwhile.
+ * After a Stop the queue is held, so `turn_ended` promises no new turn.
+ */
+export function sentQueueText({
+  sent,
+  left,
+  started,
+  stoppedBy,
+}: OrchestrationV2SendQueuedMessagesResult): string | Msg {
+  const none = sent === 0;
+  switch (stoppedBy) {
+    case "turn_busy":
+      return none
+        ? msg("The turn is busy now. The messages wait.")
+        : msg`${{ sent }} sent. The turn is busy now. The rest waits.`;
+    case "turn_ended":
+      // Unread messages go back to the queue, so `sent` can be higher than what the agent read.
+      if (left === 0) return msg("The turn ended.");
+      return none
+        ? msg("The turn ended. The messages wait.")
+        : msg("The turn ended. The rest waits.");
+    case "unsupported":
+      return msg("This agent takes no messages in a running turn. They wait for the next turn.");
+    default:
+      if (none && started) return msg("The queue started.");
+      if (left === 0) return none ? msg("No messages wait.") : msg`${{ sent }} sent.`;
+      return none
+        ? msg("The messages wait for the next turn.")
+        : msg`${{ sent }} sent. The rest waits for the next turn.`;
+  }
 }
 
 export function resolveActiveThreadRun(projection: Pick<Projection, "runs">): Run | null {
@@ -238,6 +282,7 @@ export function deriveThreadQueueWorkflowState(
   });
 
   return {
+    agentKnown: capabilities !== undefined,
     activeRun,
     queuedRuns,
     isHeld: projection.runs.some((run) => run.status === "queued" && run.queueHeld === true),
@@ -251,6 +296,11 @@ export function deriveThreadQueueWorkflowState(
         (capabilities === undefined || canSteer)) ||
       (hasSteerableProviderTurn && canSteer),
     promoteSkipsCompaction,
+    takesNextTurnOnly:
+      capabilities !== undefined &&
+      (!capabilities.supportsActiveSteering ||
+        capabilities.activeSteeringInterruptsTools === true ||
+        capabilities.reportsSteerReads !== true),
   };
 }
 
