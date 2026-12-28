@@ -45,6 +45,7 @@ import {
   hasRoleDefaultPromptChanged,
   mainMergeRequestsAtom,
   makeCustomRoleId,
+  makeNewRoleId,
   mergeOverrideArmed,
   offersMergeOverride,
   resolveCurrentDefaultPrompt,
@@ -267,6 +268,15 @@ describe("thread governance helpers", () => {
       "release-orch-3",
     );
     expect(makeCustomRoleId("***", [])).toBe("role");
+    // The tools of a role take the same id, and that record allows 48 characters.
+    expect(makeCustomRoleId("a".repeat(60), ["a".repeat(48)])).toBe(`${"a".repeat(46)}-2`);
+  });
+
+  it("gives a new role with the name of a deleted role another id", () => {
+    expect(makeNewRoleId("Release helper", "1f3a9c2d-0000-4000-8000-000000000000")).toBe(
+      "release-helper-1f3a9c2d",
+    );
+    expect(makeNewRoleId("a".repeat(80), "1f3a9c2d-0000")).toHaveLength(48);
   });
 });
 

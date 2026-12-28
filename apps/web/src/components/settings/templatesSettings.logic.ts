@@ -5,7 +5,7 @@ import {
   ENVIRONMENT_TEMPLATE_TITLE_PREFIX_MAX_CHARS,
   ENVIRONMENT_TEMPLATE_TITLE_PATTERN_MAX_CHARS,
   THREAD_HIERARCHY_ROLES,
-  EnvironmentTemplateId,
+  type EnvironmentTemplateId,
   PROVIDER_TEMPLATE_SUPPRESSION_MATRIX,
   type AllowChildTemplates,
   type DevaToolkitId,
@@ -17,23 +17,17 @@ import {
   type EnvironmentTemplateToolkitMap,
   type ServerProvider,
   type ThreadToolOverrides,
-  isBuiltInEnvironmentTemplateId,
-  isLegacyOverridableBuiltInEnvironmentTemplateId,
 } from "@deva/contracts";
 import {
   DEVA_TOOLKIT_TOOLS,
   estimateTemplateStartupBudget,
   resolveTemplateToolkitVisibility,
-  suggestCustomTemplateId,
   type TemplateStartupBudgetEstimate,
 } from "@deva/shared/environmentTemplates";
 import { templatePickerDescription } from "@deva/shared/environmentTemplatesCopy";
-import * as Schema from "effect/Schema";
 import { mSource, msg, type Msg } from "gt-react";
 
 import type { MessageResolver } from "../../i18n/messages";
-
-const isValidTemplateId = Schema.is(EnvironmentTemplateId);
 
 export interface DevaToolkitMeta {
   readonly id: DevaToolkitId;
@@ -154,7 +148,7 @@ export const DEVA_TOOLKIT_META: ReadonlyArray<DevaToolkitMeta> = [
   {
     id: "routing",
     label: msg("Thread routing"),
-    description: msg("Suggest a thread or template for a prompt."),
+    description: msg("Suggest a thread or role for a prompt."),
     toolCount: DEVA_TOOLKIT_TOOLS.routing.length,
   },
 ];
@@ -203,9 +197,9 @@ export const PROVIDER_SUPPRESSION_ORDER = [
 
 export type ChildTemplatesPolicyKind = "attenuated" | "all" | "explicit";
 
+/** The tools half of a role. A new role has an empty ID until its save. */
 export interface TemplateEditorDraft {
   readonly id: string;
-  readonly idManuallyEdited: boolean;
   readonly name: string;
   readonly description: string;
   readonly mode: EnvironmentTemplateMode;
@@ -228,27 +222,10 @@ export interface TemplateEditorDraft {
 
 export type TemplateDraftProblem =
   | { readonly field: "name"; readonly reason: "empty" | "too-long" }
-  | {
-      readonly field: "id";
-      readonly reason: "empty" | "invalid-format" | "built-in" | "duplicate";
-    }
   | { readonly field: "description"; readonly reason: "too-long" }
   | { readonly field: "titlePattern"; readonly reason: "too-long" }
   | { readonly field: "titlePrefix"; readonly reason: "too-long" }
   | { readonly field: "starterPrompt"; readonly reason: "too-long" };
-
-/** Formats a startup budget estimate as `~X tokens · Y KB`. */
-export function formatTemplateBudget(
-  estimate: Pick<TemplateStartupBudgetEstimate, "totalBytes" | "totalTokens">,
-  resolve: MessageResolver = mSource,
-): string {
-  const tokens =
-    estimate.totalTokens >= 1_000
-      ? `${(estimate.totalTokens / 1_000).toFixed(1)}k`
-      : String(estimate.totalTokens);
-  const kilobytes = (estimate.totalBytes / 1_024).toFixed(1);
-  return resolve(msg`~${{ tokens }} tokens · ${{ kilobytes }} KB`);
-}
 
 /** Compact single-line token hint for composer pickers and menus. */
 export function formatCompactTemplateBudget(
@@ -307,34 +284,6 @@ export function countKnownProviderSkills(
   return names.size;
 }
 
-export function summarizeTemplateToolkits(
-  template: Pick<EnvironmentTemplate, "mode" | "devaToolkits">,
-): {
-  readonly eager: number;
-  readonly deferred: number;
-  readonly hidden: number;
-  readonly eagerIds: ReadonlyArray<DevaToolkitId>;
-  readonly deferredIds: ReadonlyArray<DevaToolkitId>;
-} {
-  const visibility = resolveTemplateToolkitVisibility(template);
-  const eagerIds: DevaToolkitId[] = [];
-  const deferredIds: DevaToolkitId[] = [];
-  let hidden = 0;
-  for (const id of DEVA_TOOLKIT_IDS) {
-    const mode = visibility[id];
-    if (mode === "eager") eagerIds.push(id);
-    else if (mode === "deferred") deferredIds.push(id);
-    else hidden += 1;
-  }
-  return {
-    eager: eagerIds.length,
-    deferred: deferredIds.length,
-    hidden,
-    eagerIds,
-    deferredIds,
-  };
-}
-
 export function parseTokenList(raw: string): ReadonlyArray<string> {
   const seen = new Set<string>();
   const items: string[] = [];
@@ -358,7 +307,6 @@ export function draftFromTemplate(template: EnvironmentTemplate): TemplateEditor
         : "explicit";
   return {
     id: template.id,
-    idManuallyEdited: true,
     name: template.name,
     description: template.description,
     mode: template.mode,
@@ -384,14 +332,13 @@ export function draftFromTemplate(template: EnvironmentTemplate): TemplateEditor
   };
 }
 
-export function createBlankTemplateDraft(existingIds: ReadonlySet<string>): TemplateEditorDraft {
+export function createBlankTemplateDraft(): TemplateEditorDraft {
   const defaultToolkits = resolveTemplateToolkitVisibility({
     mode: "allowlist",
     devaToolkits: { message: "eager" },
   });
   return {
-    id: suggestCustomTemplateId("custom-template", existingIds),
-    idManuallyEdited: false,
+    id: "",
     name: "",
     description: "",
     mode: "allowlist",
@@ -414,45 +361,23 @@ export function createBlankTemplateDraft(existingIds: ReadonlySet<string>): Temp
 
 export function createClonedTemplateDraft(
   source: EnvironmentTemplate,
-  existingIds: ReadonlySet<string>,
   resolve: MessageResolver = mSource,
 ): TemplateEditorDraft {
-  const clonedName = resolve(msg`${{ name: source.name }} Copy`).slice(0, 80);
-  const clonedId = suggestCustomTemplateId(`${source.id}-custom`, existingIds);
-  const base = draftFromTemplate(source);
   return {
-    ...base,
-    id: clonedId,
-    idManuallyEdited: false,
-    name: clonedName,
+    ...draftFromTemplate(source),
+    id: "",
+    name: resolve(msg`${{ name: source.name }} Copy`).slice(0, 80),
+    // The shipped description is for the model, so the copy takes the sentence of the list.
+    description: templatePickerDescription(source, resolve),
   };
 }
 
 export function validateTemplateDraft(
   draft: TemplateEditorDraft,
-  existingIds: ReadonlySet<string>,
-  mode: "create" | "edit",
 ): TemplateDraftProblem | undefined {
   const trimmedName = draft.name.trim();
   if (trimmedName.length === 0) return { field: "name", reason: "empty" };
   if (trimmedName.length > 80) return { field: "name", reason: "too-long" };
-
-  const trimmedId = draft.id.trim();
-  if (trimmedId.length === 0) return { field: "id", reason: "empty" };
-  if (!isValidTemplateId(trimmedId)) return { field: "id", reason: "invalid-format" };
-  if (
-    isBuiltInEnvironmentTemplateId(trimmedId) &&
-    !(
-      mode === "edit" &&
-      existingIds.has(trimmedId) &&
-      isLegacyOverridableBuiltInEnvironmentTemplateId(trimmedId)
-    )
-  )
-    return { field: "id", reason: "built-in" };
-  if (mode === "create" && existingIds.has(trimmedId)) {
-    return { field: "id", reason: "duplicate" };
-  }
-
   if (draft.description.trim().length > 500) {
     return { field: "description", reason: "too-long" };
   }

@@ -99,17 +99,33 @@ describe("searchSettings", () => {
       ).map((item) => item.to);
       expect(navPaths.includes("/settings/tools")).toBe(enabled);
       expect(searchPaths.includes("/settings/tools")).toBe(enabled);
-      // Templates stays always visible in nav even when Tools/MCP gateway is off.
+      // Constitutions stays always visible in nav even when Tools/MCP gateway is off.
       expect(navPaths.includes("/settings/templates")).toBe(true);
     }
   });
 
-  it("indexes Settings -> Templates and Default template", () => {
-    const results = searchSettings("environment template");
-    expect(results.map((item) => item.id)).toEqual(
-      expect.arrayContaining(["default-environment-template", "environment-templates"]),
-    );
-    expect(results.every((item) => item.to === "/settings/templates")).toBe(true);
+  it("finds the Constitutions page by each word and by the names of the earlier rows", () => {
+    const page = [
+      "default-environment-template",
+      "environment-templates",
+      "custom-environment-templates",
+    ];
+    for (const query of ["constitution", "role", "template", "prompt", "permission"]) {
+      const ids = searchSettings(query).map((item) => item.id);
+      expect(ids, query).toEqual(expect.arrayContaining(page));
+    }
+    for (const [query, id] of [
+      ["Default template", "default-environment-template"],
+      ["Environment templates", "environment-templates"],
+      ["Role prompts", "environment-templates"],
+      ["Custom roles", "custom-environment-templates"],
+    ] as const) {
+      expect(searchSettings(query)[0]?.id, query).toBe(id);
+    }
+    const shown = searchSettings("constitution")
+      .filter((item) => item.to === "/settings/templates")
+      .map((item) => mSource(item.title));
+    expect(shown.join(" ")).not.toMatch(/template/i);
   });
 
   it("finds settings by the section heading they sit under", () => {
@@ -133,8 +149,6 @@ describe("searchSettings", () => {
         scope: "environment-defaults",
       },
       "governance-shell-guard": { title: "Local merge guard", scope: "environment-defaults" },
-      "thread-role-prompts": { title: "Role prompts", scope: "environment-defaults" },
-      "thread-custom-roles": { title: "Custom roles", scope: "environment-defaults" },
       "auto-settle-merged-threads": { title: "Settle merged threads", scope: "project-defaults" },
       "auto-settle-inactive-threads": { title: "Inactivity timer", scope: "project-defaults" },
       "days-before-auto-settle": {
@@ -169,17 +183,15 @@ describe("searchSettings", () => {
     }
     const ids = (query: string) => find(query).map((item) => item.id);
     const mergeRules = ["governance-kill-switch", "governance-shell-guard"];
-    const roleDefaults = ["thread-role-prompts", "thread-custom-roles"];
-    const settlement = Object.keys(RULES_ROWS).filter((id) => !/governance|role/.test(id));
+    const roles = ["environment-templates", "custom-environment-templates"];
+    const settlement = Object.keys(RULES_ROWS).filter((id) => !id.startsWith("governance"));
     expect(ids("Merge rules")).toEqual(expect.arrayContaining(mergeRules));
-    expect(ids("Role defaults")).toEqual(expect.arrayContaining(roleDefaults));
+    expect(ids("Role defaults")).toEqual(expect.arrayContaining(roles));
     expect(ids("Settlement")).toEqual(expect.arrayContaining(settlement));
     expect(ids("auto-settle")).toEqual(expect.arrayContaining(settlement));
-    expect(ids("Rules")).toEqual(
-      expect.arrayContaining([...mergeRules, ...roleDefaults, ...settlement]),
-    );
+    expect(ids("Rules")).toEqual(expect.arrayContaining([...mergeRules, ...settlement]));
     for (const query of ["governance", "Roles & governance"]) {
-      expect(ids(query), query).toEqual(expect.arrayContaining([...mergeRules, ...roleDefaults]));
+      expect(ids(query), query).toEqual(expect.arrayContaining([...mergeRules, ...roles]));
     }
     for (const query of ["policy", "merge policy", "grant", "kill switch"]) {
       expect(ids(query), query).toContain("governance-kill-switch");
@@ -192,7 +204,7 @@ describe("searchSettings", () => {
       "fallback-model": { title: "Fallback model", scope: "environment-defaults" },
       "default-permissions": { title: "Default permissions", scope: "project-defaults" },
       "new-threads": { title: "Default workspace", scope: "project-defaults" },
-      "default-environment-template": { title: "Default template", scope: "project-defaults" },
+      "default-environment-template": { title: "New threads start as", scope: "project-defaults" },
       "continue-threads-after-server-update": {
         title: "Continue after restart",
         scope: "project-defaults",
@@ -206,7 +218,6 @@ describe("searchSettings", () => {
     }
     for (const [query, id] of [
       ["Permissions", "default-permissions"],
-      ["New threads", "new-threads"],
       ["Default environment template", "default-environment-template"],
       ["Continue threads after restarts", "continue-threads-after-server-update"],
       ["Routing & decision engine", "decision-engine"],
@@ -219,6 +230,7 @@ describe("searchSettings", () => {
     ] as const) {
       expect(find(query)[0]?.id, query).toBe(id);
     }
+    expect(find("New threads").map((item) => item.id)).toContain("new-threads");
     // Both lists also have a project section, so these names must not open a machine-only row.
     for (const [query, id] of [
       ["Project MCP servers", "mcp-servers"],

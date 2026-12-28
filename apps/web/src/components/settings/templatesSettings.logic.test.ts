@@ -21,9 +21,7 @@ import {
   createClonedTemplateDraft,
   draftFromTemplate,
   formatCompactTemplateBudget,
-  formatTemplateBudget,
   parseTokenList,
-  summarizeTemplateToolkits,
   templateFromDraft,
   validateTemplateDraft,
 } from "./templatesSettings.logic";
@@ -55,13 +53,7 @@ describe("templatesSettings.logic", () => {
     }
   });
 
-  it("formats startup token and byte budgets clearly", () => {
-    expect(formatTemplateBudget({ totalTokens: 640, totalBytes: 2_560 })).toBe(
-      "~640 tokens · 2.5 KB",
-    );
-    expect(formatTemplateBudget({ totalTokens: 2_450, totalBytes: 9_800 })).toBe(
-      "~2.5k tokens · 9.6 KB",
-    );
+  it("formats startup token budgets clearly", () => {
     expect(formatCompactTemplateBudget({ totalTokens: 420 })).toBe("~420 tok");
     expect(formatCompactTemplateBudget({ totalTokens: 1_550 })).toBe("~1.6k tok");
 
@@ -76,19 +68,6 @@ describe("templatesSettings.logic", () => {
       knownSkillCount: 20,
     });
     expect(minimalBudget.totalTokens).toBeLessThan(defaultBudget.totalTokens);
-  });
-
-  it("summarizes eager, deferred, and hidden toolkits accurately", () => {
-    const minimal = summarizeTemplateToolkits(BUILTIN_ENVIRONMENT_TEMPLATES.minimal);
-    expect(minimal.eager).toBe(1);
-    expect(minimal.deferred).toBe(0);
-    expect(minimal.hidden).toBe(DEVA_TOOLKIT_IDS.length - 1);
-    expect(minimal.eagerIds).toEqual(["message"]);
-
-    const inherited = summarizeTemplateToolkits(BUILTIN_ENVIRONMENT_TEMPLATES.default);
-    expect(inherited.eager).toBe(0);
-    expect(inherited.deferred).toBe(DEVA_TOOLKIT_IDS.length);
-    expect(inherited.hidden).toBe(0);
   });
 
   it("deduplicates known skills across providers and workspace snapshots", () => {
@@ -115,11 +94,11 @@ describe("templatesSettings.logic", () => {
     ).toBe(3);
   });
 
-  it("creates non-colliding clone drafts from built-in templates", () => {
-    const existing = new Set<string>(["coder-custom"]);
-    const cloned = createClonedTemplateDraft(BUILTIN_ENVIRONMENT_TEMPLATES.coder, existing);
-    expect(cloned.id).toBe("coder-custom-2");
+  it("copies a built-in role with the sentence of the list and leaves the ID to the save", () => {
+    const cloned = createClonedTemplateDraft(BUILTIN_ENVIRONMENT_TEMPLATES.coder);
+    expect(cloned.id).toBe("");
     expect(cloned.name).toBe("Coder Copy");
+    expect(cloned.description).toBe("Builds a change in the code");
     expect(cloned.mode).toBe("allowlist");
     expect(cloned.suppressNativeMcps).toBe(true);
     expect(cloned.devaToolkits.worktree).toBe("deferred");
@@ -129,63 +108,15 @@ describe("templatesSettings.logic", () => {
     expect(cloned.defaultRole).toBe("implementation");
   });
 
-  it("validates custom template drafts for name, ID format, built-in collision, and duplicates", () => {
-    const existing = new Set<string>(["my-profile"]);
-    const blank = createBlankTemplateDraft(existing);
-
-    const legacy = { ...blank, id: "review", name: "Mine" };
-    const persisted = new Set(["review", "minimal"]);
-    expect(validateTemplateDraft(legacy, persisted, "edit")).toBeUndefined();
-    for (const problem of [
-      validateTemplateDraft(legacy, persisted, "create"),
-      validateTemplateDraft(legacy, existing, "edit"),
-      validateTemplateDraft({ ...legacy, id: "minimal" }, persisted, "edit"),
-    ])
-      expect(problem).toEqual({ field: "id", reason: "built-in" });
-
-    expect(validateTemplateDraft(blank, existing, "create")).toEqual({
-      field: "name",
-      reason: "empty",
-    });
-
-    expect(
-      validateTemplateDraft({ ...blank, name: "Sec", id: "coder" }, existing, "create"),
-    ).toEqual({
-      field: "id",
-      reason: "built-in",
-    });
-
-    expect(
-      validateTemplateDraft({ ...blank, name: "Sec", id: "my-profile" }, existing, "create"),
-    ).toEqual({
-      field: "id",
-      reason: "duplicate",
-    });
-
-    expect(
-      validateTemplateDraft({ ...blank, name: "Sec", id: "my-profile" }, existing, "edit"),
-    ).toBeUndefined();
-
-    expect(
-      validateTemplateDraft({ ...blank, name: "Sec", id: "Invalid ID!" }, existing, "create"),
-    ).toEqual({
-      field: "id",
-      reason: "invalid-format",
-    });
-
-    expect(
-      validateTemplateDraft(
-        { ...blank, name: "Security Reviewer", id: "security-reviewer" },
-        existing,
-        "create",
-      ),
-    ).toBeUndefined();
+  it("refuses a role without a name", () => {
+    const blank = createBlankTemplateDraft();
+    expect(validateTemplateDraft(blank)).toEqual({ field: "name", reason: "empty" });
+    expect(validateTemplateDraft({ ...blank, name: "Security reviewer" })).toBeUndefined();
   });
 
   it("serializes and round-trips drafts cleanly with sparse toolkit maps", () => {
-    const existing = new Set<string>();
     const draft = {
-      ...createBlankTemplateDraft(existing),
+      ...createBlankTemplateDraft(),
       id: "qa-custom",
       name: "QA Custom",
       description: "Focused QA profile",
@@ -225,11 +156,10 @@ describe("templatesSettings.logic", () => {
   });
 
   it("keeps extendedTools through blank, clone, and save", () => {
-    const existing = new Set<string>();
-    expect(createBlankTemplateDraft(existing).extendedTools).toBe(false);
-    expect(
-      createClonedTemplateDraft(BUILTIN_ENVIRONMENT_TEMPLATES.coder, existing).extendedTools,
-    ).toBe(false);
+    expect(createBlankTemplateDraft().extendedTools).toBe(false);
+    expect(createClonedTemplateDraft(BUILTIN_ENVIRONMENT_TEMPLATES.coder).extendedTools).toBe(
+      false,
+    );
     const source: EnvironmentTemplate = {
       ...BUILTIN_ENVIRONMENT_TEMPLATES.coder,
       id: "admin",
@@ -237,16 +167,15 @@ describe("templatesSettings.logic", () => {
       builtIn: false,
       extendedTools: true,
     };
-    const cloned = createClonedTemplateDraft(source, existing);
+    const cloned = createClonedTemplateDraft(source);
     expect(cloned.extendedTools).toBe(true);
     expect(templateFromDraft(cloned).extendedTools).toBe(true);
     expect(templateFromDraft({ ...cloned, extendedTools: false }).extendedTools).toBe(false);
   });
 
   describe("starterPrompt", () => {
-    const existing = new Set<string>();
     const validDraft = () => ({
-      ...createBlankTemplateDraft(existing),
+      ...createBlankTemplateDraft(),
       id: "starter-custom",
       name: "Starter Custom",
     });
@@ -270,7 +199,7 @@ describe("templatesSettings.logic", () => {
       const roundTripped = draftFromTemplate(template);
       expect(roundTripped.starterPrompt).toBe("Review for security issues first.");
 
-      const cloned = createClonedTemplateDraft(template, new Set<string>());
+      const cloned = createClonedTemplateDraft(template);
       expect(cloned.starterPrompt).toBe("Review for security issues first.");
 
       expect(draftFromTemplate(BUILTIN_ENVIRONMENT_TEMPLATES.coder).starterPrompt).toBe("");
@@ -279,23 +208,14 @@ describe("templatesSettings.logic", () => {
     it("validates the maximum length on the trimmed value", () => {
       const atLimit = "a".repeat(ENVIRONMENT_TEMPLATE_STARTER_PROMPT_MAX_CHARS);
       expect(ENVIRONMENT_TEMPLATE_STARTER_PROMPT_MAX_CHARS).toBe(2_000);
+      expect(validateTemplateDraft({ ...validDraft(), starterPrompt: atLimit })).toBeUndefined();
       expect(
-        validateTemplateDraft({ ...validDraft(), starterPrompt: atLimit }, existing, "create"),
+        validateTemplateDraft({ ...validDraft(), starterPrompt: ` ${atLimit} ` }),
       ).toBeUndefined();
-      expect(
-        validateTemplateDraft(
-          { ...validDraft(), starterPrompt: ` ${atLimit} ` },
-          existing,
-          "create",
-        ),
-      ).toBeUndefined();
-      expect(
-        validateTemplateDraft(
-          { ...validDraft(), starterPrompt: `${atLimit}a` },
-          existing,
-          "create",
-        ),
-      ).toEqual({ field: "starterPrompt", reason: "too-long" });
+      expect(validateTemplateDraft({ ...validDraft(), starterPrompt: `${atLimit}a` })).toEqual({
+        field: "starterPrompt",
+        reason: "too-long",
+      });
     });
 
     it("grows the live startup budget when a starter prompt is present", () => {
@@ -382,7 +302,7 @@ describe("templatesSettings.logic", () => {
 it("round trips naming through clones, edits, and preview and checks length limits", () => {
   const fields = { titlePrefix: "Team:", titlePattern: "Team: {{area}}", hierarchyRole: "build" };
   const draft = {
-    ...createClonedTemplateDraft(BUILTIN_ENVIRONMENT_TEMPLATES.coder, new Set()),
+    ...createClonedTemplateDraft(BUILTIN_ENVIRONMENT_TEMPLATES.coder),
     titlePrefix: " Team: ",
     titlePattern: "Team: {{area}}",
   };
@@ -397,7 +317,7 @@ it("round trips naming through clones, edits, and preview and checks length limi
     ["titlePattern", 120],
   ] as const) {
     const invalid = { ...draft, [field]: "x".repeat(max + 1) };
-    expect(validateTemplateDraft(invalid, new Set(), "create")).toEqual({
+    expect(validateTemplateDraft(invalid)).toEqual({
       field,
       reason: "too-long",
     });

@@ -4,17 +4,17 @@ import {
 } from "@deva/client-runtime/state/constitution-role";
 import { findCustomRoleDefinition } from "@deva/client-runtime/state/thread-governance";
 import type { ConstitutionDraft } from "@deva/client-runtime/state/thread-constitution";
-import { AuthSettingsWriteScope, type EnvironmentId } from "@deva/contracts";
+import type { EnvironmentId } from "@deva/contracts";
 import { T, useGT } from "gt-react";
-import { CheckIcon, CopyPlusIcon, RefreshCwIcon, ShieldAlertIcon, XIcon } from "lucide-react";
+import { CopyPlusIcon, RefreshCwIcon, ShieldAlertIcon, XIcon } from "lucide-react";
 
-import { useEnvironmentScope } from "~/state/session";
 import { useTemplateEditorDialog } from "../settings/TemplateEditorDialog";
+import { useRoleLocks } from "../settings/useRoleLocks";
 import { Alert, AlertAction, AlertDescription } from "../ui/alert";
-import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Label } from "../ui/label";
 import { Menu, MenuPopup, MenuTrigger } from "../ui/menu";
+import { RolePermissionMarks } from "./RolePermissionMarks";
 import { renderRoleIcon, RoleMenuItems, type RolePicker } from "./RolePicker";
 
 /** The role at the top of the drawer. A choice applies at once, without Save. */
@@ -33,21 +33,16 @@ export function ThreadConstitutionRoleSection({
   readonly busy: boolean;
 }) {
   const gt = useGT();
-  const { settings, templates, toolsTemplate, disabledReason, failure } = picker;
+  const { settings, toolsTemplate, disabledReason, failure } = picker;
   const customRole = findCustomRoleDefinition(settings, draft.customRoleId);
-  const { canWrite, canMerge, canSpawn } = constitutionPermissions(draft, customRole);
   const count = countRoleTools(toolsTemplate);
-  const canCreateRole = useEnvironmentScope(environmentId, AuthSettingsWriteScope);
+  const locks = useRoleLocks(environmentId);
   const editor = useTemplateEditorDialog({
     environmentId,
-    allTemplates: templates,
-    existingCustomIds: new Set([
-      ...templates.filter((template) => !template.builtIn).map((template) => template.id),
-      ...settings.threadCustomRoles.map((role) => role.id),
-    ]),
+    settings,
     configuredMcpServerNames: picker.configuredMcpServerNames,
     knownSkillCount: picker.knownSkillCount,
-    canCreateCustom: canCreateRole,
+    ...locks,
   });
 
   return (
@@ -116,41 +111,29 @@ export function ThreadConstitutionRoleSection({
           </AlertAction>
         </Alert>
       ) : null}
-      <div className="flex flex-wrap gap-1.5">
-        {(
-          [
-            [gt`Write`, canWrite],
-            [gt`Merge`, canMerge],
-            [gt`Start threads`, canSpawn],
-          ] as const
-        ).map(([label, allowed]) => (
-          <Badge key={label} variant={allowed ? "success" : "outline"} data-allowed={allowed}>
-            {allowed ? <CheckIcon aria-hidden /> : <XIcon aria-hidden />}
-            <span>
-              {label}
-              <span className="sr-only">: {allowed ? gt`allowed` : gt`denied`}</span>
-            </span>
-          </Badge>
-        ))}
-      </div>
+      <RolePermissionMarks authority={constitutionPermissions(draft, customRole)} />
       <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
         <span>
           <T>Tools and skills</T>
         </span>
-        <Button size="xs" variant="ghost-muted" onClick={() => editor.inspect(toolsTemplate)}>
+        <Button
+          size="xs"
+          variant="ghost-muted"
+          onClick={() => editor.openTemplate(toolsTemplate.id)}
+        >
           {count === null
             ? gt`All tools, from ${{ name: toolsTemplate.name }}`
             : gt`${{ count }} tools, from ${{ name: toolsTemplate.name }}`}
         </Button>
       </div>
-      {canEdit && canCreateRole ? (
+      {canEdit && locks.lockedReason === undefined ? (
         <div>
           <Button
             size="sm"
             variant="outline"
             disabled={busy}
             onClick={() =>
-              editor.saveAsRole(toolsTemplate, {
+              editor.copy(toolsTemplate, {
                 baseRole: draft.threadRole,
                 prompt: draft.promptSnapshot,
                 deny: customRole?.deny ?? [],
