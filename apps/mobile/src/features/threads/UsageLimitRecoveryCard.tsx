@@ -9,6 +9,7 @@ import {
   CHATGPT_USAGE_URL,
   CHATGPT_WORKSPACE_ADMIN_REQUEST,
   CHATGPT_WORKSPACE_USAGE_LIMIT_CODE,
+  limitEndsAt,
 } from "@deva/shared/usageLimits";
 import * as Clipboard from "expo-clipboard";
 import { useMessages, T, useGT } from "gt-react-native";
@@ -36,23 +37,25 @@ export function UsageLimitRecoveryCard({
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const resetAt = thread.runtime?.usageLimitResetAt ?? null;
+  const stoppedAt = thread.latestRun?.completedAt ?? thread.updatedAt;
   const canSchedule =
     thread.settledOverride !== "settled" &&
     resetAt !== null &&
-    Date.parse(resetAt) > Date.parse(thread.latestRun?.completedAt ?? thread.updatedAt);
-  const resetPassed = useDeadlinePassed(resetAt === null ? null : Date.parse(resetAt));
+    Date.parse(resetAt) > Date.parse(stoppedAt);
   const runId = thread.latestRun?.runId;
   const recovery = thread.limitRecovery;
+  const endsAt = limitEndsAt(resetAt, Date.parse(stoppedAt), recovery);
+  const resetPassed = useDeadlinePassed(endsAt === null ? null : Date.parse(endsAt));
   const scheduled =
     recovery?.runId === runId && recovery?.resetAt === resetAt && recovery?.autoResume;
   const displayAt =
     canSchedule &&
     scheduled &&
-    resetAt &&
+    endsAt &&
     thread.snoozedUntil &&
-    Date.parse(thread.snoozedUntil) > Date.parse(resetAt)
+    Date.parse(thread.snoozedUntil) > Date.parse(endsAt)
       ? thread.snoozedUntil
-      : resetAt;
+      : endsAt;
   const displayPassed = useDeadlinePassed(displayAt === null ? null : Date.parse(displayAt));
   const [copied, setCopied] = useState(false);
   const [actionPending, setActionPending] = useState(false);
@@ -69,7 +72,7 @@ export function UsageLimitRecoveryCard({
     return null;
   const resumes = canSchedule && scheduled;
   const resumesUpcoming = resumes && !displayPassed;
-  const shownAt = resumesUpcoming ? displayAt : resetAt;
+  const shownAt = resumesUpcoming ? displayAt : endsAt;
   const resetDate = shownAt
     ? new Date(shownAt).toLocaleString(undefined, {
         month: "short",

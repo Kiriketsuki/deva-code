@@ -16,6 +16,7 @@ import {
   resolveEffectiveEnvironmentTemplate,
   resolveTemplateToolkitVisibility,
 } from "@deva/shared/environmentTemplates";
+import { usageReports } from "@deva/provider-core/server/usageLimits";
 import {
   hubRoutes,
   instanceHubs,
@@ -25,6 +26,7 @@ import {
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Hash from "effect/Hash";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
@@ -41,6 +43,12 @@ interface FailureSignal {
   readonly resetsAt: string | null;
 }
 
+export interface LimitWindow {
+  readonly id: string;
+  readonly resetsAtMs: number;
+  readonly healthyAtMs: number;
+}
+
 export class QuotaHealthService extends Context.Service<
   QuotaHealthService,
   {
@@ -50,6 +58,11 @@ export class QuotaHealthService extends Context.Service<
       model?: string | null,
     ) => Effect.Effect<ProviderQuotaSnapshot | null>;
     readonly isFallbackAvailable: (id: ProviderInstanceId, model: string) => Effect.Effect<boolean>;
+    /** The windows that limit this model, with the time of the last complete healthy reading. */
+    readonly limitWindows: (
+      id: ProviderInstanceId,
+      model: string,
+    ) => Effect.Effect<ReadonlyArray<LimitWindow>>;
     readonly recordFailureSignal: (
       id: ProviderInstanceId,
       kind: QuotaFailureKind,
@@ -181,6 +194,11 @@ function modelKey(provider: ServerProvider, model: string | null) {
   return provider.models.find((m) => name && m.aliases?.includes(name))?.slug ?? name;
 }
 
+function modelFamily(slug: string | null) {
+  if (slug?.startsWith("gemini-")) return "gemini";
+  return slug && /^(claude|gpt|3p)-/.test(slug) ? "3p" : undefined;
+}
+
 // An instance-wide refresh cannot confirm that a model-specific cooldown ended.
 function hasFreshModelProbe(
   provider: ServerProvider,
@@ -233,11 +251,7 @@ function snapshot(
     }
   }
   const slug = modelKey(provider, model);
-  const family = slug?.startsWith("gemini-")
-    ? "gemini"
-    : slug && /^(claude|gpt|3p)-/.test(slug)
-      ? "3p"
-      : undefined;
+  const family = modelFamily(slug);
   const selected = family
     ? groups.find((g) => g.group === family)
     : groups.toSorted((a, b) => (b.remainingPct ?? -1) - (a.remainingPct ?? -1))[0];
@@ -335,16 +349,17 @@ const make = Effect.gen(function* () {
     });
     yield* PubSub.publish(changes, true);
   });
+  const crunchPolicy = settings.getSettings.pipe(
+    Effect.map((s) => s.quotaCrunchPolicy),
+    Effect.orElseSucceed(() => DEFAULT_QUOTA_CRUNCH_POLICY),
+  );
   const read = Effect.fn("QuotaHealthService.read")(function* (
     id?: ProviderInstanceId,
     model: string | null = null,
   ) {
     const providers = yield* registry.getProviders;
     const hubs = sources ? yield* sources.current : [];
-    const policy = yield* settings.getSettings.pipe(
-      Effect.map((s) => s.quotaCrunchPolicy),
-      Effect.orElseSucceed(() => DEFAULT_QUOTA_CRUNCH_POLICY),
-    );
+    const policy = yield* crunchPolicy;
     const now = DateTime.toEpochMillis(yield* DateTime.now);
     return yield* Ref.modify(signals, (current) => {
       const next = new Map(current);
@@ -497,6 +512,37 @@ const make = Effect.gen(function* () {
         return !scopes?.has(null) && !scopes?.has(model);
       }
       return snapshot?.quotaStatus === "healthy" || snapshot?.quotaStatus === "low";
+    }),
+    limitWindows: Effect.fn("QuotaHealthService.limitWindows")(function* (id, model) {
+      const [current] = yield* read(id, model);
+      const provider = (yield* registry.getProviders).find((p) => p.instanceId === id);
+      if (!provider) return [];
+      const slug = modelKey(provider, model) ?? model;
+      const group = modelFamily(slug);
+      // Without a family, nothing tells which windows limit the model.
+      if (provider.driver === "antigravity" && !group) return [];
+      const policy = yield* crunchPolicy;
+      const now = DateTime.toEpochMillis(yield* DateTime.now);
+      const hubs = instanceHubs(provider, sources ? yield* sources.current : []);
+      const routes = hubRoutes(hubs, provider.driver, model);
+      // An update between two complete reads names windows, but it proves nothing.
+      const login = [provider.auth.email, provider.auth.workspaceId];
+      const own = usageReports(provider).map((report) => ({ ...report, account: login }));
+      const lists = (id: string) => id === slug || slug.startsWith(`${id}(`);
+      const pool = hubs
+        .flatMap((hub) => hub.accounts.filter(routes))
+        .map((a) => ({ ...a, account: [a.id, a.models?.some(lists)], partial: false }));
+      return [...own, ...pool].flatMap(({ account, driver, usageLimits, partial }) => {
+        if (!account[0] || !usageLimits) return [];
+        const reading = measure({ ...provider, driver, usageLimits }, [], policy, now, slug, group);
+        const healthy = [reading, current].every((r) => r?.quotaStatus === "healthy");
+        return activeLimits(driver, usageLimits, now, slug, group).windows.map((w) => ({
+          // An account id can hold an email address, and clients receive the stored ids.
+          id: String(Hash.string(JSON.stringify([account, w.id, w.kind, w.windowDurationMins]))),
+          resetsAtMs: Date.parse(w.resetsAt ?? ""),
+          healthyAtMs: healthy && !partial ? Date.parse(usageLimits.checkedAt) : NaN,
+        }));
+      });
     }),
     getProviderSnapshot: Effect.fn("QuotaHealthService.getProviderSnapshot")(function* (id, model) {
       return (yield* read(id, model))[0] ?? null;

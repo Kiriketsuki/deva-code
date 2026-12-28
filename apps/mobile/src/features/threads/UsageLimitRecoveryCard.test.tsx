@@ -85,4 +85,38 @@ describe("UsageLimitRecoveryCard", () => {
       actions,
     );
   });
+
+  it("says that the limit is over when the quota came back before the reset", () => {
+    using _timers = { [Symbol.dispose]: () => vi.useRealTimers() };
+    vi.useFakeTimers({ now: DAY_MS });
+    const resetAt = new Date(6 * DAY_MS).toISOString();
+    const thread = {
+      ...failedThread(resetAt),
+      limitRecovery: {
+        runId: "run-1",
+        resetAt,
+        autoResume: false,
+        snooze: false,
+        quotaReturnedAt: new Date(DAY_MS / 2).toISOString(),
+      },
+    } as unknown as EnvironmentThreadShell;
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    using _root = { [Symbol.dispose]: () => act(() => root.unmount()) };
+    act(() =>
+      root.render(
+        <UsageLimitRecoveryCard thread={thread} environmentId={"env-1" as EnvironmentId} />,
+      ),
+    );
+    expect(container.textContent).toContain("Usage limit reached. Reset ");
+    expect(
+      [...container.querySelectorAll("button")].map((button) => [
+        button.textContent,
+        button.disabled,
+      ]),
+    ).toEqual([
+      ["Resume now", false],
+      ["Snooze until reset", true],
+    ]);
+  });
 });
