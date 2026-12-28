@@ -292,9 +292,10 @@ export function ComposerActionButton(props: {
   readonly accessibilityLabel: string;
   readonly disabled?: boolean;
   readonly icon: ComponentProps<typeof SymbolView>["name"];
-  readonly onPress: () => void;
+  readonly onPress: PressableProps["onPress"];
   readonly variant?: "primary" | "danger";
-  // Menu injects onLongPress on Android and onTouchStart/onPress on iOS.
+  // Menu injects onPress on both platforms, the long press props on Android and onTouchStart on iOS.
+  readonly delayLongPress?: PressableProps["delayLongPress"];
   readonly onLongPress?: PressableProps["onLongPress"];
   readonly onTouchStart?: PressableProps["onTouchStart"];
 }) {
@@ -313,6 +314,7 @@ export function ComposerActionButton(props: {
       style={props.size === "large" ? { width: 62 } : undefined}
       disabled={props.disabled}
       onPress={props.onPress}
+      delayLongPress={props.delayLongPress}
       onLongPress={props.onLongPress}
       onTouchStart={props.onTouchStart}
     >
