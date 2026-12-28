@@ -83,8 +83,10 @@ export function ConstitutionText({ title, value }: Record<"title" | "value", str
           />
         </View>
         {long && !expanded ? (
-          <View
-            pointerEvents="none"
+          // Takes the touch, so a tap cannot open a link that the cover hides.
+          <Pressable
+            accessible={false}
+            onPress={() => setExpanded(true)}
             className="absolute inset-x-0 bottom-0"
             style={{
               top: lineEnd ?? fadeTop,

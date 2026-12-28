@@ -1011,7 +1011,7 @@ function TextCard({
         ) : null}
       </View>
       {value.trim() ? (
-        <ConstitutionText title={title} value={value} />
+        <ConstitutionText key={value} title={title} value={value} />
       ) : (
         <Text className="text-sm text-foreground-secondary">{gt`None`}</Text>
       )}

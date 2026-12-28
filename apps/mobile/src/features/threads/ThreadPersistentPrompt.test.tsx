@@ -49,6 +49,7 @@ type ButtonProps = {
   accessibilityRole?: string;
   accessibilityState?: { readonly checked?: boolean; readonly disabled?: boolean };
   className?: string;
+  style?: { readonly top?: number };
   disabled?: boolean;
   onPress: () => void;
 };
@@ -60,6 +61,7 @@ function Button({
   accessibilityRole,
   accessibilityState,
   className,
+  style,
   disabled,
   onPress,
 }: ButtonProps) {
@@ -71,6 +73,7 @@ function Button({
       aria-checked={accessibilityState?.checked}
       aria-disabled={accessibilityState?.disabled ?? (disabled ? true : undefined)}
       className={className}
+      data-top={style?.top}
       disabled={disabled}
       onClick={() => onPress()}
     >
@@ -1179,6 +1182,25 @@ describe("ThreadConstitutionSheet", () => {
     expect(screen.button("Show more")).toBeUndefined();
     await measure(600);
     await screen.tap("Show more, Rules for this thread");
+    await screen.tap("Show less, Rules for this thread");
+
+    // The cover starts at the last line that ends inside the fold, and fades over a tall block.
+    const cover = () => screen.container.querySelector<HTMLButtonElement>("button.absolute");
+    const report = (...boxes: ReadonlyArray<readonly [y: number, height: number]>) => {
+      const highlights = boxes.map(([y, height], index) => ({ index, x: 0, y, width: 1, height }));
+      return act(async () => commands.markdown!.onHighlightLayout!({ highlights }));
+    };
+    expect(commands.markdown!.highlights).toBeUndefined();
+    await act(async () => commands.markdown!.onRenderedTextChange!({ text: "", blocks: [] }));
+    expect(commands.markdown!.highlights).toBeDefined();
+    await report([10, 20], [110, 19], [132, 19]);
+    expect(cover()?.dataset.top).toBe("121");
+    await report([0, 400]);
+    expect(cover()?.dataset.top).toBe("95");
+    commands.openLink.mockClear();
+    await act(async () => cover()!.click());
+    expect(commands.openLink).not.toHaveBeenCalled();
+    expect(cover()).toBeNull();
     expect(screen.named("Show less, Rules for this thread")).toBeDefined();
 
     await screen.tap("Edit Rules for this thread");
