@@ -132,6 +132,10 @@
       "types": "./src/threadComms.ts",
       "default": "./src/threadComms.ts"
     },
+    "./queued-event-text": {
+      "types": "./src/queuedEventText.ts",
+      "default": "./src/queuedEventText.ts"
+    },
     "./user-message": {
       "types": "./src/userMessage.ts",
       "default": "./src/userMessage.ts"

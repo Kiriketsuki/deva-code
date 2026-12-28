@@ -49,6 +49,19 @@ export function resolveThreadQueueRowControls(input: {
   };
 }
 
+/**
+ * Whether a change of the queue moved a row on the screen. The list holds its place when rows
+ * leave above the screen, and new rows below it move nothing.
+ */
+export function visibleRowsMoved(
+  visible: ReadonlyArray<RunId>,
+  queued: ReadonlyArray<RunId>,
+): boolean {
+  if (visible.length === 0) return false;
+  const start = queued.indexOf(visible[0]!);
+  return start < 0 || visible.some((id, offset) => queued[start + offset] !== id);
+}
+
 export function buildCancelQueuedRunCommand(input: {
   readonly environmentId: EnvironmentId;
   readonly runId: RunId;

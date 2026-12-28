@@ -212,6 +212,34 @@ describe("thread workflows", () => {
     ).toEqual([["queued", blocked]]);
   });
 
+  it("reads each message a fixed number of times, however many messages wait", () => {
+    let reads = 0;
+    const count = 200;
+    const messages = Array.from({ length: count }, (_, index) => ({
+      get id() {
+        reads += 1;
+        return `message-${index}`;
+      },
+      text: `Text ${index}`,
+    }));
+    const state = deriveThreadQueueWorkflowState({
+      thread: { id: "thread" },
+      turnItems: [],
+      runs: messages.map((_, index) => ({
+        id: `run-${index}`,
+        status: "queued",
+        userMessageId: `message-${index}`,
+        ordinal: index,
+      })),
+      messages,
+      providerThreads: [],
+      providerSessions: [],
+      providerTurns: [],
+    } as unknown as OrchestrationV2ThreadProjection);
+    expect(state.queuedRuns.at(-1)!.text).toBe(`Text ${count - 1}`);
+    expect(reads).toBeLessThanOrEqual(3 * count);
+  });
+
   it("marks queued runs that must start their own turn", () => {
     const state = deriveThreadQueueWorkflowState({
       thread: { id: "thread", activeProviderThreadId: null },
