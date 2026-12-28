@@ -36,6 +36,8 @@ const mocks = vi.hoisted(() => ({
     onLayout?: (event: object) => void;
     onContentSizeChange?: (width: number, height: number) => void;
     onScroll?: (event: object) => void;
+    onScrollBeginDrag?: (event: object) => void;
+    onScrollEndDrag?: (event: object) => void;
     scrollEventThrottle?: number;
   },
   marker: undefined as undefined | ((event: object) => void),
@@ -263,14 +265,14 @@ async function setup(
         mocks.scroll.onLayout!({ nativeEvent: { layout: { height: view } } });
         mocks.marker!({ nativeEvent: { layout: { y: lines, height: 0 } } });
       }),
-    scroll: (y: number, content: number, view = 250) =>
+    scroll: (
+      y: number,
+      content: number,
+      event: "onScroll" | "onScrollBeginDrag" | "onScrollEndDrag" = "onScroll",
+    ) =>
       act(async () =>
-        mocks.scroll.onScroll!({
-          nativeEvent: {
-            contentOffset: { y },
-            contentSize: { height: content },
-            layoutMeasurement: { height: view },
-          },
+        mocks.scroll[event]!({
+          nativeEvent: { contentOffset: { y }, contentSize: { height: content } },
         }),
       ),
     type: (value: string) =>
@@ -598,11 +600,60 @@ describe("ConstitutionProposalCard", () => {
       using card = await setup(proposalItem({}, long), { maxHeight: 400 });
       await card.measure(250, 900);
       await card.tap("Show the other 10 lines");
+      await card.scroll(650, 900);
       await card.measure(250, 1_200);
+      expect(card.button(APPLY).disabled).toBe(true);
       await card.scroll(650, 900);
       expect(card.button(APPLY).disabled).toBe(true);
       await card.scroll(950, 1_200);
       expect(card.button(APPLY).disabled).toBe(false);
+    });
+
+    it("counts no late event of the first proposal before the new height is there", async () => {
+      using card = await setup(proposalItem(), { maxHeight: 400 });
+      await card.measure(250, 900);
+      await card.publish(second());
+      await card.scroll(650, 900);
+      await card.measure(250, 900);
+      expect(card.button(APPLY).disabled).toBe(true);
+    });
+
+    it("needs a new touch when it arrives under a scrolling finger", async () => {
+      using card = await readFirst();
+      await card.scroll(640, 900, "onScrollBeginDrag");
+      await card.publish(second());
+      await card.measure(250, 900);
+      // The card goes to its start, and the finger pulls it back to the end.
+      await card.scroll(0, 900);
+      await card.scroll(650, 900);
+      await card.scroll(650, 900, "onScrollEndDrag");
+      expect(card.button(APPLY).disabled).toBe(true);
+
+      await card.scroll(650, 900, "onScrollBeginDrag");
+      await card.scroll(650, 900, "onScrollEndDrag");
+      expect(card.button(APPLY).disabled).toBe(false);
+    });
+
+    it("ends a press also when a second finger touches another button", async () => {
+      using card = await readFirst();
+      await card.press(APPLY);
+      await card.publish(second());
+      await card.measure(250, 200);
+      card.wait(MERGE_ACTION_SETTLE_MS * 4);
+      await card.press("Discard");
+      await card.release(APPLY);
+      expect(card.sent()).toEqual([]);
+    });
+
+    it("keeps no old press of one button for another one", async () => {
+      using card = await readFirst();
+      // The finger slides off the button, so no release comes.
+      await card.press(APPLY);
+      await card.publish(second());
+      card.wait(MERGE_ACTION_SETTLE_MS * 4);
+      mocks.answer.mockReturnValue(saves(closedAs("discard")));
+      await card.release("Discard");
+      expect(card.sent()).toHaveLength(1);
     });
 
     it("needs no scroll when all lines fit", async () => {
@@ -640,6 +691,47 @@ describe("ConstitutionProposalCard", () => {
       expect(card.sent()).toEqual([]);
       expect(card.container.querySelector("textarea")!.value).toBe("Shorter, please.");
     });
+  });
+
+  it("turns Apply on when a short last step already ends on the screen", async () => {
+    const texts = { threadDoc: { before: "", after: numbered(31).join("\n") } };
+    using card = await setup(proposalItem({}, texts), { maxHeight: 400 });
+    await card.measure(250, 900);
+    await card.scroll(650, 900);
+    await card.tap("Show the other 1 line");
+    expect(card.button(APPLY).disabled).toBe(true);
+    // One line is lower than the button that it replaces. No scroll event comes.
+    await card.measure(250, 880);
+    expect(card.button(APPLY).disabled).toBe(false);
+  });
+
+  it("does not count the scroll of the card to its text field", async () => {
+    using card = await setup(proposalItem(), { maxHeight: 400 });
+    mocks.scroll.ref!.current = { scrollToEnd: vi.fn(), scrollTo: vi.fn() };
+    await card.measure(250, 900);
+    await card.tap("Change it");
+    await act(async () => card.container.querySelector("textarea")!.focus());
+    await card.scroll(850, 1_100);
+    await card.tap("Cancel");
+    await card.scroll(650, 900);
+    await card.measure(250, 900);
+    expect(card.button(APPLY).disabled).toBe(true);
+  });
+
+  it("keeps the comparison of one version when a later one takes too much time", async () => {
+    using card = await setup();
+    const before = card.labels();
+    let minutes = 0;
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => (minutes += 1) * 60_000);
+    try {
+      await card.publish(proposalItem());
+      expect(card.labels()).toEqual(before);
+      expect(card.text()).not.toContain("too long to compare");
+      await card.publish(proposalItem({ revision: 2 as never }));
+      expect(card.text()).toContain("too long to compare");
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it("never applies lines that are out of sight, also when the press skips the button state", async () => {

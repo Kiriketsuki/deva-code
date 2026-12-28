@@ -22,7 +22,14 @@ import { RegistryContext, useAtom, useAtomValue } from "@effect/atom-react";
 import { AsyncResult } from "effect/reactivity";
 import { part, plural, useGT, useMessages } from "gt-react-native";
 import { useContext, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { ScrollView, useWindowDimensions, View, type ScrollViewInstance } from "react-native";
+import {
+  ScrollView,
+  useWindowDimensions,
+  View,
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
+  type ScrollViewInstance,
+} from "react-native";
 
 import { AppText as Text, AppTextInput } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
@@ -41,6 +48,34 @@ const LINE_STEP = 200;
 const END_TOLERANCE = 8;
 /** Above this text size the buttons need the height of the change, so all of it scrolls. */
 const PINNED_MAX_FONT_SCALE = 1.3;
+
+const compareTexts = (item: ConstitutionProposalItem) => {
+  const { promptSnapshot, threadDoc } = item.constitutionProposal;
+  return {
+    version: constitutionProposalVersion(item),
+    prompt: promptSnapshot && constitutionChange(promptSnapshot.before, promptSnapshot.after),
+    doc: threadDoc && constitutionChange(threadDoc.before, threadDoc.after),
+  };
+};
+
+/** Ties one press of one button to the proposal on which it began. */
+function usePressOn(version: string) {
+  const pressed = useRef<string | null>(null);
+  return {
+    start: () => {
+      pressed.current = version;
+    },
+    cancel: () => {
+      pressed.current = null;
+    },
+    /** A screen reader presses without a start, and at once, so null counts as this version. */
+    endsOnSame: () => {
+      const from = pressed.current;
+      pressed.current = null;
+      return from === null || from === version;
+    },
+  };
+}
 
 function ChangeLine({ line }: { readonly line: ConstitutionChangeLine }) {
   const gt = useGT();
@@ -246,10 +281,12 @@ function ProposalCard({
   const offline = isQueueResultStale(result, connectedSince);
   const proposal = item.constitutionProposal;
 
-  const prompt = proposal.promptSnapshot;
-  const doc = proposal.threadDoc;
-  const promptChange = prompt ? constitutionChange(prompt.before, prompt.after) : null;
-  const docChange = doc ? constitutionChange(doc.before, doc.after) : null;
+  // The time limit can give another result at a second try, so one version keeps its first one.
+  const [kept, setKept] = useState(() => compareTexts(item));
+  const compared = kept.version === version ? kept : compareTexts(item);
+  if (compared !== kept) setKept(compared);
+  const promptChange = compared.prompt ?? null;
+  const docChange = compared.doc ?? null;
   const promptLines = promptChange?.lines.length ?? 0;
   const total = promptLines + (docChange?.lines.length ?? 0);
 
@@ -262,8 +299,17 @@ function ProposalCard({
   const [guard] = useState(() => createMergeActionTapGuard());
   const layoutRef = useRef<{ readonly height: number; readonly y: number } | null>(null);
   const scrollRef = useRef<ScrollViewInstance>(null);
-  // `fresh`: the scroll view was at the start of this version, so its events belong to this version.
-  const placeRef = useRef({ y: 0, fresh: true });
+  /**
+   * Where the scroll view is, and the last lines that it measured. `fresh`: the person began this
+   * version at its start, or scrolled it with a new touch. Only then its end counts as read.
+   */
+  const placeRef = useRef({
+    y: 0,
+    view: 0,
+    dragging: false,
+    fresh: true,
+    lines: { key: "", version: "", height: 0 },
+  });
   // oxlint-disable-next-line deva/no-unreasoned-state-sync -- starts the imperative timer of the tap guard and shows the start of a newer proposal
   useLayoutEffect(() => {
     guard.syncKeys(version);
@@ -278,6 +324,33 @@ function ProposalCard({
   const [endSeen, setEndSeen] = useState<string | null>(null);
   /** The height of the lines on the screen now, or null while only an older height is there. */
   const linesHeight = measured.linesKey === linesKey ? measured.height : null;
+  /** Also runs for a new height: a short last step of lines can end where the person is already. */
+  const moveTo = (change: Partial<typeof placeRef.current>) => {
+    const place = { ...placeRef.current, ...change };
+    placeRef.current = place;
+    const { y, view, fresh, lines } = place;
+    const end = y + view >= lines.height - END_TOLERANCE;
+    // At the start, `fits` decides, because it follows each later height.
+    if (pinned && fresh && y > END_TOLERANCE && lines.key === linesKey && end) setEndSeen(linesKey);
+  };
+  const scrolled = (
+    { nativeEvent: { contentOffset, contentSize } }: NativeSyntheticEvent<NativeScrollEvent>,
+    touch?: "begin" | "end",
+  ) => {
+    const { y } = contentOffset;
+    const { dragging, fresh, lines } = placeRef.current;
+    const current =
+      lines.key === linesKey && Math.abs(contentSize.height - lines.height) <= END_TOLERANCE;
+    moveTo({
+      y,
+      dragging: touch ? touch === "begin" : dragging,
+      fresh:
+        (touch === "begin" && current) ||
+        (y <= END_TOLERANCE && !dragging) ||
+        // Before the first height of a version, an event still belongs to the older one.
+        (fresh && lines.version === version),
+    });
+  };
   const fits = linesHeight !== null && linesHeight <= viewHeight + END_TOLERANCE;
   const unread = left > 0 || (pinned && !fits && endSeen !== linesKey);
   const focused = useRef(false);
@@ -312,36 +385,28 @@ function ProposalCard({
       formatError: (error) => errorDisplayMessage(error, m) ?? gt`Could not save your decision.`,
     });
   };
-  // A screen reader presses without a start, and at once, so null counts as this version.
-  const pressedRef = useRef<string | null>(null);
-  const pressStart = () => {
-    pressedRef.current = version;
-  };
-  const pressCancel = () => {
-    pressedRef.current = null;
-  };
-  /** False when the proposal changed under the finger. */
-  const pressEnd = () => {
-    const pressed = pressedRef.current;
-    pressCancel();
-    return pressed === null || pressed === version;
-  };
-  const guarded = (choice: ConstitutionProposalChoice) => ({
+  const applyPress = usePressOn(version);
+  const discardPress = usePressOn(version);
+  const sendPress = usePressOn(version);
+  const guarded = (choice: "apply" | "discard", press: ReturnType<typeof usePressOn>) => ({
     onPressIn: () => {
-      pressStart();
+      press.start();
       guard.beginPress(undefined, layoutGuard?.isBlocked());
     },
     onPressCancel: () => {
-      pressCancel();
+      press.cancel();
       guard.cancelPress();
     },
     onPress: () => {
       const settled = guard.allowPressAction(undefined, layoutGuard?.isBlocked());
-      if (pressEnd() && settled) decide(choice);
+      if (press.endsOnSame() && settled) decide(choice);
     },
   });
   const revealEditor = () => {
-    if (focused.current) scrollRef.current?.scrollToEnd({ animated: false });
+    if (!focused.current) return;
+    // The card scrolls here, not the person.
+    placeRef.current = { ...placeRef.current, fresh: false };
+    scrollRef.current?.scrollToEnd({ animated: false });
   };
   const setFocused = (next: boolean) => {
     focused.current = next;
@@ -416,10 +481,10 @@ function ProposalCard({
           label={gt`Send to the helper`}
           loading={running && command.choice === "change"}
           disabled={off || !work.words.trim()}
-          onPressIn={pressStart}
-          onPressCancel={pressCancel}
+          onPressIn={sendPress.start}
+          onPressCancel={sendPress.cancel}
           onPress={() => {
-            if (pressEnd()) decide("change");
+            if (sendPress.endsOnSame()) decide("change");
           }}
         />
         <Button
@@ -469,7 +534,7 @@ function ProposalCard({
               accessibilityLabel={gt`Apply the new text to ${{ title }}`}
               loading={running && command.choice === "apply"}
               disabled={off || unread}
-              {...guarded("apply")}
+              {...guarded("apply", applyPress)}
             />
             <Button
               size="large"
@@ -484,7 +549,7 @@ function ProposalCard({
               label={gt`Discard`}
               loading={running && command.choice === "discard"}
               disabled={off}
-              {...guarded("discard")}
+              {...guarded("discard", discardPress)}
             />
           </View>
           <Text textRole="footnote" className="text-foreground-muted">
@@ -541,20 +606,14 @@ function ProposalCard({
             scrollEventThrottle={16}
             onLayout={({ nativeEvent: { layout } }) => {
               setViewHeight(layout.height);
+              moveTo({ view: layout.height });
               // The keyboard takes room after the focus.
               revealEditor();
             }}
             onContentSizeChange={revealEditor}
-            onScroll={({ nativeEvent: { contentOffset, contentSize, layoutMeasurement } }) => {
-              const { y } = contentOffset;
-              const fresh = placeRef.current.fresh || y <= END_TOLERANCE;
-              placeRef.current = { y, fresh };
-              // A late event of older lines has their height.
-              const current =
-                linesHeight !== null && Math.abs(contentSize.height - linesHeight) <= END_TOLERANCE;
-              const end = y + layoutMeasurement.height >= contentSize.height - END_TOLERANCE;
-              if (fresh && current && end) setEndSeen(linesKey);
-            }}
+            onScroll={(event) => scrolled(event)}
+            onScrollBeginDrag={(event) => scrolled(event, "begin")}
+            onScrollEndDrag={(event) => scrolled(event, "end")}
           >
             <View className="gap-2">
               {body}
@@ -562,9 +621,11 @@ function ProposalCard({
               <View
                 key={linesKey}
                 className="absolute bottom-0"
-                onLayout={({ nativeEvent: { layout } }) =>
-                  setMeasured({ linesKey, height: layout.y + layout.height })
-                }
+                onLayout={({ nativeEvent: { layout } }) => {
+                  const height = layout.y + layout.height;
+                  setMeasured({ linesKey, height });
+                  moveTo({ lines: { key: linesKey, version, height } });
+                }}
               />
             </View>
             {pinned ? null : actions}
