@@ -224,6 +224,35 @@ describe("Regressions: an input that the provider did not get (#500)", () => {
     );
   });
 
+  it.effect.each([{ turn: "message" }, { turn: "continuation" }] as const)(
+    "a cut restart of a $turn does not repeat what the provider has",
+    ({ turn }) => {
+      const t1 = Thread.ref(`lost-cut-kept-${turn}`);
+      return story(
+        ...opens(t1),
+        ...accepted(t1),
+        ...(turn === "message"
+          ? []
+          : [
+              Story.reconcile("startup"),
+              ...Story.turnStarts(t1, /^Continue where you left off/),
+              Story.advance("5 seconds"),
+            ]),
+        Story.when(Thread.steer(t1, "steer")),
+        Story.call(Provider.steerTurn, { threadId: t1 }),
+        Story.succeed(Provider.steerTurn),
+        Story.emit(Provider.steerUpdated(t1, { status: "pending" })),
+        Story.emit(Provider.steerUpdated(t1, { status: "completed" })),
+        Story.when(Thread.restart(t1, "replacement")),
+        ...interrupted(t1, "kept"),
+        Story.call(Provider.startTurn, { threadId: t1, text: "replacement" }),
+        crash,
+        Story.when(Thread.send(t1, "next")),
+        ...answered(t1, without(["steer", "the input"], String.raw`replacement[\s\S]*next`)),
+      );
+    },
+  );
+
   // These rules hold on main too.
   it.effect("a person's restart does not repeat an input that the provider has", () => {
     const t1 = Thread.ref("lost-kept-restart");

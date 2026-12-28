@@ -2238,6 +2238,15 @@ export const layer: Layer.Layer<
       const prepareRetryHandoff = Effect.fn("ProviderTurnStartService.prepareRetryHandoff")(
         function* (context: ReturnType<typeof handoffContextForThread>) {
           const { missedRunIds, coveredItemIds, missedRuns, acceptedAttempts } = context;
+          // The provider has what an earlier attempt of a cut run gave it.
+          const keptNodeIds = new Set(
+            projection.attempts.flatMap(({ id, runId, rootNodeId }) =>
+              deliveredAttemptIds.has(id) &&
+              missedRuns.some((source) => source.id === runId && source.status === "cancelled")
+                ? [rootNodeId]
+                : [],
+            ),
+          );
           const missedHistory =
             missedRunIds.size === 0
               ? []
@@ -2247,6 +2256,7 @@ export const layer: Layer.Layer<
                   (item) =>
                     item.runId !== null &&
                     missedRunIds.has(item.runId) &&
+                    (item.nodeId === null || !keptNodeIds.has(item.nodeId)) &&
                     // A message that a person removed from the queue stays out.
                     !(item.type === "user_message" && item.status === "pending"),
                 );
