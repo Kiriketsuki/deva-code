@@ -389,6 +389,8 @@ export const OrchestrationV2TurnCapabilities = Schema.Struct({
   activeSteeringInterruptsTools: Schema.optional(Schema.Boolean),
   // Some take text only, so a steer with attachments restarts the turn instead.
   activeSteeringAcceptsAttachments: Schema.optional(Schema.Boolean),
+  // The provider reports when the agent read a steer. Until then the steer counts as unread.
+  reportsSteerReads: Schema.optional(Schema.Boolean),
   // Only where a steer leaves a running automatic compaction intact; otherwise clients queue.
   activeSteeringDuringCompaction: Schema.optional(Schema.Boolean),
   supportsSteeringByInterruptRestart: Schema.Boolean,
@@ -671,6 +673,8 @@ export const OrchestrationV2AppThread = Schema.Struct({
     ),
   ),
   lastTitleRegeneration: Schema.optional(Schema.NullOr(OrchestrationV2LastTitleRegeneration)),
+  /** False: messages of agents, events and schedules wait for the next turn. Absent: they join. */
+  directDelivery: Schema.optional(Schema.Boolean),
   /** Set by a rename or a naming launch until a generated title replaces it; absent reads false. */
   titleRenamed: Schema.optional(Schema.Boolean),
   rollbackRequestId: Schema.optional(CommandId),
@@ -2321,6 +2325,8 @@ function turnItemSchema<T extends Schema.DateTimeUtc | Schema.DateTimeUtcFromStr
     Schema.Struct({
       ...base,
       type: Schema.Literal("run_interrupt_request"),
+      /** False: the queue goes on after this interrupt. Absent: a Stop that holds the queue. */
+      holdsQueue: Schema.optional(Schema.Literal(false)),
       message: Schema.String,
       /** Set when the provider did not confirm the stop in time; clients then offer Force stop. */
       unresponsiveAt: Schema.optionalKey(timestamp),
@@ -3782,6 +3788,7 @@ export const OrchestrationV2Command = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("thread.metadata.update"),
     priority: Schema.optional(Schema.NullOr(ThreadPriority)),
+    directDelivery: Schema.optional(Schema.Boolean),
     commandId: CommandId,
     threadId: ThreadId,
     title: Schema.optional(TrimmedNonEmptyString),
@@ -4025,6 +4032,8 @@ export const OrchestrationV2Command = Schema.Union([
     targetRunId: RunId,
     /** A scheduled task's own promotion: refused unless it steers the turn as is. */
     unattended: Schema.optional(Schema.Boolean),
+    /** With `unattended`: a person asked for it, so `directDelivery: false` does not refuse it. */
+    byPerson: Schema.optional(Schema.Boolean),
   }),
   Schema.Struct({
     type: Schema.Literal("queue.resume"),
@@ -4488,6 +4497,7 @@ export const ORCHESTRATION_V2_WS_METHODS = {
   getNativeChildWork: "orchestration.getNativeChildWork",
   stopWorkflow: "orchestration.stopWorkflow",
   forceStopThread: "orchestration.forceStopThread",
+  sendQueuedMessages: "orchestration.sendQueuedMessages",
   getTurnItem: "orchestration.getTurnItem",
   launchThread: "orchestration.launchThread",
   subscribeShell: "orchestration.subscribeShell",
@@ -5079,6 +5089,24 @@ export const OrchestrationV2ForceStopThreadResult = Schema.Struct({
 });
 export type OrchestrationV2ForceStopThreadResult = typeof OrchestrationV2ForceStopThreadResult.Type;
 
+export const OrchestrationV2SendQueuedMessagesInput = Schema.Struct({
+  commandId: CommandId,
+  threadId: ThreadId,
+});
+export type OrchestrationV2SendQueuedMessagesInput =
+  typeof OrchestrationV2SendQueuedMessagesInput.Type;
+
+export const OrchestrationV2SendQueuedMessagesResult = Schema.Struct({
+  sent: NonNegativeInt,
+  left: NonNegativeInt,
+  /** No turn ran, or the queue was held, and the queue started. */
+  started: Schema.Boolean,
+  /** Why the server stopped before the end of the queue. */
+  stoppedBy: Schema.optionalKey(Schema.Literals(["turn_busy", "unsupported", "turn_ended"])),
+});
+export type OrchestrationV2SendQueuedMessagesResult =
+  typeof OrchestrationV2SendQueuedMessagesResult.Type;
+
 export class OrchestrationV2ForceStopThreadError extends Schema.TaggedError<OrchestrationV2ForceStopThreadError>()(
   "OrchestrationV2ForceStopThreadError",
   {
@@ -5356,6 +5384,10 @@ export const OrchestrationV2RpcSchemas = {
   forceStopThread: {
     input: OrchestrationV2ForceStopThreadInput,
     output: OrchestrationV2ForceStopThreadResult,
+  },
+  sendQueuedMessages: {
+    input: OrchestrationV2SendQueuedMessagesInput,
+    output: OrchestrationV2SendQueuedMessagesResult,
   },
   getWorkflowScript: {
     input: OrchestrationV2GetWorkflowScriptInput,

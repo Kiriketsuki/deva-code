@@ -798,6 +798,7 @@ export const Thread = {
     threadId: ThreadId,
     fields: {
       readonly title?: string;
+      readonly directDelivery?: boolean;
       readonly branch?: string | null;
       readonly worktreePath?: string | null;
       readonly expectedWorktreePath?: string | null;

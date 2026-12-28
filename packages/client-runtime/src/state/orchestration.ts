@@ -208,6 +208,10 @@ export function createOrchestrationEnvironmentAtoms<R, E>(
       label: "environment-data:orchestration:force-stop-thread",
       tag: ORCHESTRATION_V2_WS_METHODS.forceStopThread,
     }),
+    sendQueuedMessages: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:orchestration:send-queued-messages",
+      tag: ORCHESTRATION_V2_WS_METHODS.sendQueuedMessages,
+    }),
     turnItem: (target: {
       readonly environmentId: EnvironmentId;
       readonly input: OrchestrationV2GetTurnItemInput;

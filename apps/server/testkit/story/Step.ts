@@ -1,9 +1,11 @@
-import type {
-  OrchestrationV2DomainEvent,
-  OrchestrationV2Run,
-  OrchestrationV2ThreadProjection,
-  OrchestrationV2ThreadShell,
-  ThreadId,
+import {
+  CommandId,
+  type OrchestrationV2DomainEvent,
+  type OrchestrationV2Run,
+  type OrchestrationV2SendQueuedMessagesResult,
+  type OrchestrationV2ThreadProjection,
+  type OrchestrationV2ThreadShell,
+  type ThreadId,
 } from "@deva/contracts";
 import type * as ProviderAdapter from "@deva/provider-core/server/ProviderAdapter";
 import type * as Duration from "effect/Duration";
@@ -31,6 +33,12 @@ export type RejectionTag = Orchestrator.OrchestratorV2Error["_tag"];
 
 export type Step =
   | { readonly _tag: "When"; readonly commands: ReadonlyArray<CommandBuilder> }
+  | {
+      readonly _tag: "SendAll";
+      readonly threadId: ThreadId;
+      readonly commandId: CommandId;
+      readonly check: (result: OrchestrationV2SendQueuedMessagesResult) => void;
+    }
   | { readonly _tag: "Rejected"; readonly errorTag: RejectionTag; readonly message?: RegExp }
   | { readonly _tag: "Call"; readonly op: ProviderOp; readonly args?: unknown }
   | {
@@ -79,6 +87,13 @@ export const when = (...commands: readonly [CommandBuilder, ...Array<CommandBuil
   _tag: "When",
   commands,
 });
+
+/** A person taps "Send all". Steps with the same `commandId` are one tap that the client repeats. */
+export const sendAll = (
+  threadId: ThreadId,
+  check: (result: OrchestrationV2SendQueuedMessagesResult) => void,
+  commandId = "send-all",
+): Step => ({ _tag: "SendAll", threadId, commandId: CommandId.make(commandId), check });
 
 /** Dispatch errors only differ by cause, so they need a message pattern. */
 export function rejected(errorTag: "OrchestratorDispatchError", message: RegExp): Step;

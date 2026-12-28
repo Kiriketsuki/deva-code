@@ -257,6 +257,7 @@ import * as WorkflowForge from "./workflows/WorkflowForge.ts";
 import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
 import * as ThreadSearch from "./orchestration-v2/ThreadSearch.ts";
 import * as PendingSettleScripts from "./orchestration-v2/PendingSettleScripts.ts";
+import * as ThreadManagementService from "./orchestration-v2/ThreadManagementService.ts";
 import * as ThreadSettlementService from "./orchestration-v2/ThreadSettlementService.ts";
 import * as IdleCompactionService from "./orchestration-v2/IdleCompactionService.ts";
 import * as NeedsYouGateService from "./orchestration-v2/NeedsYouGateService.ts";
@@ -729,6 +730,10 @@ const layerIdleCompactionWorker = Layer.effectDiscard(
   IdleCompactionService.make.pipe(Effect.flatMap((service) => service.start())),
 ).pipe(Layer.provide(ProjectionStoreV2.layer));
 
+const layerQueueDeliveryWorker = Layer.effectDiscard(
+  Effect.flatMap(ThreadManagementService.ThreadManagementService, (it) => it.startQueueDelivery),
+);
+
 // Asks an Owner or Orch thread once for a Needs You card after a reply that asks in plain text.
 const layerNeedsYouGateWorker = Layer.effectDiscard(
   NeedsYouGateService.make.pipe(Effect.flatMap((service) => service.start())),
@@ -838,6 +843,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   layerIdleCompactionWorker,
   AntigravitySessionCleanup.layerWorker.pipe(Layer.provide(layerUsageHistory)),
   layerNeedsYouGateWorker,
+  layerQueueDeliveryWorker,
   StorageCleanup.layer.pipe(Layer.provide(ProjectionStoreV2.layer)),
   DatabaseStorage.layer.pipe(
     Layer.provide(ProjectionMaintenance.layer),

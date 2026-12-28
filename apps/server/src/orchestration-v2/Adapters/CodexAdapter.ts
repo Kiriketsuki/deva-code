@@ -10367,11 +10367,9 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                   threadId,
                 })
                 .pipe(
-                  // A steer Codex did not take is not waiting to be read; the caller handles the failure.
+                  // Codex did not take it, so it stays unread and goes back to the queue.
                   Effect.onError(() =>
-                    pendingSteers.delete(clientUserMessageId)
-                      ? emitProviderEvent({ ...pendingSteer, status: "completed" })
-                      : Effect.void,
+                    Effect.sync(() => pendingSteers.delete(clientUserMessageId)),
                   ),
                 );
               if (unsentNotes.length > 0) {

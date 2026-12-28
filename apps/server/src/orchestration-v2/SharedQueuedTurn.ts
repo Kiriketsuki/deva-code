@@ -2,6 +2,7 @@ import {
   OrchestrationBusEventType,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2Run,
+  type OrchestrationV2TurnItem,
 } from "@deva/contracts";
 import { extractInlineSkillMentions } from "@deva/shared/inlineSkills";
 
@@ -26,7 +27,7 @@ export const isBusEvent = ({ creationSource, envelope }: OrchestrationV2Conversa
   BUS_EVENTS.has(envelope.eventType);
 
 /** Whether this message can start a shared turn or join one. A kind not named here never does. */
-function sharesQueuedTurn({ run, message }: WaitingMessage): boolean {
+export function sharesQueuedTurn({ run, message }: WaitingMessage): boolean {
   const { envelope } = message;
   return (
     run.freshContext !== true &&
@@ -45,6 +46,12 @@ function sharesQueuedTurn({ run, message }: WaitingMessage): boolean {
       (message.createdBy === "agent" && (message.creationSource === "mcp" || isBusEvent(message))))
   );
 }
+
+/** Unread, a message that left the queue goes back to it, also after a Stop, if no person sent it. */
+export const returnsToQueue = (item: OrchestrationV2TurnItem): boolean =>
+  item.type === "user_message" &&
+  item.inputIntent === "promoted_queued_to_steer" &&
+  (item.createdBy !== "user" || item.scheduledTaskId !== undefined);
 
 /** The messages that go into the first prompt of the host, up to the first one that cannot. */
 export function messagesThatJoin(

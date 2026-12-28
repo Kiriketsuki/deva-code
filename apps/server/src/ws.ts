@@ -1411,6 +1411,7 @@ const HUMAN_GLOBAL_WS_METHODS: ReadonlySet<string> = new Set([
 const HUMAN_THREAD_OR_GLOBAL_WS_METHODS: ReadonlySet<string> = new Set([
   ORCHESTRATION_V2_WS_METHODS.launchThread,
   ORCHESTRATION_V2_WS_METHODS.forceStopThread,
+  ORCHESTRATION_V2_WS_METHODS.sendQueuedMessages,
   ORCHESTRATION_V2_WS_METHODS.stopWorkflow,
   WS_METHODS.secretsAnswerRequest,
   WS_METHODS.peerLinksAnswerRequest,
@@ -3422,6 +3423,21 @@ export function clientThreadNaming(
   };
 }
 
+const isOrchestratorDispatchError = Schema.is(Orchestrator.OrchestratorDispatchError);
+
+function dispatchCommandError(commandId: CommandId, commandType: string, cause: unknown) {
+  const budget = isOrchestratorDispatchError(cause) ? cause.budget : undefined;
+  const detail = budget ? "Spend budget exhausted." : userFacingDispatchErrorMessage(cause);
+  return new OrchestrationV2DispatchCommandError({
+    ...(budget ? { budget } : {}),
+    commandId,
+    commandType,
+    message: detail ?? "Failed to dispatch orchestration V2 command",
+    ...(detail === undefined ? {} : { detail }),
+    cause,
+  });
+}
+
 export const layerOrchestrationDispatchWsRpc = (options: {
   readonly currentSession: EnvironmentAuth.AuthenticatedSession;
 }) =>
@@ -3517,22 +3533,11 @@ export const layerOrchestrationDispatchWsRpc = (options: {
                 )
                 .pipe(
                   Effect.map((result) => ({ sequence: result.sequence })),
-                  Effect.mapError((cause) => {
-                    if (cause._tag === "EnvironmentAuthorizationError") return cause;
-                    const budget =
-                      cause._tag === "OrchestratorDispatchError" ? cause.budget : undefined;
-                    const detail = budget
-                      ? "Spend budget exhausted."
-                      : userFacingDispatchErrorMessage(cause);
-                    return new OrchestrationV2DispatchCommandError({
-                      ...(budget ? { budget } : {}),
-                      commandId: command.commandId,
-                      commandType: command.type,
-                      message: detail ?? "Failed to dispatch orchestration V2 command",
-                      ...(detail === undefined ? {} : { detail }),
-                      cause,
-                    });
-                  }),
+                  Effect.mapError((cause) =>
+                    cause._tag === "EnvironmentAuthorizationError"
+                      ? cause
+                      : dispatchCommandError(command.commandId, command.type, cause),
+                  ),
                 ),
             ),
           ),
@@ -3950,6 +3955,16 @@ const layerWsRpc = (
             threadManagement.stopWorkflow(input),
           [ORCHESTRATION_V2_WS_METHODS.forceStopThread]: (input) =>
             threadManagement.forceStopThread(input),
+          [ORCHESTRATION_V2_WS_METHODS.sendQueuedMessages]: (input) =>
+            threadManagement.sendQueuedMessages(input).pipe(
+              Effect.provideService(
+                Orchestrator.HumanSpendRequest,
+                isHumanWsSessionSubject(currentSession.subject),
+              ),
+              Effect.mapError((cause) =>
+                dispatchCommandError(input.commandId, "queue.resume", cause),
+              ),
+            ),
           [ORCHESTRATION_V2_WS_METHODS.getWorkflowScript]: (input) =>
             readWorkflowScript({ scriptPath: input.scriptPath }),
           [ORCHESTRATION_V2_WS_METHODS.getNativeChildWork]: (input) =>
