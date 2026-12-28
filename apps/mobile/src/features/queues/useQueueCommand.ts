@@ -1,6 +1,7 @@
 import { errorDisplayMessage } from "@deva/client-runtime/errors";
 import { queueItemOutcomeLines } from "@deva/client-runtime/state/queue-item-command";
 import { isCoordinatorQueueConflictError } from "@deva/client-runtime/state/coordinator-queue-items";
+import { queueItemKey } from "@deva/client-runtime/state/queue-items-in-flight";
 import {
   isAtomCommandInterrupted,
   isAtomCommandOutcomeUnknown,
@@ -19,7 +20,7 @@ import { useGT, useMessages } from "gt-react-native";
 import { use } from "react";
 
 import { coordinatorQueuesEnvironment as queues } from "../../state/coordinatorQueues";
-import { queueItemKey, useExclusiveCommand } from "../../state/queueItemsInFlight";
+import { useExclusiveCommand } from "../../state/queueItemsInFlight";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { QueueNoticeContext } from "./queueNotice";
 import {

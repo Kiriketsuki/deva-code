@@ -3,19 +3,17 @@ import { openThreadQuestions } from "@deva/client-runtime/state/coordinator-queu
 import { hasCompleteMergeApproval } from "@deva/client-runtime/state/merge-approval-card";
 import type { CoordinatorNeedsYouItem, EnvironmentId, ScopedThreadRef } from "@deva/contracts";
 import { T, useMessages, Var } from "gt-react";
-import { AlertTriangleIcon, ArrowUpRightIcon, CheckIcon, RefreshCwIcon, XIcon } from "lucide-react";
+import { AlertTriangleIcon, ArrowUpRightIcon, CheckIcon, XIcon } from "lucide-react";
 
 import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
 import { MergeApprovalNeedsYouCard } from "./MergeApprovalNeedsYouCard";
 import { QuestionForm } from "./QuestionForm";
-import { useQuestionDelivery } from "./useQuestionDelivery";
+import { SteerStatusRow } from "./SteerStatusRow";
 import {
   NEEDS_YOU_CATEGORY_LABELS,
   NEEDS_YOU_PRIORITY_LABELS,
   needsYouPriorityVariant,
-  STEER_STATUS_LABELS,
-  steerStatusPresentation,
 } from "./coordinatorQueues.logic";
 import { VisualArtifactPreview } from "./VisualArtifactPreview";
 
@@ -48,8 +46,6 @@ function StandardDecisionCard(props: DecisionCardProps) {
   const { environmentId, item, showThreadLink = false, onOpenThread } = props;
   const messages = useMessages();
   const threadRef = scopeThreadRef(environmentId, item.threadId);
-  const { retry, retrying, canRetry } = useQuestionDelivery(environmentId);
-  const steerInfo = steerStatusPresentation(item.steerStatus);
   const chosenOptionLabel =
     item.chosenOptionId === null
       ? null
@@ -150,33 +146,12 @@ function StandardDecisionCard(props: DecisionCardProps) {
         </div>
       )}
 
-      {steerInfo.showBadge ? (
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-2">
-          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-            <Badge size="sm" variant={steerInfo.variant}>
-              {messages(STEER_STATUS_LABELS[item.steerStatus])}
-            </Badge>
-            {item.steerError ? (
-              <span className="truncate text-destructive-foreground text-xs">
-                {item.steerError}
-              </span>
-            ) : null}
-          </div>
-          {steerInfo.canRetry ? (
-            <Button
-              size="xs"
-              variant="outline"
-              disabled={!canRetry || retrying}
-              onClick={() => {
-                void retry(item.id);
-              }}
-            >
-              <RefreshCwIcon aria-hidden="true" />
-              <T>Retry steer</T>
-            </Button>
-          ) : null}
-        </div>
-      ) : null}
+      <SteerStatusRow
+        threadRef={threadRef}
+        target={{ targetKind: "needs_you", id: item.id }}
+        status={item.steerStatus}
+        error={item.steerError}
+      />
     </article>
   );
 }

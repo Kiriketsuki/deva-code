@@ -7,7 +7,7 @@ import * as Cause from "effect/Cause";
 import { AsyncResult, AtomRegistry } from "effect/reactivity";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 
-import { queueItemCommandsAtom, runQueueItemCommand } from "./queueItemCommands";
+import { queueItemCommandsAtom, runQueueItemCommand } from "./queueItemCommands.ts";
 
 const id = CoordinatorNeedsYouId.make("a");
 const answers = [{ questionId: "q", optionIds: ["red"] }];

@@ -18,8 +18,8 @@ import {
   queueCommandSlowAtom,
   runQueueItemCommand,
   type QueueItemRun,
-} from "../../state/queueItemCommands";
-import { inFlightAtom } from "../../state/queueItemsInFlight";
+} from "@deva/client-runtime/state/queue-item-commands";
+import { inFlightAtom } from "@deva/client-runtime/state/queue-items-in-flight";
 import { useAtomCommand } from "../../state/use-atom-command";
 
 const NOT_SLOW = Atom.make(false);

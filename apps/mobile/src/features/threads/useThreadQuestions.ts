@@ -26,7 +26,7 @@ import { useEffect, useState } from "react";
 
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import { coordinatorQueuesEnvironment as queues } from "../../state/coordinatorQueues";
-import { queueItemKey } from "../../state/queueItemsInFlight";
+import { queueItemKey } from "@deva/client-runtime/state/queue-items-in-flight";
 import { useAtomCommand } from "../../state/use-atom-command";
 import {
   speak,

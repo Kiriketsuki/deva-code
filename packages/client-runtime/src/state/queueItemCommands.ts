@@ -1,3 +1,4 @@
+// oxlint-disable effecttsgo/global-timers, effecttsgo/global-date -- The clock of a card and the retry window run in the client, outside an Effect runtime.
 import {
   isQueueCommandLocked,
   queueCommandSlowDelay,
@@ -6,15 +7,12 @@ import {
   type QueueItemAttempt,
   type QueueItemCommand,
   type QueueItemOutcome,
-} from "@deva/client-runtime/state/queue-item-command";
-import {
-  isAtomCommandOutcomeUnknown,
-  type AtomCommandResult,
-} from "@deva/client-runtime/state/runtime";
+} from "./queueItemCommand.ts";
+import { isAtomCommandOutcomeUnknown, type AtomCommandResult } from "./runtime.ts";
 import type { CoordinatorNeedsYouItem, CoordinatorQueueSnapshot } from "@deva/contracts";
 import { Atom, type AtomRegistry } from "effect/reactivity";
 
-import { runExclusive } from "./queueItemsInFlight";
+import { runExclusive } from "./queueItemsInFlight.ts";
 
 interface TrackedCommand extends QueueItemCommand {
   readonly id: number;
@@ -27,7 +25,7 @@ interface TrackedCommand extends QueueItemCommand {
 // Outlives the cards, so a card that mounts again shows the same command and the same clock.
 export const queueItemCommandsAtom = Atom.make<ReadonlyMap<string, TrackedCommand>>(new Map()).pipe(
   Atom.keepAlive,
-  Atom.withLabel("mobile-queue-item-commands"),
+  Atom.withLabel("queue-item-commands"),
 );
 
 /** Turns true when the card must explain the wait. Its timer stops with the last card. */
@@ -38,7 +36,7 @@ export const queueCommandSlowAtom = Atom.family((startedAt: number) =>
     const timer = setTimeout(() => get.setSelf(true), delay);
     get.addFinalizer(() => clearTimeout(timer));
     return false;
-  }).pipe(Atom.withLabel("mobile-queue-command-slow")),
+  }).pipe(Atom.withLabel("queue-command-slow")),
 );
 
 /** The server lets a retry claim a delivery that stays pending for this time. */

@@ -11,7 +11,7 @@ import { use } from "react";
 import { View } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
-import { queueItemKey } from "../../state/queueItemsInFlight";
+import { queueItemKey } from "@deva/client-runtime/state/queue-items-in-flight";
 import { answerDeliveryLabel, ThreadQuestionsCard } from "../threads/ThreadQuestionsCard";
 import { MergeApprovalNeedsYouCard } from "./MergeApprovalNeedsYouCard";
 import {

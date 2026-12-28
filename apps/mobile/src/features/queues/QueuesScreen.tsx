@@ -51,8 +51,8 @@ import { useNavigateToPullRequest } from "../../native/useOpenPullRequest";
 import { queueViewAtom, threadGroupNameAtom } from "../../state/coordinatorQueues";
 import { readThreadShell } from "../../state/entities";
 import { useWorkspaceEnvironments } from "../../state/workspace";
-import { queueItemCommandsAtom } from "../../state/queueItemCommands";
-import { queueItemKey } from "../../state/queueItemsInFlight";
+import { queueItemCommandsAtom } from "@deva/client-runtime/state/queue-item-commands";
+import { queueItemKey } from "@deva/client-runtime/state/queue-items-in-flight";
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
 import { MadeDecisionCard, type OverrideDraft } from "./MadeDecisionCard";
 import {

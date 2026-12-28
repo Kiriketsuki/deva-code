@@ -1,7 +1,15 @@
 import { RegistryContext } from "@effect/atom-react";
 import { openThreadQuestions } from "@deva/client-runtime/state/coordinator-queues";
-import { CoordinatorNeedsYouId, EnvironmentId, ThreadId } from "@deva/contracts";
-import { expect, it, vi } from "vite-plus/test";
+import {
+  CoordinatorNeedsYouId,
+  CoordinatorQueueConflictError,
+  EnvironmentId,
+  ThreadId,
+  type CoordinatorNeedsYouItem,
+  type CoordinatorQueueSnapshot,
+} from "@deva/contracts";
+import * as Effect from "effect/Effect";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
@@ -161,4 +169,195 @@ it("retries a failed delivery after the dock closes without submitting the answe
   await expect.element(page.getByText("Answers sent. The agent started a run.")).toBeVisible();
   expect(harness.retryCalls).toEqual([{ targetKind: "needs_you", id: "ny-1" }]);
   expect(harness.resolveCalls).toHaveLength(1);
+});
+
+describe("the sign of a running command", () => {
+  const environmentId = EnvironmentId.make("env-sign");
+
+  /** The dock, the list and the toasts of one thread whose server replies when the test says so. */
+  function setup(name: string) {
+    // The commands and toasts of one item outlive its cards, so each test has its own thread.
+    const threadId = ThreadId.make(`thread-${name}`);
+    const threadRef = { environmentId, threadId };
+    const fixture = createFixtureSnapshot(threadId);
+    const item: CoordinatorNeedsYouItem = {
+      ...fixture.needsYou[0]!,
+      id: CoordinatorNeedsYouId.make(`ny-${name}`),
+    };
+    let sequence = 1;
+    const snapshot = (change: Partial<CoordinatorNeedsYouItem> = {}): CoordinatorQueueSnapshot => ({
+      ...fixture,
+      sequence: ++sequence,
+      needsYou: [{ ...item, ...change }],
+    });
+    const harness = createPanelTestHarness({
+      ...threadRef,
+      holdReplies: true,
+      snapshot: snapshot(),
+      resolvedSnapshot: snapshot(),
+    });
+    const saved = {
+      status: "resolved",
+      answers: [{ questionId: item.id, optionIds: ["opt-cf"] }],
+      steerStatus: "sent",
+      steerDelivery: "steered",
+    } satisfies Partial<CoordinatorNeedsYouItem>;
+    const view = (show: { dock?: boolean; list?: boolean }) => (
+      <RegistryContext value={harness.registry}>
+        <CoordinatorQueuesRuntimeContext value={harness.runtimeValue}>
+          <ToastProvider>
+            {show.dock && (
+              <ThreadQuestionsDock
+                threadRef={threadRef}
+                items={openThreadQuestions([item], threadId)}
+                working={false}
+                openInbox={vi.fn()}
+              />
+            )}
+            {show.list && <CoordinatorQueuesPanel threadRef={threadRef} />}
+          </ToastProvider>
+        </CoordinatorQueuesRuntimeContext>
+      </RegistryContext>
+    );
+    return { harness, item, saved, snapshot, view };
+  }
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  async function answer() {
+    const option = page.getByRole("radio", { name: /Use Cloudflare Worker/ }).first();
+    await expect.element(option).toBeEnabled();
+    await userEvent.click(option);
+    await userEvent.click(button("Send answers").first());
+  }
+
+  it("belongs to the item, so each place and a later mount show it, and one click sends once", async () => {
+    const { harness, view } = setup("places");
+    using _harness = harness;
+    await using screen = await render(view({ dock: true, list: true }));
+    const width = () => button("Send answers").first().element().getBoundingClientRect().width;
+    await expect.element(button("Send answers").first()).toBeVisible();
+    const idleWidth = width();
+    using now = vi.spyOn(Date, "now").mockReturnValue(0);
+    await answer();
+    await expect.element(button("Sending").first()).toBeDisabled();
+    expect(button("Sending").elements()).toHaveLength(2);
+    expect(button("Sending").first().element().getBoundingClientRect().width).toBe(idleWidth);
+    for (const dismiss of button("Dismiss").elements()) expect(dismiss).toBeDisabled();
+    expect(harness.resolveCalls).toHaveLength(1);
+    const spoken = [...screen.container.querySelectorAll('[aria-live="polite"]')];
+    expect(spoken.map((region) => region.textContent)).toEqual(["Sending"]);
+
+    await screen.rerender(view({}));
+    now.mockReturnValue(5_000);
+    await screen.rerender(view({ dock: true }));
+    await expect.element(button("Sending")).toBeDisabled();
+    await expect.element(page.getByText(/^Your answer is not lost\./)).toBeVisible();
+    harness.setConnected(false);
+    await expect.element(page.getByText(/^Connection lost\./)).toBeVisible();
+    await expect.element(button("Send answers")).toBeDisabled();
+    expect(harness.resolveCalls).toHaveLength(1);
+  });
+
+  it("asks the server after a lost reply, and says a save that comes late without a second send", async () => {
+    const { harness, saved, snapshot, view } = setup("lost");
+    using _harness = harness;
+    await using screen = await render(view({ dock: true }));
+    await answer();
+    await expect.element(button("Sending")).toBeVisible();
+    harness.reply(Effect.interrupt);
+    await expect.element(page.getByText(/^Not saved yet\./)).toBeVisible();
+    await expect.element(button("Send answers")).toBeEnabled();
+    await screen.rerender(view({}));
+    harness.publishResolved(snapshot(saved));
+    await expect.element(page.getByText("Answers sent to the active run.")).toBeVisible();
+    expect(harness.resolveCalls).toHaveLength(1);
+  });
+
+  it.each([
+    ["Send answers", /^Not saved yet\./],
+    ["Dismiss", /^Not dismissed yet\./],
+  ] as const)("says a lost %s in a toast when no card is open", async (name, line) => {
+    const { harness, snapshot, view } = setup(`gone-${name}`);
+    using _harness = harness;
+    await using screen = await render(view({ dock: true }));
+    await expect.element(button(name)).toBeVisible();
+    if (name === "Dismiss") await userEvent.click(button(name));
+    else await answer();
+    await vi.waitFor(() =>
+      expect([...harness.resolveCalls, ...harness.dismissCalls]).toHaveLength(1),
+    );
+    await screen.rerender(view({}));
+    harness.reply(Effect.interrupt);
+    await expect.element(page.getByText(line)).toBeVisible();
+    harness.publishResolved(
+      snapshot({ status: "resolved", answers: [{ questionId: "other", optionIds: ["other"] }] }),
+    );
+    await expect
+      .element(
+        page.getByText(
+          name === "Dismiss"
+            ? "Not dismissed. This question was already answered."
+            : "Not saved. This question was already closed in another way.",
+        ),
+      )
+      .toBeVisible();
+    await expect.element(page.getByText(line)).not.toBeInTheDocument();
+  });
+
+  it("says a refusal in the form or in a toast, and never in the delivery row", async () => {
+    for (const when of ["before", "after"] as const) {
+      const { harness, item, saved, snapshot, view } = setup(`refused-${when}`);
+      using _harness = harness;
+      await using _screen = await render(view({ list: true }));
+      await userEvent.click(button("Show resolved"));
+      await answer();
+      await vi.waitFor(() => expect(harness.resolveCalls).toHaveLength(1));
+      const refusal = page.getByText("Questions changed. Review your answers and try again.");
+      const refuse = () =>
+        harness.reply(
+          Effect.fail(
+            new CoordinatorQueueConflictError({
+              entity: "needs_you",
+              id: item.id,
+              reason: "Already resolved",
+            }),
+          ),
+        );
+      if (when === "before") {
+        refuse();
+        await expect.element(refusal).toBeVisible();
+      }
+      harness.publishResolved(snapshot(saved));
+      await expect.element(page.getByText("Steered")).toBeVisible();
+      if (when === "after") {
+        refuse();
+        // No card can say it now, so a toast does.
+        await expect.element(refusal).toBeVisible();
+      }
+      const card = document.querySelector(`[data-decision-id="${item.id}"]`)!;
+      expect(card.textContent).not.toContain("Questions changed");
+    }
+  });
+
+  it("shows a running Retry in the toast, and a second click sends nothing", async () => {
+    const { harness, item, saved, snapshot, view } = setup("retry");
+    using _harness = harness;
+    await using screen = await render(view({ dock: true }));
+    await answer();
+    await vi.waitFor(() => expect(harness.resolveCalls).toHaveLength(1));
+    await screen.rerender(view({}));
+    const failed = { ...item, ...saved, steerStatus: "failed", steerDelivery: null } as const;
+    harness.publishResolved(snapshot(failed));
+    harness.reply(Effect.succeed({ items: [failed], decisions: [] }));
+    await userEvent.click(button("Retry"));
+    await userEvent.click(button("Retrying"));
+    harness.reply(Effect.interrupt);
+    await expect.element(page.getByText(/^Not delivered yet\./)).toBeVisible();
+    await expect.element(button("Retry")).toBeVisible();
+    harness.publishResolved(snapshot({ ...failed, steerStatus: "pending" }));
+    await expect.element(page.getByText(/^The server has your retry\./)).toBeVisible();
+    harness.publishResolved(snapshot(saved));
+    await expect.element(page.getByText("Answers sent to the active run.")).toBeVisible();
+    await expect.element(page.getByText(/Delivery failed/)).not.toBeInTheDocument();
+    expect(harness.retryCalls).toHaveLength(1);
+  });
 });

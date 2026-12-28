@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { errorDisplayMessage } from "@deva/client-runtime/errors";
 import { scopeThreadRef } from "@deva/client-runtime/environment";
+import { queueItemKey } from "@deva/client-runtime/state/queue-items-in-flight";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -12,7 +13,6 @@ import {
   BotIcon,
   CheckCheckIcon,
   CornerUpLeftIcon,
-  RefreshCwIcon,
   ShieldAlertIcon,
   UserIcon,
 } from "lucide-react";
@@ -46,10 +46,10 @@ import { useAtomCommand } from "~/state/use-atom-command";
 import {
   isCoordinatorQueueConflictError,
   NEEDS_YOU_CATEGORY_LABELS,
-  STEER_STATUS_LABELS,
-  steerStatusPresentation,
   type ScopedCoordinatorDecisionItem,
 } from "./coordinatorQueues.logic";
+import { SteerStatusRow } from "./SteerStatusRow";
+import { useQueueItemSign } from "./useQueueItemSign";
 import { VisualArtifactPreview } from "./VisualArtifactPreview";
 
 function MadeDecisionCard(props: {
@@ -67,25 +67,24 @@ function MadeDecisionCard(props: {
   const overrideDecision = useAtomCommand(queues.overrideDecision, {
     reportFailure: false,
   });
-  const retrySteer = useAtomCommand(queues.retrySteer, {
-    reportFailure: false,
-  });
 
   const [overrideOpen, setOverrideOpen] = useState(false);
   const [overrideChoice, setOverrideChoice] = useState("");
   const [overrideNote, setOverrideNote] = useState("");
   const [confirmIrreversibleOpen, setConfirmIrreversibleOpen] = useState(false);
-  const [pending, setPending] = useState(false);
+  const [overriding, setOverriding] = useState(false);
+  const target = { targetKind: "decision", id: item.id } as const;
+  const retry = useQueueItemSign(environmentId, [queueItemKey(environmentId, target)]);
+  const pending = overriding || retry?.locked === true;
   const inFlightRef = useRef(false);
 
-  const steerInfo = steerStatusPresentation(item.steerStatus);
   const trimmedChoice = overrideChoice.trim();
   const trimmedNote = overrideNote.trim();
 
   const submitOverride = async () => {
     if (inFlightRef.current || !canOperate || trimmedChoice.length === 0) return;
     inFlightRef.current = true;
-    setPending(true);
+    setOverriding(true);
     setConfirmIrreversibleOpen(false);
     const result = await overrideDecision({
       environmentId,
@@ -98,7 +97,7 @@ function MadeDecisionCard(props: {
       },
     });
     inFlightRef.current = false;
-    setPending(false);
+    setOverriding(false);
     if (result._tag === "Success") {
       setOverrideOpen(false);
       setOverrideChoice("");
@@ -130,29 +129,6 @@ function MadeDecisionCard(props: {
       return;
     }
     void submitOverride();
-  };
-
-  const handleRetrySteer = async () => {
-    if (inFlightRef.current || !canOperate) return;
-    inFlightRef.current = true;
-    setPending(true);
-    const result = await retrySteer({
-      environmentId,
-      input: { targetKind: "decision", id: item.id },
-    });
-    inFlightRef.current = false;
-    setPending(false);
-    if (result._tag === "Success") {
-      toastManager.add({ type: "success", title: gt`Steer retried` });
-      return;
-    }
-    if (isAtomCommandInterrupted(result)) return;
-    const error = squashAtomCommandFailure(result);
-    toastManager.add({
-      type: "error",
-      title: gt`Unable to retry steer`,
-      description: errorDisplayMessage(error, messages) ?? gt`Please try again.`,
-    });
   };
 
   return (
@@ -327,33 +303,13 @@ function MadeDecisionCard(props: {
         </div>
       )}
 
-      {steerInfo.showBadge ? (
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-2">
-          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-            <Badge size="sm" variant={steerInfo.variant}>
-              {messages(STEER_STATUS_LABELS[item.steerStatus])}
-            </Badge>
-            {item.steerError ? (
-              <span className="truncate text-destructive-foreground text-xs">
-                {item.steerError}
-              </span>
-            ) : null}
-          </div>
-          {steerInfo.canRetry ? (
-            <Button
-              size="xs"
-              variant="outline"
-              disabled={!canOperate || pending}
-              onClick={() => {
-                void handleRetrySteer();
-              }}
-            >
-              <RefreshCwIcon aria-hidden="true" />
-              <T>Retry steer</T>
-            </Button>
-          ) : null}
-        </div>
-      ) : null}
+      <SteerStatusRow
+        threadRef={threadRef}
+        target={target}
+        status={item.steerStatus}
+        error={item.steerError}
+        disabled={overriding}
+      />
 
       <AlertDialog open={confirmIrreversibleOpen} onOpenChange={setConfirmIrreversibleOpen}>
         <AlertDialogPopup>
