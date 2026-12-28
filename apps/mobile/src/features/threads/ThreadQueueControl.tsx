@@ -13,11 +13,6 @@ import {
   squashAtomCommandFailure,
 } from "@deva/client-runtime/state/runtime";
 import {
-  MERGE_ACTION_SETTLE_MS,
-  createMergeActionTapGuard,
-  nowForMergeGuard,
-} from "@deva/client-runtime/state/merge-approval-card";
-import {
   queuedRunMoves,
   type QueuedThreadRun,
   type ThreadQueueWorkflowState,
@@ -72,8 +67,10 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import {
   REMOVE_QUEUED_MESSAGE_ACCESSIBILITY_LABEL,
   buildCancelQueuedRunCommand,
+  createQueueTouchGuard,
   resolveThreadQueueRowControls,
   visibleRowsMoved,
+  type QueueTouchGuard,
 } from "./threadQueueControlPresentation";
 
 const REMOVE_ACTION_WIDTH = 76;
@@ -193,10 +190,7 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
   const busyRef = useRef(false);
   const movedRunId = useRef<RunId | null>(null);
   const visibleRunIds = useRef<ReadonlyArray<RunId>>([]);
-  const blockedRunId = useRef<RunId | null>(null);
-  const [tapGuard] = useState(() =>
-    createMergeActionTapGuard(nowForMergeGuard() - MERGE_ACTION_SETTLE_MS),
-  );
+  const [touch] = useState(createQueueTouchGuard);
   const queuedRuns = workflow?.queuedRuns ?? [];
   const canOperate = useEnvironmentScope(target.environmentId, AuthOrchestrationOperateScope);
   const movesFor = (index: number) => (canOperate ? queuedRunMoves(queuedRuns, index, m) : []);
@@ -218,8 +212,8 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
     const noticeChanged = noticeWasShown.current !== noticeShown;
     noticeWasShown.current = noticeShown;
     if (noticeChanged || visibleRowsMoved(visibleRunIds.current, queuedRuns.map(queuedRunId)))
-      tapGuard.bump();
-  }, [tapGuard, queuedRuns, noticeShown]);
+      touch.rowsMoved();
+  }, [touch, queuedRuns, noticeShown]);
 
   const act = async (runId: RunId, action: QueueAction) => {
     if (busyRef.current) return;
@@ -305,18 +299,7 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
     resuming,
     editBlockedReason,
     editingRunId: editing?.runId ?? null,
-    touch: {
-      isMoving: () => tapGuard.isBlocked(),
-      isBlocked: (runId) => blockedRunId.current === runId,
-      onStart: (runId) => {
-        blockedRunId.current = tapGuard.isBlocked() ? runId : null;
-      },
-      // React Native reports the end of a touch before its press, so the press still sees the block.
-      onEnd: (runId) =>
-        queueMicrotask(() => {
-          if (blockedRunId.current === runId) blockedRunId.current = null;
-        }),
-    },
+    touch,
     onAction: (runId, action) => void act(runId, action),
     onPreview: setPreviewFile,
   };
@@ -437,14 +420,7 @@ interface QueueRowContext {
   readonly resuming: boolean;
   readonly editBlockedReason: string | null;
   readonly editingRunId: RunId | null;
-  readonly touch: {
-    /** Rows moved a moment ago, so a finger can be on a row that the person did not aim at. */
-    readonly isMoving: () => boolean;
-    /** The touch on this row started while rows moved. */
-    readonly isBlocked: (runId: RunId) => boolean;
-    readonly onStart: (runId: RunId) => void;
-    readonly onEnd: (runId: RunId) => void;
-  };
+  readonly touch: QueueTouchGuard;
   readonly onAction: (runId: RunId, action: QueueAction) => void;
   readonly onPreview: (source: FilePreviewSource) => void;
 }
@@ -456,7 +432,7 @@ function QueueRow(props: {
 }) {
   const { entry, index, queue } = props;
   const { run, text, attachments, context, message } = entry;
-  const { workflow } = queue;
+  const { workflow, touch } = queue;
   const theme = useUniwindTheme();
   const gt = useGT();
   const m = useMessages();
@@ -483,20 +459,26 @@ function QueueRow(props: {
     eventText ||
     controls.displayText ||
     (attachments.length > 0 ? gt`Attachments` : gt`Queued message`);
+  const canSendRow = workflow?.canPromoteToSteer === true || workflow?.canSendNow === true;
+  // oxlint-disable-next-line deva/no-unreasoned-state-sync -- React Native reports no end of a touch on a button that leaves the screen.
+  useEffect(
+    () => (canSendRow ? () => touch.onEnd(run.id) : undefined),
+    [touch, run.id, canSendRow],
+  );
   const act = (action: QueueAction) => queue.onAction(run.id, action);
   const touchProps = {
-    onPressIn: () => queue.touch.onStart(run.id),
-    onPressOut: () => queue.touch.onEnd(run.id),
+    onPressIn: () => touch.onStart(run.id),
+    onPressOut: () => touch.onEnd(run.id),
   };
   const afterTouch = (action: () => void) => () => {
-    if (!queue.touch.isBlocked(run.id)) action();
+    if (!touch.isBlocked(run.id)) action();
   };
   return (
     <View className="flex-row items-center bg-sheet">
       <QueueRowSwipeable
         enabled={controls.canDismiss}
         background={theme["--color-sheet"]}
-        isMoving={queue.touch.isMoving}
+        isMoving={touch.isMoving}
         onRemove={() => act("remove")}
       >
         <View className="mx-5 flex-row items-center border-b border-border">
@@ -505,7 +487,7 @@ function QueueRow(props: {
             shouldOpenOnLongPress
             style={{ flex: 1 }}
             actions={[
-              ...(workflow?.canPromoteToSteer || workflow?.canSendNow
+              ...(canSendRow
                 ? [
                     {
                       id: "steer",
@@ -535,10 +517,10 @@ function QueueRow(props: {
                 attributes: { disabled: !controls.canDismiss, destructive: true },
               },
             ]}
-            canOpen={() => !queue.touch.isBlocked(run.id)}
+            canOpen={() => !touch.isBlocked(run.id)}
             onPressAction={({ nativeEvent }) => {
               // An open menu moves with its row, so its entries can move under the finger too.
-              if (!queue.touch.isMoving()) act(nativeEvent.event as QueueAction);
+              if (!touch.isMoving()) act(nativeEvent.event as QueueAction);
             }}
           >
             <Pressable
@@ -584,7 +566,7 @@ function QueueRow(props: {
               ) : null}
             </Pressable>
           </Menu>
-          {workflow?.canPromoteToSteer || workflow?.canSendNow ? (
+          {canSendRow ? (
             // Outside the edit row and full row height, so a near miss never opens the editor.
             <Pressable
               accessibilityRole="button"

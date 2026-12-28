@@ -273,6 +273,17 @@ it("takes the next action after a blocked touch became a scroll", async () => {
   expect(mocks.cancel).toHaveBeenCalledTimes(1);
 });
 
+it("takes the next action when the pressed button left the screen", async () => {
+  await show(queueOf(range(2, 500)));
+  await press(sendNow("3"));
+  // The button leaves under the finger, so nobody reports the end of the touch.
+  await show({ ...queueOf(range(2, 500)), canPromoteToSteer: false });
+  now += 1000;
+  await show(queueOf(range(2, 500)));
+  await act(async () => sendNow("3").click());
+  expect(sentRuns()).toEqual(["3"]);
+});
+
 it("keeps the menu closed for a touch that started while rows moved", async () => {
   const longPress = () => row("3").querySelector<HTMLElement>("[data-long-press]")!;
   await show(queueOf(range(2, 500)));
