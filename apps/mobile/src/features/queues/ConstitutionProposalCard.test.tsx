@@ -31,6 +31,12 @@ const mocks = vi.hoisted(() => ({
   announce: vi.fn(),
   openTarget: vi.fn(),
   fontScale: 1,
+  scroll: {} as {
+    ref?: { current: unknown };
+    onLayout?: (event: object) => void;
+    onContentSizeChange?: (width: number, height: number) => void;
+    onScroll?: (event: object) => void;
+  },
 }));
 
 type Children = { children?: ReactNode };
@@ -46,7 +52,10 @@ vi.mock("react-native", () => ({
   View: ({ children, accessibilityLabel }: Children & { accessibilityLabel?: string }) => (
     <div aria-label={accessibilityLabel}>{children}</div>
   ),
-  ScrollView: ({ children }: Children) => <section>{children}</section>,
+  ScrollView: (props: Children & typeof mocks.scroll) => {
+    mocks.scroll = props;
+    return <section>{props.children}</section>;
+  },
   Pressable: (
     props: Children & {
       disabled?: boolean;
@@ -77,9 +86,14 @@ vi.mock("../../components/ui/AppActivityIndicator", () => ({
 }));
 vi.mock("../../components/ui/AppText", () => ({
   AppText: ({ children }: Children) => <span>{children}</span>,
-  AppTextInput: (props: { value: string; onChangeText: (text: string) => void }) => (
+  AppTextInput: (props: {
+    value: string;
+    onChangeText: (text: string) => void;
+    onFocus: () => void;
+  }) => (
     <textarea
       value={props.value}
+      onFocus={props.onFocus}
       onInput={(event) => props.onChangeText(event.currentTarget.value)}
     />
   ),
@@ -185,6 +199,8 @@ async function setup(
     followThreadQueue: { run: mocks.follow },
   } as unknown as ConstitutionProposalCardProps["queues"];
   const container = document.createElement("div");
+  // Only an element of the document can take the focus.
+  document.body.append(container);
   const root = createRoot(container);
   const render = () =>
     act(async () =>
@@ -234,6 +250,7 @@ async function setup(
     snapshotOf,
     [Symbol.dispose]() {
       act(() => root.unmount());
+      container.remove();
       registry.dispose();
       restoreClock();
       vi.unstubAllGlobals();
@@ -293,19 +310,19 @@ describe("ConstitutionProposalCard", () => {
   });
 
   it("keeps Apply off until all lines of a long change are open, and says why", async () => {
-    const texts = { threadDoc: { before: "", after: numbered(500).join("\n") } };
+    const texts = { threadDoc: { before: "", after: numbered(518).join("\n") } };
     using card = await setup(proposalItem({}, texts));
-    expect(card.labels()).toHaveLength(12);
+    expect(card.labels()).toHaveLength(30);
     expect(card.button(APPLY).disabled).toBe(true);
-    expect(card.text()).toContain("Show all lines first. Then you can apply them.");
+    expect(card.text()).toContain("Read to the last line. Then you can apply it.");
     await card.tap("Show 200 more of 488 lines");
-    expect(card.labels()).toHaveLength(212);
+    expect(card.labels()).toHaveLength(230);
     await card.tap("Show 200 more of 288 lines");
     expect(card.button(APPLY).disabled).toBe(true);
     await card.tap("Show the other 88 lines");
-    expect(card.labels()).toHaveLength(500);
+    expect(card.labels()).toHaveLength(518);
     expect(card.button(APPLY).disabled).toBe(false);
-    expect(card.text()).not.toContain("Show all lines first");
+    expect(card.text()).not.toContain("Read to the last line");
   });
 
   it("says when the two texts are too long to compare", async () => {
@@ -320,13 +337,13 @@ describe("ConstitutionProposalCard", () => {
     const long = (count: number) => ({
       threadDoc: { before: "", after: numbered(count).join("\n") },
     });
-    using card = await setup(proposalItem({}, long(20)));
+    using card = await setup(proposalItem({}, long(38)));
     await card.tap("Show the other 8 lines");
     expect(card.button(APPLY).disabled).toBe(false);
-    await card.publish(proposalItem({ revision: 2 as never }, long(30)));
+    await card.publish(proposalItem({ revision: 2 as never }, long(50)));
     expect(card.text()).toContain("The helper sent a newer proposal.");
     expect(card.button(APPLY).disabled).toBe(true);
-    expect(card.labels()).toHaveLength(12);
+    expect(card.labels()).toHaveLength(30);
 
     await card.publish(proposalItem({ revision: 3 as never }));
     mocks.answer.mockReturnValue(saves(closedAs("apply")));
@@ -428,9 +445,7 @@ describe("ConstitutionProposalCard", () => {
 
   it.each([
     ["apply", "Applied"],
-    ["change", "You asked for a change"],
     ["discard", "Discarded"],
-    ["outdated", "Not applied"],
     ["ended", "Ended"],
   ])("shows the result %s on a closed card, and the way to the thread", async (choice, result) => {
     using card = await setup(closedAs(choice), { onOpenTarget: mocks.openTarget });
@@ -438,6 +453,15 @@ describe("ConstitutionProposalCard", () => {
     expect([...card.container.querySelectorAll("button")]).toHaveLength(1);
     await card.tap("Open Owner: Shop");
     expect(mocks.openTarget).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ["change", "You asked for a change"],
+    ["outdated", "Not applied"],
+  ])("keeps the person in the helper thread after %s", async (choice, result) => {
+    using card = await setup(closedAs(choice), { onOpenTarget: mocks.openTarget });
+    expect(card.text()).toContain(result);
+    expect(card.container.querySelector("button")).toBeNull();
   });
 
   it("turns the buttons off without a connection and with old data", async () => {
@@ -467,6 +491,52 @@ describe("ConstitutionProposalCard", () => {
     );
     expect(card.button(APPLY).disabled).toBe(true);
     expect(card.button("Discard").disabled).toBe(true);
+  });
+
+  it("keeps Apply off above the composer until the last line was on the screen", async () => {
+    using card = await setup(proposalItem(), { maxHeight: 400 });
+    const scrollTo = vi.fn();
+    mocks.scroll.ref!.current = { scrollTo };
+    const measure = (view: number, content: number) =>
+      act(async () => {
+        mocks.scroll.onLayout!({ nativeEvent: { layout: { height: view } } });
+        mocks.scroll.onContentSizeChange!(300, content);
+      });
+    const scroll = (y: number) =>
+      act(async () =>
+        mocks.scroll.onScroll!({
+          nativeEvent: {
+            contentOffset: { y },
+            contentSize: { height: 900 },
+            layoutMeasurement: { height: 250 },
+          },
+        }),
+      );
+    await measure(250, 900);
+    await scroll(300);
+    expect(card.button(APPLY).disabled).toBe(true);
+    expect(card.text()).toContain("Read to the last line. Then you can apply it.");
+    await scroll(650);
+    await scroll(0);
+    expect(card.button(APPLY).disabled).toBe(false);
+
+    await card.publish(proposalItem({ revision: 2 as never }));
+    expect(card.button(APPLY).disabled).toBe(true);
+    expect(scrollTo).toHaveBeenCalledWith({ y: 0, animated: false });
+    await measure(250, 200);
+    expect(card.button(APPLY).disabled).toBe(false);
+  });
+
+  it("shows the text field and Send when the keyboard takes room", async () => {
+    using card = await setup(proposalItem(), { maxHeight: 400 });
+    const scrollToEnd = vi.fn();
+    await card.tap("Change it");
+    mocks.scroll.ref!.current = { scrollToEnd };
+    await act(async () => mocks.scroll.onLayout!({ nativeEvent: { layout: { height: 200 } } }));
+    expect(scrollToEnd).not.toHaveBeenCalled();
+    await act(async () => card.container.querySelector("textarea")!.focus());
+    await act(async () => mocks.scroll.onLayout!({ nativeEvent: { layout: { height: 120 } } }));
+    expect(scrollToEnd).toHaveBeenCalledTimes(2);
   });
 
   it.each([

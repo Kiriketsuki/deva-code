@@ -35,9 +35,10 @@ import {
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useQueueItemsLocked, useSpokenOnce } from "./useQueueItemCommand";
 
-const FOLDED_LINES = 12;
+const FOLDED_LINES = 30;
 /** Bounds the lines that one tap mounts. */
 const LINE_STEP = 200;
+const END_TOLERANCE = 8;
 /** Above this text size the buttons need the height of the change, so all of it scrolls. */
 const PINNED_MAX_FONT_SCALE = 1.3;
 
@@ -139,6 +140,8 @@ function ClosedProposal(props: {
                 gt`Ended`,
                 gt`Nobody applied this proposal in time, or one of the threads closed. Nothing was saved.`,
               ];
+  // The helper still works, so the person stays here for its next proposal.
+  const continues = chosenOptionId === "change" || chosenOptionId === "outdated";
   useSpokenOnce(`${props.item.id}:closed`, [result, reason].filter(Boolean).join(". "));
   return (
     <>
@@ -175,7 +178,7 @@ function ClosedProposal(props: {
           </Text>
         </View>
       ) : null}
-      {props.onOpenTarget ? (
+      {props.onOpenTarget && !continues ? (
         <Button
           size="large"
           tone="text"
@@ -257,10 +260,20 @@ function ProposalCard({
   const newer = open && version !== firstVersion;
 
   const [guard] = useState(() => createMergeActionTapGuard());
-  // oxlint-disable-next-line deva/no-unreasoned-state-sync -- starts the imperative timer of the tap guard when the shown proposal changes
-  useLayoutEffect(() => guard.syncKeys(version), [guard, version]);
   const layoutRef = useRef<{ readonly height: number; readonly y: number } | null>(null);
   const scrollRef = useRef<ScrollViewInstance>(null);
+  // oxlint-disable-next-line deva/no-unreasoned-state-sync -- starts the imperative timer of the tap guard and shows the start of a newer proposal
+  useLayoutEffect(() => {
+    guard.syncKeys(version);
+    scrollRef.current?.scrollTo({ y: 0, animated: false });
+  }, [guard, version]);
+  // The buttons stay under the scrolling change, so the end of the change can be out of sight.
+  const pinned = maxHeight !== undefined && !work.editing && fontScale <= PINNED_MAX_FONT_SCALE;
+  const [heights, setHeights] = useState({ view: 0, content: 0 });
+  const [endSeen, setEndSeen] = useState<string | null>(null);
+  const linesKey = `${version}:${shown}`;
+  const fits = heights.content > 0 && heights.content <= heights.view + END_TOLERANCE;
+  const unread = left > 0 || (pinned && !fits && endSeen !== linesKey);
   const focused = useRef(false);
 
   const { command } = work;
@@ -299,10 +312,13 @@ function ProposalCard({
       if (guard.allowPressAction(undefined, layoutGuard?.isBlocked())) decide(choice);
     },
   });
+  const revealEditor = () => {
+    if (focused.current) scrollRef.current?.scrollToEnd({ animated: false });
+  };
   const setFocused = (next: boolean) => {
     focused.current = next;
     onInputFocusChange?.(next);
-    if (next) scrollRef.current?.scrollToEnd({ animated: false });
+    revealEditor();
   };
 
   const title = proposal.targetTitle;
@@ -408,9 +424,9 @@ function ProposalCard({
         editor
       ) : (
         <>
-          {left > 0 ? (
+          {unread ? (
             <Text textRole="footnote" className="text-foreground-secondary">
-              {gt`Show all lines first. Then you can apply them.`}
+              {gt`Read to the last line. Then you can apply it.`}
             </Text>
           ) : null}
           <View className="flex-row flex-wrap items-center justify-between gap-2">
@@ -420,7 +436,7 @@ function ProposalCard({
               label={gt`Apply`}
               accessibilityLabel={gt`Apply the new text to ${{ title }}`}
               loading={running && command.choice === "apply"}
-              disabled={off || left > 0}
+              disabled={off || unread}
               {...guarded("apply")}
             />
             <Button
@@ -446,7 +462,6 @@ function ProposalCard({
       )}
     </View>
   );
-  const pinned = !work.editing && fontScale <= PINNED_MAX_FONT_SCALE;
   return (
     <View
       className={cn(
@@ -490,8 +505,19 @@ function ProposalCard({
             contentContainerClassName="gap-2"
             keyboardShouldPersistTaps="handled"
             nestedScrollEnabled
-            onContentSizeChange={() => {
-              if (focused.current) scrollRef.current?.scrollToEnd({ animated: false });
+            scrollEventThrottle={100}
+            onLayout={({ nativeEvent: { layout } }) => {
+              setHeights((latest) => ({ ...latest, view: layout.height }));
+              // The keyboard takes room after the focus.
+              revealEditor();
+            }}
+            onContentSizeChange={(_width, content) => {
+              setHeights((latest) => ({ ...latest, content }));
+              revealEditor();
+            }}
+            onScroll={({ nativeEvent: { contentOffset, contentSize, layoutMeasurement } }) => {
+              const end = contentOffset.y + layoutMeasurement.height;
+              if (end >= contentSize.height - END_TOLERANCE) setEndSeen(linesKey);
             }}
           >
             {body}
