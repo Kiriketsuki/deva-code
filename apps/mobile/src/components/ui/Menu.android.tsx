@@ -17,6 +17,7 @@ export function Menu(props: MenuProps) {
         {(open) =>
           cloneElement(child, {
             onLongPress: () => {
+              if (props.canOpen?.() === false) return;
               void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
               open();
             },

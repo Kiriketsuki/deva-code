@@ -12,6 +12,7 @@ type NativeProps = {
   accessibilityLabel?: string;
   disabled?: boolean;
   onPressIn?: () => void;
+  onPressOut?: () => void;
   onPress?: () => void;
 };
 type MenuItem = { id: string; title: string; attributes?: { disabled?: boolean } };
@@ -36,6 +37,7 @@ vi.mock("react-native", () => ({
       aria-label={props.accessibilityLabel}
       disabled={props.disabled}
       onMouseDown={props.onPressIn}
+      onMouseUp={props.onPressOut}
       onClick={(event) => {
         event.stopPropagation();
         props.onPress?.();
@@ -106,10 +108,18 @@ vi.mock("../../components/ui/Menu", () => ({
   Menu: (props: {
     children: ReactNode;
     actions: MenuItem[];
+    canOpen: () => boolean;
     onPressAction: (event: { nativeEvent: { event: string } }) => void;
   }) => (
     <div>
       {props.children}
+      <button
+        type="button"
+        data-long-press
+        onClick={(event) =>
+          event.currentTarget.setAttribute("data-opened", String(props.canOpen()))
+        }
+      />
       {props.actions.map(({ id, title, attributes }) => (
         <button
           key={id}
@@ -195,7 +205,16 @@ const sendNow = (id: string) =>
   row(id).querySelector<HTMLElement>('[aria-label^="Send now, queued message"]')!;
 const press = (button: HTMLElement) =>
   act(async () => button.dispatchEvent(new MouseEvent("mousedown", { bubbles: true })));
-const release = (button: HTMLElement) => act(async () => button.click());
+// React Native ends the touch first and then reports the press.
+const release = (button: HTMLElement) =>
+  act(async () => {
+    button.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+    button.click();
+  });
+const scrollAway = (button: HTMLElement) =>
+  act(async () => button.dispatchEvent(new MouseEvent("mouseup", { bubbles: true })));
+const menu = (id: string, entry: string) =>
+  row(id).querySelector<HTMLElement>(`[data-menu="${entry}"]`)!;
 const sentRuns = () => mocks.promote.mock.calls.map(([call]) => call.input.queuedRunId);
 
 beforeEach(async () => {
@@ -231,8 +250,39 @@ it("counts all waiting messages and draws only the rows of the list", () => {
 });
 
 it("moves the last drawn row past a row that is not drawn", async () => {
-  await release(row("12").querySelector<HTMLElement>('[data-menu="moveDown"]')!);
+  await release(menu("12", "moveDown"));
   expect(mocks.reorder.mock.calls[0]![0].input).toMatchObject({ runId: "12", beforeRunId: "14" });
+});
+
+it("moves the first drawn row past a row that is not drawn", async () => {
+  mocks.firstDrawn = 100;
+  await show(queueOf(range(1, 499)));
+  await release(menu("101", "moveUp"));
+  expect(mocks.reorder.mock.calls[0]![0].input).toMatchObject({ runId: "101", beforeRunId: "100" });
+});
+
+it("takes the next action after a blocked touch became a scroll", async () => {
+  await show(queueOf(range(2, 500)));
+  await press(sendNow("3"));
+  await scrollAway(sendNow("3"));
+  now += 1000;
+  // A screen reader acts without a touch.
+  await act(async () => sendNow("3").click());
+  expect(sentRuns()).toEqual(["3"]);
+  await release(menu("3", "remove"));
+  expect(mocks.cancel).toHaveBeenCalledTimes(1);
+});
+
+it("keeps the menu closed for a touch that started while rows moved", async () => {
+  const longPress = () => row("3").querySelector<HTMLElement>("[data-long-press]")!;
+  await show(queueOf(range(2, 500)));
+  await press(sendNow("3"));
+  now += 600;
+  await act(async () => longPress().click());
+  expect(longPress().dataset["opened"]).toBe("false");
+  await scrollAway(sendNow("3"));
+  await act(async () => longPress().click());
+  expect(longPress().dataset["opened"]).toBe("true");
 });
 
 it("sends the pressed message when rows leave while the finger is down", async () => {
@@ -257,7 +307,7 @@ it("ignores a touch that starts just after rows moved, and takes the next one", 
 
 it("ignores a menu entry that moved under the finger", async () => {
   await show(queueOf(range(2, 500)));
-  await release(row("3").querySelector<HTMLElement>('[data-menu="remove"]')!);
+  await release(menu("3", "remove"));
   expect(mocks.cancel).not.toHaveBeenCalled();
 });
 

@@ -387,6 +387,9 @@
   "b2ee3326012b1970": "Several events arrived",
   "39e6fff4f88022a4": [["count"], " events arrived"],
   "5c3c8ff0a512d251": "A wait ended",
+  "14d68f10b947fc26": "A merge request has a result",
+  "041d01cbdefdaea4": ["The merge of pull request #", ["number"], " has a result"],
+  "8b071863e4338f28": "An event arrived",
   "fdd298e5952bda51": "Answer the question to edit queued messages",
   "bd67aaef2446ae02": [["environment"], " could not load the list"],
   "e6b3539621aa12ea": [

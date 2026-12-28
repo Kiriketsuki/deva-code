@@ -1,4 +1,4 @@
-import type { MessageEnvelope } from "@deva/contracts";
+import { OrchestrationBusEventType, type MessageEnvelope } from "@deva/contracts";
 import { mSource } from "gt-i18n";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -53,9 +53,63 @@ describe("queuedEventText", () => {
     expect(queuedEventText(batch, "Own thread", mSource)).toBe("3 events arrived");
   });
 
-  it("leaves messages and unknown events alone", () => {
+  // Each `eventType` that the server puts on a message, besides the types of the event bus.
+  const SERVER_EVENTS = [
+    "event_bus.batch",
+    "governance_merge_result",
+    "needs_you_gate",
+    "thread.launch_completed",
+  ];
+
+  it.each([...OrchestrationBusEventType.literals, ...SERVER_EVENTS, "new.type", "toString"])(
+    "shows a clear text without an ID for %s",
+    (type) => {
+      const text = `The thread ${id} did something in run:${id}:1. Read it with threadId ${id}.`;
+      for (const title of [null, id, "Sample build"]) {
+        const shown = queuedEventText(event(type, text), title, mSource);
+        expect(shown).toMatch(/^(A |An |Several |Sample build )/);
+        expect(shown).not.toMatch(/mcp:|run:/);
+      }
+    },
+  );
+
+  it("knows every type of the event bus", () => {
+    const unknown = queuedEventText(event("new.type", ""), null, mSource);
+    for (const type of OrchestrationBusEventType.literals)
+      expect(queuedEventText(event(type, ""), null, mSource)).not.toBe(unknown);
+  });
+
+  it("names the thread that a launch started", () => {
+    const text = `The thread you launched, ${id}, ended: completed. Read it with threadId ${id}.`;
+    const launched = event("thread.launch_completed", text);
+    expect(queuedEventThreadId(launched)).toBe(id);
+    expect(queuedEventText(launched, "Sample build", mSource)).toBe("Sample build ended its turn");
+  });
+
+  it("names the pull request of a merge result", () => {
+    const text = `The merge of pull request #12 for approval ${id} is done.`;
+    expect(queuedEventText(event("governance_merge_result", text), null, mSource)).toBe(
+      "The merge of pull request #12 has a result",
+    );
+  });
+
+  it("cuts a long title and keeps what happened", () => {
+    const title = "Review: a very long name of a sample thread 😀 with more words";
+    expect(queuedEventText(ended, title, mSource, 24)).toBe(
+      "Review: a very long nam… ended its turn",
+    );
+    expect(queuedEventText(ended, title, mSource)).toBe(`${title} ended its turn`);
+  });
+
+  it.each(["scheduled_task", "session_message", "workflow_step"])(
+    "keeps the written text of %s",
+    (type) => {
+      expect(queuedEventText(event(type, "Check the build"), null, mSource)).toBeNull();
+    },
+  );
+
+  it("leaves messages alone", () => {
     expect(queuedEventText({ text: "Hello" }, null, mSource)).toBeNull();
-    expect(queuedEventText(event("toString", "Hello"), null, mSource)).toBeNull();
     const human = { text: "Hello", envelope: { origin: "human", channel: "web" } as const };
     expect(queuedEventText(human, null, mSource)).toBeNull();
     expect(queuedEventThreadId(human)).toBeNull();

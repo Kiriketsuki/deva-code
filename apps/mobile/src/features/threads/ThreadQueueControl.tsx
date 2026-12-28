@@ -79,6 +79,10 @@ import {
 const REMOVE_ACTION_WIDTH = 76;
 const THUMBNAIL_LIMIT = 3;
 const QUEUE_ROW_ESTIMATED_HEIGHT = 61;
+// With this limit the end of the sentence stays on the screen, also with large text.
+const EVENT_LINES = 3;
+const EVENT_TITLE_LIMIT = 40;
+const VIEWABILITY_CONFIG = { viewAreaCoveragePercentThreshold: 0 };
 const EMPTY_QUEUED_COUNT_ATOM = Atom.make(0).pipe(
   Atom.withLabel("mobile-thread-queue-count:empty"),
 );
@@ -189,7 +193,7 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
   const busyRef = useRef(false);
   const movedRunId = useRef<RunId | null>(null);
   const visibleRunIds = useRef<ReadonlyArray<RunId>>([]);
-  const touchAllowed = useRef(true);
+  const blockedRunId = useRef<RunId | null>(null);
   const [tapGuard] = useState(() =>
     createMergeActionTapGuard(nowForMergeGuard() - MERGE_ACTION_SETTLE_MS),
   );
@@ -292,12 +296,6 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
     }
   };
 
-  // A screen reader acts without a touch, so each touch answers for one action only.
-  const afterTouch = (action: () => void) => {
-    const allowed = touchAllowed.current;
-    touchAllowed.current = true;
-    if (allowed) action();
-  };
   const queue: QueueRowContext = {
     environmentId: target.environmentId,
     workflow,
@@ -307,15 +305,20 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
     resuming,
     editBlockedReason,
     editingRunId: editing?.runId ?? null,
-    onTouch: () => {
-      touchAllowed.current = !tapGuard.isBlocked();
+    touch: {
+      isMoving: () => tapGuard.isBlocked(),
+      isBlocked: (runId) => blockedRunId.current === runId,
+      onStart: (runId) => {
+        blockedRunId.current = tapGuard.isBlocked() ? runId : null;
+      },
+      // React Native reports the end of a touch before its press, so the press still sees the block.
+      onEnd: (runId) =>
+        queueMicrotask(() => {
+          if (blockedRunId.current === runId) blockedRunId.current = null;
+        }),
     },
-    onAction: (runId, action) => afterTouch(() => void act(runId, action)),
-    // An open menu moves with its row, so its entries can move under the finger too.
-    onMenuAction: (runId, action) => {
-      if (!tapGuard.isBlocked()) afterTouch(() => void act(runId, action));
-    },
-    onPreview: (source) => afterTouch(() => setPreviewFile(source)),
+    onAction: (runId, action) => void act(runId, action),
+    onPreview: setPreviewFile,
   };
 
   const header = (
@@ -384,6 +387,7 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
         // The list stays where it is when the person moves a row. It does not follow that row.
         shouldRestorePosition: (entry) => entry.run.id !== movedRunId.current,
       }}
+      viewabilityConfig={VIEWABILITY_CONFIG}
       onViewableItemsChanged={({ viewableItems }: OnViewableItemsChangedInfo<QueuedThreadRun>) => {
         const ids = viewableItems.map(({ item }) => item.run.id);
         // The list reports the new rows before the layout effect compares them with the old ones.
@@ -422,6 +426,8 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
   );
 }
 
+type TouchProps = { readonly onPressIn: () => void; readonly onPressOut: () => void };
+
 interface QueueRowContext {
   readonly environmentId: EnvironmentId;
   readonly workflow: ThreadQueueWorkflowState | null;
@@ -431,9 +437,15 @@ interface QueueRowContext {
   readonly resuming: boolean;
   readonly editBlockedReason: string | null;
   readonly editingRunId: RunId | null;
-  readonly onTouch: () => void;
+  readonly touch: {
+    /** Rows moved a moment ago, so a finger can be on a row that the person did not aim at. */
+    readonly isMoving: () => boolean;
+    /** The touch on this row started while rows moved. */
+    readonly isBlocked: (runId: RunId) => boolean;
+    readonly onStart: (runId: RunId) => void;
+    readonly onEnd: (runId: RunId) => void;
+  };
   readonly onAction: (runId: RunId, action: QueueAction) => void;
-  readonly onMenuAction: (runId: RunId, action: QueueAction) => void;
   readonly onPreview: (source: FilePreviewSource) => void;
 }
 
@@ -466,17 +478,26 @@ function QueueRow(props: {
     isEditing: queue.editingRunId === run.id,
     text: withoutVoiceReferences(text, context, attachments),
   });
+  const eventText = message ? queuedEventText(message, eventThread?.title, m) : null;
   const title =
-    (message && queuedEventText(message, eventThread?.title, m)) ||
+    eventText ||
     controls.displayText ||
     (attachments.length > 0 ? gt`Attachments` : gt`Queued message`);
+  const act = (action: QueueAction) => queue.onAction(run.id, action);
+  const touchProps = {
+    onPressIn: () => queue.touch.onStart(run.id),
+    onPressOut: () => queue.touch.onEnd(run.id),
+  };
+  const afterTouch = (action: () => void) => () => {
+    if (!queue.touch.isBlocked(run.id)) action();
+  };
   return (
     <View className="flex-row items-center bg-sheet">
       <QueueRowSwipeable
         enabled={controls.canDismiss}
         background={theme["--color-sheet"]}
-        onTouch={queue.onTouch}
-        onRemove={() => queue.onAction(run.id, "remove")}
+        isMoving={queue.touch.isMoving}
+        onRemove={() => act("remove")}
       >
         <View className="mx-5 flex-row items-center border-b border-border">
           <Menu
@@ -514,9 +535,11 @@ function QueueRow(props: {
                 attributes: { disabled: !controls.canDismiss, destructive: true },
               },
             ]}
-            onPressAction={({ nativeEvent }) =>
-              queue.onMenuAction(run.id, nativeEvent.event as QueueAction)
-            }
+            canOpen={() => !queue.touch.isBlocked(run.id)}
+            onPressAction={({ nativeEvent }) => {
+              // An open menu moves with its row, so its entries can move under the finger too.
+              if (!queue.touch.isMoving()) act(nativeEvent.event as QueueAction);
+            }}
           >
             <Pressable
               accessibilityRole="button"
@@ -527,15 +550,15 @@ function QueueRow(props: {
                   : (queue.editBlockedReason ?? undefined)
               }
               disabled={!controls.canEdit}
-              onPressIn={queue.onTouch}
-              onPress={() => queue.onAction(run.id, "edit")}
+              {...touchProps}
+              onPress={afterTouch(() => act("edit"))}
               className="min-h-14 flex-row items-center gap-2.5 py-2.5 active:opacity-70"
             >
               <QueueAttachmentThumbnails
                 environmentId={queue.environmentId}
                 attachments={attachments}
-                onTouch={queue.onTouch}
-                onPressPreview={queue.onPreview}
+                touchProps={touchProps}
+                onPressPreview={(source) => afterTouch(() => queue.onPreview(source))()}
               />
               <View className="min-w-0 flex-1 gap-0.5">
                 {message ? (
@@ -545,9 +568,11 @@ function QueueRow(props: {
                   className={
                     controls.isEditing ? "text-sm text-foreground-muted" : "text-sm text-foreground"
                   }
-                  numberOfLines={1}
+                  numberOfLines={eventText === null ? 1 : EVENT_LINES}
                 >
-                  {title}
+                  {(message &&
+                    queuedEventText(message, eventThread?.title, m, EVENT_TITLE_LIMIT)) ??
+                    title}
                 </Text>
               </View>
               {controls.isEditing ? (
@@ -565,8 +590,8 @@ function QueueRow(props: {
               accessibilityRole="button"
               accessibilityLabel={gt`Send now, queued message ${{ number: index + 1 }}`}
               disabled={!controls.canSend}
-              onPressIn={queue.onTouch}
-              onPress={() => queue.onAction(run.id, "steer")}
+              {...touchProps}
+              onPress={afterTouch(() => act("steer"))}
               className="shrink-0 justify-center self-stretch pl-4 active:opacity-70 disabled:opacity-40"
             >
               <View className="min-h-9 flex-row items-center gap-1.5 rounded-full bg-primary px-4">
@@ -590,11 +615,15 @@ function QueueRow(props: {
 function QueueRowSwipeable(props: {
   readonly enabled: boolean;
   readonly background: string;
-  readonly onTouch: () => void;
+  readonly isMoving: () => boolean;
   readonly onRemove: () => void;
   readonly children: React.ReactNode;
 }) {
   const swipeableRef = useRef<SwipeableMethods | null>(null);
+  const touchBlocked = useRef(false);
+  const onTouch = () => {
+    touchBlocked.current = props.isMoving();
+  };
   const gt = useGT();
   const m = useMessages();
   return (
@@ -608,22 +637,21 @@ function QueueRowSwipeable(props: {
       failOffsetY={[-12, 12]}
       containerStyle={{ backgroundColor: props.background, flex: 1 }}
       childrenContainerStyle={{ backgroundColor: props.background }}
-      onSwipeableOpenStartDrag={props.onTouch}
+      onSwipeableOpenStartDrag={onTouch}
       onSwipeableOpen={(direction) => {
         // oxlint-disable-next-line typescript/no-unsafe-enum-comparison -- SwipeDirection.RIGHT is the string "right" at runtime, and comparing the literal avoids a runtime import of the enum from the library's internal props module
         if (direction !== "right") return;
         swipeableRef.current?.close();
-        props.onRemove();
+        if (!touchBlocked.current) props.onRemove();
       }}
       renderRightActions={() => (
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={m(REMOVE_QUEUED_MESSAGE_ACCESSIBILITY_LABEL)}
           disabled={!props.enabled}
-          onPressIn={props.onTouch}
           onPress={() => {
             swipeableRef.current?.close();
-            props.onRemove();
+            if (!props.isMoving()) props.onRemove();
           }}
           className="items-center justify-center bg-danger active:opacity-70 disabled:opacity-40"
           style={{ width: REMOVE_ACTION_WIDTH }}
@@ -643,7 +671,7 @@ function QueueRowSwipeable(props: {
 function QueueAttachmentThumbnails(props: {
   readonly environmentId: EnvironmentId;
   readonly attachments: ReadonlyArray<ChatAttachment>;
-  readonly onTouch: () => void;
+  readonly touchProps: TouchProps;
   readonly onPressPreview: (source: FilePreviewSource) => void;
 }) {
   const images = props.attachments.filter((attachment) => attachment.mimeType.startsWith("image/"));
@@ -665,7 +693,7 @@ function QueueAttachmentThumbnails(props: {
             left: index === 0 ? 12 : 2,
             right: index === shown.length - 1 && overflow === 0 ? 12 : 2,
           }}
-          onPressIn={props.onTouch}
+          touchProps={props.touchProps}
           onPress={() =>
             props.onPressPreview({
               ...queueImagePreview(props.environmentId, attachment),
@@ -716,7 +744,7 @@ function QueueAttachmentThumbnail(props: {
   readonly environmentId: EnvironmentId;
   readonly attachment: ChatAttachment;
   readonly hitSlop: Insets;
-  readonly onPressIn: () => void;
+  readonly touchProps: TouchProps;
   readonly onPress: () => void;
 }) {
   const resource = queueAttachmentResource(props.attachment);
@@ -728,7 +756,7 @@ function QueueAttachmentThumbnail(props: {
       accessibilityRole="imagebutton"
       accessibilityLabel={gt`Open ${{ name: props.attachment.name }}`}
       hitSlop={props.hitSlop}
-      onPressIn={props.onPressIn}
+      {...props.touchProps}
       onPress={props.onPress}
       className="active:opacity-70"
     >
