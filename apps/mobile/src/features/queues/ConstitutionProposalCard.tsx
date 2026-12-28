@@ -505,7 +505,8 @@ function ProposalCard({
             contentContainerClassName="gap-2"
             keyboardShouldPersistTaps="handled"
             nestedScrollEnabled
-            scrollEventThrottle={100}
+            // From 17 ms on, Android drops events, and the end of the scroll can be one of them.
+            scrollEventThrottle={16}
             onLayout={({ nativeEvent: { layout } }) => {
               setHeights((latest) => ({ ...latest, view: layout.height }));
               // The keyboard takes room after the focus.

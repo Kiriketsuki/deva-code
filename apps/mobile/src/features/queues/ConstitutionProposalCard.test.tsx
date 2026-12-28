@@ -36,6 +36,7 @@ const mocks = vi.hoisted(() => ({
     onLayout?: (event: object) => void;
     onContentSizeChange?: (width: number, height: number) => void;
     onScroll?: (event: object) => void;
+    scrollEventThrottle?: number;
   },
 }));
 
@@ -512,6 +513,7 @@ describe("ConstitutionProposalCard", () => {
           },
         }),
       );
+    expect(mocks.scroll.scrollEventThrottle).toBeLessThan(17);
     await measure(250, 900);
     await scroll(300);
     expect(card.button(APPLY).disabled).toBe(true);
