@@ -879,7 +879,26 @@ export const layer: Layer.Layer<
                         usageLimitResets.resetAt(input.event.driver, endpoint, model),
                       ),
                     );
-              const failure = hubResetAt === null ? reported : { ...reported, resetAt: hubResetAt };
+              const dated = hubResetAt === null ? reported : { ...reported, resetAt: hubResetAt };
+              const isAhead = (at?: string | null) =>
+                Date.parse(at ?? "") > DateTime.toEpochMillis(occurredAt);
+              const credits = dated.quotaKind === "credits_exhausted";
+              // An early start that is refused without a usable reset keeps the told one.
+              const told = yield* Effect.gen(function* () {
+                if (dated.class !== "usage_limit" || (isAhead(dated.resetAt) && !credits)) return;
+                const { limitRecovery } = yield* projections.getThread(input.threadId);
+                if (!limitRecovery?.quotaReturnedAt || !isAhead(limitRecovery.resetAt)) return;
+                const { runs } = yield* projections.getThreadRecords(input.threadId, ["runs"], {
+                  runIds: input.runId ? [input.runId, limitRecovery.runId] : [],
+                });
+                const isEarlyStart =
+                  runs.some((r) => r.usageLimitContinuationOfRunId === limitRecovery.runId) &&
+                  runs.every((r) => r.providerInstanceId === input.providerInstanceId);
+                return isEarlyStart ? limitRecovery.resetAt : undefined;
+              }).pipe(Effect.orElseSucceed(() => undefined));
+              // Empty credits never end by themselves, but the window with the told time does.
+              const quotaKind = credits ? "quota_window_exhausted" : dated.quotaKind;
+              const failure = told === undefined ? dated : { ...dated, quotaKind, resetAt: told };
               return [
                 ...ended,
                 yield* makeDomainEvent(input, {

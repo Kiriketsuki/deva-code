@@ -1,6 +1,7 @@
 import {
   type EnvironmentId,
   type ModelSelection,
+  type OrchestrationV2LimitRecovery,
   type ServerSettings,
   type ProjectId,
   resolveProjectProviderInstanceEnabled,
@@ -33,6 +34,16 @@ export function planUsageWindows(
   return driver === "codex" && windows.some(({ id }) => id === "primary" || id === "secondary")
     ? windows.filter(({ id }) => id !== "individual")
     : windows;
+}
+
+/** The told reset, or the earlier time when the server saw the quota back after this failure. */
+export function limitEndsAt<Reset extends string | null>(
+  resetAt: Reset,
+  failedAtMs: number,
+  recovery: Pick<OrchestrationV2LimitRecovery, "quotaReturnedAt"> | null | undefined,
+): Reset | string {
+  const returnedAt = recovery?.quotaReturnedAt;
+  return returnedAt !== undefined && Date.parse(returnedAt) > failedAtMs ? returnedAt : resetAt;
 }
 
 const SCOPED_WINDOW_PREFIX = "seven_day_";

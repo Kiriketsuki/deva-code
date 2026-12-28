@@ -1,5 +1,7 @@
 import { expect, it } from "@effect/vitest";
 import {
+  DEFAULT_QUOTA_CRUNCH_POLICY,
+  RunId,
   ThreadId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -8,6 +10,7 @@ import {
   type ServerProviderUsageLimits,
   type UsageLimitSourceSnapshot,
 } from "@deva/contracts";
+import { applyUsageLimitsUpdate } from "@deva/provider-core/server/usageLimits";
 import { makeThread } from "../../testkit/PersistenceFixtures.ts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -17,6 +20,7 @@ import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import { quotaObservation } from "../orchestration-v2/usageLimitRecovery.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as UsageLimitSources from "./UsageLimitSources.ts";
 import * as QuotaHealthService from "./QuotaHealthService.ts";
@@ -453,3 +457,244 @@ it.effect("bounds the header and omits unknown and disabled providers", () =>
     ),
   ),
 );
+
+const model = "gpt-5.5";
+const before = "2025-12-31T23:59:59.000Z";
+const after = "2026-01-01T00:00:01.000Z";
+const at = (time: string, usedPercent: number, windowId = "primary", resets = resetsAt) => ({
+  checkedAt: time,
+  windows: [{ ...windowFor(usedPercent, windowId), resetsAt: resets }],
+});
+const direct = (
+  usageLimits?: ServerProviderUsageLimits,
+  auth: Partial<ServerProvider["auth"]> = { email: "user@example.test", workspaceId: "one" },
+): ServerProvider => ({
+  ...provider(usageLimits),
+  auth: { status: "authenticated", ...auth },
+});
+const viaHub: ServerProvider = {
+  ...provider(),
+  auth: { status: "authenticated", endpoint },
+};
+const grouped = (time: string, usedPercent: number, windowId: string): ServerProvider => ({
+  ...direct(at(time, usedPercent, windowId)),
+  driver: ProviderDriverKind.make("antigravity"),
+});
+const pool = (...accounts: Array<ServerProviderUsageLimits & { models?: string[] }>) => {
+  const source = hub(...accounts);
+  return {
+    ...source,
+    accounts: source.accounts.map((account, i) => ({ ...account, models: accounts[i]?.models })),
+  };
+};
+const laterReset = "2026-01-01T09:00:00.000Z";
+const lasting = (time: string, usedPercent: number, windowDurationMins: number) => ({
+  checkedAt: time,
+  windows: [{ ...windowFor(usedPercent), windowDurationMins }],
+});
+const spent = direct(at(before, 100));
+
+interface Reading {
+  readonly provider: ServerProvider;
+  readonly hub?: UsageLimitSourceSnapshot;
+}
+it.effect.each<{
+  name: string;
+  returned: boolean;
+  first: Reading;
+  next: Reading;
+  model?: string;
+  signal?: true;
+}>([
+  {
+    name: "a new healthy reading",
+    returned: true,
+    first: { provider: spent },
+    next: { provider: direct(at(after, 10)) },
+  },
+  {
+    name: "no new reading",
+    returned: false,
+    first: { provider: spent },
+    next: { provider: direct() },
+  },
+  {
+    name: "an old healthy reading",
+    returned: false,
+    first: { provider: spent },
+    next: { provider: direct(at(checkedAt, 10)) },
+  },
+  {
+    name: "a new low reading",
+    returned: false,
+    first: { provider: spent },
+    next: { provider: direct(at(after, 95)) },
+  },
+  {
+    name: "a token tick on an old reading",
+    returned: false,
+    first: { provider: spent },
+    next: {
+      provider: direct(
+        applyUsageLimitsUpdate({
+          previous: at(before, 80),
+          update: { windows: [windowFor(5)] },
+          checkedAt: after,
+        }),
+      ),
+    },
+  },
+  {
+    name: "a new reading without the window that ran out",
+    returned: false,
+    first: { provider: direct(at(before, 100, "secondary")) },
+    next: { provider: direct(at(after, 10, "primary")) },
+  },
+  {
+    name: "an update that adds the window after a complete reading without it",
+    returned: false,
+    first: { provider: direct(at(before, 100, "secondary")) },
+    next: {
+      provider: direct(
+        applyUsageLimitsUpdate({
+          previous: at(after, 10),
+          update: { windows: [windowFor(5, "secondary")] },
+          checkedAt: "2026-01-01T00:00:02.000Z",
+        }),
+      ),
+    },
+  },
+  {
+    name: "a shorter window in the same slot",
+    returned: false,
+    first: { provider: direct(lasting(before, 100, 10_080)) },
+    next: { provider: direct(lasting(after, 10, 300)) },
+  },
+  {
+    name: "a reading exactly at the threshold",
+    returned: true,
+    first: { provider: spent },
+    next: { provider: direct(at(after, 100 - DEFAULT_QUOTA_CRUNCH_POLICY.thresholdPct)) },
+  },
+  {
+    name: "another login",
+    returned: false,
+    first: { provider: spent },
+    next: { provider: direct(at(after, 10), { email: "other@example.test", workspaceId: "one" }) },
+  },
+  {
+    name: "another workspace",
+    returned: false,
+    first: { provider: spent },
+    next: { provider: direct(at(after, 10), { email: "user@example.test", workspaceId: "two" }) },
+  },
+  {
+    name: "a login without a name",
+    returned: false,
+    first: { provider: direct(at(before, 100), {}) },
+    next: { provider: direct(at(after, 10), {}) },
+  },
+  {
+    name: "a told time that no window has",
+    returned: false,
+    first: { provider: direct(at(before, 100, "primary", laterReset)) },
+    next: { provider: direct(at(after, 10)) },
+  },
+  {
+    name: "a failure signal beside a new healthy reading",
+    returned: false,
+    first: { provider: spent },
+    next: { provider: direct(at(after, 10)) },
+    signal: true,
+  },
+  {
+    name: "a reading of the own model group",
+    returned: true,
+    first: { provider: grouped(before, 100, "gemini-primary") },
+    next: { provider: grouped(after, 10, "gemini-primary") },
+    model: "gemini-3-pro",
+  },
+  {
+    name: "a reading of another model group",
+    returned: false,
+    first: { provider: grouped(before, 100, "gemini-primary") },
+    next: { provider: grouped(after, 10, "3p-primary") },
+    model: "gemini-3-pro",
+  },
+  {
+    name: "a model without a group",
+    returned: false,
+    first: { provider: grouped(before, 100, "3p-primary") },
+    next: { provider: grouped(after, 10, "3p-primary") },
+    model: "unlisted",
+  },
+  {
+    name: "a new reading of the pool account that ran out",
+    returned: true,
+    first: { provider: viaHub, hub: pool(at(before, 100), at(before, 30, "primary", laterReset)) },
+    next: { provider: viaHub, hub: pool(at(after, 10), at(before, 30, "primary", laterReset)) },
+  },
+  {
+    name: "a new reading of another pool account",
+    returned: false,
+    first: { provider: viaHub, hub: pool(at(before, 100), at(before, 30, "primary", laterReset)) },
+    next: { provider: viaHub, hub: pool(at(before, 10), at(after, 10, "primary", laterReset)) },
+  },
+  {
+    name: "a new reading of a pool account for another model",
+    returned: false,
+    first: {
+      provider: viaHub,
+      hub: pool({ ...at(before, 100), models: [model] }, { ...at(before, 10), models: ["other"] }),
+    },
+    next: {
+      provider: viaHub,
+      hub: pool({ ...at(before, 10), models: [model] }, { ...at(after, 10), models: ["other"] }),
+    },
+  },
+  {
+    name: "a pool account that no longer serves the model",
+    returned: false,
+    first: { provider: viaHub, hub: pool({ ...at(before, 100), models: [model] }) },
+    next: { provider: viaHub, hub: pool({ ...at(after, 10), models: ["other"] }) },
+  },
+])("the end of a limit with $name: $returned", ({ first, next, returned, signal, ...example }) => {
+  const providers = [first.provider];
+  const hubs = first.hub ? [first.hub] : [];
+  const requested = example.model ?? model;
+  const failedAt = DateTime.makeUnsafe(checkedAt);
+  const recovery = { runId: RunId.make("run-1"), resetAt: resetsAt, autoResume: true };
+  const thread = {
+    id: ThreadId.make("limited"),
+    providerInstanceId: id,
+    status: "failed" as const,
+    lastErrorClass: "usage_limit" as const,
+    usageLimitResetAt: resetsAt,
+    latestRunId: recovery.runId,
+    latestRunCompletedAt: failedAt,
+    updatedAt: failedAt,
+    archivedAt: null,
+    settledOverride: null,
+    pendingRuntimeRequest: null,
+    snoozedUntil: null,
+  };
+  return Effect.gen(function* () {
+    yield* TestClock.setTime(Date.parse(after));
+    const health = yield* QuotaHealthService.QuotaHealthService;
+    const observe = Effect.fn("test.observe")(function* (windowIds?: ReadonlyArray<string>) {
+      return quotaObservation(
+        { ...thread, limitRecovery: { ...recovery, ...(windowIds && { windowIds }) } },
+        yield* health.limitWindows(id, requested),
+        Date.parse(checkedAt),
+        Date.parse(after),
+      );
+    });
+    const stored = yield* observe();
+    const windowIds = stored?.type === "thread.limit-recovery.observe" ? stored.windowIds : null;
+    providers[0] = next.provider;
+    if (next.hub) hubs[0] = next.hub;
+    if (signal) yield* health.recordFailureSignal(id, "credits_exhausted");
+    const proof = windowIds ? yield* observe(windowIds) : null;
+    expect(proof !== null).toBe(returned);
+  }).pipe(Effect.provide(testLayer(providers, hubs)));
+});

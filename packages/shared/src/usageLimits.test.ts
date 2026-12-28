@@ -18,6 +18,7 @@ import {
   collectLimitPools,
   elapsedShare,
   exhaustedUsageWindow,
+  limitEndsAt,
   paceOf,
   paceRemainingPercent,
   usageLimitDisplayPercent,
@@ -1316,5 +1317,17 @@ describe("sameUsageLimitCommandCoverage", () => {
     ];
     expect(sameUsageLimitCommandCoverage(withCodex, withCodexLater)).toBe(true);
     expect(sameUsageLimitCommandCoverage(withCodex, [{ ...base, accounts: [] }])).toBe(false);
+  });
+});
+
+describe("limitEndsAt", () => {
+  const resetAt = "2026-09-09T12:00:00.000Z";
+  const failedAtMs = Date.parse("2026-09-03T12:00:00.000Z");
+  it.each([
+    ["no mark", undefined, resetAt],
+    ["a mark after the failure", "2026-09-03T17:00:00.000Z", "2026-09-03T17:00:00.000Z"],
+    ["a mark from an earlier failure", "2026-09-03T11:00:00.000Z", resetAt],
+  ])("with %s", (_name, quotaReturnedAt, endsAt) => {
+    expect(limitEndsAt(resetAt, failedAtMs, { quotaReturnedAt })).toBe(endsAt);
   });
 });

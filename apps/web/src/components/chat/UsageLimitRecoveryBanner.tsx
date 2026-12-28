@@ -12,6 +12,7 @@ import { limitRecoveryOwnsSnooze } from "@deva/client-runtime/state/thread-execu
 import {
   CHATGPT_USAGE_LIMIT_CODE,
   CHATGPT_WORKSPACE_USAGE_LIMIT_CODE,
+  limitEndsAt,
 } from "@deva/shared/usageLimits";
 import { GaugeIcon } from "lucide-react";
 import { useState } from "react";
@@ -62,14 +63,12 @@ function limitRecoveryScheduleState(
     props.recovery?.runId === props.runId &&
     props.recovery.resetAt === props.resetAt &&
     props.recovery.autoResume;
+  const endsAt = limitEndsAt(props.resetAt, Date.parse(props.stoppedAt), props.recovery);
   const displayAt =
-    resumes &&
-    props.resetAt &&
-    props.snoozedUntil &&
-    Date.parse(props.snoozedUntil) > Date.parse(props.resetAt)
+    resumes && endsAt && props.snoozedUntil && Date.parse(props.snoozedUntil) > Date.parse(endsAt)
       ? props.snoozedUntil
-      : props.resetAt;
-  return { canSchedule, resumes, displayAt };
+      : endsAt;
+  return { canSchedule, resumes, displayAt, endsAt };
 }
 
 export function useUsageLimitRecoveryBannerItem(
@@ -78,9 +77,9 @@ export function useUsageLimitRecoveryBannerItem(
 ): ComposerBannerStackItem | null {
   const currentMessages = useMessages();
   const resolve = providedResolve ?? currentMessages;
-  const displayAt = props === null ? null : limitRecoveryScheduleState(props).displayAt;
-  const resetPassed = useDeadlinePassed(props === null ? null : parseEpochMs(props.resetAt));
-  const displayPassed = useDeadlinePassed(parseEpochMs(displayAt));
+  const state = props === null ? null : limitRecoveryScheduleState(props);
+  const resetPassed = useDeadlinePassed(parseEpochMs(state?.endsAt ?? null));
+  const displayPassed = useDeadlinePassed(parseEpochMs(state?.displayAt ?? null));
   if (props === null) return null;
   return usageLimitRecoveryBannerItem({ ...props, resetPassed, displayPassed }, resolve);
 }
@@ -90,18 +89,18 @@ function usageLimitRecoveryBannerItem(
   resolve: MessageResolver = mSource,
 ): ComposerBannerStackItem {
   const { runId, errorCode, resetAt, timestampFormat } = props;
-  const { canSchedule, resumes, displayAt } = limitRecoveryScheduleState(props);
-  const resetAtMs = parseEpochMs(resetAt);
+  const { canSchedule, resumes, displayAt, endsAt } = limitRecoveryScheduleState(props);
+  const resetAtMs = parseEpochMs(endsAt);
   const displayAtMs = parseEpochMs(displayAt);
   const resetPassed = props.resetPassed ?? (resetAtMs !== null && resetAtMs <= Date.now());
   const displayPassed = props.displayPassed ?? (displayAtMs !== null && displayAtMs <= Date.now());
   const workspaceLimit = errorCode === CHATGPT_WORKSPACE_USAGE_LIMIT_CODE;
   const chatGptLimit = workspaceLimit || errorCode === CHATGPT_USAGE_LIMIT_CODE;
   const recoveryActions = canSchedule ? (
-    <RecoveryActions key={`${runId}:${resetAt}`} {...props} />
+    <RecoveryActions key={`${runId}:${resetAt}`} {...props} resetPassed={resetPassed} />
   ) : null;
   const resumesUpcoming = resumes && !displayPassed;
-  const shownAt = resumesUpcoming ? displayAt : resetAt;
+  const shownAt = resumesUpcoming ? displayAt : endsAt;
   const formattedTime = shownAt
     ? formatUpcomingTimestamp(shownAt, timestampFormat, undefined, undefined, resolve)
     : null;
@@ -151,7 +150,8 @@ function usageLimitRecoveryBannerItem(
   };
 }
 
-function RecoveryActions({ runId, resetAt, recovery, snoozedUntil, onChange }: RecoveryProps) {
+function RecoveryActions(props: RecoveryProps) {
+  const { runId, resetAt, recovery, snoozedUntil, resetPassed, onChange } = props;
   const m = useMessages();
   const gt = useGT();
   const [pendingAction, setPendingAction] = useState<"resume" | "snooze" | null>(null);
@@ -161,7 +161,6 @@ function RecoveryActions({ runId, resetAt, recovery, snoozedUntil, onChange }: R
     recovery?.runId === runId && recovery.resetAt === resetAt && recovery.autoResume;
   // The server leaves snoozedUntil in place after the timer wakes the thread,
   // so a snooze whose reset has passed is no longer active.
-  const resetPassed = useDeadlinePassed(resetAt === null ? null : Date.parse(resetAt));
   const snoozed =
     limitRecoveryOwnsSnooze({ runId, resetAt, recovery, snoozedUntil }) && !resetPassed;
   async function toggle(action: "resume" | "snooze") {

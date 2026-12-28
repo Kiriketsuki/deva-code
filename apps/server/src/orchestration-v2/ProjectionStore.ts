@@ -6837,7 +6837,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         }>`
           SELECT t.payload_json, r.run_id, r.completed_at,
             CASE WHEN reroute.status = 'applied' THEN reroute.event_id END AS reroute_id,
-            (reroute.event_id IS NOT NULL OR needs.item_id IS NOT NULL) AS fallback_handled,
+            (reroute.event_id IS NOT NULL OR needs.item_id IS NOT NULL
+              -- The quota is back, or the thread does not go on by itself.
+              OR (json_extract(t.payload_json, '$.limitRecovery.runId') IS r.run_id AND (json_extract(t.payload_json, '$.limitRecovery.autoResume') = 0 OR IFNULL(julianday(json_extract(t.payload_json, '$.limitRecovery.quotaReturnedAt')) > julianday(r.completed_at), 0)))) AS fallback_handled,
             json_extract(r.payload_json, '$.modelSelection.model') AS run_model,
             item.payload_json AS failure_payload_json,
             (
@@ -6931,7 +6933,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               (
                 json_extract(t.payload_json, '$.limitRecovery.runId') IS r.run_id
                 AND json_extract(t.payload_json, '$.limitRecovery.resetAt') IS json_extract(item.payload_json, '$.failure.resetAt')
-                AND json_extract(t.payload_json, '$.limitRecovery.autoResume') = 1
+                AND (json_extract(t.payload_json, '$.limitRecovery.autoResume') = 1
+                  -- A recovery that only sleeps can still end early.
+                  OR (${booleanInt(options.includePendingResumes === true)} AND json_extract(t.payload_json, '$.limitRecovery.snooze') = 1 AND julianday(json_extract(item.payload_json, '$.failure.resetAt')) > julianday(${DateTime.formatIso(options.now)}))
+                )
                 AND (
                   ${booleanInt(options.includePendingResumes === true)}
                   OR (

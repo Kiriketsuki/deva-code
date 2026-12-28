@@ -275,7 +275,8 @@ import {
 import { planThreadDeletion } from "./ThreadDeletion.ts";
 import type * as ProviderAdapter from "@deva/provider-core/server/ProviderAdapter";
 import * as ServerSettings from "../serverSettings.ts";
-import { limitRecoveryCommand } from "./usageLimitRecovery.ts";
+import { limitEndsAt } from "@deva/shared/usageLimits";
+import { carriedQuotaReturn, limitRecoveryCommand } from "./usageLimitRecovery.ts";
 
 const isMessageQuestionAnswer = Schema.is(
   Schema.Union([TrimmedNonEmptyString, Schema.NonEmptyArray(TrimmedNonEmptyString)]),
@@ -828,6 +829,7 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "thread.visit":
     case "thread.mark-unread":
     case "thread.metadata.update":
+    case "thread.limit-recovery.observe":
     case "thread.pull-request.link":
     case "thread.pull-request.unlink":
     case "thread.pull-request-link.sync":
@@ -5342,6 +5344,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           | "thread.active.reorder"
           | "thread.mark-unread"
           | "thread.metadata.update"
+          | "thread.limit-recovery.observe"
           | "thread.workspace.move"
           | "thread.pull-request.link"
           | "thread.pull-request.unlink"
@@ -6065,6 +6068,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         });
       }
     }
+    let carriedReturn: ReturnType<typeof carriedQuotaReturn> = {};
     if (command.type === "thread.metadata.update" && command.limitRecovery != null) {
       const projection = yield* loadProjectionForCommand(
         command,
@@ -6074,7 +6078,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const run = usageLimitBlockedRun(projection.runs, projection.turnItems, null);
       const failure = latestRootProviderFailure(run, projection.turnItems);
       const resetMs = Date.parse(command.limitRecovery.resetAt);
-      if (command.limitRecovery.snooze === true && resetMs <= DateTime.toEpochMillis(now)) {
+      const failedMs = DateTime.toEpochMillis(run?.completedAt ?? now);
+      const endMs = Date.parse(limitEndsAt(failure?.resetAt ?? "", failedMs, thread.limitRecovery));
+      if (command.limitRecovery.snooze === true && endMs <= DateTime.toEpochMillis(now)) {
         return yield* new OrchestratorDispatchError({
           commandId: command.commandId,
           commandType: command.type,
@@ -6103,6 +6109,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           cause: "The provider limit changed before recovery could be configured.",
         });
       }
+      carriedReturn = carriedQuotaReturn(thread.limitRecovery, run);
     }
     let restoredUnsettledAt: DateTime.Utc | null | undefined;
     if (command.type === "thread.unsettle" && command.restoreUnsettledAt !== undefined) {
@@ -6464,6 +6471,24 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             worktreePath: command.worktreePath,
             ...(workspaceChanged ? { branch: null, branchPullRequest: null, updatedAt: now } : {}),
           };
+        case "thread.limit-recovery.observe": {
+          const recovery = thread.limitRecovery;
+          if (recovery?.runId !== command.runId || recovery.resetAt !== command.resetAt)
+            return thread;
+          const { windowIds } = command;
+          if (windowIds) return { ...thread, limitRecovery: { ...recovery, windowIds } };
+          return {
+            ...thread,
+            limitRecovery: { ...recovery, snooze: false, quotaReturnedAt: DateTime.formatIso(now) },
+            // A sleep that a person made stays.
+            ...(recovery.snooze &&
+            thread.snoozedUntil != null &&
+            DateTime.toEpochMillis(thread.snoozedUntil) === Date.parse(recovery.resetAt)
+              ? { snoozedUntil: null, snoozedAt: null, lastSnoozeWakeAt: now }
+              : {}),
+            updatedAt: now,
+          };
+        }
         case "thread.metadata.update": {
           const previousRecovery =
             thread.limitRecovery?.runId === command.limitRecovery?.runId &&
@@ -6481,6 +6506,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                       command.limitRecovery.autoResume ?? previousRecovery?.autoResume ?? false,
                     snooze: command.limitRecovery.snooze ?? previousRecovery?.snooze ?? false,
                     requestId: command.commandId,
+                    ...(previousRecovery?.windowIds && { windowIds: previousRecovery.windowIds }),
+                    ...carriedReturn,
                   };
           return {
             ...thread,
@@ -7011,6 +7038,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             return "thread.marked-unread" as const;
           case "thread.workspace.move":
           case "thread.metadata.update":
+          case "thread.limit-recovery.observe":
           case "thread.title.regeneration.complete":
             return "thread.metadata-updated" as const;
           case "thread.pull-request.link":
@@ -9001,6 +9029,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const failure = latestRootProviderFailure(run, projection.turnItems);
       const recovery = projection.thread.limitRecovery;
       const now = yield* DateTime.now;
+      const failedMs = DateTime.toEpochMillis(run?.completedAt ?? now);
+      const sameModel =
+        run?.providerInstanceId === projection.thread.providerInstanceId &&
+        run.modelSelection.model === projection.thread.modelSelection.model;
       // Recheck the applied destination under the dispatch lock. The old provider's reset does not apply.
       const rerouted =
         run &&
@@ -9025,13 +9057,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         !(yield* stopReachedRun(command, command.threadId, run.id));
       const resetDue =
         run &&
-        projection.thread.providerInstanceId === run.providerInstanceId &&
+        sameModel &&
         threadShellFromProjection(projection).lastErrorClass === "usage_limit" &&
         recovery?.autoResume &&
         recovery.requestId === command.usageLimitRecoveryRequestId &&
         recovery.runId === run.id &&
         recovery.resetAt === failure?.resetAt &&
-        Date.parse(recovery.resetAt) <= DateTime.toEpochMillis(now);
+        Date.parse(limitEndsAt(recovery.resetAt, failedMs, recovery)) <=
+          DateTime.toEpochMillis(now);
       if (
         run?.id !== command.usageLimitContinuationOfRunId ||
         failure?.class !== "usage_limit" ||
@@ -9056,7 +9089,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             ...(recovery?.autoResume &&
             recovery.requestId === command.usageLimitRecoveryRequestId &&
             recovery.runId === command.usageLimitContinuationOfRunId &&
-            (projection.thread.providerInstanceId !== run?.providerInstanceId ||
+            (!sameModel ||
+              projection.thread.priority === "hold" ||
               projection.runtimeRequests.some((request) => request.status === "pending") ||
               (projection.thread.snoozedUntil != null &&
                 DateTime.toEpochMillis(projection.thread.snoozedUntil) >
@@ -16071,6 +16105,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           resetAt: failure.resetAt,
           autoResume: false,
           snooze: false,
+          ...carriedQuotaReturn(recovery, latest),
         };
       }
     }
@@ -19309,6 +19344,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       case "thread.pull-request.watch":
       case "thread.pull-request.sync":
       case "thread.title.regeneration.complete":
+      case "thread.limit-recovery.observe":
       case "thread.workspace.move":
       case "thread.runtime-mode.set":
       case "thread.interaction-mode.set":
@@ -21073,7 +21109,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             thread.limitRecovery.resetAt === input.limitRecovery.resetAt
           )
             return;
-          let command = { type: "thread.metadata.update", ...input } as const;
+          // A sleep that a person made before the arm stays.
+          const personSleeps =
+            thread.snoozedUntil != null &&
+            !thread.limitRecovery?.snooze &&
+            (yield* DateTime.isFuture(thread.snoozedUntil));
+          const limitRecovery = { ...input.limitRecovery, ...(personSleeps && { snooze: false }) };
+          let command = { type: "thread.metadata.update", ...input, limitRecovery } as const;
           const receipt = yield* commandReceipts
             .getByCommandId(input.commandId)
             .pipe(mapDispatchError(command));
@@ -21092,7 +21134,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             stopped
               ? {
                   ...command,
-                  limitRecovery: { ...input.limitRecovery, autoResume: false, snooze: false },
+                  limitRecovery: { ...limitRecovery, autoResume: false, snooze: false },
                 }
               : command,
           );

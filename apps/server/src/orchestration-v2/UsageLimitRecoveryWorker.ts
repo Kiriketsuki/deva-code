@@ -27,7 +27,7 @@ import * as ProjectionStore from "./ProjectionStore.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
 import { routineSpan } from "@deva/shared/observability";
-import { limitRecoveryCommand } from "./usageLimitRecovery.ts";
+import { limitRecoveryCommand, quotaObservation } from "./usageLimitRecovery.ts";
 
 // Events that can make a thread a candidate or change its command; streaming items cannot.
 const affectsLimitRecovery = (event: OrchestrationV2DomainEvent) =>
@@ -103,7 +103,7 @@ const makeSweep = Effect.gen(function* () {
     const candidates = yield* projections.getLimitRecoveryCandidates({
       now,
       includeFallbacks: true,
-      includePendingResumes: preferences.providerFallbackChains.length > 0,
+      includePendingResumes: true,
       autoResume: preferences.autoResumeLimitedThreads,
       snooze: preferences.snoozeLimitedThreads,
     });
@@ -170,6 +170,15 @@ const makeSweep = Effect.gen(function* () {
     for (const { thread, current, priority } of ranked.sort(compareRecoveryCandidates)) {
       if (priority === "hold") continue;
       yield* Effect.gen(function* () {
+        const failedMs = DateTime.toEpochMillis(thread.latestRunCompletedAt ?? thread.updatedAt);
+        const { instanceId, model } = current.modelSelection;
+        const windows = yield* health.limitWindows(instanceId, model);
+        const observed = quotaObservation(thread, windows, failedMs, nowMs);
+        if (observed) {
+          acted = true;
+          yield* orchestrator.dispatch(observed);
+          return;
+        }
         if (!thread.fallbackHandled && thread.latestRunId) {
           const runId = thread.latestRunId;
           const credits = thread.lastErrorQuotaKind === "credits_exhausted";
@@ -229,6 +238,10 @@ const makeSweep = Effect.gen(function* () {
             threadId: command.threadId,
             limitRecovery: command.limitRecovery,
           });
+          // A later reading can replace the told reset time, so this pass stores the window too.
+          const limitRecovery = { ...command.limitRecovery, autoResume: true };
+          const ranOut = quotaObservation({ ...thread, limitRecovery }, windows, failedMs, nowMs);
+          if (ranOut) yield* orchestrator.dispatch(ranOut);
         } else {
           yield* threads.dispatch(
             thread.appliedRerouteId && command.type === "message.dispatch"
