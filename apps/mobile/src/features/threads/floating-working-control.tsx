@@ -295,7 +295,12 @@ export function FloatingWorkingControl(props: {
       style={[{ top: -CONTROL_OVERLAY_OFFSET }, liftStyle]}
       onLayout={(event) => setOverlayWidth(event.nativeEvent.layout.width)}
       entering={useGlass || extensionOnly || reducedMotion ? undefined : CONTROL_ENTERING}
-      exiting={useGlass || extensionOnly || reducedMotion ? undefined : CONTROL_EXITING}
+      // On Android the next control shows at once, so an old control that still fades would overlap it.
+      exiting={
+        useGlass || extensionOnly || reducedMotion || Platform.OS === "android"
+          ? undefined
+          : CONTROL_EXITING
+      }
     >
       {hasCapsule && useGlass ? (
         <UniwindGlassContainer
