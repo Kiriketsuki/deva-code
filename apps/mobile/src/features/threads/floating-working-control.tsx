@@ -48,10 +48,7 @@ const CONTROL_TIMING = {
 const SCROLL_BUTTON_WIDTH = 44;
 const CONTROL_ROW_GAP = 16;
 const CONTROL_SEPARATION = (CONTROL_ROW_GAP + SCROLL_BUTTON_WIDTH) / 2;
-const LABEL_ENTERING = selfEntrance(
-  Platform.OS,
-  FadeIn.duration(160).delay(80).reduceMotion(ReduceMotion.System),
-);
+const LABEL_ENTERING = FadeIn.duration(160).delay(80).reduceMotion(ReduceMotion.System);
 const LABEL_EXITING = FadeOut.duration(100).reduceMotion(ReduceMotion.System);
 
 // Expo reapplies glass after layout or reattachment, restoring material UIKit can lose behind visible labels.
@@ -536,12 +533,14 @@ function StatusLabelRow(props: {
   readonly onPress?: () => void;
 }) {
   const reducedMotion = useReducedMotion();
+  // On Android a new label shows at once, so an old label that still fades would overlap it.
+  const swapsAtOnce = props.animated === false || reducedMotion || Platform.OS === "android";
   const rowClassName = `h-11 flex-row items-center px-4 ${props.className ?? ""}`;
   return (
     <Animated.View
       className="absolute max-w-full"
-      entering={props.animated === false || reducedMotion ? undefined : LABEL_ENTERING}
-      exiting={props.animated === false || reducedMotion ? undefined : LABEL_EXITING}
+      entering={swapsAtOnce ? undefined : LABEL_ENTERING}
+      exiting={swapsAtOnce ? undefined : LABEL_EXITING}
       onLayout={props.onLayout}
     >
       {props.onPress ? (
