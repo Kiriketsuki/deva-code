@@ -815,7 +815,7 @@ it.effect(
       });
       assert.deepStrictEqual(
         shown.split("\n").filter((line) => !line.startsWith("- ")),
-        ["Answers to open questions:", ...result.items.map((item) => item.title)],
+        ["Answers to open questions:", result.items[0]!.title, "", result.items[1]!.title],
       );
       assert.notInclude(shown, first.id);
       assert.notInclude(shown, second.id);

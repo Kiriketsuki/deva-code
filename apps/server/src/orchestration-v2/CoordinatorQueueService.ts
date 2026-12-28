@@ -554,13 +554,15 @@ const formatAnswerLines = (item: CoordinatorNeedsYouItem) => {
 };
 
 const formatNeedsYouSteerText = (items: readonly CoordinatorNeedsYouItem[]) =>
-  [
-    "Answers to open questions:",
-    ...items.flatMap((item) => [
-      `${needsYouAnswerMark(item.id, item.revision ?? 1)}${item.title}`,
-      ...formatAnswerLines(item).map((line) => `- ${line}`),
-    ]),
-  ].join("\n");
+  `Answers to open questions:\n${items
+    .map((item) =>
+      [
+        `${needsYouAnswerMark(item.id, item.revision ?? 1)}${item.title}`,
+        ...formatAnswerLines(item).map((line) => `- ${line}`),
+      ].join("\n"),
+    )
+    // Without the empty line, Markdown puts the next title into the list item above it.
+    .join("\n\n")}`;
 
 const formatDecisionOverrideSteerText = (decision: CoordinatorDecisionItem): string =>
   [
