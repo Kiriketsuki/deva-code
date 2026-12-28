@@ -140,7 +140,7 @@ export function DirectDeliveryCard(props: {
         : gt`They go into the running turn if the agent can take them. Off: they wait for the next turn. For this thread only.`;
   return (
     <>
-      <View className="mx-5 my-2 flex-row items-center gap-3 rounded-2xl bg-subtle px-4 py-3">
+      <View className="mx-5 my-2 flex-row items-center gap-3 rounded-2xl bg-secondary px-4 py-3">
         <View
           className="min-w-0 flex-1 gap-1"
           accessibilityElementsHidden

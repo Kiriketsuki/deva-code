@@ -421,7 +421,11 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
               : gt`Queued (${{ count: String(queuedRuns.length) }})`
           }
           onClose={() => navigation.goBack()}
-          trailing={sendAllInList ? undefined : sendAllButton}
+          trailing={
+            sendAllInList || !sendAllButton ? undefined : (
+              <View className="pr-3">{sendAllButton}</View>
+            )
+          }
         />
         <ScreenContent>{content}</ScreenContent>
       </View>
@@ -597,7 +601,7 @@ function QueueRow(props: {
               onPress={afterTouch(() => act("steer"))}
               className="shrink-0 justify-center self-stretch pl-4 active:opacity-70 disabled:opacity-40"
             >
-              <View className="min-h-9 flex-row items-center gap-1.5 rounded-full bg-subtle px-4">
+              <View className="min-h-9 flex-row items-center gap-1.5 rounded-full bg-secondary px-4">
                 <SymbolView name="arrow.up" size={13} tintColorClassName="accent-primary-text" />
                 <Text className="font-t3-medium text-sm text-primary-text">
                   <T>Send now</T>
