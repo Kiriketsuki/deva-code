@@ -29,7 +29,6 @@ import {
   draftToPreviewTemplate,
   formatTemplateCompactBudget,
   formatTemplateStartupBudget,
-  groupTemplateTiles,
   planCustomTemplateDeletePatch,
   planCustomTemplateSavePatch,
   PROVIDER_SUPPRESSION_ORDER,
@@ -203,22 +202,6 @@ function makeSettingsTarget(
 }
 
 describe("SettingsTemplatesRouteScreen logic", () => {
-  it("groups presets in picker order and keeps custom overrides out of the built-in groups", () => {
-    const presets = Object.values(BUILTIN_ENVIRONMENT_TEMPLATES).reverse();
-    const ids = (templates: EnvironmentTemplate[]) =>
-      groupTemplateTiles(templates).map((group) => group.templates.map((item) => item.id));
-    expect(ids(presets)).toEqual([
-      ["default", "minimal"],
-      ["owner", "orchestrator", "answerer"],
-      ["coder", "fix", "review", "plan", "research", "browser-qa"],
-    ]);
-    const custom = { ...BUILTIN_ENVIRONMENT_TEMPLATES.owner, builtIn: false, name: "Custom" };
-    expect(ids([BUILTIN_ENVIRONMENT_TEMPLATES.answerer, custom])).toEqual([
-      ["answerer"],
-      ["owner"],
-    ]);
-  });
-
   it("lists all built-in presets with live startup token and byte budgets", () => {
     const templates = listEnvironmentTemplates(DEFAULT_SERVER_SETTINGS);
     expect(templates.map((template) => template.id)).toEqual([...BUILTIN_ENVIRONMENT_TEMPLATE_IDS]);

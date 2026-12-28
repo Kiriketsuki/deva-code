@@ -1,6 +1,19 @@
-import { BUILTIN_ENVIRONMENT_TEMPLATES as roles, NonNegativeInt } from "@deva/contracts";
+import {
+  BUILTIN_ENVIRONMENT_TEMPLATES as roles,
+  DEFAULT_SERVER_SETTINGS,
+  NonNegativeInt,
+  type EnvironmentTemplate,
+} from "@deva/contracts";
+import { mSource } from "gt-i18n";
 import { describe, expect, it, vi } from "vite-plus/test";
-import { constitutionRole, hasEditedPrompt, createRoleWriter } from "./constitutionRole.ts";
+import {
+  composerRoleLabel,
+  constitutionRole,
+  createRoleWriter,
+  groupTemplateTiles,
+  hasEditedPrompt,
+  newThreadConstitution,
+} from "./constitutionRole.ts";
 
 describe("Constitution role", () => {
   it.each(["plan", "research", "test", "diagnose"] as const)(
@@ -72,5 +85,38 @@ describe("Constitution role", () => {
       expectedRevision: 2,
     });
     expect(tools).toHaveBeenLastCalledWith({ templateId: "review" });
+  });
+
+  it("groups presets in picker order and keeps custom overrides out of the built-in groups", () => {
+    const presets = Object.values(roles).reverse();
+    const ids = (templates: EnvironmentTemplate[]) =>
+      groupTemplateTiles(templates).map((group) => group.templates.map((item) => item.id));
+    expect(ids(presets)).toEqual([
+      ["default", "minimal"],
+      ["owner", "orchestrator", "answerer"],
+      ["coder", "fix", "review", "plan", "research", "browser-qa"],
+    ]);
+    const custom = { ...roles.owner, builtIn: false, name: "Custom" };
+    expect(ids([roles.answerer, custom])).toEqual([["answerer"], ["owner"]]);
+  });
+
+  it.each([
+    ["review", { threadDoc: "My rules" }, "Review"],
+    ["default", { customRoleId: "missing" }, "missing"],
+    ["default", { threadRole: "none" }, null],
+    ["default", { threadRole: "reviewer" }, "Reviewer"],
+  ] as const)("shows the composer role for %s with %j", (id, input, label) => {
+    expect(composerRoleLabel(roles[id], input, true, DEFAULT_SERVER_SETTINGS, mSource)).toBe(label);
+  });
+
+  it("gives a new thread the role of its template and keeps the fields of the draft", () => {
+    const settings = { threadRoleDefaultPrompts: { reviewer: "Check it." } };
+    expect(newThreadConstitution({ threadDoc: "My rules" }, roles.review, settings)).toEqual({
+      threadRole: "reviewer",
+      customRoleId: undefined,
+      promptSnapshot: "Check it.",
+      threadDoc: "My rules",
+    });
+    expect(newThreadConstitution(undefined, roles.default, settings)).toBeUndefined();
   });
 });

@@ -1,6 +1,5 @@
 import {
   BUILTIN_ENVIRONMENT_TEMPLATES,
-  DEFAULT_ENVIRONMENT_TEMPLATE_ID,
   DEVA_TOOLKIT_IDS,
   ENVIRONMENT_TEMPLATE_STARTER_PROMPT_MAX_CHARS,
   type EnvironmentTemplate,
@@ -16,7 +15,6 @@ import {
   DEVA_TOOLKIT_META,
   buildDraftThreadToolOverrides,
   buildNextThreadSkillOverrides,
-  buildNextThreadToolOverrides,
   buildTemplatePickerOptions,
   countKnownProviderSkills,
   createBlankTemplateDraft,
@@ -24,7 +22,6 @@ import {
   draftFromTemplate,
   formatCompactTemplateBudget,
   formatTemplateBudget,
-  isNonDefaultTemplate,
   parseTokenList,
   summarizeTemplateToolkits,
   templateFromDraft,
@@ -315,56 +312,6 @@ describe("templatesSettings.logic", () => {
       expect(withPrompt.totalBytes).toBe(without.totalBytes + withPrompt.starterPromptBytes);
       expect(withPrompt.totalTokens).toBeGreaterThanOrEqual(without.totalTokens);
     });
-  });
-
-  it("computes thread toolOverrides updates cleanly when switching or reverting templates", () => {
-    // Switching from default to coder preserves existing mcpServers/skills overrides.
-    expect(
-      buildNextThreadToolOverrides({
-        currentOverrides: { mcpServers: { github: true }, skills: { review: false } },
-        nextTemplateId: "coder",
-        inheritedDefaultTemplateId: DEFAULT_ENVIRONMENT_TEMPLATE_ID,
-      }),
-    ).toEqual({
-      mcpServers: { github: true },
-      skills: { review: false },
-      templateId: "coder",
-    });
-
-    // Reverting to default when inherited default is default clears templateId cleanly.
-    expect(
-      buildNextThreadToolOverrides({
-        currentOverrides: { templateId: "coder", mcpServers: { github: true } },
-        nextTemplateId: DEFAULT_ENVIRONMENT_TEMPLATE_ID,
-        inheritedDefaultTemplateId: DEFAULT_ENVIRONMENT_TEMPLATE_ID,
-      }),
-    ).toEqual({
-      mcpServers: { github: true },
-    });
-
-    // Reverting to default when project default is "coder" explicitly pins templateId: "default".
-    expect(
-      buildNextThreadToolOverrides({
-        currentOverrides: { templateId: "minimal" },
-        nextTemplateId: DEFAULT_ENVIRONMENT_TEMPLATE_ID,
-        inheritedDefaultTemplateId: "coder",
-      }),
-    ).toEqual({
-      templateId: DEFAULT_ENVIRONMENT_TEMPLATE_ID,
-    });
-
-    // Passing null always clears templateId.
-    expect(
-      buildNextThreadToolOverrides({
-        currentOverrides: { templateId: "minimal" },
-        nextTemplateId: null,
-        inheritedDefaultTemplateId: "coder",
-      }),
-    ).toEqual({});
-
-    expect(isNonDefaultTemplate(undefined)).toBe(false);
-    expect(isNonDefaultTemplate(DEFAULT_ENVIRONMENT_TEMPLATE_ID)).toBe(false);
-    expect(isNonDefaultTemplate("coder")).toBe(true);
   });
 
   it("pins a JIT-unlocked skill onto ThreadToolOverrides while preserving templateId, mcpServers, and base template", () => {

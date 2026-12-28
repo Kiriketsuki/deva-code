@@ -1,4 +1,4 @@
-import type { EnvironmentTemplate, EnvironmentTemplateId, RuntimeMode } from "@deva/contracts";
+import type { RuntimeMode } from "@deva/contracts";
 import { useGT } from "gt-react";
 import { memo, useRef } from "react";
 import { EllipsisIcon } from "lucide-react";
@@ -7,24 +7,14 @@ import { ComposerControl, ComposerControlIcon } from "./ComposerControl";
 import { focusRequestedPermission, useComposerMenuProps } from "./composerEventScope";
 import { useComposerMenuState } from "./useComposerMenuState";
 import { ComposerPermissionsSection, type RuntimeModeOption } from "./ComposerFooterControls";
-import { TemplatePickerMenuItems } from "./TemplatePickerControl";
-
-export interface ComposerTemplatePickerConfig {
-  readonly templates: ReadonlyArray<EnvironmentTemplate>;
-  readonly configuredMcpServerNames: ReadonlyArray<string>;
-  readonly knownSkillCount: number;
-  readonly effectiveTemplateId: EnvironmentTemplateId;
-  readonly disabled?: boolean;
-  readonly disabledReason?: string | undefined;
-  readonly onSelectTemplate: (templateId: EnvironmentTemplateId) => void;
-}
+import { RoleMenuItems, type RolePicker } from "./RolePicker";
 
 export const CompactComposerControlsMenu = memo(function CompactComposerControlsMenu(props: {
   runtimeMode: RuntimeMode;
   runtimeModeOptions: ReadonlyArray<RuntimeModeOption>;
   showPermissions: boolean;
-  showTemplate?: boolean;
-  templatePicker?: ComposerTemplatePickerConfig | undefined;
+  showRole?: boolean;
+  rolePicker?: RolePicker | undefined;
   size?: "sm" | "xs";
   /** Close the portaled popup when its trigger hides. */
   hidden?: boolean;
@@ -35,7 +25,7 @@ export const CompactComposerControlsMenu = memo(function CompactComposerControls
   const size = props.size ?? "sm";
   const [open, setOpen] = useComposerMenuState(props.hidden);
   const triggerRef = useRef<HTMLButtonElement>(null);
-  const showTemplate = props.showTemplate === true && props.templatePicker !== undefined;
+  const showRole = props.showRole === true && props.rolePicker !== undefined;
 
   return (
     <Menu
@@ -64,22 +54,8 @@ export const CompactComposerControlsMenu = memo(function CompactComposerControls
             onRuntimeModeChange={props.onRuntimeModeChange}
           />
         ) : null}
-        {props.showPermissions && showTemplate ? <MenuSeparator /> : null}
-        {showTemplate && props.templatePicker ? (
-          <TemplatePickerMenuItems
-            templates={props.templatePicker.templates}
-            configuredMcpServerNames={props.templatePicker.configuredMcpServerNames}
-            knownSkillCount={props.templatePicker.knownSkillCount}
-            effectiveTemplateId={props.templatePicker.effectiveTemplateId}
-            {...(props.templatePicker.disabled !== undefined
-              ? { disabled: props.templatePicker.disabled }
-              : {})}
-            {...(props.templatePicker.disabledReason !== undefined
-              ? { disabledReason: props.templatePicker.disabledReason }
-              : {})}
-            onSelectTemplate={props.templatePicker.onSelectTemplate}
-          />
-        ) : null}
+        {props.showPermissions && showRole ? <MenuSeparator /> : null}
+        {showRole && props.rolePicker ? <RoleMenuItems picker={props.rolePicker} /> : null}
       </MenuPopup>
     </Menu>
   );

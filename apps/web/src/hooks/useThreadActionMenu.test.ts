@@ -52,6 +52,7 @@ vi.mock("gt-react", async (importOriginal) => {
 vi.mock("../components/customSnoozeDialogStore", () => ({
   requestCustomSnooze: async () => ({ snoozedUntil: "2099-01-02T00:00:00Z" }),
 }));
+vi.mock("../components/chat/roleChoice", () => ({ roleChoiceContext: vi.fn() }));
 vi.mock("../components/HierarchyBroadcastDialog", () => ({ openHierarchyDialog: state.broadcast }));
 vi.mock("../components/ThreadGroupDialog", () => ({
   joinableGroups: () => [],

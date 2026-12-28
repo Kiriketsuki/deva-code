@@ -398,6 +398,14 @@ export function dismissKeptValue(
   return { ...kept, values, waiting };
 }
 
+/** Keeps a Role prompt that a role choice removed until the user dismisses it. */
+export function keepDroppedPrompt(
+  kept: KeptConstitution,
+  edit: DroppedPromptEdit,
+): KeptConstitution {
+  return { ...kept, droppedPrompts: addDroppedPrompt(kept.droppedPrompts, edit, true) };
+}
+
 export function dismissDroppedPrompt(
   kept: KeptConstitution,
   edit: DroppedPromptEdit,

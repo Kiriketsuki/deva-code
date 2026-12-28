@@ -29,8 +29,10 @@ import type { ComposerHandleRef } from "../../composerHandleContext";
 import { releaseDraftAttachments } from "../../lib/attachmentUploadQueue";
 import type { buildMessageContext } from "../../lib/composerContextRecords";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
+import { serverEnvironment } from "../../state/server";
 import { threadEnvironment } from "../../state/threads";
 import { draftSendGroup } from "../../lib/draftThreadGroup";
+import { newThreadConstitution } from "@deva/client-runtime/state/constitution-role";
 import { buildDraftThreadToolOverrides } from "../settings/templatesSettings.logic";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
 import { buildThreadRouteParams } from "../../threadRoutes";
@@ -50,6 +52,7 @@ import {
   type prepareTurnAttachments,
   restoreComposerDraft,
   startFanoutThread,
+  startWithRole,
 } from "./chatViewSend";
 import type { useLocalDispatchState } from "./useLocalDispatchState";
 
@@ -179,6 +182,11 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
         : undefined;
       const group = draftSendGroup(draftSession?.group, environmentId);
       const draftToolOverrides = buildDraftThreadToolOverrides(draftSession);
+      const defaultConstitution = newThreadConstitution(
+        draftSession?.constitution,
+        input.effectiveTemplate,
+        appAtomRegistry.get(serverEnvironment.settingsValueAtom(environmentId)),
+      );
       const starts = Promise.all(
         targets.map(async (target) => {
           const started = await startFanoutThread({
@@ -193,49 +201,52 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
             model: target.selection.model,
             uncertainSubmissions: uncertainSubmissionsRef.current,
             start: (targetThreadId) => {
-              return startThreadTurn({
-                environmentId,
-                input: {
-                  threadId: targetThreadId,
-                  message: {
-                    messageId: newMessageId(),
-                    role: "user",
-                    attachments,
-                    ...withMessageContext({
-                      text: target.text,
-                      context,
-                    }),
-                  },
-                  modelSelection: target.selection,
-                  titleSeed: title,
-                  runtimeMode,
-                  interactionMode: DEFAULT_INTERACTION_MODE,
-                  bootstrap: {
-                    createThread: {
-                      ...(hierarchyRole === undefined ? {} : { hierarchyRole }),
-                      projectId: project.id,
-                      title,
-                      modelSelection: target.selection,
-                      runtimeMode,
-                      interactionMode: DEFAULT_INTERACTION_MODE,
-                      branch,
-                      worktreePath: null,
-                      createdAt: createdAt,
-                      ...(group ? { group } : {}),
-                      ...(draftToolOverrides ? { toolOverrides: draftToolOverrides } : {}),
+              return startWithRole(draftSession, defaultConstitution, (constitution) =>
+                startThreadTurn({
+                  environmentId,
+                  input: {
+                    threadId: targetThreadId,
+                    message: {
+                      messageId: newMessageId(),
+                      role: "user",
+                      attachments,
+                      ...withMessageContext({
+                        text: target.text,
+                        context,
+                      }),
                     },
-                    prepareWorktree: {
-                      projectCwd: project.workspaceRoot,
-                      baseBranch: branch,
-                      requireWorktree: true,
-                      ...(startFromOrigin ? { startFromOrigin: true } : {}),
-                      ...(worktreeRepositories ? { repositories: worktreeRepositories } : {}),
+                    modelSelection: target.selection,
+                    titleSeed: title,
+                    runtimeMode,
+                    interactionMode: DEFAULT_INTERACTION_MODE,
+                    bootstrap: {
+                      createThread: {
+                        ...(hierarchyRole === undefined ? {} : { hierarchyRole }),
+                        projectId: project.id,
+                        title,
+                        modelSelection: target.selection,
+                        runtimeMode,
+                        interactionMode: DEFAULT_INTERACTION_MODE,
+                        branch,
+                        worktreePath: null,
+                        createdAt: createdAt,
+                        ...(group ? { group } : {}),
+                        ...(draftToolOverrides ? { toolOverrides: draftToolOverrides } : {}),
+                        ...(constitution ? { constitution } : {}),
+                      },
+                      prepareWorktree: {
+                        projectCwd: project.workspaceRoot,
+                        baseBranch: branch,
+                        requireWorktree: true,
+                        ...(startFromOrigin ? { startFromOrigin: true } : {}),
+                        ...(worktreeRepositories ? { repositories: worktreeRepositories } : {}),
+                      },
+                      runSetupScript: true,
                     },
-                    runSetupScript: true,
+                    createdAt: createdAt,
                   },
-                  createdAt: createdAt,
-                },
-              });
+                }),
+              );
             },
             openThread: (threadId) =>
               void navigate({

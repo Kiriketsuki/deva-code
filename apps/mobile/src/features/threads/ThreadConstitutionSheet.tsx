@@ -2,8 +2,12 @@ import { Atom } from "effect/reactivity";
 import { useAtom } from "@effect/atom-react";
 import { scopedThreadKey } from "@deva/client-runtime/environment";
 import {
+  constitutionPermissions,
   constitutionRole,
+  countRoleTools,
   createRoleWriter,
+  draftConstitution,
+  draftTemplateId,
   hasEditedPrompt,
   type ConstitutionRole,
 } from "@deva/client-runtime/state/constitution-role";
@@ -18,17 +22,12 @@ import { threadRuntimeIsActive } from "@deva/client-runtime/state/shell";
 import {
   AuthOrchestrationOperateScope,
   DEFAULT_SERVER_SETTINGS,
-  DEVA_TOOLKIT_IDS,
   normalizeGovernanceRoleId,
   IsoDateTime,
   NonNegativeInt,
-  NO_GOVERNANCE_AUTHORITY,
-  resolveConstitutionAuthority,
-  resolveStrictestOrchMergeMode,
   type ThreadConstitutionInput,
 } from "@deva/contracts";
 import {
-  DEVA_TOOLKIT_TOOLS,
   listEnvironmentTemplates,
   resolveEffectiveEnvironmentTemplate,
   resolveTemplateToolkitVisibility,
@@ -48,7 +47,6 @@ import { threadEnvironment } from "../../state/threads";
 import * as Dialog from "../../components/ui/Dialog";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { TemplatePicker, TemplatePickerRow } from "../settings/TemplatePicker";
-import { draftConstitution, draftTemplateId } from "../../lib/draftConstitution";
 import { RoleIdentity } from "./ThreadPersistentPromptCard";
 import {
   DEVA_TOOLKIT_LABELS,
@@ -346,12 +344,7 @@ function ConstitutionEditor({
         : null;
   const customRole = findCustomRoleDefinition(settings, draft.customRoleId);
   const known = normalizeGovernanceRoleId(draft.threadRole);
-  const authority = known
-    ? resolveConstitutionAuthority(known, draft.customRoleId, customRole)
-    : NO_GOVERNANCE_AUTHORITY;
-  const canMerge =
-    authority.canMerge &&
-    (known !== "orch" || resolveStrictestOrchMergeMode(draft.stakeholders) === "autonomous");
+  const { canWrite, canMerge, canSpawn } = constitutionPermissions(draft, customRole);
   const preview = { ...draft, ownerScope: draft.ownerScope ?? undefined, mainMergeGrant: grant };
   const rendered = known
     ? renderThreadConstitutionPrompt(preview, { customRole: customRole ?? null })
@@ -538,15 +531,13 @@ function ConstitutionEditor({
       <AppBar title={title} hideBottomBorder onBack={close} {...(showSave ? { confirm } : {})} />
     );
   const visibility = resolveTemplateToolkitVisibility(template);
-  const toolCount = DEVA_TOOLKIT_IDS.reduce(
-    (total, id) => total + (visibility[id] === "hidden" ? 0 : DEVA_TOOLKIT_TOOLS[id].length),
-    0,
-  );
-  const toolsLabel = !Object.values(visibility).includes("hidden")
-    ? gt`All tools`
-    : toolCount === 1
-      ? gt`1 tool`
-      : gt`${{ count: toolCount }} tools`;
+  const toolCount = countRoleTools(template);
+  const toolsLabel =
+    toolCount === null
+      ? gt`All tools`
+      : toolCount === 1
+        ? gt`1 tool`
+        : gt`${{ count: toolCount }} tools`;
   let toolsAndSkills = toolsLabel;
   // Tags and native skills depend on a provider catalogue that the sheet does not have.
   if (
@@ -683,9 +674,9 @@ function ConstitutionEditor({
                   <View className="flex-row flex-wrap gap-2 border-t border-border-subtle pt-3">
                     {(
                       [
-                        [gt`Write`, authority.canWrite],
+                        [gt`Write`, canWrite],
                         [gt`Merge`, canMerge],
-                        [gt`Start threads`, authority.canSpawn],
+                        [gt`Start threads`, canSpawn],
                       ] as const
                     ).map(([label, allowed]) => (
                       <View

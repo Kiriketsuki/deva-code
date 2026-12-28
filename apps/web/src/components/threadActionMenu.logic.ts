@@ -911,26 +911,15 @@ export function buildThreadActionMenuItems(
       ? [
           {
             id: "template" as const,
-            label: resolve(msg("Switch environment template")),
+            label: resolve(msg("Change the role")),
             icon: "layers",
             disabled: state.isRunning,
-            children: [
-              ...state.templates.map((template) => ({
-                id: `template:${template.id}` as const,
-                label: template.name,
-                ...(template.detail ? { detail: template.detail } : {}),
-                checked: template.id === state.activeTemplateId,
-              })),
-              ...(state.activeTemplateId !== undefined && state.activeTemplateId !== "default"
-                ? [
-                    {
-                      id: "template:__reset__" as const,
-                      label: resolve(msg("Reset to Default (default)")),
-                      separatorBefore: true,
-                    },
-                  ]
-                : []),
-            ],
+            children: state.templates.map((template) => ({
+              id: `template:${template.id}` as const,
+              label: template.name,
+              ...(template.detail ? { detail: template.detail } : {}),
+              checked: template.id === state.activeTemplateId,
+            })),
           },
         ]
       : []),

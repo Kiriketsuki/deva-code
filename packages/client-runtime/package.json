@@ -592,6 +592,10 @@
       "types": "./src/state/constitutionRole.ts",
       "default": "./src/state/constitutionRole.ts"
     },
+    "./state/role-choice": {
+      "types": "./src/state/roleChoice.ts",
+      "default": "./src/state/roleChoice.ts"
+    },
     "./state/thread-constitution": {
       "types": "./src/state/threadConstitution.ts",
       "default": "./src/state/threadConstitution.ts"

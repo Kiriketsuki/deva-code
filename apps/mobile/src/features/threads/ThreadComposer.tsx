@@ -95,7 +95,7 @@ import { useProject, useProjects, useVisibleThreadShells } from "../../state/ent
 import { useMentionableEnvironments } from "../../state/environments";
 import { useLinkedEnvironments } from "../../state/peerLinks";
 import { readEnvironmentScope, useEnvironmentScopeDenied } from "../../state/session";
-import { composerRoleLabel } from "../../lib/threadRoleLabels";
+import { composerRoleLabel } from "@deva/client-runtime/state/constitution-role";
 import { pinSkillInToolOverrides } from "../../lib/threadToolOverrides";
 import { scopeProjectRef } from "@deva/client-runtime/environment";
 

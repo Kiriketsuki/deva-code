@@ -18,7 +18,7 @@ import {
   squashAtomCommandFailure,
 } from "@deva/client-runtime/state/runtime";
 import { part, plural, T, useGT, Var } from "gt-react";
-import { ChevronDownIcon, ClockIcon } from "lucide-react";
+import { ChevronDownIcon, ClockIcon, MessageCircleQuestionIcon } from "lucide-react";
 import {
   memo,
   useEffect,
@@ -39,7 +39,7 @@ import { useProjects } from "../../state/entities";
 import { useProjectIconFallbacks } from "../../state/projects";
 import { threadEnvironment } from "../../state/threads";
 import { shortcutLabelForCommand } from "../../keybindings";
-import { primaryServerKeybindingsAtom, serverEnvironment } from "../../state/server";
+import { primaryServerKeybindingsAtom } from "../../state/server";
 import { useAtomValue } from "@effect/atom-react";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
 import { readEnvironmentScope, useEnvironmentScope } from "../../state/session";
@@ -55,8 +55,7 @@ import { cn } from "~/lib/utils";
 import { textDirection } from "~/textDirection";
 import { useClientSettings } from "../../hooks/useSettings";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
-import type { ComposerTemplatePickerConfig } from "./CompactComposerControlsMenu";
-import { ChatHeaderTemplateBadge } from "./TemplatePickerControl";
+import type { RolePicker } from "./RolePicker";
 import { answererAction } from "@deva/client-runtime/state/thread-constitution";
 import type { ThreadCoordinationState } from "@deva/client-runtime/state/thread-topology";
 import { threadConstitutionEnvironment } from "~/state/threadConstitution";
@@ -85,7 +84,7 @@ interface ChatHeaderProps {
   onNewThreadInProject?: (() => void) | undefined;
   onOpenProjectSettings?: (() => void) | undefined;
   onFindInThread?: ((threadRef: ScopedThreadRef) => void) | undefined;
-  templatePicker?: ComposerTemplatePickerConfig | undefined;
+  rolePicker?: RolePicker | undefined;
   constitutionSummary?: ThreadConstitutionSummary | null | undefined;
   onOpenConstitution?: (() => void) | undefined;
   /** Non-role swarm members, or null when the thread has no swarm board to show. */
@@ -127,7 +126,7 @@ export const ChatHeader = memo(function ChatHeader({
   onNewThreadInProject,
   onOpenProjectSettings,
   onFindInThread,
-  templatePicker,
+  rolePicker,
   constitutionSummary,
   onOpenConstitution,
   questionsCount = 0,
@@ -185,9 +184,6 @@ export const ChatHeader = memo(function ChatHeader({
     AuthOrchestrationOperateScope,
   );
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
-  const threadCustomRoles = useAtomValue(
-    serverEnvironment.settingsValueAtom(activeThreadEnvironmentId),
-  )?.threadCustomRoles;
   const updateThreadMetadata = useOrchestrationCommand(threadEnvironment.updateMetadata, {
     reportFailure: false,
   });
@@ -357,6 +353,7 @@ export const ChatHeader = memo(function ChatHeader({
       />
       <MiddleTruncate
         data-slot="workspace-breadcrumb-text"
+        className="@max-md/chat-header:hidden"
         value={activeProjectName ?? ""}
         showTitle={false}
         variant="cap-aligned"
@@ -368,13 +365,19 @@ export const ChatHeader = memo(function ChatHeader({
       ref={breadcrumbContainerRef}
       className={cn(
         "@container/chat-header flex min-w-0 flex-1 items-center gap-2 sm:gap-3",
-        rightPanelOpen ? "pr-10" : "pr-24",
+        rightPanelOpen ? "pr-10" : "pr-28 sm:pr-24",
       )}
       onContextMenu={handleHeaderContextMenu}
     >
       <WorkspaceBreadcrumb
         ariaLabel={gt`Thread breadcrumb`}
-        className="flex-1 overflow-clip [overflow-clip-margin:2px]"
+        className={cn(
+          "flex-1 overflow-clip [overflow-clip-margin:2px]",
+          // An open question needs the space of the project name. The title stays readable.
+          questionsCount > 0
+            ? "@max-md/chat-header:min-w-15 @max-md/chat-header:[&_li:not([aria-current=page])]:hidden"
+            : "@max-md/chat-header:min-w-25",
+        )}
       >
         {activeProject ? (
           <>
@@ -490,7 +493,7 @@ export const ChatHeader = memo(function ChatHeader({
               <ChevronDownIcon
                 aria-hidden
                 data-thread-title-chevron
-                className="size-3.5 shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover/thread-title:opacity-100 group-focus-visible/thread-title:opacity-100"
+                className="size-3.5 @max-md/chat-header:hidden shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover/thread-title:opacity-100 group-focus-visible/thread-title:opacity-100"
               />
             </SharedTooltipTrigger>
           ) : (
@@ -507,21 +510,6 @@ export const ChatHeader = memo(function ChatHeader({
               <WorkspaceBreadcrumbText>{activeThreadTitle}</WorkspaceBreadcrumbText>
             </SharedTooltipTrigger>
           )}
-          {renamingTitle === null && templatePicker ? (
-            <ChatHeaderTemplateBadge
-              templates={templatePicker.templates}
-              configuredMcpServerNames={templatePicker.configuredMcpServerNames}
-              knownSkillCount={templatePicker.knownSkillCount}
-              effectiveTemplateId={templatePicker.effectiveTemplateId}
-              {...(templatePicker.disabled !== undefined
-                ? { disabled: templatePicker.disabled }
-                : {})}
-              {...(templatePicker.disabledReason !== undefined
-                ? { disabledReason: templatePicker.disabledReason }
-                : {})}
-              onSelectTemplate={templatePicker.onSelectTemplate}
-            />
-          ) : null}
           {renamingTitle === null && activeThreadLinkOrigin ? (
             <SharedTooltipTrigger
               render={<Badge variant="info" size="sm" />}
@@ -541,71 +529,85 @@ export const ChatHeader = memo(function ChatHeader({
           ) : null}
         </WorkspaceBreadcrumbItem>
       </WorkspaceBreadcrumb>
-      {isServerThread && canOperateThread && action ? (
-        <Button variant="ghost" size="sm" onClick={handleAnswerer}>
-          {action === "ask" ? gt`Ask` : gt`Hand off to Owner`}
-        </Button>
-      ) : null}
-      {isServerThread &&
-      activity &&
-      (activity.status === "child_needs_attention" ||
-        activity.status === "waiting_on_children" ||
-        (activity.status === "working" && activity.totalActiveChildCount > 0)) ? (
-        <DescendantActivityPopover
-          coordination={activity}
-          variant="header"
-          side="bottom"
-          align="end"
-          onSelectThread={onOpenDescendantThread ?? ((ref) => onOpenThread(ref.threadId))}
-        />
-      ) : null}
-      {threadDetailRef ? (
-        <ThreadCommsPopover
-          key={scopedThreadKey(threadDetailRef)}
-          threadDetailRef={threadDetailRef}
-          workflowOpeningMessageId={workflowOpeningMessageId ?? null}
-          onOpenThread={onOpenThread}
-        />
-      ) : null}
-      {questionsCount > 0 && onOpenQuestions && (
-        <Button variant="outline" size="xs-pill" onClick={onOpenQuestions}>
-          <T>
-            Questions <Var>{questionsCount}</Var>
-          </T>
-        </Button>
-      )}
-      {waitsCount > 0 && onOpenWaits ? (
-        <Button
-          variant="ghost-muted"
-          size="xs-pill"
-          onClick={onOpenWaits}
-          aria-label={gt`Waiting For, ${plural(
-            { count: waitsCount },
-            {
-              one: part`${{ count: waitsCount }} wait`,
-              other: part`${{ count: waitsCount }} waits`,
-            },
-          )}`}
-        >
-          <ClockIcon aria-hidden />
-          <span className="tabular-nums">{waitsCount}</span>
-        </Button>
-      ) : null}
-      {isServerThread && onOpenConstitution !== undefined ? (
-        <ThreadConstitutionBadge
-          summary={constitutionSummary}
-          onClick={onOpenConstitution}
-          customRoles={threadCustomRoles}
-        />
-      ) : null}
-      {swarmWorkerCount != null && onOpenSwarm !== undefined ? (
-        <SwarmHeaderPill
-          workerCount={swarmWorkerCount}
-          workingCount={swarmWorkingCount ?? 0}
-          waitingCount={swarmWaitingCount ?? 0}
-          onOpen={onOpenSwarm}
-        />
-      ) : null}
+      {/* A narrow header has one row of buttons that swipes, so no button covers another. */}
+      <div className="contents @max-md/chat-header:-my-1 @max-md/chat-header:flex @max-md/chat-header:min-w-0 @max-md/chat-header:items-center @max-md/chat-header:gap-1 @max-md/chat-header:overflow-x-auto @max-md/chat-header:py-1 @max-md/chat-header:[scrollbar-width:none] @max-md/chat-header:*:shrink-0">
+        {isServerThread && canOperateThread && action ? (
+          <Button variant="ghost" size="sm" onClick={handleAnswerer}>
+            {action === "ask" ? gt`Ask` : gt`Hand off to Owner`}
+          </Button>
+        ) : null}
+        {isServerThread &&
+        activity &&
+        (activity.status === "child_needs_attention" ||
+          activity.status === "waiting_on_children" ||
+          (activity.status === "working" && activity.totalActiveChildCount > 0)) ? (
+          <DescendantActivityPopover
+            coordination={activity}
+            variant="header"
+            side="bottom"
+            align="end"
+            onSelectThread={onOpenDescendantThread ?? ((ref) => onOpenThread(ref.threadId))}
+          />
+        ) : null}
+        {threadDetailRef ? (
+          <ThreadCommsPopover
+            key={scopedThreadKey(threadDetailRef)}
+            threadDetailRef={threadDetailRef}
+            workflowOpeningMessageId={workflowOpeningMessageId ?? null}
+            onOpenThread={onOpenThread}
+          />
+        ) : null}
+        {questionsCount > 0 && onOpenQuestions && (
+          <Button
+            variant="outline"
+            size="xs-pill"
+            className="@max-md/chat-header:order-first"
+            onClick={onOpenQuestions}
+          >
+            <span className="@max-md/chat-header:sr-only">
+              <T>
+                Questions <Var>{questionsCount}</Var>
+              </T>
+            </span>
+            <span aria-hidden className="hidden items-center gap-1 @max-md/chat-header:flex">
+              <MessageCircleQuestionIcon />
+              {questionsCount}
+            </span>
+          </Button>
+        )}
+        {waitsCount > 0 && onOpenWaits ? (
+          <Button
+            variant="ghost-muted"
+            size="xs-pill"
+            onClick={onOpenWaits}
+            aria-label={gt`Waiting For, ${plural(
+              { count: waitsCount },
+              {
+                one: part`${{ count: waitsCount }} wait`,
+                other: part`${{ count: waitsCount }} waits`,
+              },
+            )}`}
+          >
+            <ClockIcon aria-hidden />
+            <span className="tabular-nums">{waitsCount}</span>
+          </Button>
+        ) : null}
+        {isServerThread && onOpenConstitution !== undefined ? (
+          <ThreadConstitutionBadge
+            summary={constitutionSummary}
+            onClick={onOpenConstitution}
+            role={rolePicker}
+          />
+        ) : null}
+        {swarmWorkerCount != null && onOpenSwarm !== undefined ? (
+          <SwarmHeaderPill
+            workerCount={swarmWorkerCount}
+            workingCount={swarmWorkingCount ?? 0}
+            waitingCount={swarmWaitingCount ?? 0}
+            onOpen={onOpenSwarm}
+          />
+        ) : null}
+      </div>
     </div>
   );
 });

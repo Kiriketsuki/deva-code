@@ -19,7 +19,6 @@ import { canSnooze, effectiveSnoozed } from "@deva/client-runtime/state/thread-s
 import {
   resolveParentThreadId,
   AuthOrchestrationOperateScope,
-  DEFAULT_ENVIRONMENT_TEMPLATE_ID,
   roleDefaultSettlePolicy,
   ThreadId,
   validateThreadHierarchyParent,
@@ -29,8 +28,13 @@ import {
 import {
   estimateTemplateStartupBudget,
   listEnvironmentTemplates,
-  resolveEffectiveEnvironmentTemplateId,
+  resolveEffectiveEnvironmentTemplate,
 } from "@deva/shared/environmentTemplates";
+import {
+  constitutionRoleLabel,
+  groupTemplateTiles,
+} from "@deva/client-runtime/state/constitution-role";
+import { chooseRole } from "@deva/client-runtime/state/role-choice";
 import { filterVisibleThreadListThreads } from "@deva/client-runtime/state/thread-list";
 import { useRouter } from "@tanstack/react-router";
 import { type M, useMessages, msg } from "gt-react";
@@ -48,8 +52,14 @@ import {
 import { titleRegenerationToast } from "../components/threadTitleRegenerationToast";
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
 import { copyThreadReference } from "../lib/copyThreadReference";
+import { roleChoiceContext } from "../components/chat/roleChoice";
 import { popOutThread } from "../threadPopoutActions";
-import { closeThreadPopout, isThreadPoppedOut, threadPopoutsSupported } from "../threadPopoutStore";
+import {
+  closeThreadPopout,
+  isThreadPoppedOut,
+  revealThreadPopout,
+  threadPopoutsSupported,
+} from "../threadPopoutStore";
 import { buildThreadRouteParams } from "../threadRoutes";
 import { threadChipCopyTarget } from "@deva/client-runtime/thread-reference";
 import { threadCanStartHandoff } from "@deva/client-runtime/state/peerLinks";
@@ -80,7 +90,6 @@ import {
 } from "../state/entities";
 import { usePrimaryEnvironmentId } from "../state/environments";
 import {
-  buildNextThreadToolOverrides,
   countKnownProviderSkills,
   formatCompactTemplateBudget,
 } from "../components/settings/templatesSettings.logic";
@@ -149,9 +158,6 @@ export function useThreadActionMenu(input: {
   const regenerateThreadTitle = useOrchestrationCommand(threadEnvironment.regenerateTitle, {
     reportFailure: false,
   });
-  const setThreadToolOverrides = useOrchestrationCommand(threadEnvironment.setToolOverrides, {
-    reportFailure: false,
-  });
   const startHandheldCompaction = useAtomCommand(handheldCompactionEnvironment.start, {
     reportFailure: false,
   });
@@ -193,18 +199,24 @@ export function useThreadActionMenu(input: {
     const snoozePresets = resolveSnoozePresets(now, timestampFormat, threadRef.environmentId, m);
     const groups = joinableGroups([thread]);
     const serverSettings = readEnvironmentSettings(threadRef.environmentId);
-    const availableTemplates = serverSettings ? listEnvironmentTemplates(serverSettings) : [];
+    const availableTemplates = serverSettings
+      ? groupTemplateTiles(listEnvironmentTemplates(serverSettings)).flatMap(
+          (group) => group.templates,
+        )
+      : [];
     const configuredMcpServerNames = serverSettings ? Object.keys(serverSettings.mcpServers) : [];
     const knownSkillCount = countKnownProviderSkills(
       readEnvironmentProviders(threadRef.environmentId),
     );
-    const activeTemplateId = serverSettings
-      ? resolveEffectiveEnvironmentTemplateId(
-          serverSettings,
-          thread.projectId,
-          thread.toolOverrides,
-        )
-      : undefined;
+    const activeTemplate =
+      serverSettings &&
+      resolveEffectiveEnvironmentTemplate(serverSettings, thread.projectId, thread.toolOverrides);
+    // No role has a check mark when the role and the tools of the thread do not fit.
+    const activeTemplateId =
+      activeTemplate &&
+      (constitutionRoleLabel(activeTemplate, thread.constitutionSummary, serverSettings, m).matches
+        ? activeTemplate.id
+        : "");
     const templateItems = availableTemplates.map((template) => ({
       id: template.id,
       name: template.name,
@@ -272,7 +284,7 @@ export function useThreadActionMenu(input: {
         isPoppedOut: wasPoppedOut,
         canRename: onStartRename !== undefined,
         ...(groups ? { grouped: !!thread.group, groups } : {}),
-        ...(templateItems.length > 0 && activeTemplateId !== undefined
+        ...(templateItems.length > 0 && activeTemplateId != null
           ? { templates: templateItems, activeTemplateId }
           : {}),
         isGroupPinned: thread.groupPinnedAt != null,
@@ -363,31 +375,27 @@ export function useThreadActionMenu(input: {
       }
       if (action.startsWith("template:")) {
         if (!serverSettings) return;
-        const rawId = action.slice("template:".length);
-        const nextTemplateId = rawId === "__reset__" ? DEFAULT_ENVIRONMENT_TEMPLATE_ID : rawId;
-        const inheritedDefaultTemplateId = resolveEffectiveEnvironmentTemplateId(
-          serverSettings,
-          thread.projectId,
-        );
-        const nextOverrides = buildNextThreadToolOverrides({
-          currentOverrides: thread.toolOverrides,
-          nextTemplateId,
-          inheritedDefaultTemplateId,
-        });
-        const result = await setThreadToolOverrides({
-          environmentId: threadRef.environmentId,
-          input: {
-            threadId: threadRef.threadId,
-            toolOverrides: nextOverrides,
-          },
-        });
-        if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
-          failureToast(
-            m(msg("Failed to switch environment template")),
-            squashAtomCommandFailure(result),
+        const id = action.slice("template:".length);
+        const template = listEnvironmentTemplates(serverSettings).find((item) => item.id === id);
+        if (template === undefined) return;
+        const openThread = () => {
+          if (revealThreadPopout(threadRef)) return;
+          void router.navigate({
+            to: "/$environmentId/$threadId",
+            params: buildThreadRouteParams(threadRef),
+          });
+        };
+        const asks = await chooseRole(
+          roleChoiceContext({
+            registry: appAtomRegistry,
+            threadRef,
+            settings: serverSettings,
             m,
-          );
-        }
+            openThread,
+          }),
+          template,
+        );
+        if (asks) openThread();
         return;
       }
       const reportFailure = async (

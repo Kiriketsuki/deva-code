@@ -1,5 +1,4 @@
 import {
-  DEFAULT_ENVIRONMENT_TEMPLATE_ID,
   DEVA_TOOLKIT_IDS,
   ENVIRONMENT_TEMPLATE_STARTER_PROMPT_MAX_CHARS,
   type ThreadHierarchyRole,
@@ -515,37 +514,6 @@ export function templateFromDraft(draft: TemplateEditorDraft): EnvironmentTempla
 }
 
 /**
- * Computes the next `ThreadToolOverrides` when switching a thread's template or resetting it
- * back to `"default"`. Preserves existing per-thread `mcpServers` and `skills` switches.
- */
-export function buildNextThreadToolOverrides(input: {
-  readonly currentOverrides: ThreadToolOverrides | undefined;
-  readonly nextTemplateId: EnvironmentTemplateId | null;
-  readonly inheritedDefaultTemplateId: EnvironmentTemplateId;
-}): ThreadToolOverrides {
-  const preserved: ThreadToolOverrides = {
-    ...(input.currentOverrides?.mcpServers !== undefined
-      ? { mcpServers: input.currentOverrides.mcpServers }
-      : {}),
-    ...(input.currentOverrides?.skills !== undefined
-      ? { skills: input.currentOverrides.skills }
-      : {}),
-  };
-  // Passing null clears any explicit thread override so the thread inherits project/env defaults.
-  if (input.nextTemplateId === null) {
-    return preserved;
-  }
-  // When picking the inherited default template, drop the redundant override so future default changes apply.
-  if (input.nextTemplateId === input.inheritedDefaultTemplateId) {
-    return preserved;
-  }
-  return {
-    ...preserved,
-    templateId: input.nextTemplateId,
-  };
-}
-
-/**
  * Returns the next `ThreadToolOverrides` with `skillName` pinned to `true` for the thread.
  * Preserves existing `templateId`, `mcpServers`, and other `skills` entries without mutating inputs.
  */
@@ -595,9 +563,4 @@ export function buildDraftThreadToolOverrides(
     ...(draft.templateId !== undefined ? { templateId: draft.templateId } : {}),
     ...(hasSkills ? { skills: Object.fromEntries(skillEntries) } : {}),
   };
-}
-
-/** Whether a thread is using a non-`default` environment template (warranting an active badge). */
-export function isNonDefaultTemplate(templateId: EnvironmentTemplateId | undefined): boolean {
-  return templateId !== undefined && templateId !== DEFAULT_ENVIRONMENT_TEMPLATE_ID;
 }

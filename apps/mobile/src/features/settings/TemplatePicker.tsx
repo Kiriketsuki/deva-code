@@ -3,6 +3,7 @@ import {
   type BuiltInEnvironmentTemplateId,
   type EnvironmentTemplate,
 } from "@deva/contracts";
+import { groupTemplateTiles } from "@deva/client-runtime/state/constitution-role";
 import { templatePickerDescription } from "@deva/shared/environmentTemplatesCopy";
 import * as Haptics from "expo-haptics";
 import { useMessages } from "gt-react-native";
@@ -12,7 +13,6 @@ import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { ScreenScrollView } from "../../components/ui/ScreenScrollView";
 import { cn } from "../../lib/cn";
-import { groupTemplateTiles } from "./environment-template-helpers";
 
 export const roleIcons = {
   default: "line.3.horizontal",

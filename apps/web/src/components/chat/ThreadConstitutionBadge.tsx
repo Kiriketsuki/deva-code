@@ -1,34 +1,23 @@
-import type { RoleDefinition, ThreadConstitutionSummary } from "@deva/contracts";
-import { useGT, useMessages } from "gt-react";
+import type { ThreadConstitutionSummary } from "@deva/contracts";
+import { useGT } from "gt-react";
 import { ScrollTextIcon } from "lucide-react";
 
 import { Button } from "../ui/button";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
-import { resolveThreadRoleLabel } from "./ThreadRolePicker";
+import type { RolePicker } from "./RolePicker";
 
 export interface ThreadConstitutionBadgeProps {
   readonly summary: ThreadConstitutionSummary | null | undefined;
   readonly onClick: () => void;
-  /** Custom roles from the thread's environment settings, to name a custom role the summary omits. */
-  readonly customRoles?: ReadonlyArray<RoleDefinition> | undefined;
+  readonly role: Pick<RolePicker, "isSet" | "name" | "matches" | "template"> | undefined;
 }
 
-export function ThreadConstitutionBadge({
-  summary,
-  onClick,
-  customRoles,
-}: ThreadConstitutionBadgeProps) {
+export function ThreadConstitutionBadge({ summary, onClick, role }: ThreadConstitutionBadgeProps) {
   const gt = useGT();
-  const m = useMessages();
-
-  const role = summary?.threadRole ?? "none";
-  const hasRole = role !== "none" || summary?.customRoleId !== undefined;
+  const hasRole = role?.isSet === true;
   const hasDoc = summary?.hasThreadDoc === true;
   const revision = summary?.revision ?? 0;
-  const customRoleName =
-    summary?.customRoleName ??
-    customRoles?.find((entry) => entry.id === summary?.customRoleId)?.name;
-  const roleLabel = resolveThreadRoleLabel(role, m, customRoleName);
+  const roleLabel = role?.name ?? "";
 
   const tooltipLabel =
     hasRole && hasDoc
@@ -39,10 +28,10 @@ export function ThreadConstitutionBadge({
           ? gt`Instructions (THREAD.md) set · rev ${{ revision: String(revision) }}`
           : gt`Set the role and Instructions (THREAD.md)`;
 
-  const ariaLabel = hasRole ? gt`Constitution: ${{ role: roleLabel }}` : gt`Constitution`;
+  const ariaLabel = hasRole ? gt`Constitution, ${{ role: roleLabel }}` : gt`Constitution`;
 
   return (
-    <div className="shrink-0 [-webkit-app-region:no-drag]">
+    <div className="shrink-0 [-webkit-app-region:no-drag] @max-md/chat-header:order-first">
       <SharedTooltipTrigger
         render={
           <Button
@@ -52,12 +41,22 @@ export function ThreadConstitutionBadge({
             onClick={onClick}
           />
         }
-        label={tooltipLabel}
+        label={
+          role === undefined || role.matches ? (
+            tooltipLabel
+          ) : (
+            <>
+              <div>{tooltipLabel}</div>
+              <div>{gt`Tools and skills from ${{ name: role.template.name }}`}</div>
+            </>
+          )
+        }
       >
         <ScrollTextIcon aria-hidden />
-        <span className="shrink-0">{gt`Constitution`}</span>
+        <span className="shrink-0 @max-md/chat-header:hidden">{gt`Constitution`}</span>
         {hasRole ? (
-          // A narrow header hides the role text. The accessible name and the tooltip keep it.
+          // A narrow header hides the role, and then the word, so the title keeps its space.
+          // The accessible name and the tooltip keep both.
           <span className="max-w-28 truncate text-muted-foreground @max-xl/chat-header:hidden">
             {roleLabel}
           </span>

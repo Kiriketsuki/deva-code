@@ -35,7 +35,6 @@ import { useNavigate } from "@tanstack/react-router";
 import { T, useGT, useMessages, Var } from "gt-react";
 import {
   AlertTriangleIcon,
-  InfoIcon,
   LockIcon,
   RefreshCwIcon,
   RotateCcwIcon,
@@ -112,7 +111,6 @@ import {
   buildConstitutionPatch,
   constitutionDraftFrom,
   isConstitutionDraftDirty,
-  isRoleSelectionChanged,
   type ConstitutionDraft,
 } from "@deva/client-runtime/state/thread-constitution";
 import {
@@ -121,13 +119,16 @@ import {
 } from "./ThreadConstitutionDraftAlerts";
 import { ThreadConstitutionPromptSection } from "./ThreadConstitutionPromptSection";
 import { ThreadGovernanceFields } from "./ThreadGovernanceFields";
-import { resolveThreadRoleDescription, ThreadRolePicker } from "./ThreadRolePicker";
+import { RolePromptQuestion, type RolePicker } from "./RolePicker";
+import { ThreadConstitutionRoleSection } from "./ThreadConstitutionRoleSection";
 
 export interface ThreadConstitutionDrawerProps {
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
+  /** The role choice of the thread. It has its own write, so it is no part of the draft. */
+  readonly role: RolePicker;
   readonly workspaceCwd?: string | undefined;
   /** Revision from the thread shell summary, used to refresh when updated externally (e.g. MCP). */
   readonly shellRevision?: number | undefined;
@@ -169,6 +170,7 @@ export function ThreadConstitutionDrawer({
   onOpenChange,
   environmentId,
   threadId,
+  role,
   workspaceCwd,
   shellRevision,
   constitutionEnvironment = threadConstitutionEnvironment,
@@ -236,7 +238,8 @@ export function ThreadConstitutionDrawer({
   const [editorMode, setEditorMode] = useState<"write" | "preview">("write");
   const [loadedRequestKey, setLoadedRequestKey] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
+  const [writing, setSaving] = useState(false);
+  const saving = writing || role.saving;
   const [reloading, setReloading] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [conflict, setConflict] = useState<ThreadConstitutionRevisionConflictError | null>(null);
@@ -291,7 +294,6 @@ export function ThreadConstitutionDrawer({
   const serverRevision = cachedConstitution?.revision ?? shellRevision ?? 0;
   const isDirty = isConstitutionDraftDirty(serverBase, draft);
   const promptDirty = draft.promptSnapshot !== serverBase.promptSnapshot;
-  const roleChanging = isRoleSelectionChanged(serverBase, draft);
   const refused = newestFailure(kept);
   const failure = refused !== null && refused.id !== hiddenFailureId ? refused.failure : null;
 
@@ -385,7 +387,6 @@ export function ThreadConstitutionDrawer({
 
   const customRole = findCustomRoleDefinition(settings, draft.customRoleId) ?? null;
   const currentDefault = resolveCurrentDefaultPrompt(draft, settings);
-  const renderedPrompt = roleChanging ? currentDefault : draft.promptSnapshot;
   const mainMergeGrant = grantPreview
     ? resolveMainMergeGrant(grantPreview, {
         updatedAt: cachedConstitution?.updatedAt ?? "1970-01-01T00:00:00.000Z",
@@ -400,20 +401,14 @@ export function ThreadConstitutionDrawer({
       ...(draft.ownerScope === null ? {} : { ownerScope: draft.ownerScope }),
       stakeholders: draft.stakeholders,
       mainMergeGrant,
-      promptSnapshot: renderedPrompt,
+      promptSnapshot: draft.promptSnapshot,
       threadDoc: draft.threadDoc,
     },
     { customRole },
   );
   const authority = resolveEffectiveAuthority(draft.threadRole, customRole);
   const defaultChanged =
-    cachedConstitution !== null && !roleChanging
-      ? hasRoleDefaultPromptChanged(cachedConstitution, settings)
-      : false;
-  const selectedRoleDescription =
-    customRole === null
-      ? resolveThreadRoleDescription(draft.threadRole, m)
-      : gt`Custom role ${{ name: customRole.name }}.`;
+    cachedConstitution !== null && hasRoleDefaultPromptChanged(cachedConstitution, settings);
 
   const handleReloadLatest = async () => {
     if (reloading) return;
@@ -786,36 +781,14 @@ export function ThreadConstitutionDrawer({
                 </div>
               ) : (
                 <>
-                  <section className="flex flex-col gap-2">
-                    <Label>
-                      <T>Role</T>
-                    </Label>
-                    <ThreadRolePicker
-                      value={draft.threadRole}
-                      customRoleId={draft.customRoleId}
-                      customRoles={settings?.threadCustomRoles}
-                      onChange={(selection) =>
-                        editDraft({
-                          threadRole: selection.threadRole,
-                          customRoleId: selection.customRoleId,
-                        })
-                      }
-                      disabled={!canWrite || saving}
-                      size="sm"
-                    />
-                    <p className="text-xs text-muted-foreground">{selectedRoleDescription}</p>
-                    {roleChanging ? (
-                      <Alert variant="info" size="compact" data-role-prompt-replacement>
-                        <InfoIcon aria-hidden />
-                        <AlertDescription>
-                          <T>
-                            Saving the new role replaces the Role prompt with the role&apos;s
-                            default prompt.
-                          </T>
-                        </AlertDescription>
-                      </Alert>
-                    ) : null}
-                  </section>
+                  <ThreadConstitutionRoleSection
+                    environmentId={environmentId}
+                    picker={role}
+                    draft={draft}
+                    canEdit={canEdit}
+                    busy={!canWrite || saving}
+                  />
+                  <Separator />
                   <section className="flex flex-col gap-2">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <Label htmlFor="thread-constitution-doc">
@@ -986,7 +959,6 @@ export function ThreadConstitutionDrawer({
                     value={draft.promptSnapshot}
                     onChange={(promptSnapshot) => editDraft({ promptSnapshot })}
                     promptRevision={cachedConstitution?.promptRevision ?? 0}
-                    pendingRolePrompt={roleChanging ? currentDefault : null}
                     currentDefault={currentDefault}
                     defaultChanged={defaultChanged}
                     canEdit={canWrite}
@@ -1051,10 +1023,11 @@ export function ThreadConstitutionDrawer({
               onClick={() => void handleSave()}
             >
               <SaveIcon aria-hidden />
-              {saving ? <T>Saving…</T> : <T context="verb, saves constitution changes">Save</T>}
+              {writing ? <T>Saving…</T> : <T context="verb, saves constitution changes">Save</T>}
             </Button>
           </div>
         </div>
+        <RolePromptQuestion picker={role} />
       </SheetPopup>
     </Sheet>
   );

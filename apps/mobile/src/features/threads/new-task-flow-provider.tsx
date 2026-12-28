@@ -1,4 +1,7 @@
-import { draftConstitution, draftTemplateId } from "../../lib/draftConstitution";
+import {
+  draftTemplateId,
+  newThreadConstitution,
+} from "@deva/client-runtime/state/constitution-role";
 import { ActiveNewTaskContext, ActiveNewTaskEnvironmentContext } from "../../state/active-new-task";
 import { orderPinnedEnvironmentsFirst } from "@deva/client-runtime/state/presentation";
 import { errorDisplayMessage } from "@deva/client-runtime/errors";
@@ -924,7 +927,7 @@ export function NewTaskFlowProvider(
     );
     const constitution =
       settings || draft.templateId === template.id
-        ? draftConstitution(draft.constitution, template, settings ?? null)
+        ? newThreadConstitution(draft.constitution, template, settings ?? null)
         : draft.constitution;
     const titlePrefix = resolveTemplateTitlePrefix({ template });
     const hierarchyRole = resolveTemplateHierarchyRole({ template });
@@ -945,13 +948,7 @@ export function NewTaskFlowProvider(
       interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
       ...(toolOverrides === undefined ? {} : { toolOverrides }),
       creation: {
-        ...(constitution &&
-        (draft.constitution ||
-          template.hierarchyRole ||
-          constitution.threadRole !== "none" ||
-          constitution.customRoleId)
-          ? { constitution }
-          : {}),
+        ...(constitution ? { constitution } : {}),
         ...(titlePrefix ? { titlePrefix } : {}),
         ...(hierarchyRole ? { hierarchyRole } : {}),
         projectId: selectedProject.id,

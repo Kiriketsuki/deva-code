@@ -89,7 +89,9 @@ export function ThreadCommsPopover({
           }
         >
           <MessagesSquareIcon aria-hidden />
-          <T>Comms</T>
+          <span className="@max-md/chat-header:sr-only">
+            <T>Comms</T>
+          </span>
           <span className="tabular-nums">{formatCommsBadgeCount(counts.total)}</span>
           {counts.errors > 0 ? (
             <>

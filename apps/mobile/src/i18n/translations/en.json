@@ -622,6 +622,7 @@
   "49a0420fc9086194": "Add hop",
   "6cb64fb765dba368": "Remove chain",
   "9c5c93807e59039c": "Add fallback chain",
+  "e4f817ae9e6e28ab": "Could not save the role and its prompt.",
   "3869625fab56d674": [
     [
       "count",
@@ -13371,6 +13372,8 @@
   "190abfbb6a91f14a": "Instructions (THREAD.md)",
   "898a26ceeafb8419": "Could not load the Constitution.",
   "0b75317e62cbbef9": "The role changed. Could not save tools and skills.",
+  "d4c3a9031fd6b181": "Another change came first. Check the role before you try again.",
+  "2c7a14804d460d3c": "The server did not answer. The role may have changed.",
   "7e3ccff4624a6a3c": "The server has a newer revision. Review your edits and save again.",
   "6817f5adcd2e24d3": "Could not save the role and prompt.",
   "e1a68144a06ad41f": "Previous role prompt",
