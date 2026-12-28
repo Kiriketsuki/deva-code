@@ -12998,6 +12998,8 @@
   "b2ec7dff2dde1179": "Editing queued message",
   "3cf5edff32d8b019": "Dismiss usage limits",
   "3b83ac2c1d6ca9ae": "Usage limits",
+  "e347da3aa3c02306": ["Show less, ", ["title"]],
+  "2affeb361edc89c9": ["Show more, ", ["title"]],
   "bf0454a93bc145ac": "Choose a date and time in the future.",
   "77c421d90fa5745b": "Snooze mode",
   "66f7a4348b77956c": "Duration amount",

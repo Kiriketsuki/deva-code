@@ -29,6 +29,10 @@ const commands = vi.hoisted(() => ({
   draft: vi.fn(),
   local: vi.fn(),
   navigate: vi.fn(),
+  openLink: vi.fn(),
+  markdown: null as
+    | import("../../native/SelectableMarkdownText.types").SelectableMarkdownTextProps
+    | null,
   selectEnvironment: vi.fn(),
   shell: vi.fn(),
   scrollTo: vi.fn(),
@@ -46,6 +50,7 @@ type ButtonProps = {
   accessibilityRole?: string;
   accessibilityState?: { readonly checked?: boolean; readonly disabled?: boolean };
   className?: string;
+  style?: { readonly top?: number };
   disabled?: boolean;
   onPress: () => void;
 };
@@ -57,6 +62,7 @@ function Button({
   accessibilityRole,
   accessibilityState,
   className,
+  style,
   disabled,
   onPress,
 }: ButtonProps) {
@@ -68,6 +74,7 @@ function Button({
       aria-checked={accessibilityState?.checked}
       aria-disabled={accessibilityState?.disabled ?? (disabled ? true : undefined)}
       className={className}
+      data-top={style?.top}
       disabled={disabled}
       onClick={() => onPress()}
     >
@@ -141,8 +148,19 @@ vi.mock("../../components/ui/AppBar", () => ({
   ),
 }));
 vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
-  useAppearancePreferences: () => ({ themeVariables: {} }),
+  useAppearancePreferences: () => ({ appearance: { baseFontSize: 16 }, themeVariables: {} }),
 }));
+vi.mock("../files/FileMarkdownPreview", () => ({
+  useMarkdownPreviewStyles: () => ({ nativeTextStyle: {} }),
+}));
+vi.mock("../../native/useOpenPullRequest", () => ({ useOpenPullRequest: () => commands.openLink }));
+vi.mock("../../native/SelectableMarkdownText", () => ({
+  SelectableMarkdownText: (props: NonNullable<typeof commands.markdown>) => {
+    commands.markdown = props;
+    return <div>{props.markdown}</div>;
+  },
+}));
+vi.mock("../../lib/mobileTheme", () => ({ themeColorWithAlpha: () => "transparent" }));
 vi.mock("../../components/ui/useAndroidControlSizing", () => ({
   useAndroidControlSizing: () => ({ smallIconSize: 16 }),
 }));
@@ -287,6 +305,7 @@ function setup(
   commands.denied = false;
   commands.barOverlap = 0;
   commands.onLayout = null;
+  commands.openLink.mockReset();
   const container = document.createElement("div");
   const root = createRoot(container);
   const render = (element: ReactNode) =>
@@ -1150,6 +1169,55 @@ describe("ThreadConstitutionSheet", () => {
     await act(async () => expect(commands.hardwareBack?.()).toBe(true));
     expect(screen.named(`Edit ${name}`)).toBeDefined();
     expect(commands.hardwareBack).toBeNull();
+  });
+  it("shows the rules formatted without a request, and edits the plain text", async () => {
+    const threadDoc = "# Rules\n\n- One  \n![pixel](https://example.com/a.png)\n<b>raw</b>\n";
+    using screen = setup({ ...original, threadDoc });
+    await screen.sheet();
+    const { markdown, resolveImageSource, onLinkPress, linkFilePaths } = commands.markdown!;
+    expect(linkFilePaths).toBe(false);
+    expect(markdown).toContain("# Rules");
+    expect(markdown).not.toMatch(/!\[|<b>/);
+    // An empty address is the one answer that keeps the native view from the original address.
+    expect(
+      resolveImageSource!({ href: "https://example.com/a.png", alt: null, title: null }),
+    ).toEqual({ uri: "" });
+    expect(commands.openLink).not.toHaveBeenCalled();
+    onLinkPress!("https://example.com/a.png");
+    expect(commands.openLink).toHaveBeenCalledWith("https://example.com/a.png");
+
+    const measure = (height: number) => {
+      const layout = { y: 0, height };
+      return act(async () => commands.onLayout!({ nativeEvent: { layout } }));
+    };
+    await measure(60);
+    expect(screen.button("Show more")).toBeUndefined();
+    await measure(600);
+    await screen.tap("Show more, Rules for this thread");
+    await screen.tap("Show less, Rules for this thread");
+
+    // The cover starts at the last line that ends inside the fold, and fades over a tall block.
+    const cover = () => screen.container.querySelector<HTMLButtonElement>("button.absolute");
+    const report = (...boxes: ReadonlyArray<readonly [y: number, height: number]>) => {
+      const highlights = boxes.map(([y, height], index) => ({ index, x: 0, y, width: 1, height }));
+      return act(async () => commands.markdown!.onHighlightLayout!({ highlights }));
+    };
+    expect(commands.markdown!.highlights).toBeUndefined();
+    await act(async () => commands.markdown!.onRenderedTextChange!({ text: "", blocks: [] }));
+    expect(commands.markdown!.highlights).toBeDefined();
+    await report([10, 20], [110, 19], [132, 19]);
+    expect(cover()?.dataset.top).toBe("121");
+    await report([0, 400]);
+    expect(cover()?.dataset.top).toBe("95");
+    commands.openLink.mockClear();
+    await act(async () => cover()!.click());
+    expect(commands.openLink).not.toHaveBeenCalled();
+    expect(cover()).toBeNull();
+    expect(screen.named("Show less, Rules for this thread")).toBeDefined();
+
+    await screen.tap("Edit Rules for this thread");
+    expect(screen.container.querySelector("textarea")!.value).toBe(threadDoc);
+    expect(screen.button("Save")?.disabled).toBe(true);
   });
   it("sets a new draft without a server write", async () => {
     using screen = setup(null);
