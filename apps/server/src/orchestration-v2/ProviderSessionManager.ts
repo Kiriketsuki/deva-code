@@ -290,6 +290,8 @@ export interface ProviderSessionManagerV2Shape {
     ProviderSessionManagerV2Error
   >;
   readonly isLive: (providerSessionId: ProviderSessionId) => Effect.Effect<boolean>;
+  /** Also true while an open still starts its process, which `isLive` shows only after the start. */
+  readonly isLiveOrOpening: (providerSessionId: ProviderSessionId) => Effect.Effect<boolean>;
   readonly close: (
     providerSessionId: ProviderSessionId,
   ) => Effect.Effect<void, ProviderSessionManagerV2Error>;
@@ -4059,6 +4061,15 @@ export const layerWithOptions = (
         isLive: (providerSessionId) =>
           Ref.get(sessions).pipe(
             Effect.map((current) => current.has(sessionKey(providerSessionId))),
+          ),
+        // An open holds the lock until its session is live, also when it fails or is interrupted.
+        // So the lock comes first: a session that becomes live in between shows in the second read.
+        isLiveOrOpening: (providerSessionId) =>
+          Effect.zipWith(
+            sessionOpen.activeKeys,
+            Ref.get(sessions),
+            (opening, current) =>
+              opening.includes(providerSessionId) || current.has(sessionKey(providerSessionId)),
           ),
         get: Effect.fn("ProviderSessionManager.get")(
           function* (providerSessionId) {

@@ -1333,7 +1333,7 @@ it.effect("ProviderSessionManagerV2 cleans up an open interrupted mid-handshake"
       ReadonlyArray<McpProviderSession.McpProviderSessionConfig | undefined>
     >([]);
     const handshakeStarted = yield* Deferred.make<void>();
-    const holdHandshake = yield* Ref.make(true);
+    const handshake = yield* Ref.make<"hold" | "fail" | "pass">("hold");
     const effect = Effect.gen(function* () {
       const eventSink = yield* EventSink.EventSinkV2;
       const idAllocator = yield* IdAllocator.IdAllocatorV2;
@@ -1359,16 +1359,28 @@ it.effect("ProviderSessionManagerV2 cleans up an open interrupted mid-handshake"
       const token = issued?.authorizationHeader.replace(/^Bearer\s+/, "");
       assert.isDefined(token);
       assert.isDefined(yield* registry.resolve(token!));
+      // The clean-up of session files asks this, so it sees a process that still starts.
+      assert.isFalse(yield* manager.isLive(providerSessionId));
+      assert.isTrue(yield* manager.isLiveOrOpening(providerSessionId));
 
       yield* Fiber.interrupt(opening);
+      assert.isFalse(yield* manager.isLiveOrOpening(providerSessionId));
 
       assert.equal((yield* Ref.get(state)).closeCount, 1);
       assert.isUndefined(yield* registry.resolve(token!));
       assert.isUndefined(yield* mcpSessions.read(threadId));
       assert.isTrue(Option.isNone(yield* manager.get(providerSessionId)));
 
-      yield* Ref.set(holdHandshake, false);
+      yield* Ref.set(handshake, "fail");
+      const failed = yield* Effect.exit(
+        manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy }),
+      );
+      assert.equal(failed._tag, "Failure");
+      assert.isFalse(yield* manager.isLiveOrOpening(providerSessionId));
+
+      yield* Ref.set(handshake, "pass");
       yield* manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
+      assert.isTrue(yield* manager.isLiveOrOpening(providerSessionId));
       const replacement = (yield* Ref.get(mcpConfigs)).at(-1);
       const replacementToken = replacement?.authorizationHeader.replace(/^Bearer\s+/, "");
       assert.isDefined(replacementToken);
@@ -1377,6 +1389,7 @@ it.effect("ProviderSessionManagerV2 cleans up an open interrupted mid-handshake"
       assert.equal(projection.providerSessions.at(-1)?.status, "ready");
 
       yield* manager.close(providerSessionId);
+      assert.isFalse(yield* manager.isLiveOrOpening(providerSessionId));
       assert.isUndefined(yield* registry.resolve(replacementToken!));
     });
 
@@ -1387,11 +1400,13 @@ it.effect("ProviderSessionManagerV2 cleans up an open interrupted mid-handshake"
           idleTimeoutMs: 60_000,
           mcpConfigs,
           beforeOpen: () =>
-            Ref.get(holdHandshake).pipe(
-              Effect.flatMap((hold) =>
-                hold
+            Ref.get(handshake).pipe(
+              Effect.flatMap((mode) =>
+                mode === "hold"
                   ? Deferred.succeed(handshakeStarted, undefined).pipe(Effect.andThen(Effect.never))
-                  : Effect.void,
+                  : mode === "fail"
+                    ? Effect.die("handshake failed")
+                    : Effect.void,
               ),
             ),
           spawnBeforeOpen: true,

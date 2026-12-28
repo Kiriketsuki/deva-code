@@ -1215,9 +1215,22 @@ describe("UsageService", () => {
         },
       ];
       // Model id 1026 has a price below, so the page also shows a cost.
-      for (const { id } of sessions) {
+      // No thread names the subagent. Only the list of the first session does.
+      const subagent = "047c62f6-607b-44db-bfbe-000000000003";
+      for (const id of [...sessions.map((session) => session.id), subagent]) {
         yield* Effect.promise(() => writeAntigravityStep(conversations, id, [0x08, 0x82, 0x08]));
       }
+      const list = NodePath.join(
+        NodePath.dirname(conversations),
+        "brain",
+        sessions[0]!.id,
+        ".system_generated",
+        "subagents",
+      );
+      yield* Effect.promise(async () => {
+        await NodeFSP.mkdir(list, { recursive: true });
+        await NodeFSP.writeFile(NodePath.join(list, `${subagent}.json`), "{}");
+      });
       yield* TestClock.setTime(Date.parse("2026-08-05T10:00:00Z"));
       const server = layerService({
         prefix,
@@ -1232,7 +1245,7 @@ describe("UsageService", () => {
         return buckets.filter((bucket) => bucket.provider === "antigravity");
       });
       const before = yield* antigravityBuckets.pipe(Effect.provide(server));
-      assert.strictEqual(totalOutputTokens({ buckets: before }), 14);
+      assert.strictEqual(totalOutputTokens({ buckets: before }), 21);
       assert.isAbove(before[0]?.costUsd ?? 0, 0);
       // The next server has no cache and no scan, so only the pass itself can save the usage.
       const cacheFile = NodePath.join(home, prefix, "userdata", "usage-antigravity-cache-v1.json");
@@ -1267,7 +1280,7 @@ describe("UsageService", () => {
         }
         const { run } = yield* AntigravitySessionCleanup.make.pipe(
           Effect.provideService(ProviderSessionManager.ProviderSessionManagerV2, {
-            isLive: () => Effect.succeed(false),
+            isLiveOrOpening: () => Effect.succeed(false),
           } as unknown as ProviderSessionManager.ProviderSessionManagerV2["Service"]),
         );
         yield* run;

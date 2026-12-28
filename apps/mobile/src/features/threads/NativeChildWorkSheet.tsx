@@ -92,7 +92,7 @@ function NativeChild(props: { readonly child: OrchestrationV2NativeChildWork }) 
       ) : null}
       {child.steps === null ? (
         <Text className="font-sans text-xs text-foreground-secondary">
-          <T>No transcript yet.</T>
+          <T>There is no transcript.</T>
         </Text>
       ) : (
         <View className="gap-2 border-l border-border ps-3">

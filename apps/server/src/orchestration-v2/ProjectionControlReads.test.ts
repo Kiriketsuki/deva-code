@@ -360,6 +360,7 @@ it.effect("controls and replies read only their exact durable targets", () =>
         open: () => Effect.die("Unexpected open in ProjectionControlReads"),
         get: () => Effect.succeedSome(controlSession),
         isLive: () => Effect.succeed(true),
+        isLiveOrOpening: () => Effect.succeed(true),
         close: () => Effect.void,
         closeInstance: () => Effect.void,
         release: () => Effect.void,
