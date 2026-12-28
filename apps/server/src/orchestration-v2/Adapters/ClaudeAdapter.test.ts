@@ -43,6 +43,7 @@ import {
   ProviderTurnId,
   RunAttemptId,
   RunId,
+  ScheduledTaskId,
   ThreadId,
 } from "@deva/contracts";
 import * as IdAllocator from "@deva/provider-core/server/IdAllocator";
@@ -193,6 +194,13 @@ interface ClaudeHarnessOptions {
   readonly promptSuggestions?: boolean;
   readonly backgroundCompaction?: boolean;
 }
+
+type SteerSender = Partial<
+  Pick<
+    ProviderAdapter.ProviderAdapterTurnMessage,
+    "createdBy" | "creationSource" | "scheduledTaskId" | "senderThreadId" | "envelope"
+  >
+>;
 
 interface ClaudeTurnOptions {
   readonly attemptId?: RunAttemptId;
@@ -364,6 +372,7 @@ const makeClaudeHarness = Effect.fn("ClaudeAdapter.test.makeHarness")(function* 
       readonly modelSelection?: ModelSelection;
       readonly appContext?: ProviderAdapter.ProviderAdapterTurnInput["appContext"];
       readonly inlineContextLength?: number;
+      readonly sender?: SteerSender;
     } = {},
   ) =>
     harness.session.steerTurn({
@@ -385,6 +394,7 @@ const makeClaudeHarness = Effect.fn("ClaudeAdapter.test.makeHarness")(function* 
           MessageId.make(`steer-${turn.attemptId}-${fake.controller.offers().length}`),
         text,
         attachments: opts.attachments ?? [],
+        ...opts.sender,
       },
       ...(opts.modelSelection === undefined ? {} : { modelSelection: opts.modelSelection }),
       ...(opts.appContext === undefined ? {} : { appContext: opts.appContext }),
@@ -4069,6 +4079,284 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
       assert.include(undelivered, "PELICAN");
     }).pipe(Effect.provide(layerAdapterTest)),
   );
+
+  describe("a steer during a running command", () => {
+    const AGENT: SteerSender = {
+      createdBy: "agent",
+      creationSource: "mcp",
+      senderThreadId: ThreadId.make("thread-steer-sender"),
+    };
+    const PERSON: SteerSender = { createdBy: "user", creationSource: "web" };
+    const FIRST = "toolu-steer-first";
+    const SECOND = "toolu-steer-second";
+
+    const setup = Effect.fn(function* (isRegistered: () => boolean = () => true) {
+      const moves: Array<string> = [];
+      const h = yield* makeClaudeHarness({
+        query: {
+          onBackgroundTasks: (id) =>
+            Effect.sync(() => {
+              moves.push(id);
+              return isRegistered();
+            }),
+        },
+      });
+      const turn = yield* h.startTurn("Run the slow build.");
+      const startCommand = (id: string, name = "Bash") =>
+        h.claude.emitAndWait(
+          F.assistantToolUse(
+            { id, name, input: { command: "make slow" } },
+            { userMessageUuids: [h.claude.promptUuid(0)] },
+          ),
+        );
+      const steer = (text: string, sender: SteerSender) => h.steerTurn(turn, text, { sender });
+      return { h, moves, startCommand, steer };
+    });
+
+    it.effect.each([
+      { from: "an agent", sender: AGENT },
+      {
+        from: "an event",
+        sender: {
+          createdBy: "agent",
+          creationSource: "server",
+          envelope: {
+            origin: "system_event",
+            eventType: "event_bus.batch",
+            sourceId: "event-1",
+            summary: "One event",
+          },
+        },
+      },
+      {
+        from: "a scheduled message of a person",
+        sender: {
+          createdBy: "user",
+          creationSource: "server",
+          scheduledTaskId: ScheduledTaskId.make("task-steer"),
+        },
+      },
+      { from: "a server notice", sender: { createdBy: "system", creationSource: "server" } },
+    ] satisfies ReadonlyArray<{ from: string; sender: SteerSender }>)(
+      "keeps the command for 2 minutes for a sender that is no person: $from",
+      ({ sender }) =>
+        Effect.gen(function* () {
+          const { moves, startCommand, steer } = yield* setup();
+          yield* startCommand(FIRST);
+          yield* TestClock.adjust("1 minute");
+          yield* steer("The review is done.", sender);
+          yield* TestClock.adjust(119_999);
+          assert.deepEqual(moves, []);
+          yield* TestClock.adjust(1);
+          assert.deepEqual(moves, [FIRST]);
+          yield* TestClock.adjust("1 minute");
+          assert.deepEqual(moves, [FIRST]);
+        }).pipe(Effect.provide(layerAdapterTest)),
+    );
+
+    it.effect.each([
+      { from: "a client", sender: PERSON },
+      { from: "a card answer", sender: { createdBy: "user", creationSource: "server" } },
+    ] satisfies ReadonlyArray<{ from: string; sender: SteerSender }>)(
+      "moves an old command at once when a person writes after an agent: $from",
+      ({ sender }) =>
+        Effect.gen(function* () {
+          const { moves, startCommand, steer } = yield* setup();
+          yield* startCommand(FIRST);
+          yield* steer("The review is done.", AGENT);
+          yield* TestClock.adjust("20 seconds");
+          assert.deepEqual(moves, []);
+          yield* steer("Stop at the first error.", sender);
+          yield* TestClock.adjust(0);
+          assert.deepEqual(moves, [FIRST]);
+          yield* TestClock.adjust("3 minutes");
+          assert.deepEqual(moves, [FIRST]);
+        }).pipe(Effect.provide(layerAdapterTest)),
+    );
+
+    it.effect("gives an agent message its own time after Claude read a person's message", () =>
+      Effect.gen(function* () {
+        const { h, moves, startCommand, steer } = yield* setup();
+        yield* startCommand(FIRST);
+        yield* steer("Stop at the first error.", PERSON);
+        yield* steer("The review is done.", AGENT);
+        yield* TestClock.adjust("2 seconds");
+        yield* h.claude.emitAndWait(F.commandLifecycle(h.claude.promptUuid(1), "started"));
+        yield* TestClock.adjust(117_999);
+        assert.deepEqual(moves, []);
+        yield* TestClock.adjust(1);
+        assert.deepEqual(moves, [FIRST]);
+      }).pipe(Effect.provide(layerAdapterTest)),
+    );
+
+    it.effect("uses the time of the second agent message when Claude read the first", () =>
+      Effect.gen(function* () {
+        const { h, moves, startCommand, steer } = yield* setup();
+        yield* startCommand(FIRST);
+        yield* steer("The review is done.", AGENT);
+        yield* TestClock.adjust("30 seconds");
+        yield* steer("The checks are green.", AGENT);
+        yield* h.claude.emitAndWait(F.commandLifecycle(h.claude.promptUuid(1), "started"));
+        yield* TestClock.adjust(119_999);
+        assert.deepEqual(moves, []);
+        yield* TestClock.adjust(1);
+        assert.deepEqual(moves, [FIRST]);
+      }).pipe(Effect.provide(layerAdapterTest)),
+    );
+
+    it.effect("moves each running command, but none that ended or that started just now", () =>
+      Effect.gen(function* () {
+        const { h, moves, startCommand, steer } = yield* setup();
+        const ended = "toolu-steer-ended";
+        const late = "toolu-steer-late";
+        yield* startCommand(FIRST);
+        yield* startCommand(SECOND);
+        yield* startCommand(ended);
+        yield* steer("The review is done.", AGENT);
+        yield* TestClock.adjust("119 seconds");
+        yield* h.claude.emitAndWait(F.toolResult({ toolUseId: ended, content: "ok" }));
+        yield* startCommand(late);
+        assert.deepEqual(moves, []);
+        yield* TestClock.adjust("1 second");
+        assert.deepEqual(moves, [FIRST, SECOND]);
+        yield* TestClock.adjust(1_999);
+        assert.deepEqual(moves, [FIRST, SECOND]);
+        yield* TestClock.adjust(1);
+        assert.deepEqual(moves, [FIRST, SECOND, late]);
+      }).pipe(Effect.provide(layerAdapterTest)),
+    );
+
+    it.effect.each([{ tool: "Task" }, { tool: "Agent" }])(
+      "holds a subagent for an agent message as it holds a command: $tool",
+      ({ tool }) =>
+        Effect.gen(function* () {
+          const { h, moves, startCommand, steer } = yield* setup();
+          yield* startCommand(FIRST, tool);
+          if (tool === "Agent") {
+            yield* h.claude.emitAndWait(
+              F.taskStarted({
+                taskId: "task-steer-subagent",
+                toolUseId: FIRST,
+                description: "Audit the commits",
+                subagentType: "general-purpose",
+                isBackgrounded: false,
+                taskType: "local_agent",
+                prompt: "Audit the commits.",
+              }),
+            );
+          }
+          yield* steer("The review is done.", AGENT);
+          yield* TestClock.adjust(119_999);
+          assert.deepEqual(moves, []);
+          yield* TestClock.adjust(1);
+          assert.deepEqual(moves, [FIRST]);
+        }).pipe(Effect.provide(layerAdapterTest)),
+    );
+
+    it.effect("goes on with the tries for a person after Claude read the agent message", () =>
+      Effect.gen(function* () {
+        let registered = false;
+        const { h, moves, startCommand, steer } = yield* setup(() => registered);
+        yield* startCommand(FIRST);
+        yield* steer("The review is done.", AGENT);
+        yield* TestClock.adjust(119_999);
+        assert.lengthOf(moves, 0);
+        yield* TestClock.adjust(1);
+        assert.lengthOf(moves, 1);
+        yield* TestClock.adjust(800);
+        yield* steer("Stop at the first error.", PERSON);
+        yield* TestClock.adjust(100);
+        yield* h.claude.emitAndWait(F.commandLifecycle(h.claude.promptUuid(1), "started"));
+        registered = true;
+        const tries = moves.length;
+        yield* TestClock.adjust(100);
+        assert.lengthOf(moves, tries + 1);
+        yield* TestClock.adjust("1 minute");
+        assert.lengthOf(moves, tries + 1);
+      }).pipe(Effect.provide(layerAdapterTest)),
+    );
+
+    it.effect("still tries for a person who wrote just before the tries for an agent ended", () =>
+      Effect.gen(function* () {
+        let registered = false;
+        const { moves, startCommand, steer } = yield* setup(() => registered);
+        yield* startCommand(FIRST);
+        yield* steer("The review is done.", AGENT);
+        yield* TestClock.adjust(119_999);
+        assert.lengthOf(moves, 0);
+        yield* TestClock.adjust(14_801);
+        assert.lengthOf(moves, 15);
+        yield* steer("Stop at the first error.", PERSON);
+        yield* TestClock.adjust(300);
+        const tries = moves.length;
+        registered = true;
+        yield* TestClock.adjust(700);
+        assert.lengthOf(moves, tries + 1);
+        yield* TestClock.adjust("1 minute");
+        assert.lengthOf(moves, tries + 1);
+      }).pipe(Effect.provide(layerAdapterTest)),
+    );
+
+    it.effect("stops the tries when Claude read the person and the agent message is not due", () =>
+      Effect.gen(function* () {
+        const { h, moves, startCommand, steer } = yield* setup(() => false);
+        yield* startCommand(FIRST);
+        yield* steer("The review is done.", AGENT);
+        yield* TestClock.adjust("10 seconds");
+        assert.lengthOf(moves, 0);
+        yield* steer("Stop at the first error.", PERSON);
+        yield* TestClock.adjust("2 seconds");
+        assert.lengthOf(moves, 3);
+        yield* h.claude.emitAndWait(F.commandLifecycle(h.claude.promptUuid(2), "started"));
+        yield* TestClock.adjust(107_999);
+        assert.lengthOf(moves, 3);
+        yield* TestClock.adjust(1);
+        assert.lengthOf(moves, 4);
+      }).pipe(Effect.provide(layerAdapterTest)),
+    );
+
+    it.effect("shares the tries of two people, then still moves the command for an agent", () =>
+      Effect.gen(function* () {
+        let registered = false;
+        const { moves, startCommand, steer } = yield* setup(() => registered);
+        yield* startCommand(FIRST);
+        yield* steer("The review is done.", AGENT);
+        yield* TestClock.adjust("10 seconds");
+        assert.lengthOf(moves, 0);
+        yield* steer("Stop at the first error.", PERSON);
+        yield* steer("And print the log.", PERSON);
+        yield* TestClock.adjust(0);
+        for (let tries = 1; tries <= 15; tries++) {
+          assert.lengthOf(moves, tries);
+          yield* TestClock.adjust("1 second");
+        }
+        yield* TestClock.adjust("5 seconds");
+        const tries = moves.length;
+        assert.isAtMost(tries, 16);
+        registered = true;
+        yield* TestClock.adjust(89_999);
+        assert.lengthOf(moves, tries);
+        yield* TestClock.adjust(1);
+        assert.lengthOf(moves, tries + 1);
+      }).pipe(Effect.provide(layerAdapterTest)),
+    );
+
+    it.effect("moves nothing for a waiting agent message after Stop", () =>
+      Effect.gen(function* () {
+        const { h, moves, startCommand, steer } = yield* setup();
+        yield* startCommand(FIRST);
+        yield* steer("The review is done.", AGENT);
+        yield* TestClock.adjust("10 seconds");
+        yield* h.runtime.interruptTurn({
+          providerThread: h.providerThread,
+          providerTurnId: h.lastProviderTurn().id,
+        });
+        assert.equal((yield* h.awaitTerminal(1)).status, "interrupted");
+        yield* TestClock.adjust("3 minutes");
+        assert.deepEqual(moves, []);
+      }).pipe(Effect.provide(layerAdapterTest)),
+    );
+  });
 
   it.effect("leaves a steer that Claude could not take unread", () =>
     Effect.gen(function* () {

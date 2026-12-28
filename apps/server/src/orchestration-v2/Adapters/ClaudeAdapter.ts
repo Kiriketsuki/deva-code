@@ -490,6 +490,8 @@ const CLAUDE_SUBAGENT_TRANSCRIPT_POLL = "1 second";
 const CLAUDE_SUBAGENT_TRANSCRIPT_LOCATE_ATTEMPTS = 10;
 // Claude Code can take about three seconds to register a shell as a movable task.
 const STEER_TOOL_GRACE_MS = 3_000;
+// Claude tells the agent that a user moved its command, so a steer no person wrote waits this long first.
+const UNATTENDED_STEER_WAIT_MS = 120_000;
 const STEER_MOVE_RETRY_WINDOW = "15 seconds";
 // How long a Stop waits for the CLI to exit before the user is offered Force stop.
 const CLAUDE_STOP_CONFIRM_TIMEOUT_MS = 10_000;
@@ -6074,11 +6076,14 @@ interface ActiveClaudeTurnContext {
       readonly pdfReservation: Effect.Success<ReturnType<typeof reserveClaudePdfBudget>>;
       readonly appContextOffered: ReadonlyMap<string, string> | undefined;
       readonly appContextBefore: ReadonlyMap<string, string> | undefined;
+      readonly movesCommandsFrom: number;
+      readonly scheduledMoves: Set<string>;
     }
   >;
   // Claude may settle a turn with a result that echoes only a steer's uuid.
   readonly steerUuids: Set<string>;
-  readonly steerBackgroundMoves: Set<string>;
+  // The steer whose timer moves each command now, by tool use id.
+  readonly steerBackgroundMoves: Map<string, string>;
   // A completed result whose turn stays open while Claude still holds a steer; it settles the
   // turn if Claude drops that steer instead of starting it.
   heldResult: SDKResultMessage | undefined;
@@ -11188,8 +11193,9 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           context.heldResult = undefined;
         };
 
-        // Share each delayed move across unread steers. A false reply can mean the CLI
-        // has shown the tool call but has not registered its background task yet.
+        // Each unread steer has its own timer for each command, and one steer at a time asks for the
+        // move. A false reply can mean the CLI has shown the tool call but has not registered its
+        // background task yet.
         const scheduleSteerBackgroundMoves = Effect.fnUntraced(function* (
           context: ActiveClaudeTurnContext,
           live: ClaudeLiveQueryContext,
@@ -11201,44 +11207,64 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             isForeground: () => boolean,
             onMoved: Effect.Effect<void>,
           ) {
-            if (context.steerBackgroundMoves.has(toolUseId) || !isForeground()) return;
-            context.steerBackgroundMoves.add(toolUseId);
-            const delay =
-              DateTime.toEpochMillis(startedAt) +
-              STEER_TOOL_GRACE_MS -
-              (yield* Clock.currentTimeMillis);
-            const move = Effect.gen(function* () {
-              if (
-                context.pendingSteers.size === 0 ||
-                context.steersClosed ||
-                live.stopping ||
-                (yield* Ref.get(activeTurn)) !== context ||
-                (yield* Ref.get(queryContext)) !== live ||
-                (yield* Ref.get(interruptedTurns)).has(context.providerTurnId) ||
-                !isForeground()
-              ) {
-                return;
-              }
-              const moved = yield* live.query.backgroundTasks(toolUseId);
-              if (moved && isForeground()) yield* onMoved;
-              return moved;
-            });
-            yield* move.pipe(
-              Effect.repeat({
-                schedule: Schedule.spaced("1 second"),
-                while: (moved) => moved === false,
-              }),
-              Effect.timeoutOption(STEER_MOVE_RETRY_WINDOW),
-              Effect.delay(Math.max(0, delay)),
-              Effect.catch((cause) =>
-                Effect.logWarning("orchestration-v2.claude-steer-background-task-failed", {
-                  toolUseId,
-                  cause,
+            if (!isForeground()) return;
+            const now = yield* Clock.currentTimeMillis;
+            for (const [steerUuid, steer] of context.pendingSteers) {
+              if (steer.scheduledMoves.has(toolUseId)) continue;
+              steer.scheduledMoves.add(toolUseId);
+              const moveAt = Math.max(
+                DateTime.toEpochMillis(startedAt) + STEER_TOOL_GRACE_MS,
+                steer.movesCommandsFrom,
+              );
+              const move = Effect.gen(function* () {
+                const at = yield* Clock.currentTimeMillis;
+                // The holder of the tries serves each due message. Else a later one waits longer.
+                const waits =
+                  context.pendingSteers.has(steerUuid) ||
+                  (context.steerBackgroundMoves.get(toolUseId) === steerUuid &&
+                    [...context.pendingSteers.values()].some((s) => s.movesCommandsFrom <= at));
+                if (
+                  !waits ||
+                  context.steersClosed ||
+                  live.stopping ||
+                  (yield* Ref.get(activeTurn)) !== context ||
+                  (yield* Ref.get(queryContext)) !== live ||
+                  (yield* Ref.get(interruptedTurns)).has(context.providerTurnId) ||
+                  !isForeground()
+                ) {
+                  return;
+                }
+                const mover = context.steerBackgroundMoves.get(toolUseId);
+                if (mover !== undefined && mover !== steerUuid) return false;
+                context.steerBackgroundMoves.set(toolUseId, steerUuid);
+                const moved = yield* live.query.backgroundTasks(toolUseId);
+                if (moved && isForeground()) yield* onMoved;
+                return moved;
+              });
+              yield* move.pipe(
+                Effect.repeat({
+                  schedule: Schedule.spaced("1 second"),
+                  while: (moved) => moved === false,
                 }),
-              ),
-              Effect.ensuring(Effect.sync(() => context.steerBackgroundMoves.delete(toolUseId))),
-              Effect.forkIn(sessionScope),
-            );
+                Effect.timeoutOption(STEER_MOVE_RETRY_WINDOW),
+                Effect.delay(Math.max(0, moveAt - now)),
+                Effect.catch((cause) =>
+                  Effect.logWarning("orchestration-v2.claude-steer-background-task-failed", {
+                    toolUseId,
+                    cause,
+                  }),
+                ),
+                Effect.ensuring(
+                  Effect.sync(() => {
+                    steer.scheduledMoves.delete(toolUseId);
+                    if (context.steerBackgroundMoves.get(toolUseId) === steerUuid) {
+                      context.steerBackgroundMoves.delete(toolUseId);
+                    }
+                  }),
+                ),
+                Effect.forkIn(sessionScope),
+              );
+            }
           });
 
           for (const [toolUseId, call] of context.toolCalls) {
@@ -16505,7 +16531,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               heldRootFrames: [],
               pendingSteers: new Map(),
               steerUuids: new Set(),
-              steerBackgroundMoves: new Set(),
+              steerBackgroundMoves: new Map(),
               heldResult: undefined,
               executedModel: undefined,
             };
@@ -17050,6 +17076,12 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             if (liveSteerSelection !== undefined) {
               yield* applySelectionLive(existing, liveSteerSelection);
             }
+            // The rule of `isFromPerson` in QueueDelivery: a scheduled message is not from a person.
+            const movesCommandsFrom =
+              turnInput.message.createdBy === "user" &&
+              turnInput.message.scheduledTaskId === undefined
+                ? 0
+                : (yield* Clock.currentTimeMillis) + UNATTENDED_STEER_WAIT_MS;
             // The turn can end while the message is prepared or the selection changes.
             // A steer offered then would start a new turn the orchestrator never
             // asked for, so the steer fails and the orchestrator starts the follow-up turn.
@@ -17074,6 +17106,8 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               pdfReservation,
               appContextOffered,
               appContextBefore,
+              movesCommandsFrom,
+              scheduledMoves: new Set(),
             });
             yield* Ref.update(steeredTurns, (current) => {
               const next = new Set(current);
