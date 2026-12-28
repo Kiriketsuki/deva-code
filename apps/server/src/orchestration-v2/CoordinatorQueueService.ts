@@ -52,6 +52,7 @@ import {
   ThreadId,
 } from "@deva/contracts";
 import * as NodeSqliteClient from "@deva/shared/nodeSqliteClient";
+import { NEEDS_YOU_ANSWER_MESSAGE_PREFIX, needsYouAnswerMark } from "@deva/shared/needsYouAnswer";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
@@ -448,7 +449,8 @@ const formatErrorSummary = (error: unknown): string => {
 };
 
 const needsYouCommandId = (id: CoordinatorNeedsYouId) => CommandId.make(`coord:needs-you:${id}`);
-const needsYouMessageId = (id: CoordinatorNeedsYouId) => MessageId.make(`coord:needs-you:${id}`);
+const needsYouMessageId = (id: CoordinatorNeedsYouId) =>
+  MessageId.make(`${NEEDS_YOU_ANSWER_MESSAGE_PREFIX}${id}`);
 
 const decisionOverrideCommandId = (id: CoordinatorDecisionId, version: number) =>
   CommandId.make(`coord:decision-override:${id}:v${version}`);
@@ -555,7 +557,7 @@ const formatNeedsYouSteerText = (items: readonly CoordinatorNeedsYouItem[]) =>
   [
     "Answers to open questions:",
     ...items.flatMap((item) => [
-      `[${item.id} r${item.revision ?? 1}] ${item.title}`,
+      `${needsYouAnswerMark(item.id, item.revision ?? 1)}${item.title}`,
       ...formatAnswerLines(item).map((line) => `- ${line}`),
     ]),
   ].join("\n");

@@ -1,5 +1,6 @@
 import type { MessageEnvelope, OrchestrationBusEventType } from "@deva/contracts";
 import { ThreadId } from "@deva/contracts";
+import { graphemeCutIndex } from "@deva/shared/String";
 import { msg } from "gt-i18n";
 import type { M, Msg } from "gt-i18n";
 
@@ -63,15 +64,13 @@ export function queuedEventThreadId({ envelope }: QueuedEvent): ThreadId | null 
     : null;
 }
 
-/** Cuts a long thread title, so that the end of the sentence still tells what happened. */
+/** One line of a thread title. It cuts a long one, so that the end of the sentence still tells what happened. */
 function shortTitle(title: string | null, limit: number): string | null {
-  const letters = [...(title ?? "")];
-  return title === null || letters.length <= limit
-    ? title
-    : `${letters
-        .slice(0, limit - 1)
-        .join("")
-        .trimEnd()}…`;
+  if (title === null) return null;
+  const letters = [...title.replace(/\s+/g, " ").trim()];
+  if (letters.length <= limit) return letters.join("");
+  const end = graphemeCutIndex(letters, limit - 1);
+  return `${letters.slice(0, end).join("").trimEnd()}…`;
 }
 
 /**

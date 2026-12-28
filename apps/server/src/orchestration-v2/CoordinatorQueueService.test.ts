@@ -13,6 +13,7 @@ import {
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2Run,
 } from "@deva/contracts";
+import { withoutNeedsYouAnswerMarks } from "@deva/shared/needsYouAnswer";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -41,6 +42,7 @@ interface SentCall {
   readonly text: string;
   readonly mode: ThreadManagementService.ThreadManagementSendMode;
   readonly createdBy: string;
+  readonly creationSource: string;
   readonly origin: string;
 }
 
@@ -130,6 +132,7 @@ const makeHarnessLayer = (options?: {
                   text: input.text,
                   mode: input.mode,
                   createdBy: input.createdBy,
+                  creationSource: input.creationSource,
                   origin: resolveMessageEnvelope(input).origin,
                 },
               ],
@@ -804,6 +807,18 @@ it.effect(
       assert.include(sent[0]!.text, `[${first.id} r2] EXPORT`);
       assert.include(sent[0]!.text, "Which formats?: JSON, CSV; note: Include headers");
       assert.include(sent[0]!.text, "When?: Monday");
+      // The agent needs the marks above. The clients hide them, so both sides must agree on them.
+      const shown = withoutNeedsYouAnswerMarks({
+        id: sent[0]!.messageId,
+        creationSource: sent[0]!.creationSource,
+        text: sent[0]!.text,
+      });
+      assert.deepStrictEqual(
+        shown.split("\n").filter((line) => !line.startsWith("- ")),
+        ["Answers to open questions:", ...result.items.map((item) => item.title)],
+      );
+      assert.notInclude(shown, first.id);
+      assert.notInclude(shown, second.id);
       assert.notStrictEqual((yield* service.addNeedsYou(request)).id, first.id);
     }).pipe(Effect.provide(makeHarnessLayer())),
 );

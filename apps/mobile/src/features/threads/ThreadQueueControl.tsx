@@ -487,7 +487,11 @@ function QueueRow(props: {
     canSendNow: !queue.workspaceMissing && workflow?.canSendNow === true,
     editBlocked: queue.editBlockedReason !== null,
     isEditing: queue.editingRunId === run.id,
-    text: withoutVoiceReferences(text, context, attachments),
+    text: withoutVoiceReferences(
+      message ? resolveUserMessagePresentation(message).text : text,
+      context,
+      attachments,
+    ),
   });
   const eventText = message ? queuedEventText(message, eventThread?.title, m) : null;
   const title =

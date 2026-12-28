@@ -3,13 +3,11 @@ import {
   collectAssistantCitations,
   splitsSurrogatePair,
 } from "@deva/shared/assistantCitations";
+import { resolveUserMessagePresentation } from "@deva/client-runtime/user-message";
 import { GITHUB_ALERT_MARKER } from "@deva/shared/markdownGithubAlerts";
 import { scriptNumber } from "@deva/shared/markdownClipboard";
 import { parseThreadLinkHref } from "@deva/shared/threadLinks";
-import {
-  isAttachmentOnlyBootstrapPrompt,
-  replaceComposerContextReferences,
-} from "@deva/shared/composerContextReferences";
+import { replaceComposerContextReferences } from "@deva/shared/composerContextReferences";
 import type { Nodes } from "hast";
 
 import { renderCodexDirectivesForCopy } from "~/markdown/markdownText";
@@ -37,7 +35,7 @@ export function deriveTimelineMinimapItems(
     items.push({
       id: row.id,
       rowIndex: index,
-      userText: isAttachmentOnlyBootstrapPrompt(row.message.text) ? "" : row.message.text,
+      userText: resolveUserMessagePresentation(row.message).text,
       assistantText: resolveFinalAssistantTextForTurn(rows, index),
     });
   }

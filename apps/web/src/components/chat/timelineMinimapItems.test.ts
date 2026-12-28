@@ -6,7 +6,23 @@ import {
   toComposerContextId,
 } from "@deva/shared/composerContextReferences";
 
-import { resolveTimelineMinimapPreview } from "./timelineMinimapItems";
+import type { MessagesTimelineRow } from "./MessagesTimeline.logic";
+import { deriveTimelineMinimapItems, resolveTimelineMinimapPreview } from "./timelineMinimapItems";
+
+describe("deriveTimelineMinimapItems", () => {
+  it("shows the answer of a card without its ID", () => {
+    const message = {
+      id: "coord:needs-you:needs-you:1",
+      role: "user",
+      creationSource: "server",
+      text: "Answers to open questions:\n[needs-you:1 r1] Color\n- Answer: Blue",
+    };
+    const row = { kind: "message", id: "row", message } as unknown as MessagesTimelineRow;
+    expect(deriveTimelineMinimapItems([row])[0]!.userText).toBe(
+      "Answers to open questions:\nColor\n- Answer: Blue",
+    );
+  });
+});
 
 describe("resolveTimelineMinimapPreview", () => {
   it("previews a quote, a context chip and a file link in the user's message as their text", () => {

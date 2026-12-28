@@ -17,6 +17,7 @@ import {
 } from "@deva/shared/composerContextReferences";
 import { filePreviewKind } from "@deva/shared/filePreview";
 import { imageMimeType } from "@deva/shared/image";
+import { withoutNeedsYouAnswerMarks } from "@deva/shared/needsYouAnswer";
 import { isFileQuoteReviewComment } from "@deva/shared/reviewCommentFormat";
 import { voiceMessageDuration } from "@deva/shared/speech";
 import { videoMimeType } from "@deva/shared/video";
@@ -169,7 +170,7 @@ export function resolveUserMessagePresentation(message: {
   }
   return {
     // The agent needs words to start a turn; people sent only the attachments.
-    text: isAttachmentOnlyBootstrapPrompt(message.text) ? "" : message.text,
+    text: isAttachmentOnlyBootstrapPrompt(message.text) ? "" : withoutNeedsYouAnswerMarks(message),
     attribution:
       message.createdBy !== "agent"
         ? null
