@@ -124,6 +124,8 @@ export function SettingsTemplatesRouteScreen() {
   return (
     <SettingsScreen title={gt`Constitutions`} guardBack={false} menus={[environmentMenu]}>
       <ScrollView
+        // Android keeps the scroll offset of a covered page, and it then hides the one short line.
+        key={target === undefined ? "unavailable" : "roles"}
         contentInsetAdjustmentBehavior="automatic"
         showsVerticalScrollIndicator={false}
         className="flex-1"
@@ -374,7 +376,7 @@ function RoleRow(props: {
         )}
       </Pressable>
       {props.action ? (
-        <View className="pb-3 pl-[50px] pr-4">
+        <View className="pb-3 pl-[46px] pr-4">
           <Button
             label={props.action.label}
             accessibilityLabel={gt`${{ label: props.action.label }}, ${{ value: props.name }}`}

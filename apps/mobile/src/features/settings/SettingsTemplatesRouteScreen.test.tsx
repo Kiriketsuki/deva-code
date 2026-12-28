@@ -589,6 +589,7 @@ describe("the pages for roles", () => {
     type("Role prompt", "Mine.");
     receive({ ...withRole, threadCustomRoles: [{ ...ownPermissions, prompt: "Theirs." }] });
     expect(text()).toContain("Somebody changed this role while it was open.");
+    expect(text()).toContain("Save is off. Read the note at the top of the page.");
     expect(button("Save").disabled).toBe(true);
     await press("Keep my text");
     answer("arrives");

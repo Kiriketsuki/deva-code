@@ -19,7 +19,9 @@ export function RolePageFrame(props: {
   readonly buttons: readonly [ReactNode, ReactNode?];
 }) {
   const insets = useSafeAreaInsets();
-  const { fontScale } = useWindowDimensions();
+  const { width, fontScale } = useWindowDimensions();
+  // The narrowest space, in the size of normal text, that holds two buttons beside each other.
+  const sideBySide = width / fontScale >= 200;
   const tabInset = use(ScreenScrollViewBottomInset);
   const [barHeight, setBarHeight] = useState(0);
   const bottom = Math.max(insets.bottom, 16) + (Platform.OS === "ios" ? tabInset : 0);
@@ -67,11 +69,9 @@ export function RolePageFrame(props: {
               {props.message}
             </Text>
           ) : null}
-          <View className={cn("gap-3", fontScale < 1.5 && "flex-row")}>
-            <View className={fontScale < 1.5 ? "flex-1" : undefined}>{first}</View>
-            {second ? (
-              <View className={fontScale < 1.5 ? "flex-1" : undefined}>{second}</View>
-            ) : null}
+          <View className={cn("gap-3", sideBySide && "flex-row")}>
+            <View className={sideBySide ? "flex-1" : undefined}>{first}</View>
+            {second ? <View className={sideBySide ? "flex-1" : undefined}>{second}</View> : null}
           </View>
         </View>
       </KeyboardStickyView>

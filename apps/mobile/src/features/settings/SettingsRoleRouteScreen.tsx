@@ -121,6 +121,10 @@ function RolePage({
     (builtIn === null || edited) &&
     locks.offline === undefined &&
     change.kind === "none";
+  // The note about a change stands at the top, which can be out of sight.
+  const blocked =
+    locks.offline ??
+    (change.kind === "none" ? null : gt`Save is off. Read the note at the top of the page.`);
   const known = settings ?? DEFAULT_SERVER_SETTINGS;
 
   usePreventRemove(edited || saving, ({ data }) => {
@@ -251,7 +255,7 @@ function RolePage({
       guardBack={edited || saving}
     >
       <RolePageFrame
-        message={failure ?? (savable ? (locks.offline ?? null) : null)}
+        message={failure ?? (savable ? blocked : null)}
         failed={failure !== null}
         buttons={
           savable
@@ -285,29 +289,31 @@ function RolePage({
           ) : null}
         </View>
         {change.kind === "none" ? null : (
-          <View className="gap-3 rounded-2xl bg-warning/15 px-4 py-3">
-            <Text accessibilityRole="alert" className="text-foreground">
-              {change.kind === "deleted"
-                ? gt`Somebody deleted this role while it was open. Your text is still here. Make a copy to keep it.`
-                : gt`Somebody changed this role while it was open. Your text is still here.`}
-            </Text>
-            <View className="flex-row flex-wrap gap-2">
-              {change.kind === "deleted" ? (
-                <Button label={gt`Make a copy`} onPress={makeCopy} />
-              ) : (
-                <>
-                  <Button
-                    label={gt`Use the new version`}
-                    onPress={() => setEditor(resolveRoleChange(editor, change.role, "theirs"))}
-                  />
-                  <Button
-                    label={gt`Keep my text`}
-                    onPress={() => setEditor(resolveRoleChange(editor, change.role, "mine"))}
-                  />
-                </>
-              )}
+          <SettingsSection>
+            <View className="gap-3 bg-warning/15 px-4 py-4">
+              <Text accessibilityRole="alert" className="text-foreground">
+                {change.kind === "deleted"
+                  ? gt`Somebody deleted this role while it was open. Your text is still here. Make a copy to keep it.`
+                  : gt`Somebody changed this role while it was open. Your text is still here.`}
+              </Text>
+              <View className="flex-row flex-wrap gap-2">
+                {change.kind === "deleted" ? (
+                  <Button label={gt`Make a copy`} onPress={makeCopy} />
+                ) : (
+                  <>
+                    <Button
+                      label={gt`Use the new version`}
+                      onPress={() => setEditor(resolveRoleChange(editor, change.role, "theirs"))}
+                    />
+                    <Button
+                      label={gt`Keep my text`}
+                      onPress={() => setEditor(resolveRoleChange(editor, change.role, "mine"))}
+                    />
+                  </>
+                )}
+              </View>
             </View>
-          </View>
+          </SettingsSection>
         )}
         {builtIn ? null : (
           <SettingsSection>
