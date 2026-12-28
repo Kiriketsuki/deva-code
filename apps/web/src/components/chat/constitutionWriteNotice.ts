@@ -14,7 +14,7 @@ import {
   type KeptConstitution,
 } from "@deva/client-runtime/state/kept-constitution-edits";
 
-export type ConstitutionWrite = "save" | "merge-setting" | "role-prompt-sync";
+export type ConstitutionWrite = "save" | "merge-setting" | "role-prompt-sync" | "role";
 
 const countAtoms = (name: string) =>
   Atom.family((key: string) =>
@@ -51,6 +51,8 @@ export function trackConstitutionDrawer(
   };
 }
 
+export const closeRoleNotice = (key: string) => toastManager.close(noticeId("role", key));
+
 /** Marks the drawer of the thread as open. The drawer shows a kept edit, so its notice goes. */
 export function trackOpenConstitutionDrawer(
   registry: AtomRegistry.AtomRegistry,
@@ -59,6 +61,7 @@ export function trackOpenConstitutionDrawer(
   const atom = openDrawersAtom(key);
   registry.update(atom, (count) => count + 1);
   toastManager.close(noticeId("save", key));
+  closeRoleNotice(key);
   return () => registry.update(atom, (count) => count - 1);
 }
 
@@ -69,8 +72,18 @@ export function isConstitutionDrawerOpen(registry: AtomRegistry.AtomRegistry, ke
 /** Per notice: stops the watch that `showConstitutionWriteNotice` started. */
 const noticeWatches = new Map<string, () => void>();
 
-function writeNoticeCopy(write: ConstitutionWrite, unknown: boolean, thread: string) {
+function writeNoticeCopy(
+  write: ConstitutionWrite,
+  unknown: boolean,
+  thread: string,
+  reason: string,
+) {
   switch (write) {
+    case "role":
+      return {
+        title: msg`Role change of “${{ thread }}” not finished`,
+        description: reason,
+      };
     case "save":
       return {
         title: unknown
@@ -118,14 +131,26 @@ export function showConstitutionWriteNotice(input: {
   readonly registry: AtomRegistry.AtomRegistry;
   readonly m: MessageResolver;
   readonly openThread: () => void;
+  /** Why a role is not saved, for the write "role". */
+  readonly reason?: string;
+  /** Runs instead of `openThread`. The thread opens when the result is false. */
+  readonly retry?: () => Promise<boolean>;
   /** Runs while the notice shows, for example to follow the latest revision. */
   readonly watch?: () => () => void;
 }): void {
   const { m, registry, threadRef } = input;
   const shell = registry.get(environmentThreadShells.quietThreadShellAtom(threadRef));
   const thread = shell?.title || m(msg("Untitled thread"));
-  const { title, description } = writeNoticeCopy(input.write, input.unknown, thread);
+  const { title, description } = writeNoticeCopy(
+    input.write,
+    input.unknown,
+    thread,
+    input.reason ?? "",
+  );
   const id = noticeId(input.write, scopedThreadKey(threadRef));
+  const openThread = () => {
+    if (!revealThreadPopout(threadRef)) input.openThread();
+  };
   const stopWatch = () => {
     noticeWatches.get(id)?.();
     noticeWatches.delete(id);
@@ -140,10 +165,13 @@ export function showConstitutionWriteNotice(input: {
       timeout: 0,
       data: { hideCopyButton: true },
       actionProps: {
-        children: m(msg("Open thread")),
+        children: input.retry ? m(msg("Try again")) : m(msg("Open thread")),
         onClick: () => {
           toastManager.close(id);
-          if (!revealThreadPopout(threadRef)) input.openThread();
+          if (input.retry === undefined) return openThread();
+          void input.retry().then((done) => {
+            if (!done) openThread();
+          });
         },
       },
     }),

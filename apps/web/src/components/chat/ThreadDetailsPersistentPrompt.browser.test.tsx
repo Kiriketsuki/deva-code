@@ -73,7 +73,7 @@ it("disables the empty row without update permission", async () => {
     .toBeDisabled();
 });
 
-it("hydrates once and expands Markdown alongside the role and template", async () => {
+it("hydrates once and expands Markdown alongside one name for the role", async () => {
   const doc = makeConstitution({ threadDoc: "First\nSecond\nThird\n\n## Final instruction" });
   const onGet = vi.fn(() => Effect.succeed({ constitution: doc }));
   const onOpen = vi.fn();
@@ -82,7 +82,7 @@ it("hydrates once and expands Markdown alongside the role and template", async (
   await expect
     .element(page.getByRole("region", { name: "Constitution", exact: true }))
     .toBeVisible();
-  await expect.element(page.getByText("Worker")).toBeVisible();
+  await expect.element(page.getByText("Worker")).not.toBeInTheDocument();
   await expect.element(page.getByText("Coder")).toBeVisible();
   await expect.element(page.getByText("THREAD.md")).toBeVisible();
   await page.getByText(/Third…/).click();
@@ -121,7 +121,7 @@ it("opens the drawer from the compact summary", async () => {
   using env = await createConstitutionHarness({ shell: configuredShell(doc), initial: doc });
   const onOpen = vi.fn();
   await using _screen = await setup(env, { onOpen, compact: true });
-  await page.getByRole("button", { name: "Worker · Coder · THREAD.md" }).click();
+  await page.getByRole("button", { name: "Coder · THREAD.md" }).click();
   expect(onOpen).toHaveBeenCalledOnce();
 });
 

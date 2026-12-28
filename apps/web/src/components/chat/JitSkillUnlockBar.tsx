@@ -45,7 +45,7 @@ export function JitSkillUnlockBar({
   const keepTooltip =
     disabled && config.disabledReason
       ? config.disabledReason
-      : gt`Enable this skill for the rest of this thread without modifying the template.`;
+      : gt`Enable this skill for the rest of this thread. The role stays the same.`;
 
   return (
     <div

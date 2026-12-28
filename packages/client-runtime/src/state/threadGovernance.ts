@@ -1,18 +1,13 @@
 import {
   computePromptSourceHash,
-  GOVERNANCE_ROLE_IDS,
-  GOVERNANCE_ROLE_PRESETS,
-  resolveEffectiveAuthority,
   resolveGovernanceRoleDefaultPrompt,
   WS_METHODS,
   type EnvironmentId,
-  type GovernanceAuthority,
   type GovernanceEvent,
   type GovernanceMergeApproval,
   type GovernanceRoleId,
   type MessageEnvelope,
   type RoleDefinition,
-  type RoleDenyCapability,
   type ThreadConstitution,
   type ThreadId,
 } from "@deva/contracts";
@@ -35,17 +30,6 @@ import {
 export interface ThreadRoleSettings {
   readonly threadRoleDefaultPrompts?: Partial<Record<GovernanceRoleId, string>> | undefined;
   readonly threadCustomRoles?: ReadonlyArray<RoleDefinition> | undefined;
-}
-
-export interface SelectableRole {
-  /** The select value: a governance role id, or `custom:<id>` for a named custom role. */
-  readonly key: string;
-  readonly threadRole: GovernanceRoleId;
-  readonly customRoleId?: string;
-  /** English name: the built-in preset label, or the custom role name the user wrote. */
-  readonly name: string;
-  readonly deny: ReadonlyArray<RoleDenyCapability>;
-  readonly authority: GovernanceAuthority;
 }
 
 // Kept alive so that a thread switch keeps the state. The owner of a key clears it with the thread.
@@ -104,40 +88,6 @@ export function offersMergeOverride(input: {
     !input.editingQueuedMessage &&
     (input.armed || input.threadRole === "owner" || input.threadRole === "orch")
   );
-}
-
-const CUSTOM_ROLE_KEY_PREFIX = "custom:";
-
-export function selectableRoleKey(
-  threadRole: GovernanceRoleId,
-  customRoleId?: string | null,
-): string {
-  return customRoleId ? `${CUSTOM_ROLE_KEY_PREFIX}${customRoleId}` : threadRole;
-}
-
-/**
- * The built-in governance roles, then the named custom roles. A custom role runs as its base role, so
- * its authority is the base authority minus its deny list.
- */
-export function listSelectableRoles(
-  settings: ThreadRoleSettings | null | undefined,
-): ReadonlyArray<SelectableRole> {
-  const builtIns = GOVERNANCE_ROLE_IDS.map((roleId): SelectableRole => ({
-    key: roleId,
-    threadRole: roleId,
-    name: GOVERNANCE_ROLE_PRESETS[roleId].label,
-    deny: [],
-    authority: resolveEffectiveAuthority(roleId),
-  }));
-  const customs = (settings?.threadCustomRoles ?? []).map((role): SelectableRole => ({
-    key: selectableRoleKey(role.baseRole, role.id),
-    threadRole: role.baseRole,
-    customRoleId: role.id,
-    name: role.name,
-    deny: role.deny,
-    authority: resolveEffectiveAuthority(role.baseRole, role),
-  }));
-  return [...builtIns, ...customs];
 }
 
 export function findCustomRoleDefinition(

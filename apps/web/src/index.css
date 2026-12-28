@@ -1558,6 +1558,12 @@ html[data-theme-token-probe] *::after {
   top: calc(100% + 0.35rem);
 }
 
+/* The window's panel buttons lie above the page, also above the right panel sheet, which has no
+   Close button of its own. A sheet that draws one covers them, so a click on Close reaches it. */
+body:has([data-sheet-close]) [data-workspace-titlebar-controls] {
+  z-index: calc(var(--z-sheet) - 1);
+}
+
 /* Workspace actions use a small, separate chrome hierarchy. Keeping these
    roles explicit prevents the thread toolbar from falling back to the default
    dark-mode whites while preserving the same theme file across clients. */

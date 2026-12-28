@@ -31,7 +31,7 @@ import {
   makeConstitution,
   THREAD_ID,
 } from "./threadConstitution.test-support";
-import { ThreadConstitutionDrawer } from "./ThreadConstitutionDrawer";
+import { TestConstitutionDrawer as ThreadConstitutionDrawer } from "./threadConstitution.test-drawer";
 
 const OTHER_THREAD = ThreadId.make("other-thread");
 const OTHER_ENVIRONMENT = EnvironmentId.make("env-other-constitution");
@@ -43,6 +43,7 @@ const NEWER = "Newer instructions.";
 const PROMPT_EDIT = "Edited Worker prompt.";
 
 const NOT_SAVED = `Constitution of “${TITLE}” not saved`;
+const ROLE_NOT_FINISHED = `Role change of “${TITLE}” not finished`;
 const MAYBE_NOT_SAVED = `Constitution of “${TITLE}” may not be saved`;
 const UNCONFIRMED = "Save not confirmed";
 const SAVE_FAILED = "Failed to save Constitution";
@@ -775,28 +776,18 @@ describe("a refused Save of the Constitution", () => {
     await expectClean(SAVED_DOC);
   });
 
-  it("names the refused role and Decision authority when newer values win", async () => {
+  it("names the refused Decision authority when a newer value wins", async () => {
     using server = await createServer();
     await using screen = await render(app(server));
-    const pickRole = async (name: RegExp) => {
-      await page.getByRole("combobox", { name: "Role", exact: true }).click();
-      await page.getByRole("option", { name }).click();
-    };
-    await pickRole(/Reviewer/);
     await button("Decide within limits").click();
     await button("Save").click();
     await server.writesSent(1);
     await showOther(screen, server);
     await show(screen, server);
-    await pickRole(/^Owner/);
     await button("Act on routine and log").click();
     await server.reply("server error");
-    await expect.poll(refusedTexts).toEqual(["Reviewer", "Decide within limits"]);
-    await expect.element(text("Earlier edit of Role")).toBeVisible();
+    await expect.poll(refusedTexts).toEqual(["Decide within limits"]);
     await expect.element(text("Earlier edit of Decision authority")).toBeVisible();
-    await expect
-      .element(page.getByRole("combobox", { name: "Role", exact: true }))
-      .toHaveTextContent("Owner (Owner:)");
   });
 
   it("shows the refused text when the user lost the permission to write", async () => {
@@ -856,11 +847,11 @@ describe("a refused Save of the Constitution", () => {
 });
 
 describe("overlapping Saves of one thread", () => {
-  const picker = () => page.getByRole("combobox", { name: "Role", exact: true });
-
+  /** The choice applies at once, and the question comes from the edited Role prompt. */
   async function pickReviewer() {
-    await picker().click();
-    await page.getByRole("option", { name: /Reviewer/ }).click();
+    await button("Change the role").click();
+    await page.getByRole("menuitemradio", { name: /^Review/ }).click();
+    await button("Use the new prompt").click();
   }
 
   /** Saves in a first visit, returns, changes the draft and saves again. Both replies are open. */
@@ -1134,21 +1125,21 @@ describe("overlapping Saves of one thread", () => {
   });
 
   it.each(["saves", "interrupted after the write"] as const)(
-    "shows a Role prompt edit that a role change did not send: the Save %s after its visit",
+    "shows a Role prompt edit that a role choice replaced: the retry %s after its visit",
     async (reply) => {
       using server = await createServer();
       await using screen = await render(app(server));
       await editRolePrompt(PROMPT_EDIT);
       await pickReviewer();
-      await button("Save").click();
       await server.writesSent(1);
       await showOther(screen, server);
       await server.reply("server error");
-      await expect.poll(notices).toEqual([NOT_SAVED]);
+      await expect.poll(notices).toEqual([ROLE_NOT_FINISHED]);
       await show(screen, server);
-      await expect.element(picker()).toHaveTextContent("Reviewer (Review:)");
+      await expect.poll(notices).toEqual([]);
+      await expect.element(text("Could not save the role and its prompt.")).toBeVisible();
 
-      await button("Save").click();
+      await button("Try again").click();
       await server.writesSent(2);
       expect(server.writes[1]).toEqual({
         threadId: THREAD_ID,
@@ -1168,17 +1159,20 @@ describe("overlapping Saves of one thread", () => {
     },
   );
 
-  it("shows an unsent Role prompt edit when a later revision confirms the Save", async () => {
+  it("shows a replaced Role prompt edit when a later read confirms the role", async () => {
     using server = await createServer();
     await using screen = await render(app(server));
     await editRolePrompt(PROMPT_EDIT);
     await pickReviewer();
+    await server.writesSent(1);
     server.state.readFails = true;
-    await button("Save").click();
     await server.reply("interrupted after the write");
-    await expect.element(text(UNCONFIRMED)).toBeVisible();
+    const unknown = text("The server did not answer. The role may have changed.");
+    await expect.element(unknown).toBeVisible();
     server.state.readFails = false;
-    await server.settle();
+    await button("Try again").click();
+    await expect.element(unknown).not.toBeInTheDocument();
+    expect(server.writes).toHaveLength(1);
     for (const _visit of ["first", "second"]) {
       await expect.element(page.getByText("rev 4")).toBeVisible();
       await expect.poll(droppedTexts).toEqual([PROMPT_EDIT]);

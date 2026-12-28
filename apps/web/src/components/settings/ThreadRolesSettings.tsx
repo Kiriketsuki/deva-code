@@ -18,7 +18,7 @@ import {
   formatAuthoritySummary,
   resolveThreadRoleDescription,
   resolveThreadRoleLabel,
-} from "../chat/ThreadRolePicker";
+} from "../chat/threadRoleCopy";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";

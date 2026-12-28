@@ -4,9 +4,7 @@ import {
   THREAD_DOC_FILENAME,
   derivePersistentPromptPreview,
 } from "@deva/client-runtime/state/thread-constitution";
-import { findCustomRoleDefinition } from "@deva/client-runtime/state/thread-governance";
 import {
-  DEFAULT_ENVIRONMENT_TEMPLATE_ID,
   DEFAULT_SERVER_SETTINGS,
   type EnvironmentId,
   type ProjectId,
@@ -14,7 +12,7 @@ import {
 } from "@deva/contracts";
 import { resolveEffectiveEnvironmentTemplate } from "@deva/shared/environmentTemplates";
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
-import { useGT, useMessages } from "gt-react";
+import { useGT } from "gt-react";
 import { ChevronDownIcon, EyeIcon, PencilIcon, ScrollTextIcon } from "lucide-react";
 import { useContext, useEffect, useRef, useState } from "react";
 
@@ -27,7 +25,7 @@ import { Button } from "../ui/button";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { ThreadDetailsControl } from "./ThreadDetailsControl";
 import { ThreadDetailsSection } from "./ThreadDetailsSection";
-import { resolveThreadRoleLabel } from "./ThreadRolePicker";
+import { useShownRole } from "./RolePicker";
 
 export function ThreadDetailsPersistentPrompt({
   environmentId,
@@ -47,7 +45,6 @@ export function ThreadDetailsPersistentPrompt({
   constitutionEnvironment?: typeof threadConstitutionEnvironment;
 }) {
   const gt = useGT();
-  const m = useMessages();
   const registry = useContext(RegistryContext);
   const threadRef = scopeThreadRef(environmentId, threadId);
   const shell = useQuietThreadShell(threadRef);
@@ -60,8 +57,12 @@ export function ThreadDetailsPersistentPrompt({
     projectId,
     shell?.source?.toolOverrides,
   );
-  const templateName = template.id === DEFAULT_ENVIRONMENT_TEMPLATE_ID ? undefined : template.name;
   const preview = derivePersistentPromptPreview({ cached, summary: shell?.constitutionSummary });
+  const role = useShownRole(threadRef, settings, template, {
+    threadRole: preview.role,
+    customRoleId: preview.customRoleId,
+    ...(preview.customRoleName ? { customRoleName: preview.customRoleName } : {}),
+  });
   const [expanded, setExpanded] = useState(false);
   const [retry, setRetry] = useState(0);
   const [failedRequest, setFailedRequest] = useState<string | null>(null);
@@ -98,15 +99,9 @@ export function ThreadDetailsPersistentPrompt({
   const title = gt`Constitution`;
   const headingId = "thread-details-persistent-prompt-heading";
   const openLabel = canEdit ? gt`Edit Constitution` : gt`View Constitution`;
-  const roleName = preview.hasRole
-    ? resolveThreadRoleLabel(
-        preview.role,
-        m,
-        preview.customRoleName ?? findCustomRoleDefinition(settings, preview.customRoleId)?.name,
-      )
-    : undefined;
-  const labels = [roleName, templateName, preview.hasDoc ? THREAD_DOC_FILENAME : undefined];
-  const empty = !preview.isConfigured && !preview.needsHydration && !templateName;
+  const roleName = role.isSet ? role.name : undefined;
+  const labels = [roleName, preview.hasDoc ? THREAD_DOC_FILENAME : undefined];
+  const empty = !preview.isConfigured && !preview.needsHydration && !role.isSet;
   const fallbackPreview =
     preview.source === "promptSnapshot"
       ? gt`Role prompt: ${{ text: preview.previewText }}`
@@ -181,17 +176,15 @@ export function ThreadDetailsPersistentPrompt({
               <span className="truncate">{roleName}</span>
             </Badge>
           ) : null}
-          {templateName ? (
-            <Badge size="sm" variant="outline">
-              <span className="truncate">{templateName}</span>
-            </Badge>
-          ) : null}
           {preview.hasDoc ? (
             <Badge size="sm" variant="outline">
               {THREAD_DOC_FILENAME}
             </Badge>
           ) : null}
         </div>
+        {role.matches ? null : (
+          <span>{gt`Tools and skills from ${{ name: role.template.name }}`}</span>
+        )}
         {/* An empty THREAD.md falls back to the saved role prompt, so the preview names it. */}
         {!preview.needsHydration && preview.source === "promptSnapshot" ? (
           <span className="font-medium text-foreground">{gt`Role prompt`}</span>

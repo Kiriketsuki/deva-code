@@ -22,8 +22,6 @@ export interface ThreadConstitutionPromptSectionProps {
   readonly value: string;
   readonly onChange: (next: string) => void;
   readonly promptRevision: number;
-  /** The prompt the next save renders when the draft picks another role. */
-  readonly pendingRolePrompt: string | null;
   readonly currentDefault: string;
   readonly defaultChanged: boolean;
   readonly canEdit: boolean;
@@ -39,7 +37,6 @@ export function ThreadConstitutionPromptSection({
   value,
   onChange,
   promptRevision,
-  pendingRolePrompt,
   currentDefault,
   defaultChanged,
   canEdit,
@@ -79,7 +76,7 @@ export function ThreadConstitutionPromptSection({
               <Button
                 size="xs"
                 variant="outline"
-                disabled={!canSync || syncBlocked || busy || pendingRolePrompt !== null}
+                disabled={!canSync || syncBlocked || busy}
                 onClick={() => setConfirmOpen(true)}
               >
                 <RefreshCwIcon aria-hidden />
@@ -89,24 +86,15 @@ export function ThreadConstitutionPromptSection({
           </div>
           <CollapsiblePanel>
             <div className="flex flex-col gap-2">
-              {pendingRolePrompt !== null ? (
-                <p
-                  data-pending-role-prompt
-                  className="whitespace-pre-wrap wrap-anywhere rounded-lg border border-border/70 bg-muted/30 p-3 text-xs leading-relaxed text-muted-foreground"
-                >
-                  {pendingRolePrompt}
-                </p>
-              ) : (
-                <Textarea
-                  id="thread-constitution-prompt"
-                  aria-label={gt`Role prompt`}
-                  rows={5}
-                  value={value}
-                  disabled={!canEdit || busy}
-                  placeholder={gt`This role has no prompt.`}
-                  onChange={(event) => onChange(event.target.value)}
-                />
-              )}
+              <Textarea
+                id="thread-constitution-prompt"
+                aria-label={gt`Role prompt`}
+                rows={5}
+                value={value}
+                disabled={!canEdit || busy}
+                placeholder={gt`This role has no prompt.`}
+                onChange={(event) => onChange(event.target.value)}
+              />
               <p className="text-xs text-muted-foreground">
                 <T>
                   The thread keeps its own copy of the role prompt. A later change to the default

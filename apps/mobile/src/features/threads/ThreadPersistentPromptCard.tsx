@@ -1,5 +1,8 @@
 import { scopeThreadRef } from "@deva/client-runtime/environment";
-import { draftConstitution } from "../../lib/draftConstitution";
+import {
+  constitutionRoleLabel,
+  draftConstitution,
+} from "@deva/client-runtime/state/constitution-role";
 import { resolveThreadConstitutionSummary } from "@deva/client-runtime/state/thread-constitution";
 import {
   findCustomRoleDefinition,
@@ -26,7 +29,6 @@ import { useGT, useMessages } from "gt-react-native";
 import { Pressable, View } from "react-native";
 import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
-import { constitutionRoleLabel } from "../../lib/threadRoleLabels";
 import { serverEnvironment } from "../../state/server";
 import { threadConstitutionEnvironment } from "../../state/threadConstitution";
 import { useComposerDraftSettings } from "../../state/use-composer-drafts";

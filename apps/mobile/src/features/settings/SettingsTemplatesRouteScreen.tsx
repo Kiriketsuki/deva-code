@@ -1,7 +1,7 @@
 import { templatePickerDescription } from "@deva/shared/environmentTemplatesCopy";
 import type { StaticScreenProps } from "@react-navigation/native";
 import { constitutionRole } from "@deva/client-runtime/state/constitution-role";
-import { ROLE_LABELS } from "../../lib/threadRoleLabels";
+import { ROLE_LABELS } from "@deva/client-runtime/state/constitution-role";
 import * as Schema from "effect/Schema";
 import {
   AuthSettingsWriteScope,

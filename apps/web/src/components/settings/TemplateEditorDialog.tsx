@@ -8,6 +8,7 @@ import {
   type EnvironmentTemplate,
   type EnvironmentTemplateMode,
   type EnvironmentTemplateRole,
+  RoleDefinition,
   type ProviderSuppressionSupport,
 } from "@deva/contracts";
 import {
@@ -17,10 +18,11 @@ import {
   resolveTemplateToolkitVisibility,
   suggestCustomTemplateId,
 } from "@deva/shared/environmentTemplates";
+import { RegistryContext } from "@effect/atom-react";
 import * as Schema from "effect/Schema";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { CopyIcon, PlusIcon, ShieldAlertIcon, XIcon } from "lucide-react";
-import { type ReactNode, useId, useRef, useState } from "react";
+import { type ReactNode, useContext, useId, useRef, useState } from "react";
 
 import { formatEnvironmentQueryError } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
@@ -62,10 +64,18 @@ import {
 } from "./templatesSettings.logic";
 
 const isValidMcpServerName = Schema.is(McpServerName);
+const isRoleDefinition = Schema.is(RoleDefinition);
+
+type ThreadRoleSeed = Pick<RoleDefinition, "baseRole" | "prompt" | "deny">;
 
 type TemplateDialogMode =
   | { readonly kind: "create" }
-  | { readonly kind: "clone"; readonly source: EnvironmentTemplate }
+  | {
+      readonly kind: "clone";
+      readonly source: EnvironmentTemplate;
+      /** Saves a paired custom role with the same id, from the role and prompt of a thread. */
+      readonly role?: ThreadRoleSeed;
+    }
   | { readonly kind: "edit"; readonly template: EnvironmentTemplate }
   | { readonly kind: "inspect"; readonly template: EnvironmentTemplate };
 
@@ -113,6 +123,8 @@ export function useTemplateEditorDialog(options: {
   return {
     create: () => open({ kind: "create" }),
     clone: (source: EnvironmentTemplate) => open({ kind: "clone", source }),
+    saveAsRole: (source: EnvironmentTemplate, role: ThreadRoleSeed) =>
+      open({ kind: "clone", source, role }),
     edit: (template: EnvironmentTemplate) => open({ kind: "edit", template }),
     inspect: (template: EnvironmentTemplate) => open({ kind: "inspect", template }),
     dialog,
@@ -162,6 +174,7 @@ function TemplateEditorForm({
   const readOnly = mode.kind === "inspect";
   const isEditingExisting = mode.kind === "edit";
   const save = useAtomCommand(serverEnvironment.updateSettings, { reportFailure: false });
+  const registry = useContext(RegistryContext);
   const [draft, setDraft] = useState(() => initialDraft(mode, existingCustomIds, m));
   const [customMcpInput, setCustomMcpInput] = useState("");
   const [attempted, setAttempted] = useState(false);
@@ -270,6 +283,30 @@ function TemplateEditorForm({
     );
     if (validation !== undefined) return;
     const nextTemplate = templateFromDraft(draft);
+    const seed = mode.kind === "clone" ? mode.role : undefined;
+    const role = seed && { ...seed, id: nextTemplate.id, name: nextTemplate.name };
+    if (role !== undefined && !isRoleDefinition(role)) {
+      setFailure(
+        gt`Use a role ID with letters, digits and hyphens, and a role prompt of up to 8,000 characters.`,
+      );
+      return;
+    }
+    // The patch replaces the whole list of custom roles, so it needs the list of this server now.
+    const settings = registry.get(serverEnvironment.settingsValueAtom(environmentId));
+    if (role !== undefined && settings === null) {
+      setFailure(
+        gt`The settings of this machine are not loaded yet. Nothing was saved. Try again in a moment.`,
+      );
+      return;
+    }
+    const customRoles = settings?.threadCustomRoles ?? [];
+    if (
+      role !== undefined &&
+      (customRoles.some(({ id }) => id === role.id) || settings?.environmentTemplates[role.id])
+    ) {
+      setFailure(gt`A custom role with this ID already exists. Choose a different ID.`);
+      return;
+    }
     setSaving(true);
     setFailure(null);
     const result = await save({
@@ -279,6 +316,7 @@ function TemplateEditorForm({
           environmentTemplates: {
             [nextTemplate.id]: nextTemplate,
           },
+          ...(role === undefined ? {} : { threadCustomRoles: [...customRoles, role] }),
         },
       },
     });
@@ -291,8 +329,8 @@ function TemplateEditorForm({
     toastManager.add({
       type: "success",
       title: isEditingExisting
-        ? gt`Saved template ${{ name: nextTemplate.name }}`
-        : gt`Created template ${{ name: nextTemplate.name }}`,
+        ? gt`Saved role ${{ name: nextTemplate.name }}`
+        : gt`Created role ${{ name: nextTemplate.name }}`,
     });
   };
 
@@ -306,9 +344,11 @@ function TemplateEditorForm({
         <div className="flex flex-wrap items-center justify-between gap-2 pe-8">
           <DialogTitle>
             {mode.kind === "create"
-              ? gt`Create environment template`
+              ? gt`Create role`
               : mode.kind === "clone"
-                ? gt`Clone ${{ name: mode.source.name }}`
+                ? mode.role
+                  ? gt`Save as my own role`
+                  : gt`Clone ${{ name: mode.source.name }}`
                 : mode.kind === "edit"
                   ? gt`Edit ${{ name: mode.template.name }}`
                   : mode.template.name}
@@ -320,13 +360,17 @@ function TemplateEditorForm({
         <DialogDescription>
           {readOnly ? (
             <T>
-              Built-in templates are immutable. Inspect their settings here or clone to a custom
-              template.
+              Built-in roles cannot change. Read their settings here or clone one to a custom role.
+            </T>
+          ) : mode.kind === "clone" && mode.role ? (
+            <T>
+              The new role takes the role prompt and the permissions of this thread. Choose its
+              tools and skills here.
             </T>
           ) : (
             <T>
-              Control which Deva toolkits, MCP servers, skills, and child templates sessions using
-              this profile receive.
+              Control which Deva toolkits, MCP servers, skills, and child roles sessions using this
+              role receive.
             </T>
           )}
         </DialogDescription>
@@ -352,10 +396,7 @@ function TemplateEditorForm({
                 onChange={(event) => handleNameChange(event.target.value)}
               />
             </Field>
-            <Field
-              label={<T>Template ID</T>}
-              problem={problem?.field === "id" ? problem : undefined}
-            >
+            <Field label={<T>Role ID</T>} problem={problem?.field === "id" ? problem : undefined}>
               <Input
                 value={draft.id}
                 disabled={readOnly || isEditingExisting}
@@ -376,7 +417,7 @@ function TemplateEditorForm({
               value={draft.description}
               disabled={readOnly}
               rows={2}
-              placeholder={gt`What kind of work this template is tuned for`}
+              placeholder={gt`What kind of work this role is for`}
               aria-invalid={problem?.field === "description"}
               onChange={(event) => update({ description: event.target.value })}
             />
@@ -473,7 +514,7 @@ function TemplateEditorForm({
               value={draft.starterPrompt}
               disabled={readOnly}
               rows={4}
-              placeholder={gt`Optional guidance for how threads using this template should begin`}
+              placeholder={gt`Optional guidance for how threads using this role should begin`}
               aria-invalid={problem?.field === "starterPrompt"}
               onChange={(event) => update({ starterPrompt: event.target.value })}
             />
@@ -767,8 +808,8 @@ function TemplateEditorForm({
               <p className="text-xs text-muted-foreground">
                 <T>
                   Show tools for project create and delete, theme, environment preferences, MCP
-                  server settings, and attachment upload. Only toolkits this template enables show
-                  them. Project and environment changes still require full access.
+                  server settings, and attachment upload. Only toolkits this role enables show them.
+                  Project and environment changes still require full access.
                 </T>
               </p>
             </div>
@@ -783,7 +824,7 @@ function TemplateEditorForm({
           <div className="grid gap-4 sm:grid-cols-2">
             <div className="grid gap-2">
               <Label render={<span />}>
-                <T>Child template spawning</T>
+                <T>Child role spawning</T>
               </Label>
               <Select
                 disabled={readOnly}
@@ -794,7 +835,7 @@ function TemplateEditorForm({
                   }
                 }}
               >
-                <SelectTrigger size="sm" aria-label={gt`Child template spawning`}>
+                <SelectTrigger size="sm" aria-label={gt`Child role spawning`}>
                   <SelectValue>{childPolicyLabel(draft.childPolicyKind, m)}</SelectValue>
                 </SelectTrigger>
                 <SelectPopup>
@@ -802,10 +843,10 @@ function TemplateEditorForm({
                     <T>Attenuated only (same or narrower)</T>
                   </SelectItem>
                   <SelectItem value="all">
-                    <T>All templates</T>
+                    <T>All roles</T>
                   </SelectItem>
                   <SelectItem value="explicit">
-                    <T>Explicit template list</T>
+                    <T>Explicit role list</T>
                   </SelectItem>
                 </SelectPopup>
               </Select>
@@ -849,7 +890,7 @@ function TemplateEditorForm({
           {draft.childPolicyKind === "explicit" ? (
             <div className="grid gap-2 rounded-lg border border-border/60 p-3">
               <Label render={<span />}>
-                <T>Allowed child templates</T>
+                <T>Allowed child roles</T>
               </Label>
               <div className="grid gap-2 sm:grid-cols-2">
                 {allTemplates.map((candidate) => (
@@ -889,13 +930,13 @@ function TemplateEditorForm({
           canCreateCustom ? (
             <Button type="button" onClick={() => onCloneFromInspect(mode.template)}>
               <CopyIcon aria-hidden />
-              <T>Clone to custom template</T>
+              <T>Clone to custom role</T>
             </Button>
           ) : null
         ) : (
           <Button type="submit" form={formId} disabled={saving}>
             {saving && <Spinner size="sm" />}
-            {isEditingExisting ? <T>Save changes</T> : <T>Create template</T>}
+            {isEditingExisting ? <T>Save changes</T> : <T>Create role</T>}
           </Button>
         )}
       </DialogFooter>
@@ -955,8 +996,8 @@ const TOOLKIT_VISIBILITY_EAGER = msg({ context: "toolkit visibility" })`Eager`;
 const TOOLKIT_VISIBILITY_DEFERRED = msg({ context: "toolkit visibility" })`Deferred`;
 const TOOLKIT_VISIBILITY_HIDDEN = msg({ context: "toolkit visibility" })`Hidden`;
 const CHILD_POLICY_ATTENUATED = msg("Attenuated only");
-const CHILD_POLICY_ALL = msg("All templates");
-const CHILD_POLICY_EXPLICIT = msg("Explicit template list");
+const CHILD_POLICY_ALL = msg("All roles");
+const CHILD_POLICY_EXPLICIT = msg("Explicit role list");
 
 function SuppressionSupportBadge({
   support,
@@ -1005,9 +1046,9 @@ function Field({
 function ProblemMessage({ problem }: { readonly problem: TemplateDraftProblem }) {
   if (problem.field === "name") {
     return problem.reason === "empty" ? (
-      <T>Enter a template name.</T>
+      <T>Enter a role name.</T>
     ) : (
-      <T>Template name must be 80 characters or fewer.</T>
+      <T>Role name must be 80 characters or fewer.</T>
     );
   }
   if (problem.field === "description") {
@@ -1021,7 +1062,7 @@ function ProblemMessage({ problem }: { readonly problem: TemplateDraftProblem })
   }
   switch (problem.reason) {
     case "empty":
-      return <T>Enter a template ID.</T>;
+      return <T>Enter a role ID.</T>;
     case "invalid-format":
       return (
         <T>
@@ -1030,12 +1071,11 @@ function ProblemMessage({ problem }: { readonly problem: TemplateDraftProblem })
         </T>
       );
     case "built-in":
-      return <T>That ID is reserved for a built-in template. Choose a different ID.</T>;
+      return <T>That ID is reserved for a built-in role. Choose a different ID.</T>;
     case "duplicate":
       return (
         <T>
-          A custom template with this ID already exists. Choose a different ID or edit the existing
-          one.
+          A custom role with this ID already exists. Choose a different ID or edit the existing one.
         </T>
       );
   }

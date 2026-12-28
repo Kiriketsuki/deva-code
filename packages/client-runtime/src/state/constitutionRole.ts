@@ -1,10 +1,27 @@
-import type {
-  EnvironmentTemplate,
-  GovernanceRoleId,
-  ThreadConstitution,
-  ThreadConstitutionUpdateInput,
-  ThreadToolOverrides,
+import {
+  DEFAULT_ENVIRONMENT_TEMPLATE_ID,
+  DEVA_TOOLKIT_IDS,
+  isBuiltInEnvironmentTemplateId,
+  NO_GOVERNANCE_AUTHORITY,
+  normalizeGovernanceRoleId,
+  resolveConstitutionAuthority,
+  resolveStrictestOrchMergeMode,
+  type EnvironmentTemplate,
+  type EnvironmentTemplateId,
+  type GovernanceRoleId,
+  type RoleDefinition,
+  type ServerSettings,
+  type ThreadConstitution,
+  type ThreadConstitutionInput,
+  type ThreadConstitutionSummary,
+  type ThreadConstitutionUpdateInput,
+  type ThreadToolOverrides,
 } from "@deva/contracts";
+import {
+  DEVA_TOOLKIT_TOOLS,
+  resolveTemplateToolkitVisibility,
+} from "@deva/shared/environmentTemplates";
+import { msg, type M, type Msg } from "gt-i18n";
 import {
   findCustomRoleDefinition,
   resolveCurrentDefaultPrompt,
@@ -49,6 +66,148 @@ export function constitutionRole(
   };
 }
 export type ConstitutionRole = ReturnType<typeof constitutionRole>;
+
+export const ROLE_LABELS: Record<GovernanceRoleId, string | Msg> = {
+  none: msg({ context: "thread role preset, no role selected" })`None`,
+  answerer: msg("Answerer"),
+  owner: msg({ context: "thread role preset" })`Owner`,
+  orch: msg({ context: "thread role preset" })`Orch`,
+  worker: msg({ context: "thread role preset" })`Worker`,
+  reviewer: msg({ context: "thread role preset" })`Reviewer`,
+};
+
+/** `matches` is false when the role and the tools of a thread come from different choices. */
+export function constitutionRoleLabel(
+  template: EnvironmentTemplate,
+  current:
+    | {
+        threadRole?: GovernanceRoleId | undefined;
+        customRoleId?: string | null | undefined;
+        customRoleName?: string | undefined;
+      }
+    | null
+    | undefined,
+  settings: ThreadRoleSettings | null,
+  m: M,
+) {
+  const role = constitutionRole(template, settings);
+  const custom = current?.customRoleId ?? undefined;
+  const id = current?.threadRole ?? "none";
+  const matches = role.threadRole === id && role.customRoleId === custom;
+  const name =
+    current?.customRoleName ??
+    findCustomRoleDefinition(settings, custom)?.name ??
+    custom ??
+    (matches ? template.name : ROLE_LABELS[id] ? m(ROLE_LABELS[id]) : id);
+  return { matches, name };
+}
+
+export function composerRoleLabel(
+  template: EnvironmentTemplate,
+  current: ThreadConstitutionInput | ThreadConstitutionSummary | null | undefined,
+  pending: boolean,
+  settings: ThreadRoleSettings | null,
+  m: M,
+) {
+  const identity = pending ? draftConstitution(current ?? undefined, template, settings) : current;
+  if (
+    template.id === DEFAULT_ENVIRONMENT_TEMPLATE_ID &&
+    !identity?.customRoleId &&
+    (!identity?.threadRole || identity.threadRole === "none")
+  )
+    return null;
+  return identity ? constitutionRoleLabel(template, identity, settings, m).name : template.name;
+}
+
+export function groupTemplateTiles(templates: readonly EnvironmentTemplate[]) {
+  const presets = new Map(templates.filter((item) => item.builtIn).map((item) => [item.id, item]));
+  const ordered = (...ids: string[]) => ids.flatMap((id) => presets.get(id) ?? []);
+  return [
+    { title: msg("General"), templates: ordered("default", "minimal") },
+    {
+      title: msg({ context: "Templates for leading a project" })`Lead`,
+      templates: ordered("owner", "orchestrator", "answerer"),
+    },
+    {
+      title: msg("Work"),
+      templates: ordered("coder", "fix", "review", "plan", "research", "browser-qa"),
+    },
+    { title: msg("Your roles"), templates: templates.filter((item) => !item.builtIn) },
+  ].filter((group) => group.templates.length > 0);
+}
+
+/** The effective permissions of a thread. An unknown role or a missing custom role has none. */
+export function constitutionPermissions(
+  current: Pick<ThreadConstitution, "threadRole" | "stakeholders"> & {
+    readonly customRoleId?: string | null | undefined;
+  },
+  customRole: RoleDefinition | undefined,
+) {
+  const known = normalizeGovernanceRoleId(current.threadRole);
+  const authority = known
+    ? resolveConstitutionAuthority(known, current.customRoleId, customRole)
+    : NO_GOVERNANCE_AUTHORITY;
+  return {
+    ...authority,
+    canMerge:
+      authority.canMerge &&
+      (known !== "orch" || resolveStrictestOrchMergeMode(current.stakeholders) === "autonomous"),
+  };
+}
+
+/** The number of Deva tools that a role gives, or null when it gives all of them. */
+export function countRoleTools(template: EnvironmentTemplate): number | null {
+  const visibility = resolveTemplateToolkitVisibility(template);
+  if (!Object.values(visibility).includes("hidden")) return null;
+  return DEVA_TOOLKIT_IDS.reduce(
+    (total, id) => total + (visibility[id] === "hidden" ? 0 : DEVA_TOOLKIT_TOOLS[id].length),
+    0,
+  );
+}
+
+export function draftTemplateId(
+  id: EnvironmentTemplateId | undefined,
+  settings: Pick<ServerSettings, "environmentTemplates"> | null | undefined,
+) {
+  return id && settings && !isBuiltInEnvironmentTemplateId(id) && !settings.environmentTemplates[id]
+    ? "default"
+    : id;
+}
+
+export function portableRole(
+  input: ThreadConstitutionInput,
+  settings: ThreadRoleSettings | null | undefined,
+): ThreadConstitutionInput {
+  if (!settings || !input.customRoleId || findCustomRoleDefinition(settings, input.customRoleId))
+    return input;
+  // A missing definition may have denied writes, merges or delegation. Keep its fail-closed
+  // reference unless the base already grants none of those permissions.
+  return input.threadRole === "reviewer" || input.threadRole === "answerer"
+    ? { ...input, customRoleId: null }
+    : { ...input, threadRole: input.threadRole ?? "none" };
+}
+
+export function draftConstitution(
+  input: ThreadConstitutionInput | undefined,
+  template: EnvironmentTemplate,
+  settings: ThreadRoleSettings | null,
+): ThreadConstitutionInput {
+  if (input?.threadRole || input?.customRoleId) return portableRole(input, settings);
+  const { threadRole, customRoleId, promptSnapshot } = constitutionRole(template, settings);
+  return { threadRole, customRoleId, promptSnapshot, ...input };
+}
+
+/** The Constitution that a new thread sends, or undefined when nothing sets a role or a rule. */
+export function newThreadConstitution(
+  input: ThreadConstitutionInput | undefined,
+  template: EnvironmentTemplate,
+  settings: ThreadRoleSettings | null,
+): ThreadConstitutionInput | undefined {
+  const next = draftConstitution(input, template, settings);
+  return input || template.hierarchyRole || next.threadRole !== "none" || next.customRoleId
+    ? next
+    : undefined;
+}
 
 interface RoleWrite {
   readonly choice: ConstitutionRole;

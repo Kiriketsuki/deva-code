@@ -3,6 +3,7 @@ import {
   type EnvironmentId,
   type ModelSelection,
   type ScopedThreadRef,
+  type ThreadConstitutionInput,
   type ThreadId,
   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
 } from "@deva/contracts";
@@ -31,6 +32,7 @@ import {
   type ComposerImageAttachment,
   type ComposerThreadTarget,
   terminalContextDedupKey,
+  type DraftSessionState,
   useComposerDraftStore,
   DraftId,
 } from "../../composerDraftStore";
@@ -82,6 +84,46 @@ export function draftSendState(routeKey: string) {
     draftSendStateByRouteKey.set(routeKey, state);
   }
   return state;
+}
+
+/** The refusal has no tag of its own, and a thread launch wraps it in other errors. */
+function isRoleRefusal(error: unknown): boolean {
+  if (typeof error !== "object" || error === null) return false;
+  const { message, cause } = error as { readonly message?: unknown; readonly cause?: unknown };
+  return String(message).includes("Only the user can widen authority") || isRoleRefusal(cause);
+}
+
+/**
+ * Starts a new thread. A role that comes only from the default of the project never stops it:
+ * when the server refuses that role, the thread starts with its tools and without a role.
+ */
+export async function startWithRole<A, E>(
+  draft: Pick<DraftSessionState, "templateId" | "constitution"> | null | undefined,
+  constitution: ThreadConstitutionInput | undefined,
+  start: (constitution: ThreadConstitutionInput | undefined) => Promise<AtomCommandResult<A, E>>,
+): Promise<AtomCommandResult<A, E>> {
+  const result = await start(constitution);
+  if (result._tag === "Success" || constitution === undefined) return result;
+  if (!isRoleRefusal(squashAtomCommandFailure(result))) return result;
+  const rules = draft?.constitution;
+  const isChosen = Boolean(draft?.templateId || rules?.threadRole || rules?.customRoleId);
+  // The server refused the thread as a whole, so a second start makes no double.
+  const started = isChosen ? result : await start(rules);
+  if (!isChosen && started._tag === "Failure") return started;
+  const m = await getMessages();
+  toastManager.add({
+    id: "new-thread-role-refused",
+    type: isChosen ? "error" : "info",
+    title: isChosen
+      ? m(msg("This sign-in cannot start a thread with this role"))
+      : m(msg("Thread started without a role")),
+    description: isChosen
+      ? m(msg("Choose another role, or sign in with a pairing link. Your message is still here."))
+      : m(
+          msg("This sign-in cannot use the default role of the project. The thread has its tools."),
+        ),
+  });
+  return started;
 }
 
 /**

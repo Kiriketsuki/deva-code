@@ -169,6 +169,7 @@ import {
   resolveMultipleModelTargets,
   prepareTurnAttachments,
   restoreComposerDraft,
+  startWithRole,
 } from "./chatViewSend";
 import type { EnvironmentProject, EnvironmentThreadShell } from "@deva/client-runtime/state/shell";
 import type { Dispatch } from "react";
@@ -177,6 +178,7 @@ import type { ProviderInstanceEntry } from "../../providerInstances";
 import type { SessionPhase } from "../../types";
 import type { DraftSessionState } from "../../composerDraftStore";
 import { draftSendGroup } from "../../lib/draftThreadGroup";
+import { newThreadConstitution } from "@deva/client-runtime/state/constitution-role";
 import { buildDraftThreadToolOverrides } from "../settings/templatesSettings.logic";
 import type { ComposerHandleRef } from "../../composerHandleContext";
 import type { useLogicalProjectEnvironments } from "../../hooks/useLogicalProjectEnvironments";
@@ -1721,12 +1723,14 @@ export function useComposerSend(input: ComposerSendInput) {
       const draftToolOverrides = isLocalDraftThread
         ? buildDraftThreadToolOverrides(liveDraftSession)
         : undefined;
-      const sendConstitution =
-        (draftId === null
-          ? draftThread?.constitution
-          : useComposerDraftStore.getState().getDraftSession(draftId)?.constitution) ??
-        draftThread?.constitution;
-      const bootstrap =
+      const sendConstitution = isLocalDraftThread
+        ? newThreadConstitution(
+            liveDraftSession?.constitution ?? draftThread?.constitution,
+            input.effectiveTemplate,
+            appAtomRegistry.get(serverEnvironment.settingsValueAtom(environmentId)),
+          )
+        : undefined;
+      const bootstrap = (constitution: typeof sendConstitution) =>
         isLocalDraftThread || prepareWorktree
           ? {
               ...(isLocalDraftThread
@@ -1743,7 +1747,7 @@ export function useComposerSend(input: ComposerSendInput) {
                       createdAt: activeThread.createdAt,
                       ...(sendGroup ? { group: sendGroup } : {}),
                       ...(draftToolOverrides ? { toolOverrides: draftToolOverrides } : {}),
-                      ...(sendConstitution ? { constitution: sendConstitution } : {}),
+                      ...(constitution ? { constitution } : {}),
                     },
                   }
                 : {
@@ -1783,32 +1787,39 @@ export function useComposerSend(input: ComposerSendInput) {
         baseBranchForWorktree === undefined && !sendQueuesBehindSetup && isCurrentRouteThread()
           ? beginWorktreeSetup({ environmentId, threadId: threadIdForSend }, true)
           : undefined;
-      const launch = startThreadTurn({
-        environmentId,
-        input: {
-          threadId: threadIdForSend,
-          message: {
-            messageId: messageIdForSend,
-            role: "user",
-            attachments: turnAttachmentsResult.value,
-            ...withMessageContext({
-              text: outgoingMessageText,
-              context: buildOutgoingMessageContext(
-                boundAttachmentIds(turnAttachmentsResult.value, composerAttachmentsSnapshot),
-              ),
-            }),
-          },
-          modelSelection: ctxSelectedModelSelection,
-          titleSeed: title,
-          runtimeMode,
-          interactionMode: DEFAULT_INTERACTION_MODE,
-          dispatchMode: turnDispatchMode,
-          ...(allowMergeOverride ? { allowMergeOverride: true } : {}),
-          ...(freshArm === undefined ? {} : { freshContext: true }),
-          ...(bootstrap ? { bootstrap } : {}),
-          createdAt: messageCreatedAt,
+      const launch = startWithRole(
+        isLocalDraftThread ? liveDraftSession : null,
+        sendConstitution,
+        (constitution) => {
+          const threadBootstrap = bootstrap(constitution);
+          return startThreadTurn({
+            environmentId,
+            input: {
+              threadId: threadIdForSend,
+              message: {
+                messageId: messageIdForSend,
+                role: "user",
+                attachments: turnAttachmentsResult.value,
+                ...withMessageContext({
+                  text: outgoingMessageText,
+                  context: buildOutgoingMessageContext(
+                    boundAttachmentIds(turnAttachmentsResult.value, composerAttachmentsSnapshot),
+                  ),
+                }),
+              },
+              modelSelection: ctxSelectedModelSelection,
+              titleSeed: title,
+              runtimeMode,
+              interactionMode: DEFAULT_INTERACTION_MODE,
+              dispatchMode: turnDispatchMode,
+              ...(allowMergeOverride ? { allowMergeOverride: true } : {}),
+              ...(freshArm === undefined ? {} : { freshContext: true }),
+              ...(threadBootstrap ? { bootstrap: threadBootstrap } : {}),
+              createdAt: messageCreatedAt,
+            },
+          });
         },
-      });
+      );
       const startPromise = finishProjectCheck ? launch.finally(finishProjectCheck) : launch;
       if (backgroundThreadRef) {
         try {

@@ -13,7 +13,7 @@ import {
   droppedPromptEditKey,
   type DroppedPromptEdit,
 } from "@deva/client-runtime/state/rebase-constitution-draft";
-import { resolveThreadRoleLabel } from "./ThreadRolePicker";
+import { resolveThreadRoleLabel } from "./threadRoleCopy";
 
 export interface ConstitutionConflictAlertProps {
   /** True while the drawer holds a revision older than the one that caused the conflict. */

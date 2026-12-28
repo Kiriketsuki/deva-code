@@ -18,7 +18,7 @@ import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { View } from "react-native";
 
 import { AppText as Text, AppTextInput } from "../../../components/ui/AppText";
-import { ROLE_LABELS } from "../../../lib/threadRoleLabels";
+import { ROLE_LABELS } from "@deva/client-runtime/state/constitution-role";
 import { Button } from "../../../components/ui/Button";
 import { ListChoiceRow } from "../../../components/ui/ListChoiceRow";
 import { SettingsSection } from "./SettingsSection";

@@ -393,7 +393,7 @@ import {
 } from "./preparingComposerImages";
 import { HELD_COMPOSER_SEND_BANNER_ID } from "./ComposerHeldSendBanner";
 import { ComposerControlsBar } from "./ComposerControlsBar";
-import type { ComposerTemplatePickerConfig } from "./CompactComposerControlsMenu";
+import type { RolePicker } from "./RolePicker";
 import { type ComposerJitSkillUnlockConfig, JitSkillUnlockBar } from "./JitSkillUnlockBar";
 import { composerCommandKeyHandler } from "./composerCommandKey";
 import { promptSuggestionToAccept, usePromptSuggestion } from "./usePromptSuggestion";
@@ -649,7 +649,7 @@ export interface ChatComposerProps {
   onOpenProviderSetup: (instanceId: ProviderInstanceId) => void;
   getModelDisabledReason: (instanceId: ProviderInstanceId, model: string) => string | null;
   handleRuntimeModeChange: (mode: RuntimeMode) => void;
-  templatePicker?: ComposerTemplatePickerConfig | undefined;
+  rolePicker?: RolePicker | undefined;
   draftTitleTemplate?: ComposerJitSkillUnlockConfig["template"] | undefined;
   jitSkillUnlock?: ComposerJitSkillUnlockConfig | undefined;
 
@@ -3114,7 +3114,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         onModelPickerOpenChange={setIsComposerModelPickerOpen}
         modelPickerIconClassName={composerProviderState.modelPickerIconClassName}
         getModelDisabledReason={getModelDisabledReason}
-        templatePicker={props.templatePicker}
+        rolePicker={props.rolePicker}
       />
     </RuntimeModeLimitsTargetContext>
   );
@@ -5107,7 +5107,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
 
             {!isComposerCollapsedMobile && !activePendingProgress ? (
               <>
-                {titlePreview ? (
+                {titlePreview && !titlePreview.includes("{{") ? (
                   <div className="truncate px-3 pb-1 text-xs text-muted-foreground">{gt`Title preview: ${{ title: titlePreview }}`}</div>
                 ) : null}
                 <JitSkillUnlockBar prompt={prompt} config={props.jitSkillUnlock} />

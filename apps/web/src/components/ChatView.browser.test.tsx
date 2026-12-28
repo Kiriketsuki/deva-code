@@ -1,6 +1,8 @@
 import { createMemoryHistory } from "@tanstack/react-router";
 import { scopeProjectRef, scopeThreadRef, scopedThreadKey } from "@deva/client-runtime/environment";
 import {
+  BUILTIN_ENVIRONMENT_TEMPLATES,
+  GOVERNANCE_ROLE_DEFAULT_PROMPTS,
   NodeId,
   NonNegativeInt,
   ORCHESTRATION_V2_WS_METHODS,
@@ -225,6 +227,10 @@ async function openHeldLaunchDraft(
     ),
   );
   stack.defer(launch.release);
+  // A draft with a chosen role creates its thread first. The launch then carries the same role.
+  stack.use(
+    answerRpc(ORCHESTRATION_V2_WS_METHODS.dispatchCommand, () => Effect.succeed({ sequence: 1 })),
+  );
   __setClientSettingsForTests({
     ...DEFAULT_CLIENT_SETTINGS,
     onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
@@ -258,6 +264,22 @@ async function sendAndReadLaunchConstitution(launch: {
   return launch.calls[0]?.constitution;
 }
 
+/** This page has no styles, so the composer keeps the list of roles in its overflow menu. */
+async function pickDraftRole(next: RegExp) {
+  await page.getByRole("button", { name: "More composer controls" }).click();
+  await page.getByRole("menuitemradio", { name: next }).click();
+}
+
+it("a new thread launch takes the role of the default of its project", async () => {
+  await using draft = await openHeldLaunchDraft("default-role", {
+    settings: { defaultEnvironmentTemplateId: "review" },
+  });
+  expect(await sendAndReadLaunchConstitution(draft.launch)).toEqual({
+    threadRole: "reviewer",
+    promptSnapshot: GOVERNANCE_ROLE_DEFAULT_PROMPTS.reviewer,
+  });
+});
+
 const ownerA = ThreadId.make("owner-synthetic-a");
 const ownerB = ThreadId.make("owner-synthetic-b");
 
@@ -290,8 +312,7 @@ it.each(["kept", "cleared"] as const)(
   "a new Owner thread launch carries the Owner scope the draft form %s",
   async (kind) => {
     await using draft = await openHeldLaunchDraft(`owner-scope-${kind}`);
-    await page.getByRole("combobox", { name: "Role", exact: true }).click();
-    await page.getByRole("option", { name: /^Owner/ }).click();
+    await pickDraftRole(/^Owner/);
     await page.getByRole("button", { name: "Owner scope", exact: true }).click();
     const target = page.getByRole("textbox", { name: "Owner scope target" });
     await target.fill("acme/web");
@@ -301,6 +322,7 @@ it.each(["kept", "cleared"] as const)(
 
     expect(await sendAndReadLaunchConstitution(draft.launch)).toEqual({
       threadRole: "owner",
+      promptSnapshot: GOVERNANCE_ROLE_DEFAULT_PROMPTS.owner,
       ownerScope:
         kind === "kept" ? { kind: "repo", target: "acme/web", paths: ["apps/web", "docs"] } : null,
     });
@@ -313,10 +335,18 @@ it("a new custom Orch thread launch carries its role and the stakeholders the dr
       threadCustomRoles: [
         { id: "synthetic-orch", name: "Synthetic Orch", baseRole: "orch", deny: [], prompt: "" },
       ],
+      // The list offers a custom role when a definition with the same id gives its tools.
+      environmentTemplates: {
+        "synthetic-orch": {
+          ...BUILTIN_ENVIRONMENT_TEMPLATES.orchestrator,
+          id: "synthetic-orch",
+          name: "Synthetic Orch",
+          builtIn: false,
+        },
+      },
     },
   });
-  await page.getByRole("combobox", { name: "Role", exact: true }).click();
-  await page.getByRole("option", { name: /^Synthetic Orch/ }).click();
+  await pickDraftRole(/^Synthetic Orch/);
   await page.getByRole("button", { name: "Stakeholder Owners", exact: true }).click();
   const add = page.getByRole("button", { name: "Add Stakeholder Owner" });
   const ownerIds = page.getByRole("textbox", { name: "Owner thread id" });
@@ -334,6 +364,7 @@ it("a new custom Orch thread launch carries its role and the stakeholders the dr
   expect(await sendAndReadLaunchConstitution(draft.launch)).toEqual({
     threadRole: "orch",
     customRoleId: "synthetic-orch",
+    promptSnapshot: GOVERNANCE_ROLE_DEFAULT_PROMPTS.orch,
     stakeholders: [
       { ownerThreadId: ownerA, orchMergeMode: "autonomous" },
       { ownerThreadId: ownerB, orchMergeMode: "report_to_owner" },
@@ -343,8 +374,7 @@ it("a new custom Orch thread launch carries its role and the stakeholders the dr
 
 it("the new Owner draft form refuses a scope past its limits, says why and launches the last valid scope", async () => {
   await using draft = await openHeldLaunchDraft("owner-scope-limits");
-  await page.getByRole("combobox", { name: "Role", exact: true }).click();
-  await page.getByRole("option", { name: /^Owner/ }).click();
+  await pickDraftRole(/^Owner/);
   await page.getByRole("button", { name: "Owner scope", exact: true }).click();
   const target = page.getByRole("textbox", { name: "Owner scope target" });
   const paths = page.getByRole("textbox", { name: "Owner scope paths" });
@@ -387,14 +417,14 @@ it("the new Owner draft form refuses a scope past its limits, says why and launc
   await userEvent.keyboard("{Escape}");
   expect(await sendAndReadLaunchConstitution(draft.launch)).toEqual({
     threadRole: "owner",
+    promptSnapshot: GOVERNANCE_ROLE_DEFAULT_PROMPTS.owner,
     ownerScope: { kind: "repo", target: atLimit, paths: ["apps/web", "docs"] },
   });
 });
 
 it("the new Orch draft form stops adding Stakeholder Owners at the limit and says why", async () => {
   await using draft = await openHeldLaunchDraft("orch-stakeholder-limit");
-  await page.getByRole("combobox", { name: "Role", exact: true }).click();
-  await page.getByRole("option", { name: /^Orch/ }).click();
+  await pickDraftRole(/^Orchestrator/);
   await page.getByRole("button", { name: "Stakeholder Owners", exact: true }).click();
   const add = page.getByRole("button", { name: "Add Stakeholder Owner" });
   const ownerIds = page.getByRole("textbox", { name: "Owner thread id" });

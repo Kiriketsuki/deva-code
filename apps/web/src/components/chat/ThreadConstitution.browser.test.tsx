@@ -9,10 +9,10 @@ import {
   HierarchyRequestError,
   HierarchyPolicyRevisionConflict,
   type HierarchyPolicySetInput,
+  BUILTIN_ENVIRONMENT_TEMPLATES,
   buildMainMergeGrant,
   computePromptSourceHash,
   GOVERNANCE_ROLE_DEFAULT_PROMPTS,
-  GOVERNANCE_ROLE_IDS,
   IsoDateTime,
   NonNegativeInt,
   ThreadConstitutionOperationError,
@@ -53,8 +53,7 @@ import { ToastProvider } from "../ui/toast";
 import { GovernancePendingMergeCard } from "./GovernancePendingMergeCard";
 import { GovernanceMainMergeToasts } from "./GovernanceMainMergeToasts";
 import { ThreadConstitutionBadge } from "./ThreadConstitutionBadge";
-import { ThreadConstitutionDrawer } from "./ThreadConstitutionDrawer";
-import { ThreadRolePicker, type ThreadRoleSelection } from "./ThreadRolePicker";
+import { TestConstitutionDrawer as ThreadConstitutionDrawer } from "./threadConstitution.test-drawer";
 
 const RELEASE_ORCH = {
   id: "release-orch",
@@ -64,24 +63,14 @@ const RELEASE_ORCH = {
   prompt: "",
 };
 
-function StatefulRolePicker({
-  onPick,
-}: {
-  readonly onPick: (selection: ThreadRoleSelection) => void;
-}) {
-  const [selection, setSelection] = useState<ThreadRoleSelection>({ threadRole: "none" });
-  return (
-    <ThreadRolePicker
-      value={selection.threadRole}
-      customRoleId={selection.customRoleId}
-      customRoles={[RELEASE_ORCH]}
-      onChange={(next) => {
-        setSelection(next);
-        onPick(next);
-      }}
-    />
-  );
+/** A role choice applies at once. It asks first when somebody edited the Role prompt. */
+async function pickRole(name: RegExp, answer?: "Use the new prompt" | "Keep the edited text") {
+  await page.getByRole("button", { name: "Change the role", exact: true }).click();
+  await page.getByRole("menuitemradio", { name }).click();
+  if (answer) await page.getByRole("button", { name: answer, exact: true }).click();
 }
+
+const roleSection = () => page.elementLocator(requireElement("[data-constitution-role]"));
 
 function drawerElement(
   env: Awaited<ReturnType<typeof createConstitutionHarness>>,
@@ -465,29 +454,21 @@ describe("Thread constitution UI", () => {
     expect(sent[1]).toEqual(sent[0]);
   });
 
-  it("lists the 5 governance roles plus custom roles and emits the selection", async () => {
-    const onPick = vi.fn();
-    await using screen = await render(<StatefulRolePicker onPick={onPick} />);
-
-    const trigger = screen.getByRole("combobox", { name: "Role", exact: true });
-    await trigger.click();
-
-    const options = page.getByRole("option");
-    await expect.poll(() => options.elements().length).toBe(GOVERNANCE_ROLE_IDS.length + 1);
-
-    await page.getByRole("option", { name: /Reviewer/ }).click();
-    expect(onPick).toHaveBeenLastCalledWith({ threadRole: "reviewer" });
-    await expect.element(trigger).toHaveTextContent("Reviewer (Review:)");
-
-    await trigger.click();
-    await page.getByRole("option", { name: /Release Orch/ }).click();
-    expect(onPick).toHaveBeenLastCalledWith({ threadRole: "orch", customRoleId: "release-orch" });
-    await expect.element(trigger).toHaveTextContent("Release Orch (Orch:)");
-  });
-
   it("shows active role and THREAD.md indicator on ThreadConstitutionBadge", async () => {
     const onClick = vi.fn();
-    await using screen = await render(<ThreadConstitutionBadge summary={null} onClick={onClick} />);
+    const badgeRole = (name: string, isSet = true) => ({
+      name,
+      isSet,
+      matches: true,
+      template: BUILTIN_ENVIRONMENT_TEMPLATES.default,
+    });
+    await using screen = await render(
+      <ThreadConstitutionBadge
+        summary={null}
+        role={badgeRole("Default", false)}
+        onClick={onClick}
+      />,
+    );
 
     const emptyTrigger = screen.getByRole("button", { name: "Constitution", exact: true });
     await expect.element(emptyTrigger.getByText("Constitution", { exact: true })).toBeVisible();
@@ -504,6 +485,7 @@ describe("Thread constitution UI", () => {
           promptRevision: NonNegativeInt.make(0),
           hasThreadDoc: true,
         }}
+        role={badgeRole("Default", false)}
         onClick={onClick}
       />,
     );
@@ -524,12 +506,13 @@ describe("Thread constitution UI", () => {
           promptRevision: NonNegativeInt.make(1),
           hasThreadDoc: true,
         }}
+        role={badgeRole("Security Auditor")}
         onClick={onClick}
       />,
     );
 
     const activeTrigger = screen.getByRole("button", {
-      name: "Constitution: Security Auditor",
+      name: "Constitution, Security Auditor",
       exact: true,
     });
     // The page name stays on the pill. The role shows beside it as context.
@@ -541,7 +524,6 @@ describe("Thread constitution UI", () => {
     await activeTrigger.click();
     expect(onClick).toHaveBeenCalledTimes(2);
 
-    // A cached summary names only the custom role id. The badge resolves the name from settings.
     await screen.rerender(
       <ThreadConstitutionBadge
         summary={{
@@ -551,12 +533,12 @@ describe("Thread constitution UI", () => {
           promptRevision: NonNegativeInt.make(1),
           hasThreadDoc: false,
         }}
-        customRoles={[RELEASE_ORCH]}
+        role={badgeRole("Release Orch")}
         onClick={onClick}
       />,
     );
     const customTrigger = screen.getByRole("button", {
-      name: "Constitution: Release Orch",
+      name: "Constitution, Release Orch",
       exact: true,
     });
     await expect.element(customTrigger).toBeVisible();
@@ -730,7 +712,7 @@ describe("Thread constitution UI", () => {
     await expect.element(page.getByRole("button", { name: "Revert" })).toBeDisabled();
   });
 
-  it("shows the stored prompt snapshot on an unchanged role and the default prompt after a role switch", async () => {
+  it("shows the stored prompt snapshot on an unchanged role and the default prompt at once after a role switch", async () => {
     const updates: Array<ThreadConstitutionUpdateInput> = [];
     const storedPrompt = "Stored worker prompt snapshot for benchmarking.";
     using env = await createConstitutionHarness({
@@ -780,29 +762,12 @@ describe("Thread constitution UI", () => {
     await expect.element(page.getByText("Role prompt", { exact: true })).toBeVisible();
     await promptToggle.click();
 
-    // A role switch warns beside Role, even with the role copy collapsed.
-    const rolePicker = page.getByRole("combobox", { name: "Role", exact: true });
-    await rolePicker.click();
-    await page.getByRole("option", { name: /Reviewer/ }).click();
-    await expect
-      .element(
-        page.getByText(
-          "Saving the new role replaces the Role prompt with the role's default prompt.",
-        ),
-      )
-      .toBeVisible();
-    await expect
-      .element(page.getByText(GOVERNANCE_ROLE_DEFAULT_PROMPTS.reviewer))
-      .not.toBeInTheDocument();
-
-    // The open panel previews the new role's default prompt and drops the old snapshot.
-    await promptToggle.click();
-    await expect
-      .element(page.getByRole("textbox", { name: "Role prompt", exact: true }))
-      .not.toBeInTheDocument();
-    await expect.element(page.getByText(GOVERNANCE_ROLE_DEFAULT_PROMPTS.reviewer)).toBeVisible();
-    await page.getByRole("button", { name: "Save" }).click();
+    // The stored prompt differs from the default, so the switch asks. It needs no Save.
+    await pickRole(/^Review/, "Use the new prompt");
     await expect.element(page.getByText("rev 3")).toBeVisible();
+    await expect.element(roleSection().getByText("Review", { exact: true })).toBeVisible();
+    await promptToggle.click();
+    await expect.element(promptEditor).toHaveValue(GOVERNANCE_ROLE_DEFAULT_PROMPTS.reviewer);
 
     // A role change never sends the old snapshot, so the server takes the new default.
     expect(updates[0]).toEqual({
@@ -812,9 +777,7 @@ describe("Thread constitution UI", () => {
       expectedRevision: 2,
     });
 
-    await rolePicker.click();
-    await page.getByRole("option", { name: /None/ }).click();
-    await page.getByRole("button", { name: "Save" }).click();
+    await pickRole(/^Minimal/);
     await expect.element(page.getByText("rev 4")).toBeVisible();
 
     expect(updates[1]).toEqual({
@@ -1537,10 +1500,7 @@ describe("Thread constitution UI", () => {
       await rolePrompt().fill(text);
     }
 
-    async function pickReviewer() {
-      await page.getByRole("combobox", { name: "Role", exact: true }).click();
-      await page.getByRole("option", { name: /Reviewer/ }).click();
-    }
+    const pickReviewer = () => pickRole(/^Review/, "Use the new prompt");
 
     it.each([
       {
@@ -1665,11 +1625,10 @@ describe("Thread constitution UI", () => {
       await expect.element(footerReload()).toBeEnabled();
     });
 
-    it("drops a hidden Role prompt edit when another writer saves the picked role", async () => {
+    it("drops a Role prompt edit when another writer changes the role", async () => {
       using server = await createServer(worker);
       await using screen = await renderDrawer(server.env);
       await editRolePrompt(PROMPT_EDIT);
-      await pickReviewer();
       writeReviewer(server);
       await screen.rerender(drawerElement(server.env, undefined, 4));
 
@@ -1732,12 +1691,11 @@ describe("Thread constitution UI", () => {
       await expect.poll(() => write.mock.calls).toEqual([[longEdit]]);
     });
 
-    it("shows the edit that the user's own role Save drops until the user dismisses it", async () => {
+    it("shows the edit that the user's own role choice drops until the user dismisses it", async () => {
       using server = await createServer(worker);
       await using _screen = await render(<ClosableDrawer env={server.env} />);
       await editRolePrompt(PROMPT_EDIT);
       await pickReviewer();
-      await save().click();
       await expect.element(page.getByText("rev 4")).toBeVisible();
       await expect.poll(droppedTexts).toEqual([PROMPT_EDIT]);
       expect(server.updates).toEqual([
@@ -1795,21 +1753,23 @@ describe("Thread constitution UI", () => {
       await using screen = await renderDrawer(server.env);
       await editRolePrompt(PROMPT_EDIT);
       await pickReviewer();
-      if (conflicts) server.write({ standingAuthority: "act-and-log" });
-      await save().click();
       await expect.poll(() => server.updates.length).toBe(1);
+      if (conflicts) {
+        server.write({
+          threadRole: "owner",
+          promptSnapshot: GOVERNANCE_ROLE_DEFAULT_PROMPTS.owner,
+        });
+      }
 
       await screen.rerender(drawerElement(server.env, undefined, 2, otherThread));
       await expect.element(page.getByText("rev 2")).toBeVisible();
-      // The pending Save belongs to the first thread, so the inputs of this thread stay enabled.
+      // The pending choice belongs to the first thread, so the inputs of this thread stay enabled.
       await expect.element(instructions()).toBeEnabled();
       const replyHandled = runBehind(server.env, "syncDefault");
       reply.resolve();
       await replyHandled;
       await expect.element(page.getByText("Saved", { exact: true })).toBeVisible();
-      await expect
-        .element(page.getByRole("combobox", { name: "Role", exact: true }))
-        .toHaveTextContent("Worker (Build:)");
+      await expect.element(roleSection().getByText("Coder", { exact: true })).toBeVisible();
       await page.getByRole("button", { name: "Role prompt", exact: true }).click();
       await expect.element(rolePrompt()).toHaveValue(GOVERNANCE_ROLE_DEFAULT_PROMPTS.worker);
       expect(droppedTexts()).toEqual([]);
@@ -1927,9 +1887,7 @@ describe("Thread constitution UI", () => {
     async function expectFieldsOff() {
       await expect.element(instructions()).toBeDisabled();
       await expect.element(instructions()).toHaveValue("");
-      await expect
-        .element(page.getByRole("combobox", { name: "Role", exact: true }))
-        .toBeDisabled();
+      await expect.element(button("Change the role")).toBeDisabled();
       for (const name of ["Ask first", "Sync from default", "Revert", "Save"]) {
         await expect.element(button(name)).toBeDisabled();
       }
@@ -2244,22 +2202,42 @@ describe("Thread constitution UI", () => {
     await expect.element(sync).toBeDisabled();
   });
 
-  it("blocks Sync from default while a role selection waits for a save", async () => {
+  it("blocks Sync from default and Save while a role choice runs", async () => {
     const oldPrompt = "Old worker prompt.";
+    const reply = Promise.withResolvers<void>();
+    const initial = makeConstitution({
+      promptSnapshot: oldPrompt,
+      promptSourceHash: computePromptSourceHash(oldPrompt),
+    });
     using env = await createConstitutionHarness({
       canEdit: true,
-      initial: makeConstitution({
-        promptSnapshot: oldPrompt,
-        promptSourceHash: computePromptSourceHash(oldPrompt),
-      }),
+      initial,
+      onGet: () => Effect.succeed({ constitution: initial }),
+      onUpdate: () =>
+        Effect.promise(() => reply.promise).pipe(
+          Effect.as({
+            constitution: makeConstitution({
+              threadRole: "reviewer",
+              revision: NonNegativeInt.make(2),
+            }),
+          }),
+        ),
     });
     await using _screen = await renderDrawer(env);
 
     const sync = page.getByRole("button", { name: "Sync from default" });
     await expect.element(sync).toBeEnabled();
-    await page.getByRole("combobox", { name: "Role", exact: true }).click();
-    await page.getByRole("option", { name: /Reviewer/ }).click();
+    await page.getByRole("textbox", { name: "Instructions (THREAD.md)" }).fill("Unsaved.");
+    await expect.element(page.getByRole("button", { name: "Save", exact: true })).toBeEnabled();
+    await pickRole(/^Review/, "Use the new prompt");
     await expect.element(sync).toBeDisabled();
+    await expect.element(page.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
+    await expect
+      .element(page.getByRole("textbox", { name: "Instructions (THREAD.md)" }))
+      .toHaveValue("Unsaved.");
+    reply.resolve();
+    await expect.element(page.getByText("rev 2")).toBeVisible();
+    await expect.element(page.getByRole("button", { name: "Save", exact: true })).toBeEnabled();
   });
 
   it("runs the Owner main merge panel: protection warning, preset, approval, integration merge", async () => {

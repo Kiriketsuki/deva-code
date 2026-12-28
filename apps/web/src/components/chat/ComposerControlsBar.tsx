@@ -4,10 +4,7 @@ import type { ProviderInstanceEntry } from "../../providerInstances";
 import { type AppModelOption } from "../../modelSelection";
 import { useGT, useMessages } from "gt-react";
 import { CircleAlertIcon } from "lucide-react";
-import {
-  CompactComposerControlsMenu,
-  type ComposerTemplatePickerConfig,
-} from "./CompactComposerControlsMenu";
+import { CompactComposerControlsMenu } from "./CompactComposerControlsMenu";
 import { CompactionMeter } from "./CompactionMeter";
 import { ComposerControl } from "./ComposerControl";
 import {
@@ -15,7 +12,7 @@ import {
   ComposerModelPicker,
   type RuntimeModeOption,
 } from "./ComposerFooterControls";
-import { TemplatePickerControl } from "./TemplatePickerControl";
+import { RolePickerControl, type RolePicker } from "./RolePicker";
 import {
   type EnvironmentId,
   type ModelSelection,
@@ -95,7 +92,7 @@ export function ComposerControlsBar(props: {
   onModelPickerOpenChange: (open: boolean) => void;
   modelPickerIconClassName: string | undefined;
   getModelDisabledReason: ChatComposerProps["getModelDisabledReason"];
-  templatePicker?: ComposerTemplatePickerConfig | undefined;
+  rolePicker?: RolePicker | undefined;
 }) {
   const {
     environmentId,
@@ -141,7 +138,7 @@ export function ComposerControlsBar(props: {
     onModelPickerOpenChange,
     modelPickerIconClassName,
     getModelDisabledReason,
-    templatePicker,
+    rolePicker,
   } = props;
   const accessMatchesDefault = compatibleRuntimeMode === defaultRuntimeMode;
   const { accessDisplay, showModeBlock } = resolveComposerControlsOwnership({
@@ -169,16 +166,16 @@ export function ComposerControlsBar(props: {
     onPromptEdit,
   });
   const effort = describeComposerEffort(traitsInput, props.effortDisplay, controlSize, m);
-  const blockCount = (showModeBlock ? 1 : 0) + (templatePicker ? 1 : 0);
+  const blockCount = (showModeBlock ? 1 : 0) + (rolePicker ? 1 : 0);
   const restingHiddenBlockCount = Math.min(measuredHiddenBlockCount, blockCount);
   const modeBlockIndex = showModeBlock ? 0 : -1;
-  const templateBlockIndex = templatePicker ? (showModeBlock ? 1 : 0) : -1;
+  const roleBlockIndex = rolePicker ? (showModeBlock ? 1 : 0) : -1;
   const modeHidden = showModeBlock && modeBlockIndex >= blockCount - restingHiddenBlockCount;
-  const templateHidden =
-    templatePicker !== undefined && templateBlockIndex >= blockCount - restingHiddenBlockCount;
+  const roleHidden =
+    rolePicker !== undefined && roleBlockIndex >= blockCount - restingHiddenBlockCount;
   const hiddenRestingBlockIds = [
     ...(modeHidden ? (["mode"] as const) : []),
-    ...(templateHidden ? (["template"] as const) : []),
+    ...(roleHidden ? (["role"] as const) : []),
   ];
   const overflowShowsPermissions = modeHidden;
   const pickerOwnsModeShortcut =
@@ -202,25 +199,15 @@ export function ComposerControlsBar(props: {
           },
         ]
       : []),
-    ...(templatePicker
+    ...(rolePicker
       ? [
           {
-            id: "template",
+            id: "role",
             content: (
-              <TemplatePickerControl
-                templates={templatePicker.templates}
-                configuredMcpServerNames={templatePicker.configuredMcpServerNames}
-                knownSkillCount={templatePicker.knownSkillCount}
-                effectiveTemplateId={templatePicker.effectiveTemplateId}
+              <RolePickerControl
+                picker={rolePicker}
                 size={controlSize}
-                hidden={composerControlsHidden || templateHidden}
-                {...(templatePicker.disabled !== undefined
-                  ? { disabled: templatePicker.disabled }
-                  : {})}
-                {...(templatePicker.disabledReason !== undefined
-                  ? { disabledReason: templatePicker.disabledReason }
-                  : {})}
-                onSelectTemplate={templatePicker.onSelectTemplate}
+                hidden={composerControlsHidden || roleHidden}
               />
             ),
           },
@@ -358,8 +345,8 @@ export function ComposerControlsBar(props: {
             hidden={composerControlsHidden || hiddenRestingBlockIds.length === 0}
             // Permissions join the overflow only when their normal home is in it.
             showPermissions={overflowShowsPermissions}
-            showTemplate={templateHidden}
-            templatePicker={templatePicker}
+            showRole={roleHidden}
+            rolePicker={rolePicker}
             onRuntimeModeChange={handleRuntimeModeChange}
           />
         </div>

@@ -6,20 +6,15 @@ import {
 import { thrownErrorMessage } from "@deva/client-runtime/errors";
 import { threadRuntimeCanArchive } from "@deva/client-runtime/state/models";
 import type { EnvironmentThreadShell } from "@deva/client-runtime/state/shell";
-import type { EnvironmentTemplateId } from "@deva/contracts";
-import {
-  listEnvironmentTemplates,
-  resolveEffectiveEnvironmentTemplate,
-  resolveEffectiveEnvironmentTemplateId,
-} from "@deva/shared/environmentTemplates";
+import { resolveEffectiveEnvironmentTemplate } from "@deva/shared/environmentTemplates";
 import { msg, useGT, useMessages, plural, part as gtPart } from "gt-react";
 import {
   buildDraftThreadToolOverrides,
   buildNextThreadSkillOverrides,
-  buildNextThreadToolOverrides,
   countKnownProviderSkills,
 } from "./settings/templatesSettings.logic";
-import type { ComposerTemplatePickerConfig } from "./chat/CompactComposerControlsMenu";
+import { draftConstitution } from "@deva/client-runtime/state/constitution-role";
+import { RolePromptQuestion, useRolePicker } from "./chat/RolePicker";
 import type { ComposerJitSkillUnlockConfig } from "./chat/JitSkillUnlockBar";
 import { ChildThreadApprovals } from "./chat/ChildThreadApprovals";
 import {
@@ -3767,13 +3762,8 @@ export default function ChatView(props: ChatViewProps) {
     scheduleComposerFocus: scheduleComposerFocusStable,
   });
   const templateSettingsSource = serverConfig?.settings ?? settings;
-  const availableTemplates = listEnvironmentTemplates(templateSettingsSource);
   const templateConfiguredMcpServerNames = Object.keys(templateSettingsSource.mcpServers ?? {});
   const templateKnownSkillCount = countKnownProviderSkills(providerStatuses);
-  const inheritedDefaultTemplateId = resolveEffectiveEnvironmentTemplateId(
-    templateSettingsSource,
-    activeProject?.id ?? null,
-  );
   const effectiveThreadToolOverrides = isServerThread
     ? activeThreadShell?.toolOverrides
     : buildDraftThreadToolOverrides(draftThread);
@@ -3782,53 +3772,46 @@ export default function ChatView(props: ChatViewProps) {
     activeProject?.id ?? null,
     effectiveThreadToolOverrides,
   );
-  const effectiveTemplateId = effectiveTemplate.id;
-  const isTemplateSwitchBlockedByRunningWork =
+  const isRoleChangeBlockedByRunningWork =
     isServerThread &&
     (phase === "running" ||
       (activeThreadShell != null && !threadRuntimeCanArchive(activeThreadShell.runtime)));
-  const templateChangeDisabledReason = !canOperateThread
+  const roleChangeDisabledReason = !canOperateThread
     ? gt`This connection cannot change threads.`
-    : isTemplateSwitchBlockedByRunningWork
-      ? gt`Environment template can be changed once current work finishes.`
+    : isRoleChangeBlockedByRunningWork
+      ? gt`Stop the active turn before you change roles.`
       : undefined;
   const jitSkillPinDisabledReason = !canOperateThread
     ? gt`This connection cannot change threads.`
-    : isTemplateSwitchBlockedByRunningWork
+    : isRoleChangeBlockedByRunningWork
       ? gt`Thread skills can be pinned once current work finishes.`
       : undefined;
-  const handleSelectTemplate = (nextTemplateId: EnvironmentTemplateId) => {
-    if (!canOperateThread) return;
-    if (!isServerThread) {
+  const rolePicker = useRolePicker({
+    threadRef: isServerThread ? activeThreadRef : null,
+    settings: templateSettingsSource,
+    template: effectiveTemplate,
+    current: isServerThread
+      ? activeConstitutionSummary
+      : draftConstitution(draftThread?.constitution, effectiveTemplate, templateSettingsSource),
+    configuredMcpServerNames: templateConfiguredMcpServerNames,
+    knownSkillCount: templateKnownSkillCount,
+    disabledReason: roleChangeDisabledReason,
+    onSelectDraft: (templateId) => {
+      const draft =
+        useComposerDraftStore.getState().getDraftThread(composerDraftTarget) ?? draftThread;
+      // The role of a new thread follows its template until the first message.
+      const {
+        threadRole: _role,
+        customRoleId: _customRole,
+        promptSnapshot: _prompt,
+        ...rules
+      } = draft?.constitution ?? {};
       setDraftThreadContext(composerDraftTarget, {
-        templateId: nextTemplateId === inheritedDefaultTemplateId ? null : nextTemplateId,
+        templateId,
+        constitution: Object.keys(rules).length > 0 ? rules : null,
       });
-      return;
-    }
-    if (isTemplateSwitchBlockedByRunningWork || activeThreadId === null) return;
-    const nextOverrides = buildNextThreadToolOverrides({
-      currentOverrides: activeThreadShell?.toolOverrides,
-      nextTemplateId,
-      inheritedDefaultTemplateId,
-    });
-    void setThreadToolOverrides({
-      environmentId,
-      input: {
-        threadId: activeThreadId,
-        toolOverrides: nextOverrides,
-      },
-    }).then((result) => {
-      if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
-        const error = squashAtomCommandFailure(result);
-        toastManager.add({
-          type: "error",
-          title: gt`Failed to switch environment template`,
-          description: thrownErrorMessage(error, messages) ?? gt`An error occurred.`,
-        });
-      }
-    });
-  };
-  const handleSelectTemplateStable = useStableCallback(handleSelectTemplate);
+    },
+  });
   const handleKeepJitSkillForThread = (skillName: string) => {
     if (!canOperateThread) return;
     if (!isServerThread) {
@@ -3843,7 +3826,7 @@ export default function ChatView(props: ChatViewProps) {
       });
       return;
     }
-    if (isTemplateSwitchBlockedByRunningWork || activeThreadId === null) return;
+    if (isRoleChangeBlockedByRunningWork || activeThreadId === null) return;
     const nextOverrides = buildNextThreadSkillOverrides({
       currentOverrides: activeThreadShell?.toolOverrides,
       skillName,
@@ -3866,15 +3849,6 @@ export default function ChatView(props: ChatViewProps) {
     });
   };
   const handleKeepJitSkillForThreadStable = useStableCallback(handleKeepJitSkillForThread);
-  const templatePicker: ComposerTemplatePickerConfig = {
-    templates: availableTemplates,
-    configuredMcpServerNames: templateConfiguredMcpServerNames,
-    knownSkillCount: templateKnownSkillCount,
-    effectiveTemplateId,
-    disabled: templateChangeDisabledReason !== undefined,
-    disabledReason: templateChangeDisabledReason,
-    onSelectTemplate: handleSelectTemplateStable,
-  };
   const projectDisabledSkills =
     activeProject?.id !== undefined
       ? templateSettingsSource.projectSettingsOverrides[activeProject.id]?.disabledSkills
@@ -4467,7 +4441,7 @@ export default function ChatView(props: ChatViewProps) {
                 ? { onOpenProjectSettings: handleOpenDraftProjectSettingsStable }
                 : {})}
               {...(threadFindEnabled ? { onFindInThread: openThreadFindStable } : {})}
-              templatePicker={templatePicker}
+              rolePicker={rolePicker}
               constitutionSummary={activeConstitutionSummary}
               {...(isServerThread ? { onOpenConstitution: openConstitutionDrawerStable } : {})}
               swarmWorkerCount={swarmWorkerCount}
@@ -4947,7 +4921,7 @@ export default function ChatView(props: ChatViewProps) {
                                 draftTitleTemplate={
                                   isLocalDraftThread ? effectiveTemplate : undefined
                                 }
-                                templatePicker={templatePicker}
+                                rolePicker={rolePicker}
                                 jitSkillUnlock={jitSkillUnlock}
                                 focusComposer={focusComposerStable}
                                 scheduleComposerFocus={scheduleComposerFocusStable}
@@ -5309,8 +5283,10 @@ export default function ChatView(props: ChatViewProps) {
           workspaceCwd={activeWorkspaceRoot ?? undefined}
           shellRevision={activeThreadShell?.constitutionSummary?.revision}
           focusSection={constitutionFocusSection}
+          role={rolePicker}
         />
       ) : null}
+      {constitutionDrawerOpen ? null : <RolePromptQuestion picker={rolePicker} />}
       {embedded ? null : <GovernanceMainMergeToasts environmentId={environmentId} />}
     </div>
   );

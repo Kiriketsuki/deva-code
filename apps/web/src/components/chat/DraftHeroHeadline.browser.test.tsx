@@ -125,9 +125,7 @@ it("lays a right-to-left project name out right to left in the project tooltip",
   useComposerDraftStore.getState().setDraftThreadContext(draftId, {
     constitution: { threadRole: "orch", customRoleId: "long-orch" },
   });
-  const role = page
-    .getByRole("combobox")
-    .filter({ hasText: "Role: Release Train Integration Captain" });
+  const role = page.getByRole("button", { name: "Role: Release Train Integration Captain" });
   const stakeholders = page.getByRole("button", { name: /^Stakeholder/ });
   await expect.element(role).toBeVisible();
   await expect.element(stakeholders).toBeVisible();

@@ -122,6 +122,7 @@ function SheetPopup({
           {showCloseButton && (
             <SheetPrimitive.Close
               aria-label={gt({ context: "button, closes the panel" })`Close`}
+              data-sheet-close=""
               className="absolute end-2 top-2"
               render={<Button size="icon" variant="ghost" />}
             >

@@ -1,5 +1,5 @@
 import { ThreadConstitutionInput, type ServerSettings } from "@deva/contracts";
-import { draftTemplateId, portableRole } from "../lib/draftConstitution";
+import { draftTemplateId, portableRole } from "@deva/client-runtime/state/constitution-role";
 import { withoutVoiceReferences } from "@deva/client-runtime/user-message";
 import { useAtomValue } from "@effect/atom-react";
 import { getMessages, msg } from "gt-react-native";

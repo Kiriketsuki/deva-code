@@ -1,7 +1,7 @@
 import { deriveRevertTurnCountByUserMessageId } from "../session-logic";
 import { findRevertCheckpoint } from "@deva/client-runtime/state/thread-checkpoints";
 import { rewindFileRestore } from "@deva/client-runtime/state/thread-repositories";
-import { rewindToMessage } from "./chat/chatViewSend";
+import { rewindToMessage, startWithRole } from "./chat/chatViewSend";
 import * as session from "../state/session";
 import {
   environmentContextReference,
@@ -47,6 +47,7 @@ import {
   ThreadId,
   RunId,
 } from "@deva/contracts";
+import * as Cause from "effect/Cause";
 import * as Option from "effect/Option";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { AsyncResult, Atom } from "effect/reactivity";
@@ -1189,5 +1190,40 @@ describe("reconcileProjectedSubagent", () => {
     expect(reconciled?.startedAt).toBe("2026-03-29T00:00:12.000Z");
     expect(reconciled?.completedAt).toBe("2026-03-29T00:00:20.000Z");
     expect(reconciled?.result).toBeNull();
+  });
+});
+
+describe("startWithRole", () => {
+  const role = { threadRole: "owner" as const };
+  const refusal = {
+    message: "Failed to launch thread",
+    cause: { message: "Only the user can widen authority. It allows canMerge." },
+  };
+  const refuseRole = () =>
+    vi.fn(async (constitution: { readonly threadRole?: string | undefined } | undefined) =>
+      constitution?.threadRole === undefined
+        ? AsyncResult.success("started")
+        : AsyncResult.failure(Cause.fail(refusal)),
+    );
+
+  it("starts without the default role when the server refuses it, and keeps the draft's rules", async () => {
+    const start = refuseRole();
+    const rules = { threadDoc: "My rules" };
+    const result = await startWithRole({ constitution: rules }, { ...rules, ...role }, start);
+    expect(result._tag).toBe("Success");
+    expect(start.mock.calls).toEqual([[{ ...rules, ...role }], [rules]]);
+  });
+
+  it("does not start a thread without the role that the person chose", async () => {
+    const start = refuseRole();
+    const result = await startWithRole({ templateId: "owner" }, role, start);
+    expect(result._tag).toBe("Failure");
+    expect(start).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not start a second time after another failure", async () => {
+    const start = vi.fn(async () => AsyncResult.failure(Cause.fail(new Error("offline"))));
+    await startWithRole({}, role, start);
+    expect(start).toHaveBeenCalledTimes(1);
   });
 });

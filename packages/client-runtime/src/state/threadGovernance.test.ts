@@ -43,7 +43,6 @@ import {
   computePromptLineDiff,
   createThreadGovernanceEnvironmentAtoms,
   hasRoleDefaultPromptChanged,
-  listSelectableRoles,
   mainMergeRequestsAtom,
   makeCustomRoleId,
   mergeOverrideArmed,
@@ -202,26 +201,6 @@ const makeHarness = Effect.fn("TestThreadGovernance.makeHarness")(function* (opt
 });
 
 describe("thread governance helpers", () => {
-  it("lists the built-in governance roles, then custom roles that only narrow authority", () => {
-    const roles = listSelectableRoles({ threadCustomRoles: [NARROW_ORCH] });
-    expect(roles.map((role) => role.key)).toEqual([
-      "none",
-      "owner",
-      "orch",
-      "worker",
-      "reviewer",
-      "answerer",
-      "custom:release-orch",
-    ]);
-    const custom = roles.at(-1);
-    expect(custom).toMatchObject({
-      threadRole: "orch",
-      customRoleId: "release-orch",
-      name: "Release Orch",
-    });
-    expect(custom?.authority).toEqual({ canWrite: true, canMerge: false, canSpawn: true });
-  });
-
   it("resolves the default prompt like the server: custom prompt, override, then shipped", () => {
     const settings = {
       threadRoleDefaultPrompts: { orch: "Override orch." },

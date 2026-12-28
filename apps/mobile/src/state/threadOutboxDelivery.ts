@@ -36,7 +36,7 @@ import { AsyncResult, Atom } from "effect/reactivity";
 import { type M, getMessages, msg, select } from "gt-react-native";
 
 import { resolveEffectiveEnvironmentTemplate } from "@deva/shared/environmentTemplates";
-import { draftConstitution, draftTemplateId } from "../lib/draftConstitution";
+import { draftConstitution, draftTemplateId } from "@deva/client-runtime/state/constitution-role";
 import { createDebugLogger } from "../lib/debugLog";
 import type { DraftComposerAttachment } from "../lib/composerImages";
 import { scopedThreadKey } from "../lib/scopedEntities";
