@@ -20,6 +20,7 @@ import {
   syncMergeApprovalsWithSnapshot,
   type MergeApprovalNeedsYouItem,
 } from "@deva/client-runtime/state/merge-approval-card";
+import { isQueueResultStale } from "@deva/client-runtime/state/coordinator-queues";
 import {
   actOnMainMerge,
   mainMergeRequestsAtom,
@@ -43,7 +44,10 @@ import { View } from "react-native";
 
 import { Toast } from "../../components/ui/Toast";
 import { useNavigateToPullRequest } from "../../native/useOpenPullRequest";
-import { coordinatorQueuesEnvironment } from "../../state/coordinatorQueues";
+import {
+  coordinatorQueuesEnvironment,
+  queueConnectedSinceAtom,
+} from "../../state/coordinatorQueues";
 import { readThreadShell } from "../../state/entities";
 import { threadConstitutionEnvironment } from "../../state/threadConstitution";
 import { threadGovernanceEnvironment } from "../../state/threadGovernance";
@@ -141,6 +145,8 @@ export function GovernanceMergeApprovalCard({
 
   const snapshotResult = useAtomValue(queues.threadSnapshotAtom(environmentId, threadId));
   const snapshot = AsyncResult.isSuccess(snapshotResult) ? snapshotResult.value : null;
+  const connectedSince = useAtomValue(queueConnectedSinceAtom(environmentId));
+  const offline = isQueueResultStale(snapshotResult, connectedSince);
   const closedNotices = useAtomValue(mergeApprovalClosedNoticesAtom);
   const legacyApproved = useAtomValue(legacyApprovedUnmergedAtom);
   const outcomes = useAtomValue(mergeApprovalOutcomesAtom);
@@ -381,6 +387,7 @@ export function GovernanceMergeApprovalCard({
           key={item.mergeApproval.approvalId}
           environmentId={environmentId}
           item={item}
+          offline={offline}
           queues={queues}
           trackClosedNotice
           layoutGuard={listGuard}
@@ -411,6 +418,7 @@ export function GovernanceMergeApprovalCard({
           key={approval.id}
           environmentId={environmentId}
           item={item}
+          offline={offline}
           queues={queues}
           layoutGuard={listGuard}
           onOpenPullRequest={(url) => openPr(url, item.projectId)}

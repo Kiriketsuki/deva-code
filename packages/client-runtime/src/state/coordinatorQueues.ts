@@ -39,6 +39,26 @@ export interface CoordinatorQueuesAggregateCounts {
 export interface CoordinatorQueuesEnvironmentSnapshot {
   readonly environmentId: EnvironmentId;
   readonly snapshot: CoordinatorQueueSnapshot;
+  /** Set for a saved copy: the computer is not connected, or its new data did not arrive yet. */
+  readonly stale?: boolean;
+}
+
+/** A device clock that steps back a little must not keep new data stale until the next change. */
+const CLOCK_ERROR_MS = 5_000;
+
+/**
+ * True for a result that did not arrive on the present connection. `connectedSince` is the start of
+ * that connection, or null without one.
+ */
+export function isQueueResultStale(
+  result: AsyncResult.AsyncResult<CoordinatorQueueSnapshot, unknown>,
+  connectedSince: number | null,
+): boolean {
+  if (connectedSince === null) return true;
+  const data = AsyncResult.isFailure(result) ? Option.getOrNull(result.previousSuccess) : result;
+  return (
+    data !== null && AsyncResult.isSuccess(data) && data.timestamp < connectedSince - CLOCK_ERROR_MS
+  );
 }
 
 const EMPTY_COORDINATOR_QUEUE_COUNTS: CoordinatorQueuesAggregateCounts = Object.freeze({
@@ -215,6 +235,17 @@ export function createCoordinatorQueuesGlobalAtoms<ESnap, EConn>(input: {
     }).pipe(Atom.withLabel("coordinator-queues-connected")),
   );
 
+  /** The start of the present connection, for `isQueueResultStale`. Null without one. */
+  const connectedSinceAtom = Atom.family((environmentId: EnvironmentId) =>
+    Atom.make((get) => {
+      const state = AsyncResult.getOrElse(
+        get(input.connectionStateAtom(environmentId)),
+        () => AVAILABLE_CONNECTION_STATE,
+      );
+      return state.phase === "connected" ? (state.connectedSince ?? 0) : null;
+    }).pipe(Atom.withLabel("coordinator-queues-connected-since")),
+  );
+
   const alwaysOnAtom = Atom.family((environmentId: EnvironmentId) =>
     Atom.make((get) => get(input.serverConfigValueAtom(environmentId))?.environment.alwaysOn),
   );
@@ -234,17 +265,16 @@ export function createCoordinatorQueuesGlobalAtoms<ESnap, EConn>(input: {
     Atom.make((get): ReadonlyArray<CoordinatorQueuesEnvironmentSnapshot> => {
       const next: Array<CoordinatorQueuesEnvironmentSnapshot> = [];
       for (const environmentId of get(listedEnvironmentIdsAtom)) {
-        const snapshot = AsyncResult.getOrElse(
-          get(
-            input.globalSnapshotAtom(
-              environmentId,
-              includeResolved ? { includeResolved: true } : undefined,
-            ),
+        const result = get(
+          input.globalSnapshotAtom(
+            environmentId,
+            includeResolved ? { includeResolved: true } : undefined,
           ),
-          () => null,
         );
+        const snapshot = AsyncResult.getOrElse(result, () => null);
         if (snapshot !== null) {
-          next.push({ environmentId, snapshot });
+          const stale = isQueueResultStale(result, get(connectedSinceAtom(environmentId)));
+          next.push({ environmentId, snapshot, stale });
         }
       }
       if (next.length === 0) return EMPTY_SNAPSHOTS;
@@ -257,7 +287,8 @@ export function createCoordinatorQueuesGlobalAtoms<ESnap, EConn>(input: {
         next.every(
           (entry, index) =>
             previous[index]!.environmentId === entry.environmentId &&
-            previous[index]!.snapshot === entry.snapshot,
+            previous[index]!.snapshot === entry.snapshot &&
+            previous[index]!.stale === entry.stale,
         )
       ) {
         return previous;
@@ -305,6 +336,7 @@ export function createCoordinatorQueuesGlobalAtoms<ESnap, EConn>(input: {
 
   return {
     connectedAtom,
+    connectedSinceAtom,
     listedEnvironmentIdsAtom,
     openNeedsYouThreadKeysAtom,
     globalSnapshotsAtom,

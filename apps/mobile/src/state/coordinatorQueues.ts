@@ -24,6 +24,7 @@ export const coordinatorQueuesGlobal = createCoordinatorQueuesGlobalAtoms({
 });
 
 export const queueConnectedAtom = coordinatorQueuesGlobal.connectedAtom;
+export const queueConnectedSinceAtom = coordinatorQueuesGlobal.connectedSinceAtom;
 
 const hierarchyAtom = Atom.make(
   (get) => resolveThreadHierarchy(get(environmentThreadShells.quietThreadShellsAtom)).nodesByKey,
@@ -47,6 +48,7 @@ export const threadGroupNameAtom = groupQueues.groupNameAtom;
 export const queueViewAtom = createQueueViewAtom({
   groupMembershipAtom: groupQueues.membershipAtom,
   listedEnvironmentIdsAtom: coordinatorQueuesGlobal.listedEnvironmentIdsAtom,
+  connectedSinceAtom: queueConnectedSinceAtom,
   globalSnapshotAtom: coordinatorQueuesEnvironment.globalSnapshotAtom,
   threadSnapshotAtom: coordinatorQueuesEnvironment.threadSnapshotAtom,
 });

@@ -1,4 +1,5 @@
 import { awayDigestCount } from "@deva/client-runtime/state/away-notifications";
+import { isQueueResultStale } from "@deva/client-runtime/state/coordinator-queues";
 import {
   hasCompleteMergeApproval,
   mergeApprovalLockKey,
@@ -28,7 +29,10 @@ import { Sheet } from "../../components/ui/Sheet";
 import { SheetScrollView } from "../../components/ui/SheetScrollView";
 import { away, selectedDigestAtom, pendingDigestsAtom } from "../../state/awayNotifications";
 import { appAtomRegistry } from "../../state/atom-registry";
-import { coordinatorQueuesEnvironment as queues } from "../../state/coordinatorQueues";
+import {
+  coordinatorQueuesEnvironment as queues,
+  queueConnectedSinceAtom,
+} from "../../state/coordinatorQueues";
 import { connectedEnvironmentIdsAtom } from "../../state/presentation";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { rootNavigationRef, whenRootNavigationReady } from "../../lib/rootNavigation";
@@ -403,6 +407,7 @@ function MergeRequestCard({
     syncMergeApprovalsWithSnapshot(registry, environmentId, snapshot, { threadId: item.threadId });
   }, [registry, environmentId, item.threadId, snapshot]);
 
+  const connectedSince = useAtomValue(queueConnectedSinceAtom(environmentId));
   const liveItem = snapshot?.needsYou.find((candidate) => candidate.id === item.id) ?? item;
   const key = mergeApprovalLockKey(environmentId, item.mergeApproval.approvalId);
   const recorded = outcomes.get(key);
@@ -417,6 +422,7 @@ function MergeRequestCard({
       <MergeApprovalNeedsYouCard
         environmentId={environmentId}
         item={liveItem}
+        offline={isQueueResultStale(result, connectedSince)}
         closedOutcome={closedOutcome}
         closedCause={closedOutcome === "not_merged" ? (recorded?.cause ?? null) : null}
         dismissible={false}

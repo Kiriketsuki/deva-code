@@ -484,7 +484,18 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
       ) : null}
 
       <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-muted-foreground text-xs">
-        {stats !== null ? <span>{stats}</span> : null}
+        {/* In the place of the counts, so a short loss moves nothing. */}
+        {model.state === "offline" ? (
+          <span
+            role="status"
+            className="inline-flex items-center gap-1 font-medium text-foreground"
+          >
+            <WifiOffIcon className="size-3.5 shrink-0" aria-hidden="true" />
+            <T>Not connected</T>
+          </span>
+        ) : stats !== null ? (
+          <span>{stats}</span>
+        ) : null}
         <span className="font-mono">{gt`Commit ${{ sha: model.shortSha }}`}</span>
       </div>
 
@@ -512,19 +523,7 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
         </div>
       ) : null}
 
-      {model.state === "offline" ? (
-        <div
-          role="status"
-          className="flex items-start gap-2 rounded-md bg-muted/40 px-2.5 py-2 text-muted-foreground text-xs"
-        >
-          <WifiOffIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
-          <span className="wrap-anywhere">
-            <T>Not connected</T>
-          </span>
-        </div>
-      ) : null}
-
-      {model.state === "not_merged" && model.errorText ? (
+      {(model.state === "not_merged" || model.state === "offline") && model.errorText ? (
         <div
           role="alert"
           className="flex items-start gap-2 rounded-md border border-destructive/30 bg-destructive/8 px-2.5 py-2 text-destructive-foreground text-xs"

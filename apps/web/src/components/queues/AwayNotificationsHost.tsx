@@ -2,7 +2,10 @@ import {
   isAwayDigestEmpty,
   type createAwayNotificationsEnvironmentAtoms,
 } from "@deva/client-runtime/state/away-notifications";
-import { openThreadQuestions } from "@deva/client-runtime/state/coordinator-queues";
+import {
+  isQueueResultStale,
+  openThreadQuestions,
+} from "@deva/client-runtime/state/coordinator-queues";
 import {
   hasCompleteMergeApproval,
   mergeApprovalLockKey,
@@ -92,7 +95,7 @@ export function AwayNotificationsHost() {
 function AwayCardDialog({ target, onClose }: { target: CardTarget; onClose: () => void }) {
   const gt = useGT();
   const registry = useContext(RegistryContext);
-  const { environment: queues } = use(CoordinatorQueuesRuntimeContext);
+  const { environment: queues, global: queuesGlobal } = use(CoordinatorQueuesRuntimeContext);
   const outcomes = useAtomValue(mergeApprovalOutcomesAtom);
   const cardRef = useRef<HTMLDivElement | null>(null);
   const result = useAtomValue(
@@ -106,6 +109,7 @@ function AwayCardDialog({ target, onClose }: { target: CardTarget; onClose: () =
       threadId: target.threadId,
     });
   }, [registry, target.environmentId, target.threadId, snapshot]);
+  const connectedSince = useAtomValue(queuesGlobal.connectedSinceAtom(target.environmentId));
   const card = snapshot?.needsYou.find((item) => item.id === target.needsYouId);
   const cardId = card?.id;
   // oxlint-disable-next-line deva/no-unreasoned-state-sync -- Scrolls the targeted card into view once opened from an alert click.
@@ -144,6 +148,7 @@ function AwayCardDialog({ target, onClose }: { target: CardTarget; onClose: () =
                   key={card.id}
                   environmentId={target.environmentId}
                   item={card}
+                  offline={isQueueResultStale(result, connectedSince)}
                   closedOutcome={closedOutcome}
                   closedCause={closedOutcome === "not_merged" ? (recorded?.cause ?? null) : null}
                   dismissible={false}
@@ -332,7 +337,7 @@ function DigestMergeRequest({
 }: Omit<DigestRequestProps, "item"> & { readonly item: MergeApprovalNeedsYouItem }) {
   const gt = useGT();
   const registry = useContext(RegistryContext);
-  const { environment: queues } = use(CoordinatorQueuesRuntimeContext);
+  const { environment: queues, global: queuesGlobal } = use(CoordinatorQueuesRuntimeContext);
   const outcomes = useAtomValue(mergeApprovalOutcomesAtom);
   const result = useAtomValue(
     queues.threadSnapshotAtom(environmentId, item.threadId, { includeResolved: true }),
@@ -344,6 +349,7 @@ function DigestMergeRequest({
     syncMergeApprovalsWithSnapshot(registry, environmentId, snapshot, { threadId: item.threadId });
   }, [registry, environmentId, item.threadId, snapshot]);
 
+  const connectedSince = useAtomValue(queuesGlobal.connectedSinceAtom(environmentId));
   const liveItem = snapshot?.needsYou.find((candidate) => candidate.id === item.id) ?? item;
   const key = mergeApprovalLockKey(environmentId, item.mergeApproval.approvalId);
   const recorded = outcomes.get(key);
@@ -357,6 +363,7 @@ function DigestMergeRequest({
     <MergeApprovalNeedsYouCard
       environmentId={environmentId}
       item={liveItem}
+      offline={isQueueResultStale(result, connectedSince)}
       closedOutcome={closedOutcome}
       closedCause={closedOutcome === "not_merged" ? (recorded?.cause ?? null) : null}
       dismissible={false}

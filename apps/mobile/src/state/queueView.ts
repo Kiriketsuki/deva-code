@@ -1,4 +1,7 @@
-import type { CoordinatorQueuesEnvironmentSnapshot } from "@deva/client-runtime/state/coordinator-queues";
+import {
+  isQueueResultStale,
+  type CoordinatorQueuesEnvironmentSnapshot,
+} from "@deva/client-runtime/state/coordinator-queues";
 import {
   groupQueueSnapshots,
   type ThreadGroupMembership,
@@ -29,6 +32,7 @@ type SnapshotOptions = { readonly includeResolved?: boolean };
 /** The queues of every listed host, of one thread or of one group, for one setting of Show resolved. */
 export function createQueueViewAtom(input: {
   readonly listedEnvironmentIdsAtom: Atom.Atom<ReadonlyArray<EnvironmentId>>;
+  readonly connectedSinceAtom: (environmentId: EnvironmentId) => Atom.Atom<number | null>;
   readonly groupMembershipAtom: Atom.Atom<ThreadGroupMembership>;
   readonly globalSnapshotAtom: (
     environmentId: EnvironmentId,
@@ -60,15 +64,19 @@ export function createQueueViewAtom(input: {
         (environmentId) => thread === null || environmentId === thread.environmentId,
       );
       for (const environmentId of listed) {
-        const result = get(query(environmentId, includeResolved));
+        let result = get(query(environmentId, includeResolved));
         if (AsyncResult.isFailure(result)) failed.add(environmentId);
         let snapshot = AsyncResult.getOrElse(result, () => null);
         if (snapshot !== null) loaded.add(environmentId);
         // Keeps the open cards, and the text in them, until the resolved items arrive.
         else if (includeResolved) {
-          snapshot = AsyncResult.getOrElse(get(query(environmentId, false)), () => null);
+          result = get(query(environmentId, false));
+          snapshot = AsyncResult.getOrElse(result, () => null);
         }
-        if (snapshot !== null) snapshots.push({ environmentId, snapshot });
+        if (snapshot !== null) {
+          const stale = isQueueResultStale(result, get(input.connectedSinceAtom(environmentId)));
+          snapshots.push({ environmentId, snapshot, stale });
+        }
       }
       return {
         snapshots:

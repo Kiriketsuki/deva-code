@@ -436,6 +436,77 @@ describe("MergeApprovalNeedsYouCard (web)", () => {
     await expect.element(screen.getByRole("button", { name: "Dismiss" })).toBeVisible();
   });
 
+  it("turns off each surface of a merge card until new data arrives on the new connection", async () => {
+    const envId = EnvironmentId.make("env-web-lost");
+    const threadId = ThreadId.make("thread-web-lost");
+    const item = makeMergeItem(threadId, {
+      mergeApproval: {
+        lastError: "Pause main merges is on.",
+        lastErrorCode: "main_merges_paused",
+      },
+    });
+    using harness = createPanelTestHarness({
+      environmentId: envId,
+      threadId,
+      listed: true,
+      snapshot: makeSnapshot(threadId, 1, [item]),
+    });
+    harness.registry.set(awayCardAtom, { environmentId: envId, threadId, needsYouId: item.id });
+    const governance = {
+      listApprovals: { run: vi.fn(), permissionAtom: () => Atom.make(false) },
+      decideApproval: { run: vi.fn(), permissionAtom: () => Atom.make(true) },
+      executeMerge: { run: vi.fn(), permissionAtom: () => Atom.make(true) },
+      approvalEvents: () => Atom.make(AsyncResult.initial()),
+    } as unknown as NonNullable<Parameters<typeof GovernancePendingMergeCard>[0]["governance"]>;
+    const constitution = {
+      get: { run: vi.fn() },
+      update: { run: vi.fn(), permissionAtom: () => Atom.make(true) },
+      cachedAtom: () => Atom.make(null),
+    } as unknown as NonNullable<Parameters<typeof GovernancePendingMergeCard>[0]["constitution"]>;
+
+    await using _screen = await render(
+      <RegistryContext value={harness.registry}>
+        <CoordinatorQueuesRuntimeContext value={harness.runtimeValue}>
+          <ToastProvider>
+            <CoordinatorQueuesPanel />
+            <CoordinatorQueuesPanel threadRef={{ environmentId: envId, threadId }} />
+            <GovernancePendingMergeCard
+              environmentId={envId}
+              threadId={threadId}
+              threadRole="orch"
+              governance={governance}
+              constitution={constitution}
+            />
+            <AwayNotificationsHost />
+          </ToastProvider>
+        </CoordinatorQueuesRuntimeContext>
+      </RegistryContext>,
+    );
+
+    // The dialog makes the page behind it inert, so this reads the elements and not the roles.
+    const expectCards = async (offline: boolean) => {
+      await vi.waitFor(() => {
+        for (const name of ["Try again to merge", "Decline"]) {
+          const buttons = [
+            ...document.querySelectorAll<HTMLButtonElement>(`button[aria-label^="${name} #412"]`),
+          ];
+          expect(buttons.map((button) => button.disabled)).toEqual(Array(4).fill(offline));
+        }
+        const texts = [...document.querySelectorAll('[role="status"]')].filter(
+          (status) => status.textContent === "Not connected",
+        );
+        expect(texts).toHaveLength(offline ? 4 : 0);
+      });
+    };
+    await expectCards(false);
+    harness.setConnected(false);
+    await expectCards(true);
+    harness.setConnected(true, Number.MAX_SAFE_INTEGER);
+    await expectCards(true);
+    harness.setConnected(true);
+    await expectCards(false);
+  });
+
   it("shows the server conflict reason in QuestionForm for fallback merge items without mergeApproval", async () => {
     const envId = EnvironmentId.make("env-web-fallback");
     const threadId = ThreadId.make("thread-web-fallback");
@@ -761,6 +832,13 @@ describe("MergeApprovalNeedsYouCard (web)", () => {
       expect(approveRect.height).toBeGreaterThanOrEqual(48);
       expect(declineRect.height).toBeGreaterThanOrEqual(48);
       expect(declineRect.top).toBeGreaterThanOrEqual(approveRect.bottom + 16);
+
+      harness.setConnected(false);
+      await expect.element(page.getByText("Not connected", { exact: true })).toBeVisible();
+      await expect.element(approveBtn).toBeDisabled();
+      await expect.element(declineBtn).toBeDisabled();
+      harness.setConnected(true);
+      await expect.element(approveBtn).toBeEnabled();
 
       // Live snapshot closes the approval while the digest is open -> digest card updates and removes buttons.
       seq += 1;

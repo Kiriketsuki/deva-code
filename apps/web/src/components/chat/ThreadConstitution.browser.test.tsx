@@ -27,6 +27,7 @@ import {
 import { RegistryContext } from "@effect/atom-react";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
+import { Atom } from "effect/reactivity";
 import { RpcClientError } from "effect/rpc";
 import {
   createConstitutionHarness,
@@ -46,6 +47,12 @@ import {
   createPendingThreadConstitutionOpen,
   pendingThreadConstitutionOpenAtom,
 } from "../../state/threadConstitution";
+import {
+  coordinatorQueuesEnvironment,
+  coordinatorQueuesGlobal,
+  CoordinatorQueuesRuntimeContext,
+  type CoordinatorQueuesRuntimeValue,
+} from "../../state/coordinatorQueues";
 import { usePendingThreadConstitutionOpen } from "./usePendingThreadConstitutionOpen";
 
 import { render } from "../../../test/render";
@@ -54,6 +61,12 @@ import { GovernancePendingMergeCard } from "./GovernancePendingMergeCard";
 import { GovernanceMainMergeToasts } from "./GovernanceMainMergeToasts";
 import { ThreadConstitutionBadge } from "./ThreadConstitutionBadge";
 import { TestConstitutionDrawer as ThreadConstitutionDrawer } from "./threadConstitution.test-drawer";
+
+const CONNECTED_SINCE_ATOM = Atom.make<number | null>(0);
+const CONNECTED_QUEUES = {
+  environment: coordinatorQueuesEnvironment,
+  global: { ...coordinatorQueuesGlobal, connectedSinceAtom: () => CONNECTED_SINCE_ATOM },
+} as unknown as CoordinatorQueuesRuntimeValue;
 
 const RELEASE_ORCH = {
   id: "release-orch",
@@ -2673,13 +2686,15 @@ describe("Thread constitution UI", () => {
     });
     await using screen = await render(
       <RegistryContext.Provider value={env.registry}>
-        <GovernancePendingMergeCard
-          environmentId={ENVIRONMENT_ID}
-          threadId={THREAD_ID}
-          governance={env.governanceEnvironment}
-          constitution={env.constitutionEnvironment}
-          queues={env.queuesEnvironment}
-        />
+        <CoordinatorQueuesRuntimeContext value={CONNECTED_QUEUES}>
+          <GovernancePendingMergeCard
+            environmentId={ENVIRONMENT_ID}
+            threadId={THREAD_ID}
+            governance={env.governanceEnvironment}
+            constitution={env.constitutionEnvironment}
+            queues={env.queuesEnvironment}
+          />
+        </CoordinatorQueuesRuntimeContext>
       </RegistryContext.Provider>,
     );
     await expect.element(screen.getByText("Line limit exceeded.")).toBeVisible();

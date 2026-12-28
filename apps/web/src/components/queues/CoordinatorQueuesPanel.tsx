@@ -1,5 +1,8 @@
 import { useAtomValue } from "@effect/atom-react";
-import type { CoordinatorQueuesEnvironmentSnapshot } from "@deva/client-runtime/state/coordinator-queues";
+import {
+  isQueueResultStale,
+  type CoordinatorQueuesEnvironmentSnapshot,
+} from "@deva/client-runtime/state/coordinator-queues";
 import {
   groupQueueSnapshots,
   type ThreadGroupMembership,
@@ -188,7 +191,7 @@ function ThreadCoordinatorQueuesPanel(props: {
   readonly threadRef: ScopedThreadRef;
   readonly onNavigateAway?: (() => void) | undefined;
 }) {
-  const { environment: queues } = use(CoordinatorQueuesRuntimeContext);
+  const { environment: queues, global: queuesGlobal } = use(CoordinatorQueuesRuntimeContext);
   const [showResolved, setShowResolved] = useState(false);
   const activeTab = useCoordinatorQueuesSectionStore((sections) =>
     selectCoordinatorQueuesSection(sections, props.threadRef),
@@ -200,9 +203,13 @@ function ThreadCoordinatorQueuesPanel(props: {
       showResolved ? { includeResolved: true } : undefined,
     ),
   );
+  const { environmentId } = props.threadRef;
+  const connectedSince = useAtomValue(queuesGlobal.connectedSinceAtom(environmentId));
   const snapshot = AsyncResult.getOrElse(result, () => null);
   const snapshots: ReadonlyArray<CoordinatorQueuesEnvironmentSnapshot> =
-    snapshot === null ? [] : [{ environmentId: props.threadRef.environmentId, snapshot }];
+    snapshot === null
+      ? []
+      : [{ environmentId, snapshot, stale: isQueueResultStale(result, connectedSince) }];
 
   return (
     <CoordinatorQueuesPanelView

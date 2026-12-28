@@ -546,7 +546,7 @@ export function buildMergeApprovalCardModel(
       declineBusy: false,
       declineDisabled: true,
       showOpenMergeRules: keepMergeRulesSlot,
-      openMergeRulesDisabled: true,
+      openMergeRulesDisabled: false,
       showOpenPr: canOpenPr,
       showSwitchAutonomous,
       switchAutonomousDisabled: true,
@@ -657,7 +657,8 @@ export function compareMergeApprovalOrder(
 
 /**
  * Keeps every shown merge card in its slot until the user leaves the list.
- * Closes a card only when its computer's unfiltered snapshot is present and no longer lists it open.
+ * Closes a card only when its computer's unfiltered snapshot is present, is not a saved copy, and no
+ * longer lists it open.
  */
 export function reconcileMergeCardList(
   input: ReconcileMergeCardListInput,
@@ -681,8 +682,9 @@ export function reconcileMergeCardList(
 
   const onlineEnvs = new Set<EnvironmentId>();
   const unfilteredOpenByKey = new Map<string, MergeApprovalNeedsYouItem>();
-  for (const { environmentId, snapshot } of unfilteredSnapshots) {
-    onlineEnvs.add(environmentId);
+  const staleEnvs = new Set<EnvironmentId>();
+  for (const { environmentId, snapshot, stale } of unfilteredSnapshots) {
+    (stale === true ? staleEnvs : onlineEnvs).add(environmentId);
     for (const item of snapshot.needsYou) {
       if (!hasCompleteMergeApproval(item)) continue;
       const key = mergeApprovalLockKey(environmentId, item.mergeApproval.approvalId);
@@ -732,13 +734,15 @@ export function reconcileMergeCardList(
       continue;
     }
 
-    if (listedLive !== undefined) {
+    const stale = staleEnvs.has(prior.environmentId);
+    // A saved copy can be older than the close, so it never opens a closed card again.
+    if (listedLive !== undefined && (prior.live || !stale)) {
       next.push({
         key: prior.key,
         environmentId: listedLive.environmentId,
         item: listedLive.item,
         live: true,
-        offline: false,
+        offline: stale,
         closedOutcome: null,
         closedCause: null,
       });
@@ -862,7 +866,7 @@ export function reconcileMergeCardList(
       environmentId: newcomer.environmentId,
       item: newcomer.item,
       live: true,
-      offline: false,
+      offline: flight === undefined && staleEnvs.has(newcomer.environmentId),
       closedOutcome: null,
       closedCause: null,
     });
