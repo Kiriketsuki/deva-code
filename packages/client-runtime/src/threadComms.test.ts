@@ -303,6 +303,19 @@ it("keeps the current human run for peer steers and switches lanes at a human st
   expect(result.commsEntries.map((entry) => entry.isSteer)).toEqual([true, true, false]);
 });
 
+it("shows the card answer of an automated client without its ID", () => {
+  const text =
+    "Answer submitted by an automated client.\nAnswers to open questions:\n[needs-you:1 r1] Color\n- Answer: Blue";
+  const answer = {
+    ...message("coord:needs-you:needs-you:1"),
+    createdBy: "system" as const,
+    creationSource: "server" as const,
+    text,
+  };
+  const [entry] = partition(rows(answer)).commsEntries;
+  expect(entry!.text).toBe(text.replace("[needs-you:1 r1] ", ""));
+});
+
 it("links batch sources once and excludes the owner, PR URLs and run statuses", () => {
   const text =
     "3 orchestration bus events arrived:\n- Build settled (mcp:launch:abc) at 2026-12-20T10:00:00.000Z. [thread.settled]\n- Thread other run r ended (completed).\n- Thread other opened pull request #3 (https://example.com).";
