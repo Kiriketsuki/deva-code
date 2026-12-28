@@ -69,6 +69,8 @@ const reactTests = [
   "src/features/threads/ThreadListGroupHeader.test.tsx",
   "src/features/home/HomeEmpty.test.tsx",
   "src/features/queues/MergeApprovalNeedsYouCard.test.tsx",
+  "src/features/queues/ConstitutionProposalCard.test.tsx",
+  "src/features/threads/TuneWithAgent.test.tsx",
   "src/features/queues/QueuesScreen.test.tsx",
   "src/features/queues/VisualArtifactPreview.test.tsx",
   "src/features/threads/ThreadPersistentPrompt.test.tsx",

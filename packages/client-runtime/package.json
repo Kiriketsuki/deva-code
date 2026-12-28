@@ -796,6 +796,10 @@
       "types": "./src/state/coordinatorQueueItems.ts",
       "default": "./src/state/coordinatorQueueItems.ts"
     },
+    "./state/constitution-proposal": {
+      "types": "./src/state/constitutionProposal.ts",
+      "default": "./src/state/constitutionProposal.ts"
+    },
     "./state/merge-approval-card": {
       "types": "./src/state/mergeApprovalCard.ts",
       "default": "./src/state/mergeApprovalCard.ts"
@@ -1022,6 +1026,7 @@
     "@tiptap/extension-task-list": "^3.31.3",
     "@tiptap/pm": "^3.31.3",
     "@zip.js/zip.js": "2.25.0",
+    "diff": "8.0.3",
     "effect": "catalog:",
     "emoji-regex": "10.6.0",
     "gt-i18n": "12.0.0-samsara.21",

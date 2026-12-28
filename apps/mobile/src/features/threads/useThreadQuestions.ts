@@ -1,4 +1,5 @@
 import { openThreadQuestions } from "@deva/client-runtime/state/coordinator-queues";
+import { hasConstitutionProposal } from "@deva/client-runtime/state/constitution-proposal";
 import { isCoordinatorQueueConflictError } from "@deva/client-runtime/state/coordinator-queue-items";
 import { openNormalThreadQuestions } from "@deva/client-runtime/state/merge-approval-card";
 import {
@@ -104,7 +105,11 @@ export function useThreadQuestions({
   const items = needsYou
     ? requestId
       ? openThreadQuestions(needsYou, threadId).filter((item) => item.id === requestId)
-      : openNormalThreadQuestions(needsYou, threadId)
+      : openNormalThreadQuestions(
+          // ThreadConstitutionProposal shows these.
+          needsYou.filter((item) => !hasConstitutionProposal(item)),
+          threadId,
+        )
     : null;
   const [previous, setDrafts] = useAtom(draftsByThread(key));
   const drafts = items ? reconcileDrafts(items, previous) : previous;

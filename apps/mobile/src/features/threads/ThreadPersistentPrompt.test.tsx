@@ -198,6 +198,7 @@ vi.mock("../../components/ui/AppSymbol", () => ({
   ),
 }));
 vi.mock("../../components/ui/Button", () => ({ Button }));
+vi.mock("./TuneWithAgent", () => ({ TuneWithAgent: () => <i>Tune</i> }));
 vi.mock("../../components/ui/Menu", () => ({
   Menu: ({
     accessibilityLabel,
@@ -740,6 +741,50 @@ describe("ThreadConstitutionSheet", () => {
     expect(screen.container.textContent).toContain("Rules for this thread");
     expect(screen.container.textContent).toContain("Role prompt");
     expect(screen.container.textContent).toContain("Review every change.");
+  });
+
+  it("shows a text that a person applied elsewhere, and keeps own edits", async () => {
+    using screen = setup(original);
+    const shellWith = (constitution: ThreadConstitution) =>
+      commands.shell.mockReturnValue({
+        constitutionSummary: summarizeThreadConstitution(constitution),
+      });
+    shellWith(original);
+    await screen.sheet();
+    expect(commands.get).toHaveBeenCalledOnce();
+    expect(screen.container.textContent).toContain("Tune");
+
+    commands.get.mockReturnValue(screen.respond(latest));
+    shellWith(latest);
+    await screen.sheet();
+    expect(commands.get).toHaveBeenCalledTimes(2);
+    expect(screen.container.textContent).toContain("New instructions.");
+    expect(screen.container.textContent).not.toContain("Loading");
+
+    await screen.tap("Edit Role prompt");
+    await screen.edit("My own prompt");
+    const applied = { ...latest, threadDoc: "Applied.", revision: NonNegativeInt.make(3) };
+    commands.get.mockReturnValue(screen.respond(applied));
+    shellWith(applied);
+    await screen.sheet();
+    expect(screen.container.querySelector("textarea")!.value).toBe("My own prompt");
+    await screen.press("Back");
+    expect(screen.container.textContent).toContain("Applied.");
+  });
+
+  it("is read-only and offers no helper on a draft or on a helper thread", async () => {
+    using screen = setup(original);
+    commands.shell.mockReturnValue({
+      constitutionSummary: {
+        ...summarizeThreadConstitution(original),
+        tunesThreadId: ThreadId.make("target"),
+      },
+    });
+    await screen.sheet();
+    expect(screen.container.textContent).toContain("This Constitution is read-only.");
+    expect(screen.container.textContent).not.toContain("Tune");
+    await screen.newSheet();
+    expect(screen.container.textContent).not.toContain("Tune");
   });
 
   it("reports a failed load as a Constitution error", async () => {

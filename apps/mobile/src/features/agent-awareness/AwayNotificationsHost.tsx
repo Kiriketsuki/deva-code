@@ -1,4 +1,5 @@
 import { awayDigestCount } from "@deva/client-runtime/state/away-notifications";
+import { hasConstitutionProposal } from "@deva/client-runtime/state/constitution-proposal";
 import { isQueueResultStale } from "@deva/client-runtime/state/coordinator-queues";
 import {
   hasCompleteMergeApproval,
@@ -36,6 +37,7 @@ import {
 import { connectedEnvironmentIdsAtom } from "../../state/presentation";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { rootNavigationRef, whenRootNavigationReady } from "../../lib/rootNavigation";
+import { ConstitutionProposalCard } from "../queues/ConstitutionProposalCard";
 import {
   formatMergeApprovalFeedback,
   MergeApprovalNeedsYouCard,
@@ -381,6 +383,15 @@ type RequestCardProps = {
 };
 
 function RequestCard(props: RequestCardProps) {
+  const gt = useGT();
+  if (hasConstitutionProposal(props.item)) {
+    return (
+      <View className="gap-1">
+        <ConstitutionProposalCard environmentId={props.environmentId} item={props.item} />
+        <Button size="compact" tone="text" label={gt`Open thread`} onPress={props.openThread} />
+      </View>
+    );
+  }
   if (hasCompleteMergeApproval(props.item)) {
     return <MergeRequestCard {...props} item={props.item} />;
   }
