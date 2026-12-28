@@ -475,7 +475,7 @@ function ProposalCard({
         className="min-h-20"
         editable={!locked}
         value={work.words}
-        onChangeText={(words) => setWork((latest) => ({ ...latest, words }))}
+        onChangeText={(words) => setWork((latest) => ({ ...latest, words, wordsCard: item.id }))}
         onFocus={() => setFocused(true)}
         onBlur={() => setFocused(false)}
       />
@@ -591,7 +591,7 @@ function ProposalCard({
       {!open ? (
         <ClosedProposal
           item={item}
-          unsent={unsentConstitutionWords(item, work.words)}
+          unsent={unsentConstitutionWords(item, work)}
           onOpenTarget={onOpenTarget}
         />
       ) : maxHeight === undefined ? (

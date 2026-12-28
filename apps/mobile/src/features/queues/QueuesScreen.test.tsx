@@ -1276,7 +1276,18 @@ const closedProposal = (chosenOptionId: string, humanNote: string | null = null)
     chosenOptionId,
     humanNote,
   }) as CoordinatorNeedsYouItem;
+const nextProposal = {
+  ...proposal,
+  id: "next",
+  updatedAt: "2026-12-18T11:00:00.000Z",
+} as unknown as CoordinatorNeedsYouItem;
 const APPLY = "Apply the new text to Owner: Shop";
+const writeWords = (screen: ReturnType<typeof setup>, words: string) =>
+  act(async () => {
+    const input = screen.container.querySelector("input")!;
+    input.value = words;
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
 /** The pause of a new card before it takes a decision. */
 async function proposalList() {
   let now = 1_000;
@@ -1333,11 +1344,7 @@ it("says that an outdated proposal saved nothing", async () => {
 it("keeps the words of a change, and shows the next proposal as its own card", async () => {
   using screen = await proposalList();
   await screen.press("Change it");
-  const input = screen.container.querySelector("input")!;
-  await act(async () => {
-    input.value = "Less strict.";
-    input.dispatchEvent(new Event("input", { bubbles: true }));
-  });
+  await writeWords(screen, "Less strict.");
   const closed = closedProposal("change", "Less strict.");
   mocks.send.mockReturnValue(Effect.succeed({ items: [closed], decisions: [] }));
   await screen.press("Send to the helper");
@@ -1346,10 +1353,61 @@ it("keeps the words of a change, and shows the next proposal as its own card", a
   expect(screen.text()).toContain(
     "Nothing was saved. The helper makes a new proposal.Less strict.",
   );
-  const next = { ...proposal, id: "next" } as unknown as CoordinatorNeedsYouItem;
-  await act(async () => screen.publish({ needsYou: [closed, next] }));
-  expect(screen.container.querySelectorAll("section")).toHaveLength(2);
-  expect(screen.button(APPLY)).toBeDefined();
+  await act(async () => screen.publish({ needsYou: [closed, nextProposal] }));
+  const cards = [...screen.container.querySelectorAll("section")].map((card) => card.textContent);
+  expect(cards).toHaveLength(2);
+  expect(cards[0]).toContain("Apply");
+  expect(cards[1]).toContain("You asked for a change");
+  expect(cards[1]).not.toContain("Apply");
+
+  // The words of the new card are no unsent words of the closed one.
+  await screen.press("Change it");
+  await writeWords(screen, "More");
+  expect(screen.text()).not.toContain("The helper did not get your words");
+  hold(mocks.send);
+  await screen.press("Send to the helper");
+  expect(screen.text()).toContain("You asked for a change");
+  expect(screen.text()).not.toContain("The helper did not get your words");
+});
+
+it("keeps unsent words on their closed card until the person sends them with the next one", async () => {
+  using screen = await proposalList();
+  await screen.press("Change it");
+  await writeWords(screen, "Less strict.");
+  const closed = closedProposal("outdated");
+  await act(async () => screen.publish({ needsYou: [closed] }));
+  expect(screen.text()).toContain("The helper did not get your words:Less strict.");
+  await act(async () => screen.publish({ needsYou: [closed, nextProposal] }));
+  expect(screen.text()).toContain("The helper did not get your words:Less strict.");
+  expect(screen.container.querySelector("input")!.value).toBe("Less strict.");
+  hold(mocks.send);
+  await screen.press("Send to the helper");
+  expect(mocks.send.mock.calls[0]![1].input.items[0]).toMatchObject({
+    id: "next",
+    humanNote: "Less strict.",
+  });
+  expect(screen.text()).not.toContain("The helper did not get your words");
+});
+
+it("shows Applied after a lost reply only when the server confirms it", async () => {
+  using screen = await proposalList();
+  mocks.send.mockReturnValue(Effect.interrupt);
+  const read = Promise.withResolvers<void>();
+  let until: ((next: CoordinatorQueueSnapshot) => boolean) | undefined;
+  mocks.follow.mockImplementation((_registry: unknown, input: { until: typeof until }) => {
+    until = input.until;
+    return Effect.promise(() => read.promise);
+  });
+  await screen.press(APPLY);
+  expect(screen.text()).toContain("This card checks the result with the server.");
+  expect(screen.text()).not.toContain("Applied");
+  const applied = closedProposal("apply");
+  await act(async () => {
+    until!(snapshot({ needsYou: [applied] }));
+    read.resolve();
+  });
+  await act(async () => screen.publish({ needsYou: [applied] }));
+  expect(screen.text()).toContain("AppliedOwner: Shop has the new text.");
 });
 
 it("shows the result of a lost reply, and of a decision on another device", async () => {
@@ -1389,7 +1447,6 @@ it("counts only open cards, and guards the next proposal when the closed card ch
   let now = 1_000;
   const restore = setMergeGuardClockForTesting(() => now);
   try {
-    const next = { ...proposal, id: "next" } as unknown as CoordinatorNeedsYouItem;
     using screen = setup({
       needsYou: [mergeItem("m-1", 412, "2026-12-24T08:00:00.000Z"), proposal],
     });
@@ -1404,7 +1461,7 @@ it("counts only open cards, and guards the next proposal when the closed card ch
     now += 10_000;
     await act(async () =>
       screen.publish({
-        needsYou: [mergeItem("m-1", 412, "2026-12-24T08:00:00.000Z"), closed, next],
+        needsYou: [mergeItem("m-1", 412, "2026-12-24T08:00:00.000Z"), closed, nextProposal],
       }),
     );
     expect(screen.text()).toContain("Questions (1)");

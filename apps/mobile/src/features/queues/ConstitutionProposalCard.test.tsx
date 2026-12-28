@@ -196,7 +196,12 @@ async function setup(
   registry.set(connectedSince, 0);
   const work = constitutionProposalWorkAtom(scopedThreadKey(ENV, HELPER));
   if (options.words) {
-    registry.update(work, (current) => ({ ...current, words: options.words!, editing: true }));
+    registry.update(work, (current) => ({
+      ...current,
+      words: options.words!,
+      wordsCard: first.id,
+      editing: true,
+    }));
   }
   const snapshotOf = (item: CoordinatorNeedsYouItem) =>
     ({
