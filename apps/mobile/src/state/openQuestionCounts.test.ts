@@ -30,6 +30,7 @@ import {
   countOpenQuestionsByThread,
   makeOpenQuestionPathsAtom,
   openQuestionPaths,
+  openSideChatKeys,
   requestPaths,
   sideChatRequest,
 } from "./openQuestionCounts";
@@ -261,7 +262,7 @@ describe("one request in a group", () => {
         settled: list.settledThreads,
         coordination: resolveThreadCoordinationStates(listed, { now: NOW }),
         openQuestionPaths: questions,
-        requestPaths: requestPaths(held, hierarchy),
+        requestPaths: requestPaths(held),
         pendingSyncKeys: new Set(),
         staleEnvironmentIds: new Set(),
       });
@@ -272,10 +273,9 @@ describe("one request in a group", () => {
         .toSorted();
       // The parent's flag feeds its badge, its notification and its announcement.
       const alerts = [...registry.get(shells.pendingSubagentRequestsAtom(DESK)).keys()].toSorted();
-      const strip = registry
-        .get(shells.sideChatsAtom({ environmentId: DESK, threadId: PARENT }))
-        .filter((chat) => sideChatRequest(chat, countOpenQuestionsByThread(questions)))
-        .map(({ id }) => id);
+      const chats = registry.get(shells.sideChatsAtom({ environmentId: DESK, threadId: PARENT }));
+      const openKeys = openSideChatKeys(chats, countOpenQuestionsByThread(questions));
+      const strip = chats.filter((chat) => sideChatRequest(chat, openKeys)).map(({ id }) => id);
       return { result: { tile: rollup.tiles[0]?.needsYou, line, look }, alerts, strip };
     };
   }
@@ -343,6 +343,24 @@ describe("one request in a group", () => {
       [parent, archived, second],
     ]) {
       expect(show({ desk, laptop: [task] }).result).toEqual(on("parent", "task"));
+    }
+    // The second task has a parent of its own on its machine, and no row.
+    const boss = thread("boss");
+    const led = {
+      ...task,
+      ...asks("four"),
+      id: ThreadId.make("led"),
+      hierarchyParentThreadId: boss.id,
+    };
+    const live = thread("live", under("parent", "subagent"));
+    const from = { environmentId: DESK, threadId: live.id, title: live.title };
+    for (const unlisted of [
+      { ...led, archivedAt: at },
+      { ...led, delegatedFrom: from },
+    ]) {
+      expect(
+        show({ desk: [parent, archived, live], laptop: [task, boss, unlisted] }).result,
+      ).toEqual(on("parent", "task"));
     }
     const parked = { ...task, archivedAt: at };
     expect(show({ desk: [parent, archived], laptop: [parked] })).toMatchObject(hidden);

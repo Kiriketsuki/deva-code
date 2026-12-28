@@ -152,7 +152,7 @@ import { threadErrorText, type ThreadSyncError } from "@deva/client-runtime/stat
 import { workspacePreparationRetryRunIds } from "@deva/client-runtime/state/turn-item-presentation";
 import { openQuestionCountsAtom } from "../../state/coordinatorQueues";
 import { useProjects, useSideChats } from "../../state/entities";
-import { sideChatRequest } from "../../state/openQuestionCounts";
+import { openSideChatKeys, sideChatRequest } from "../../state/openQuestionCounts";
 import { useMobileProjectGroupingSettings } from "../../state/project-grouping";
 import {
   projectThreadContentPresentation,
@@ -1602,8 +1602,10 @@ function ThreadRouteContent(
     contentPresentation.kind === "ready" &&
     !syncError;
   const sideChats = useSideChats(selectedThreadDetailRef);
-  const questionCounts = useAtomValue(openQuestionCountsAtom);
-  const pendingSideChats = sideChats.filter((chat) => sideChatRequest(chat, questionCounts));
+  const openKeys = useAtomValue(openQuestionCountsAtom, (counts) =>
+    openSideChatKeys(sideChats, counts),
+  );
+  const pendingSideChats = sideChats.filter((chat) => sideChatRequest(chat, openKeys));
   const tasks = selectedThread?.pendingBackgroundTasks ?? [];
   const handheldCompactionSession = useHandheldCompactionSession(
     selectedThread?.environmentId ?? null,

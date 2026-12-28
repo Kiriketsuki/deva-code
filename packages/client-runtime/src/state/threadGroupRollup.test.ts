@@ -438,6 +438,18 @@ describe("the states of a tile", () => {
     expect(ids(rollup.needsYou)).toEqual(["farm-1"]);
   });
 
+  it("counts the copy of a request until a nearer row asks", () => {
+    const parent = shell("farm-1", FARM, { pendingSubagentRequest: "approval" });
+    const requestPaths = [["desk:farm-2", "desk:farm-1"]];
+    const countOf = (task: Fields) =>
+      ids(
+        rollUpThreadGroups({ ...input([parent, shell("farm-2", FARM, task)]), requestPaths })
+          .needsYou,
+      );
+    expect(countOf({})).toEqual(["farm-1"]);
+    expect(countOf(asks)).toEqual(["farm-2"]);
+  });
+
   it("does not call a result new while its machine still checks in", () => {
     const base = input([shell("farm-1", FARM, done)]);
     expect(rollUpThreadGroups(base).tiles[0]!.done).toBe(1);

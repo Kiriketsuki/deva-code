@@ -48,7 +48,7 @@ export const openQuestionCountsAtom = Atom.make((get) =>
   Atom.withLabel("mobile-open-question-counts"),
 );
 export const requestPathsAtom = Atom.make((get) =>
-  requestPaths(get(environmentThreadShells.quietThreadShellsAtom), () => get(hierarchyAtom)),
+  requestPaths(get(environmentThreadShells.quietThreadShellsAtom)),
 ).pipe(
   Atom.withEquality<ReturnType<typeof requestPaths>>(
     (left, right) => left === right || JSON.stringify(left) === JSON.stringify(right),

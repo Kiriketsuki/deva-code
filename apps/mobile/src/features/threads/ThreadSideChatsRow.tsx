@@ -8,7 +8,7 @@ import { SymbolView } from "../../components/ui/AppSymbol";
 import { Menu } from "../../components/ui/Menu";
 import { cn } from "../../lib/cn";
 import { openQuestionCountsAtom } from "../../state/coordinatorQueues";
-import { sideChatRequest } from "../../state/openQuestionCounts";
+import { openSideChatKeys, sideChatRequest } from "../../state/openQuestionCounts";
 import { useThreadListActions } from "../home/useThreadListActions";
 import { useOpenLinkedThread } from "./useOpenLinkedThread";
 
@@ -23,7 +23,9 @@ export function ThreadSideChatsRow(props: {
   const { sideChats } = props;
   const openLinkedThread = useOpenLinkedThread();
   const { confirmDeleteThread } = useThreadListActions();
-  const questionCounts = useAtomValue(openQuestionCountsAtom);
+  const openKeys = useAtomValue(openQuestionCountsAtom, (counts) =>
+    openSideChatKeys(sideChats, counts),
+  );
   const gt = useGT();
   if (sideChats.length === 0) return null;
   return (
@@ -54,7 +56,7 @@ export function ThreadSideChatsRow(props: {
       <ScrollView horizontal showsHorizontalScrollIndicator={false} className="flex-1">
         <View className="flex-row gap-1 pr-4">
           {sideChats.map((sideChat) => {
-            const needs = sideChatRequest(sideChat, questionCounts);
+            const needs = sideChatRequest(sideChat, openKeys);
             return (
               <Menu
                 key={sideChat.id}

@@ -8,7 +8,7 @@ import type { ThreadCoordinationState } from "./threadCoordination.ts";
 import { threadGroupIcons, threadGroupPullRequestCount } from "./threadGroups.ts";
 import { resolveProjectFolderDot, type ThreadListGroupHeading } from "./threadListLayout.ts";
 import { resolveThreadRowState, threadRowStateInput } from "./threadRowState.ts";
-import { resolveThreadListRowStatus } from "./threadStatus.ts";
+import { resolveThreadListRowStatus, resolveThreadRequest } from "./threadStatus.ts";
 import { buildThreadGroupTree } from "./threadTopology.ts";
 
 type Threads = ReadonlyArray<EnvironmentThreadShell>;
@@ -252,8 +252,13 @@ export function rollUpThreadGroups(input: ThreadGroupRollupInput): ThreadGroupRo
   }
   const requestOwners = new Set<string>();
   const requestCopies = new Set<string>();
-  for (const path of input.requestPaths ?? []) {
-    const [owner, ...copies] = path.filter((key) => openKeys.has(key));
+  const requestPaths = input.requestPaths ?? [];
+  // A row that does not ask yet cannot count for the rows above it.
+  const askingKeys = new Set(
+    requestPaths.length ? open.filter(resolveThreadRequest).map(keyOf) : [],
+  );
+  for (const path of requestPaths) {
+    const [owner, ...copies] = path.filter((key) => askingKeys.has(key));
     if (owner !== undefined) requestOwners.add(owner);
     for (const key of copies) requestCopies.add(key);
   }

@@ -46,31 +46,59 @@ export function openQuestionPaths(
   return paths;
 }
 
+/** The thread that `threadShell.ts` copies a request to. A hierarchy parent gets no copy. */
+function requestParentKey({ environmentId, lineage, delegatedFrom }: EnvironmentThreadShell) {
+  if (lineage.relationshipToParent === "subagent" || lineage.sideChat === true) {
+    return lineage.parentThreadId && scopedThreadKey(environmentId, lineage.parentThreadId);
+  }
+  return delegatedFrom
+    ? scopedThreadKey(delegatedFrom.environmentId, delegatedFrom.threadId)
+    : null;
+}
+
 /**
  * One path for each approval or question that a thread holds. The copy on a parent has no id, so
  * the path tells which request it is. Only a task from another thread can share its request with a
- * second row, so the hierarchy is read only while such a task asks.
+ * second row, so there are no paths until such a task asks.
  */
-export function requestPaths(
-  threads: ReadonlyArray<EnvironmentThreadShell>,
-  readHierarchy: () => ReadonlyMap<string, HierarchyLink>,
-): Paths {
+export function requestPaths(threads: ReadonlyArray<EnvironmentThreadShell>): Paths {
   if (!threads.some((thread) => thread.delegatedFrom != null && resolveThreadRequest(thread))) {
     return NO_PATHS;
   }
-  const hierarchy = readHierarchy();
+  const parents = new Map(
+    threads.map((thread) => [
+      scopedThreadKey(thread.environmentId, thread.id),
+      requestParentKey(thread),
+    ]),
+  );
   return threads
     .filter((thread) => thread.hasPendingApprovals || thread.hasPendingUserInput)
-    .map((thread) => pathFrom(scopedThreadKey(thread.environmentId, thread.id), hierarchy));
+    .map((thread) => {
+      const path = new Set<string>();
+      let key: string | null = scopedThreadKey(thread.environmentId, thread.id);
+      while (key !== null && !path.has(key)) {
+        path.add(key);
+        key = parents.get(key) ?? null;
+      }
+      return [...path];
+    });
+}
+
+/** The keys of the side chats with an open item, as text, so that equal keys draw nothing again. */
+export function openSideChatKeys(
+  sideChats: ReadonlyArray<EnvironmentThreadShell>,
+  questionCounts: ReadonlyMap<string, number>,
+) {
+  return sideChats
+    .map((sideChat) => scopedThreadKey(sideChat.environmentId, sideChat.id))
+    .filter((key) => questionCounts.has(key))
+    .join("\n");
 }
 
 /** What a side chat asks for, with the open items of the queue. */
-export function sideChatRequest(
-  sideChat: EnvironmentThreadShell,
-  questionCounts: ReadonlyMap<string, number>,
-) {
+export function sideChatRequest(sideChat: EnvironmentThreadShell, openKeys: string) {
   const key = scopedThreadKey(sideChat.environmentId, sideChat.id);
-  return resolveThreadRequest(sideChat) ?? (questionCounts.has(key) ? "input" : null);
+  return resolveThreadRequest(sideChat) ?? (openKeys.split("\n").includes(key) ? "input" : null);
 }
 
 export function countOpenQuestionsByThread(
