@@ -132,7 +132,7 @@ export type RolePermissions = Pick<RoleDefinition, "baseRole" | "deny" | "prompt
 export const NEW_ROLE_PERMISSIONS: RolePermissions = { baseRole: "worker", deny: [], prompt: "" };
 
 /** The permissions that an own role starts from while it has only tools. */
-export function initialRolePermissions(tools: EnvironmentTemplate): RolePermissions {
+function initialRolePermissions(tools: EnvironmentTemplate): RolePermissions {
   return { baseRole: constitutionRole(tools, null).threadRole, deny: [], prompt: "" };
 }
 
@@ -146,7 +146,7 @@ const TOOLS_OF_BASE_ROLE = {
 } as const satisfies Record<GovernanceRoleId, BuiltInEnvironmentTemplateId>;
 
 /** The tools that an own role starts from while it has only permissions. */
-export function initialRoleTools(role: RoleDefinition): EnvironmentTemplate {
+function initialRoleTools(role: RoleDefinition): EnvironmentTemplate {
   const tools = BUILTIN_ENVIRONMENT_TEMPLATES[TOOLS_OF_BASE_ROLE[role.baseRole]];
   return { ...tools, id: role.id, name: role.name, description: "", builtIn: false };
 }
