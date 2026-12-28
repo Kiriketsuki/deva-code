@@ -229,6 +229,7 @@ async function setup(
         input.value = value;
         input.dispatchEvent(new Event("input", { bubbles: true }));
       }),
+    work: () => registry.get(work),
     sent: () => mocks.answer.mock.calls.map(([, call]) => call),
     snapshotOf,
     [Symbol.dispose]() {
@@ -406,6 +407,8 @@ describe("ConstitutionProposalCard", () => {
     });
     expect(card.text()).toContain("You asked for a changeKeep the merge rule.");
     expect(card.text()).not.toContain("The helper did not get your words");
+    // The next proposal starts with an empty field.
+    expect(card.work()).toMatchObject({ words: "", editing: false });
   });
 
   it("keeps the words when another device closes the card", async () => {
