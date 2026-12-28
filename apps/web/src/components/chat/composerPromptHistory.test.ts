@@ -67,6 +67,20 @@ describe("recallableComposerPrompt", () => {
 });
 
 describe("buildComposerPromptHistoryEntries", () => {
+  it("recalls the answer of a card without its ID", () => {
+    const text = "Answers to open questions:\n[needs-you:1 r1] Color\n- Answer: Blue";
+    const [entry] = buildComposerPromptHistoryEntries([
+      {
+        id: "coord:needs-you:needs-you:1",
+        role: "user",
+        text,
+        createdBy: "user",
+        creationSource: "server",
+      },
+    ]);
+    expect(entry!.prompt).toBe("Answers to open questions:\nColor\n- Answer: Blue");
+  });
+
   it("skips messages sent by automations, agents, and T3 Code", () => {
     const typed = buildComposerPromptHistoryEntries([
       { id: "m1", role: "user", text: "typed" },

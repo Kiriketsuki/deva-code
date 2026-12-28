@@ -330,7 +330,10 @@ export function QueuedRunsControl({
             ? ""
             : trimMessageText(
                 composerFileLinksToPlainText(
-                  replaceComposerContextReferences(item.text, (reference) => reference.label),
+                  replaceComposerContextReferences(
+                    item.message ? resolveUserMessagePresentation(item.message).text : item.text,
+                    (reference) => reference.label,
+                  ),
                 ),
               );
           const lastCollapsedRow = collapsible && !showAll && position === visibleItems.length - 1;

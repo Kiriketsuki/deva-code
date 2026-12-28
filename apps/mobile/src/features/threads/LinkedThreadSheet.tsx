@@ -40,6 +40,7 @@ import {
   type ThreadFeedActivity,
   type ThreadFeedEntry,
 } from "@deva/client-runtime/work-log/thread-feed";
+import { resolveUserMessagePresentation } from "@deva/client-runtime/user-message";
 import { useConnectLinkedEnvironment, useLinkedThreadView } from "../../state/linkedThread";
 import { peerLinkEnvironment } from "../../state/peerLinks";
 import { useEnvironmentQuery } from "../../state/query";
@@ -175,7 +176,7 @@ function LinkedThreadEntry(props: {
   return entry.message.role === "user" ? (
     <View className="max-w-[88%] self-end rounded-2xl bg-user-bubble px-3.5 py-2.5">
       <Text selectable className="text-sm text-user-bubble-foreground">
-        {entry.message.text}
+        {resolveUserMessagePresentation(entry.message).text}
       </Text>
     </View>
   ) : (

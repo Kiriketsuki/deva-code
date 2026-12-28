@@ -101,6 +101,15 @@ describe("queuedEventText", () => {
     expect(queuedEventText(ended, title, mSource)).toBe(`${title} ended its turn`);
   });
 
+  it.each([
+    ["line breaks", "Sample\n\n  build\r\n\tof parts", 40, "Sample build of parts"],
+    ["line breaks that take no part of the limit", "Sample\n\n\n\nbuild", 12, "Sample build"],
+    ["an emoji of many parts", "Sample 👩‍👩‍👧 build", 10, "Sample…"],
+    ["an emoji that fits", "Sample 👩‍👩‍👧 build", 15, "Sample 👩‍👩‍👧 b…"],
+  ])("keeps a title with %s in one line", (_, title, limit, shown) => {
+    expect(queuedEventText(ended, title, mSource, limit)).toBe(`${shown} ended its turn`);
+  });
+
   it.each(["scheduled_task", "session_message", "workflow_step"])(
     "keeps the written text of %s",
     (type) => {

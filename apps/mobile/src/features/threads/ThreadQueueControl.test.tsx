@@ -665,3 +665,9 @@ it.each([
   const texts = [...host.querySelectorAll("article span")].map((item) => item.textContent);
   expect(texts[0]).toBe(sender);
 });
+
+it("shows a waiting answer of a card without its ID", async () => {
+  const text = "Answers to open questions:\n[needs-you:1 r1] Color\n- Answer: Blue";
+  await show(queueOf(["1"], { id: "coord:needs-you:needs-you:1", creationSource: "server", text }));
+  expect(host.querySelector("article")!.textContent).toContain("questions:\nColor\n- Answer: Blue");
+});

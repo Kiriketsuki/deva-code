@@ -12,6 +12,7 @@ import {
   type RunId,
   type TurnItemId,
 } from "@deva/contracts";
+import { withoutNeedsYouAnswerMarks } from "@deva/shared/needsYouAnswer";
 import {
   homeWidgetIdFromToolItem,
   htmlRenderFromToolItem,
@@ -156,6 +157,7 @@ function makeEntry(
   isSteer: boolean,
   current?: ThreadId | null,
 ): Entry {
+  const text = withoutNeedsYouAnswerMarks({ ...item, id: item.messageId });
   const linkedSender =
     envelope.origin === "inter_thread"
       ? (envelope.linkedSender ?? item.linkedSender ?? null)
@@ -165,8 +167,8 @@ function makeEntry(
     messageId: item.messageId,
     runId: item.runId,
     createdAt: DateTime.formatIso(item.startedAt ?? item.updatedAt),
-    text: item.text,
-    summary: summarizeCommsText(item.text),
+    text,
+    summary: summarizeCommsText(text),
     isSteer,
     ...(envelope.origin === "system_event"
       ? systemSource(envelope, item.text, current)
