@@ -1159,7 +1159,8 @@ describe("ThreadConstitutionSheet", () => {
     const threadDoc = "# Rules\n\n- One  \n![pixel](https://example.com/a.png)\n<b>raw</b>\n";
     using screen = setup({ ...original, threadDoc });
     await screen.sheet();
-    const { markdown, resolveImageSource, onLinkPress } = commands.markdown!;
+    const { markdown, resolveImageSource, onLinkPress, linkFilePaths } = commands.markdown!;
+    expect(linkFilePaths).toBe(false);
     expect(markdown).toContain("# Rules");
     expect(markdown).not.toMatch(/!\[|<b>/);
     // An empty address is the one answer that keeps the native view from the original address.

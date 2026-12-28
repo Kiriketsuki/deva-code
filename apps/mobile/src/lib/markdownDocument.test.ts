@@ -104,6 +104,17 @@ describe("text without embeds", () => {
     expect(tree.children[1]).toMatchObject({ children: [{ value: "<!-- # c -->" }] });
   });
 
+  it.each([
+    [
+      "[the **plan**](docs/plan.md) and [a](https://example.com)",
+      "the **plan** and [a](https://example.com)",
+    ],
+    ["[![a](https://example.com/a.png)](docs/plan.md)", "[a](<https://example.com/a.png>)"],
+    ["`src/main.ts:4` and /home/sample/main.ts", "`src/main.ts:4` and /home/sample/main.ts"],
+  ])("shows a file without a link, because this view cannot open it: %s", (markdown, expected) => {
+    expect(markdownForNativeRendering(markdownWithoutEmbeds(markdown))).toBe(expected);
+  });
+
   it("leaves code and plain text as written", () => {
     const markdown = "1 < 2 and `![a](b)`\n\n```html\n<img src='x'>\n```";
     expect(markdownWithoutEmbeds(markdown)).toBe(markdown);

@@ -60,6 +60,7 @@ export function ConstitutionText({ title, value }: Record<"title" | "value", str
           <SelectableMarkdownText
             markdown={markdownWithoutEmbeds(value)}
             preserveSoftBreaks
+            linkFilePaths={false}
             textStyle={{
               ...nativeTextStyle,
               ...text,

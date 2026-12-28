@@ -421,9 +421,12 @@ export function markdownWithHtml(markdown: string): string {
 const literalMarkdown = (text: string) =>
   text.replace(/[!-/:-@[-`{-~]/g, (character) => `&#${character.charCodeAt(0)};`);
 
-/** Shows raw HTML as its text and an image as a link, for text that must not load anything by itself. */
+/**
+ * For text that must not load anything by itself, in a view that opens only web links: raw HTML
+ * shows as its text, an image as a link, and any other link as its label.
+ */
 export function markdownWithoutEmbeds(markdown: string): string {
-  if (!/<[!/?a-z]|!\[/i.test(markdown)) return markdown;
+  if (!/<[!/?a-z]|!\[|\]\(/i.test(markdown)) return markdown;
   const [, source] = splitLeadingBom(markdown);
   const edits: MarkdownEdit[] = [];
   const visit = (node: MarkdownNode, inLink: boolean, isBlock: boolean) => {
@@ -440,6 +443,12 @@ export function markdownWithoutEmbeds(markdown: string): string {
       if (!inLink && bangBefore(source, start))
         edits.push({ start: start - 1, end: start, content: "\\!" });
       edits.push({ start, end, content: inLink ? label : `[${label}]${address}` });
+    } else if (node.type === "link" && !/^(?:https?|mailto|tel):/i.test(node.url)) {
+      const labelStart = node.children[0]?.position?.start.offset ?? end;
+      edits.push({ start, end: labelStart, content: "" });
+      for (const child of node.children) visit(child, inLink, false);
+      const labelEnd = node.children.at(-1)?.position?.end.offset ?? end;
+      edits.push({ start: labelEnd, end, content: "" });
     } else if ("children" in node) {
       const holdsBlocks = ["root", "blockquote", "listItem"].includes(node.type);
       const isLink = inLink || node.type === "link" || node.type === "linkReference";
@@ -492,7 +501,7 @@ const INLINE_CODE_LINE_ENDING = /\r\n|[\r\n]/g;
 const INLINE_CODE_SOURCE_CONTINUATION = /(?:\r\n|[\r\n])(?:[ \t]*>[ \t]?)*/g;
 
 /** Links file paths, and writes bare URLs as `<url>` for md4c (see markdownNativeAutolinks). */
-export function markdownWithInlineFileLinks(markdown: string, fileLink: RegExp): string {
+export function markdownWithInlineFileLinks(markdown: string, fileLink?: RegExp): string {
   return transformNativeMarkdown(markdown, fileLink, false, true);
 }
 
@@ -744,7 +753,7 @@ export function parseMarkdownDocument(markdown: string): Root {
   return parser.parse(normalizedMarkdown(markdown));
 }
 
-export function markdownForNativeRendering(markdown: string, fileLink: RegExp): string {
+export function markdownForNativeRendering(markdown: string, fileLink?: RegExp): string {
   return transformNativeMarkdown(markdownForNativeParsing(markdown), fileLink, true, true);
 }
 
