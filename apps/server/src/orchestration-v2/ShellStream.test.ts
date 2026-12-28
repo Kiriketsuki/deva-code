@@ -484,6 +484,7 @@ describe("omitOlderSettledShells", () => {
               snoozedUntil: null,
               mayBeLive: false,
               hasRemoteTasks: thread.id.startsWith("remote-"),
+              hasOpenItem: false,
             })),
           ),
           readThreads: (threadIds) =>

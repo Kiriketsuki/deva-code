@@ -210,7 +210,7 @@ function buildActiveShellSnapshot(input: {
 type ShellTrimRow = Pick<
   OrchestrationV2ThreadShell,
   "id" | "projectId" | "lineage" | "settledOverride" | "settledAt"
-> & { readonly hasRemoteTasks?: boolean };
+> & { readonly hasRemoteTasks?: boolean; readonly hasOpenItem?: boolean };
 
 /**
  * What a subscriber's trims read across every active row. Computed from full shells or from the
@@ -220,6 +220,7 @@ interface ShellTrimFacts {
   readonly subagentThreadIds: Set<string>;
   /** Only the store's index knows these; shells alone leave it empty. */
   readonly remoteTaskParentIds: ReadonlySet<string>;
+  readonly openItemThreadIds: ReadonlySet<string>;
   /**
    * The parent and root of every subagent with children of its own. Snapshots once kept those
    * subagents, and so the older settled threads above them; these ids keep those threads listed.
@@ -236,9 +237,11 @@ function shellTrimFacts(rows: ReadonlyArray<ShellTrimRow>): ShellTrimFacts {
   const subagentParentIds = new Set<string>();
   const subagentThreadIds = new Set<string>();
   const remoteTaskParentIds = new Set<string>();
+  const openItemThreadIds = new Set<string>();
   const settledTimes: Array<number> = [];
   for (const row of rows) {
     if (row.hasRemoteTasks === true) remoteTaskParentIds.add(row.id);
+    if (row.hasOpenItem === true) openItemThreadIds.add(row.id);
     if (row.lineage.relationshipToParent === "subagent") {
       subagentThreadIds.add(row.id);
       if (row.lineage.parentThreadId) subagentParentIds.add(row.lineage.parentThreadId);
@@ -270,6 +273,7 @@ function shellTrimFacts(rows: ReadonlyArray<ShellTrimRow>): ShellTrimFacts {
   return {
     subagentThreadIds,
     remoteTaskParentIds,
+    openItemThreadIds,
     nestedSubagentAncestorIds,
     olderSettledBeforeMs,
     olderSettledCounts: Array.from(counts, ([projectId, count]) => ({ projectId, count })),
@@ -313,11 +317,14 @@ function hiddenChildAncestorIds(
 
 function omitIdleSubagentShellsWith(
   threads: ReadonlyArray<OrchestrationV2ThreadShell>,
-  facts: Pick<ShellTrimFacts, "remoteTaskParentIds">,
+  facts: Pick<ShellTrimFacts, "remoteTaskParentIds" | "openItemThreadIds">,
 ): ReadonlyArray<OrchestrationV2ThreadShell> {
   const kept = subagentChainIds(
     threads,
-    (thread) => isLiveSubagentShell(thread) || facts.remoteTaskParentIds.has(thread.id),
+    (thread) =>
+      isLiveSubagentShell(thread) ||
+      facts.remoteTaskParentIds.has(thread.id) ||
+      facts.openItemThreadIds.has(thread.id),
   );
   return threads.filter(
     (thread) => thread.lineage.relationshipToParent !== "subagent" || kept.has(thread.id),
@@ -368,8 +375,9 @@ function omitOlderSettledShellsWith(
 
 /**
  * Idle subagents have no sidebar row; opted-in clients read them from their thread family. A child
- * stays while live or the parent of a linked environment's task, with every subagent above it, so
- * walks over shell rows never meet a gap. `guardShellChains` covers a dormant chain that wakes.
+ * stays while live, while it has an open item, or while it is the parent of a linked environment's
+ * task, with every subagent above it, so walks over shell rows never meet a gap.
+ * `guardShellChains` covers a dormant chain that wakes or gets an item.
  */
 export function omitIdleSubagentShells(
   threads: ReadonlyArray<OrchestrationV2ThreadShell>,
@@ -426,7 +434,8 @@ function selectSubscriberThreads(
   const facts = shellTrimFacts(index);
   const keptSubagentIds = subagentChainIds(
     index,
-    (entry) => !options.omitIdleSubagents || entry.mayBeLive || entry.hasRemoteTasks,
+    (entry) =>
+      !options.omitIdleSubagents || entry.mayBeLive || entry.hasRemoteTasks || entry.hasOpenItem,
   );
   const ancestorIds = hiddenChildAncestorIds(
     index.filter((entry) => keptSubagentIds.has(entry.id) || entry.lineage.sideChat === true),
@@ -1152,24 +1161,45 @@ const nextInWalk = (thread: OrchestrationV2ThreadShell) =>
 const needsChain = (thread: OrchestrationV2ThreadShell) =>
   !isListedThreadLineage(thread.lineage) && isLiveSubagentShell(thread);
 
+/** The active subagents with an open "Needs You" item. Only `guardShellChains` reads it. */
+export interface OpenItemHelpers {
+  readonly kind: "open-item-helpers";
+  readonly ids: ReadonlyArray<string>;
+}
+
+export const isShellStreamItem = (
+  item: OrchestrationV2ShellStreamItem | OpenItemHelpers,
+): item is OrchestrationV2ShellStreamItem => item.kind !== "open-item-helpers";
+
+interface HeldRow {
+  /** Where its walk goes next. */
+  readonly next: string | null;
+  readonly live: boolean;
+}
+
+const heldRow = (thread: OrchestrationV2ThreadShell): HeldRow => ({
+  next: nextInWalk(thread),
+  live: isLiveSubagentShell(thread),
+});
+
 function firstMissingAncestor(
   thread: OrchestrationV2ThreadShell,
-  held: ReadonlyMap<string, string | null>,
+  held: ReadonlyMap<string, HeldRow>,
 ): string | undefined {
   const seen = new Set<string>();
   let id: string | null = nextInWalk(thread);
   while (id !== null && !seen.has(id)) {
     seen.add(id);
-    const next = held.get(id);
-    if (next === undefined) return id;
-    id = next;
+    const row = held.get(id);
+    if (row === undefined) return id;
+    id = row.next;
   }
   return undefined;
 }
 
 interface ShellChainState {
-  /** Rows the client holds, each with where its walk goes next. */
-  held: Map<string, string | null>;
+  /** Rows the client holds. */
+  held: Map<string, HeldRow>;
   /** Whether `held` is every row the client holds, as after a snapshot. */
   complete: boolean;
   /** The latest snapshot's sequence; items at or below it are already in it. */
@@ -1179,10 +1209,11 @@ interface ShellChainState {
    * so another snapshot would not hold them either.
    */
   absent: ReadonlySet<string>;
+  openItemHelpers: ReadonlyArray<string>;
 }
 
 function holdSnapshot(state: ShellChainState, snapshot: OrchestrationV2ShellSnapshot) {
-  state.held = new Map(snapshot.threads.map((thread) => [thread.id, nextInWalk(thread)]));
+  state.held = new Map(snapshot.threads.map((thread) => [thread.id, heldRow(thread)]));
   state.complete = true;
   state.coveredThrough = snapshot.snapshotSequence;
   state.absent = new Set(
@@ -1194,13 +1225,21 @@ function holdSnapshot(state: ShellChainState, snapshot: OrchestrationV2ShellSnap
 }
 
 /**
+ * An item came to a helper the client does not hold, or an idle helper it holds lost its last. An
+ * item has no event, so no delta can carry that row past the client's cursor. Only a snapshot can.
+ */
+const openItemHelpersMoved = (state: ShellChainState, ids: ReadonlyArray<string>) =>
+  ids.some((id) => !state.held.has(id)) ||
+  state.openItemHelpers.some((id) => !ids.includes(id) && state.held.get(id)?.live === false);
+
+/**
  * Clients commit a cursor per delta, so a live child goes out only after its walk's rows, else a
  * snapshot (which holds every live chain) replaces it. Runs after the live buffer, which can move a
  * parent after its child. A resumed stream knows only rows it sent, and trusts the root.
  */
 export const guardShellChains =
   <E2, R2>(loadSnapshot: Effect.Effect<OrchestrationV2ShellSnapshot, E2, R2>) =>
-  <E, R>(stream: Stream.Stream<OrchestrationV2ShellStreamItem, E, R>) =>
+  <E, R>(stream: Stream.Stream<OrchestrationV2ShellStreamItem | OpenItemHelpers, E, R>) =>
     stream.pipe(
       Stream.mapAccumArrayEffect(
         (): ShellChainState => ({
@@ -1208,11 +1247,22 @@ export const guardShellChains =
           complete: false,
           coveredThrough: -1,
           absent: new Set(),
+          openItemHelpers: [],
         }),
         (state, items) =>
           Effect.gen(function* () {
             const sent: Array<OrchestrationV2ShellStreamItem> = [];
             for (const item of items) {
+              if (item.kind === "open-item-helpers") {
+                const moved = openItemHelpersMoved(state, item.ids);
+                state.openItemHelpers = item.ids;
+                if (moved) {
+                  const snapshot = yield* loadSnapshot;
+                  holdSnapshot(state, snapshot);
+                  sent.push({ kind: "snapshot", snapshot });
+                }
+                continue;
+              }
               if (item.kind === "snapshot") {
                 if (item.resolvedRepositoryIdentityRoots === undefined) {
                   holdSnapshot(state, item.snapshot);
@@ -1240,7 +1290,7 @@ export const guardShellChains =
                     sent.push({ kind: "snapshot", snapshot });
                     if (item.sequence <= state.coveredThrough) continue;
                   }
-                  state.held.set(thread.id, nextInWalk(thread));
+                  state.held.set(thread.id, heldRow(thread));
                 }
               }
               sent.push(item);

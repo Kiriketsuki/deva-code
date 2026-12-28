@@ -59,6 +59,7 @@ import {
   type OrchestrationV2DomainEvent,
   type OrchestrationV2ProviderSession,
   type OrchestrationV2ShellSnapshot,
+  type OrchestrationV2ShellStreamItem,
   type OrchestrationV2StoredEvent,
   type OrchestrationV2Subagent,
   type OrchestrationV2ThreadProjection,
@@ -126,6 +127,7 @@ import * as ServerSettings from "./serverSettings.ts";
 
 import { CodexProviderCapabilities } from "./orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as CommandOutputHub from "./orchestration-v2/CommandOutputHub.ts";
+import * as CoordinatorQueueService from "./orchestration-v2/CoordinatorQueueService.ts";
 import * as ThreadManagement from "./orchestration-v2/ThreadManagementService.ts";
 import * as ThreadViewers from "./orchestration-v2/ThreadViewers.ts";
 import * as ProjectionMaintenance from "./orchestration-v2/ProjectionMaintenance.ts";
@@ -526,6 +528,7 @@ const ReplayTestLayer = Layer.mergeAll(
   OrchestrationEventStore.layer,
   ThreadViewers.layer,
   CommandOutputHub.layer,
+  CoordinatorQueueService.layer,
 ).pipe(Layer.provideMerge(makeMcpTestBaseLayer({ prefix: "t3-ws-replay-" })));
 
 const resumeSkipsUnknownTypes = (scope: "thread" | "shell") =>
@@ -1388,6 +1391,7 @@ it.live.each(["events", "changes", "live", "live-compact-deltas"] as const)(
                 ...row,
                 mayBeLive: row.activityRunStatus !== null,
                 hasRemoteTasks: false,
+                hasOpenItem: false,
               })),
             ),
           readShellSnapshot: (options) =>
@@ -3880,6 +3884,7 @@ const seedOmittableShellThread = Effect.fn("test.seedOmittableShellThread")(func
   readonly instanceId: ProviderInstanceId;
   readonly parentThreadId?: ThreadId | null;
   readonly rootThreadId?: ThreadId;
+  readonly sideChat?: boolean;
   readonly worktreePath?: string | null;
   readonly archived?: boolean;
   readonly deleted?: boolean;
@@ -3897,8 +3902,10 @@ const seedOmittableShellThread = Effect.fn("test.seedOmittableShellThread")(func
     worktreePath: input.worktreePath ?? null,
     lineage: {
       parentThreadId,
-      relationshipToParent: parentThreadId === null ? null : "subagent",
+      relationshipToParent:
+        parentThreadId === null ? null : input.sideChat === true ? "fork" : "subagent",
       rootThreadId: input.rootThreadId ?? input.id,
+      ...(input.sideChat === true ? { sideChat: true } : {}),
     },
     createdAt: now,
     updatedAt: now,
@@ -3932,6 +3939,218 @@ const seedOmittableShellThread = Effect.fn("test.seedOmittableShellThread")(func
   }
   yield* sink.write({ events });
 });
+
+const openItemRoot = ThreadId.make("thread:item-root");
+const openItemMiddle = ThreadId.make("thread:item-middle");
+const openItemLeaf = ThreadId.make("thread:item-leaf");
+const openItemSide = ThreadId.make("thread:item-side");
+const openItemSideHelper = ThreadId.make("thread:item-side-helper");
+const listedOnly = [openItemRoot, openItemSide];
+
+const seedOpenItemThreads = Effect.gen(function* () {
+  const thread = {
+    projectId: ProjectId.make("project:items"),
+    instanceId: ProviderInstanceId.make("codex-items"),
+    rootThreadId: openItemRoot,
+  };
+  yield* seedOmittableShellThread({ ...thread, id: openItemRoot });
+  yield* seedOmittableShellThread({
+    ...thread,
+    id: openItemMiddle,
+    parentThreadId: openItemRoot,
+  });
+  yield* seedOmittableShellThread({
+    ...thread,
+    id: openItemLeaf,
+    parentThreadId: openItemMiddle,
+  });
+  yield* seedOmittableShellThread({
+    ...thread,
+    id: openItemSide,
+    parentThreadId: openItemRoot,
+    sideChat: true,
+  });
+  yield* seedOmittableShellThread({
+    ...thread,
+    id: openItemSideHelper,
+    parentThreadId: openItemSide,
+  });
+});
+
+const addOpenItem = (threadId: ThreadId) =>
+  Effect.flatMap(CoordinatorQueueService.CoordinatorQueueService, (queues) =>
+    queues.addNeedsYou({
+      threadId,
+      title: "Which color?",
+      summary: "Pick one.",
+      category: "other",
+    }),
+  );
+
+/** A client that applies each stream item to its rows, as the shared shell reducer does. */
+const connectShellClient = Effect.fn("test.connectShellClient")(function* (
+  input: Parameters<typeof subscribeOrchestrationV2Shell>[0],
+) {
+  const items = yield* Queue.unbounded<
+    {
+      readonly kind: OrchestrationV2ShellStreamItem["kind"];
+      readonly rows: ReadonlyArray<string>;
+    },
+    Effect.Error<ReturnType<typeof subscribeOrchestrationV2Shell>>
+  >();
+  const enrichments = yield* PubSub.unbounded<ProjectEnrichment.ProjectEnrichmentChange>();
+  let held: OrchestrationV2ShellSnapshot | undefined;
+  const stream = yield* subscribeOrchestrationV2Shell({
+    requestCompletionMarker: true,
+    ...input,
+  }).pipe(
+    provideServiceOverride(ProjectStore.ProjectStoreV2, { listShells: () => Effect.succeed([]) }),
+    provideServiceOverride(ProjectEnrichment.ProjectEnrichmentService, {
+      subscribeChanges: PubSub.subscribe(enrichments),
+    }),
+  );
+  yield* stream.pipe(
+    Stream.runForEach((item) => {
+      if (item.kind === "snapshot") held = item.snapshot;
+      else if ("sequence" in item && held) held = applyShellStreamEvents(held, [item]);
+      const rows = (held?.threads ?? []).map((thread) => thread.id).toSorted();
+      return Queue.offer(items, { kind: item.kind, rows });
+    }),
+    // A stream that ends fails the next read of the queue.
+    Effect.catchCause((cause) => Queue.failCause(items, cause)),
+    Effect.forkScoped,
+  );
+  let opening = yield* Queue.take(items);
+  while (opening.kind !== "synchronized") opening = yield* Queue.take(items);
+  // The clock passes the window that groups a burst, and settles the work that it wakes.
+  const received = Effect.andThen(TestClock.adjust("1 second"), Queue.clear(items));
+  return { opening: opening.rows, first: yield* received, received };
+});
+
+const omitIdle = { omitIdleSubagents: true, omitOlderSettled: true } as const;
+const listOf = (...ids: ReadonlyArray<ThreadId>) => ({
+  kind: "snapshot" as const,
+  rows: [...ids, ...listedOnly].toSorted(),
+});
+
+it.effect("a connected client gets an idle helper with an open item, then loses it", () =>
+  Effect.gen(function* () {
+    yield* seedOpenItemThreads;
+    const queues = yield* CoordinatorQueueService.CoordinatorQueueService;
+    const client = yield* connectShellClient(omitIdle);
+    assert.deepEqual(client.opening, listOf().rows);
+    assert.deepEqual(client.first, []);
+
+    const leafItem = yield* addOpenItem(openItemLeaf);
+    assert.deepEqual(yield* client.received, [listOf(openItemLeaf, openItemMiddle)]);
+
+    // A wait, an item of a listed thread and a second item of the same helper change no row.
+    yield* queues.addWait({
+      threadId: openItemSideHelper,
+      label: "Build",
+      kind: "external",
+      targetKey: "build",
+    });
+    yield* addOpenItem(openItemRoot);
+    const second = yield* queues.addNeedsYou({
+      threadId: openItemLeaf,
+      title: "Which size?",
+      summary: "Pick one.",
+      category: "other",
+    });
+    assert.deepEqual(yield* client.received, []);
+
+    yield* queues.dismissNeedsYou({ id: leafItem.id, maker: { kind: "user" } });
+    assert.deepEqual(yield* client.received, []);
+    yield* queues.dismissNeedsYou({ id: second.id, maker: { kind: "user" } });
+    assert.deepEqual(yield* client.received, [listOf()]);
+    assert.deepEqual(yield* client.received, []);
+  }).pipe(Effect.scoped, Effect.provide(Layer.fresh(ReplayTestLayer))),
+);
+
+it.effect("items of several idle helpers in one burst cause one list", () =>
+  Effect.gen(function* () {
+    yield* seedOpenItemThreads;
+    const client = yield* connectShellClient(omitIdle);
+    yield* Effect.forEach([openItemLeaf, openItemSideHelper, openItemMiddle], addOpenItem);
+    assert.deepEqual(yield* client.received, [
+      listOf(openItemLeaf, openItemMiddle, openItemSideHelper),
+    ]);
+    assert.deepEqual(yield* client.received, []);
+  }).pipe(Effect.scoped, Effect.provide(Layer.fresh(ReplayTestLayer))),
+);
+
+it.effect("a first list and a resume bring a helper with an open item or a merge approval", () =>
+  Effect.gen(function* () {
+    yield* seedOpenItemThreads;
+    const store = yield* OrchestrationEventStore.OrchestrationEventStore;
+    const sql = yield* SqlClient.SqlClient;
+    const afterSequence = yield* store.latestApplicationSequence;
+    const quiet = yield* connectShellClient({ ...omitIdle, afterSequence });
+    assert.deepEqual(quiet.first, []);
+
+    yield* addOpenItem(openItemSideHelper);
+    yield* sql`
+      INSERT INTO governance_merge_approvals (
+        id, thread_id, pr_url, head_sha, base_ref, created_at
+      ) VALUES (
+        'approval:item', ${openItemMiddle}, 'https://example.com/pull/1', 'abc', 'main',
+        '2026-10-23T00:00:00.000Z'
+      )
+    `;
+    const expected = listOf(openItemMiddle, openItemSideHelper);
+    assert.deepEqual((yield* connectShellClient(omitIdle)).opening, expected.rows);
+    const resumed = yield* connectShellClient({ ...omitIdle, afterSequence });
+    assert.deepEqual(resumed.first, [expected]);
+  }).pipe(Effect.scoped, Effect.provide(Layer.fresh(ReplayTestLayer))),
+);
+
+it.effect("a client without omitIdleSubagents gets nothing for an item change", () =>
+  Effect.gen(function* () {
+    yield* seedOpenItemThreads;
+    const client = yield* connectShellClient({});
+    assert.equal(client.opening.length, 5);
+    yield* addOpenItem(openItemLeaf);
+    assert.deepEqual(yield* client.received, []);
+  }).pipe(Effect.scoped, Effect.provide(Layer.fresh(ReplayTestLayer))),
+);
+
+it.effect("a failed read of the open items keeps the threads, and the next change retries", () =>
+  Effect.gen(function* () {
+    yield* seedOpenItemThreads;
+    const sql = yield* SqlClient.SqlClient;
+    let failing = false;
+    let failures = 0;
+    const failItemRead: Statement.Transformer = (statement) => {
+      const [query] = statement.compile();
+      if (!failing || !/^\s*SELECT t\.thread_id AS "id"/.test(query))
+        return Effect.succeed(statement);
+      failures++;
+      return Effect.succeed(sql`SELECT id FROM missing_table`);
+    };
+    yield* Effect.gen(function* () {
+      const client = yield* connectShellClient(omitIdle);
+      failing = true;
+      yield* addOpenItem(openItemLeaf);
+      assert.deepEqual(yield* client.received, []);
+      assert.equal(failures, 1);
+
+      const added = ThreadId.make("thread:item-added");
+      yield* seedOmittableShellThread({
+        id: added,
+        projectId: ProjectId.make("project:items"),
+        instanceId: ProviderInstanceId.make("codex-items"),
+      });
+      assert.deepEqual(yield* client.received, [{ ...listOf(added), kind: "thread.updated" }]);
+
+      failing = false;
+      yield* addOpenItem(openItemSideHelper);
+      assert.deepEqual(yield* client.received, [
+        listOf(added, openItemLeaf, openItemMiddle, openItemSideHelper),
+      ]);
+    }).pipe(Effect.provideService(Statement.CurrentTransformer, failItemRead));
+  }).pipe(Effect.scoped, Effect.provide(Layer.fresh(ReplayTestLayer))),
+);
 
 // Serves getThreadFamily through RpcServer JSON wire serialization against real SQLite stores.
 const makeOmittableShellWireCaller = Effect.fn("test.makeOmittableShellWireCaller")(function* () {

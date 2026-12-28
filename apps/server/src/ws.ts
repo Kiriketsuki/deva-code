@@ -214,6 +214,7 @@ import {
   loadOlderSettledThreadsPage,
   loadShellSnapshotParts,
   guardShellChains,
+  isShellStreamItem,
   shellStreamItemFromEnrichmentRefresh,
   shellStreamItemFromThreadShell,
   shellStreamItemsFromInitialSnapshot,
@@ -227,6 +228,7 @@ import {
   type ShellApplicationEvent,
 } from "./orchestration-v2/ShellStream.ts";
 import { shellReplayFromChanges } from "./orchestration-v2/ShellChangeLog.ts";
+import { listOpenItemHelperIds } from "./orchestration-v2/openItemThreads.ts";
 import {
   ORCHESTRATION_V2_PROJECTION_SCHEMA_VERSION,
   ProjectionStoreThreadNotFoundError,
@@ -2021,6 +2023,7 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
     const projects = yield* ProjectStore.ProjectStoreV2;
     const projectService = yield* ProjectService.ProjectService;
     const projectEnrichment = yield* ProjectEnrichmentService.ProjectEnrichmentService;
+    const coordinatorQueues = yield* CoordinatorQueueService.CoordinatorQueueService;
     let subagentThreadIds = new Set<string>();
     const filterSubagentTranscript = (stored: ApplicationStoredEvent) =>
       shouldPublishShellApplicationEvent(stored, subagentThreadIds);
@@ -2196,6 +2199,33 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
       ),
     );
 
+    // The first read covers a resume: no event tells a client that an item came while it was away.
+    const openItemHelpers = Stream.merge(
+      coordinatorQueues.subscribeMutations(),
+      Stream.make(undefined),
+    ).pipe(
+      Stream.groupedWithin(SHELL_EVENT_BATCH_SIZE, Duration.millis(50)),
+      // The items are an addition. A failed read must not end the threads, and the next change retries.
+      Stream.flatMap(() =>
+        Stream.fromEffect(listOpenItemHelperIds(sql)).pipe(
+          Stream.catchCause((cause) =>
+            Stream.fromEffectDrain(
+              Effect.logWarning("Failed to read the helpers with an open item", { cause }),
+            ),
+          ),
+        ),
+      ),
+      Stream.changesWith(
+        (left, right) =>
+          left.length === right.length && left.every((id, index) => id === right[index]),
+      ),
+      Stream.map((ids) => ({ kind: "open-item-helpers" as const, ids })),
+    );
+    const sideItems =
+      input.omitIdleSubagents === true
+        ? Stream.merge(enrichmentRefreshes, openItemHelpers)
+        : enrichmentRefreshes;
+
     // Subscribe before loading for racing enrichments; initial refresh covers pre-subscription completions and cold HTTP snapshots.
     const completionMarker = (throughSequence?: number) =>
       input.requestCompletionMarker === true
@@ -2250,7 +2280,7 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
         return composeShellStreamWithEnrichment({
           initial: initialSnapshotItems(loaded),
           tail: completionThenLive(loaded.snapshot.snapshotSequence),
-          enrichment: enrichmentRefreshes,
+          enrichment: sideItems,
         });
       }
 
@@ -2265,7 +2295,7 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
               return composeShellStreamWithEnrichment({
                 initial: initialSnapshotItems(loaded),
                 tail: completionThenLive(loaded.snapshot.snapshotSequence),
-                enrichment: enrichmentRefreshes,
+                enrichment: sideItems,
               });
             });
       const resume = yield* planShellResume(
@@ -2322,7 +2352,7 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
           }),
         }),
         tail: completionThenLive(highWater, replayed),
-        enrichment: enrichmentRefreshes,
+        enrichment: sideItems,
       });
     }).pipe(
       Effect.mapError(
@@ -2348,7 +2378,7 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
               ),
             ),
           )
-        : stream;
+        : Stream.filter(stream, isShellStreamItem);
     const deduped = (
       input.acceptShellDeltas === true ? guarded : skipUnchangedThreadShells(guarded)
     ).pipe(dedupeShellEnrichment);
