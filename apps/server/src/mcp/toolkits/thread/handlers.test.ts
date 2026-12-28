@@ -15,6 +15,7 @@ import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
 
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
+import * as CoordinatorQueueService from "../../../orchestration-v2/CoordinatorQueueService.ts";
 import * as ThreadConstitutionService from "../../../orchestration-v2/ThreadConstitutionService.ts";
 import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
@@ -113,6 +114,10 @@ it.effect(
         Layer.succeed(
           ProviderRegistry.ProviderRegistry,
           {} as unknown as ProviderRegistry.ProviderRegistry["Service"],
+        ),
+        Layer.succeed(
+          CoordinatorQueueService.CoordinatorQueueService,
+          {} as unknown as CoordinatorQueueService.CoordinatorQueueService["Service"],
         ),
         Layer.succeed(
           ScheduledTasks.ScheduledTaskService,
@@ -267,6 +272,10 @@ it.effect("thread callers edit only descendant constitutions and read-only roles
       Layer.succeed(
         ProviderRegistry.ProviderRegistry,
         {} as unknown as ProviderRegistry.ProviderRegistry["Service"],
+      ),
+      Layer.succeed(
+        CoordinatorQueueService.CoordinatorQueueService,
+        {} as unknown as CoordinatorQueueService.CoordinatorQueueService["Service"],
       ),
       Layer.succeed(
         ScheduledTasks.ScheduledTaskService,

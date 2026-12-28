@@ -183,6 +183,28 @@ export const CoordinatorNeedsYouMergeApproval = Schema.Struct({
 });
 export type CoordinatorNeedsYouMergeApproval = typeof CoordinatorNeedsYouMergeApproval.Type;
 
+const ConstitutionTextChange = Schema.Struct({ before: Schema.String, after: Schema.String });
+
+/** A helper's proposal for the two texts of one thread. Only a changed text is present. */
+export const CoordinatorNeedsYouConstitutionProposal = Schema.Struct({
+  targetThreadId: ThreadId,
+  targetTitle: Schema.String,
+  baseRevision: NonNegativeInt,
+  promptSnapshot: Schema.optionalKey(ConstitutionTextChange),
+  threadDoc: Schema.optionalKey(ConstitutionTextChange),
+});
+export type CoordinatorNeedsYouConstitutionProposal =
+  typeof CoordinatorNeedsYouConstitutionProposal.Type;
+
+/** `chosenOptionId` of a proposal card. Only the server sets `outdated` and `ended`. */
+export const CONSTITUTION_PROPOSAL_OPTION = {
+  apply: "apply",
+  change: "change",
+  discard: "discard",
+  outdated: "outdated",
+  ended: "ended",
+} as const;
+
 export const CoordinatorNeedsYouItem = Schema.Struct({
   id: CoordinatorNeedsYouId,
   threadId: ThreadId,
@@ -200,6 +222,8 @@ export const CoordinatorNeedsYouItem = Schema.Struct({
   defaultTaken: Schema.NullOr(Schema.String),
   visualArtifact: Schema.NullOr(CoordinatorVisualArtifact),
   mergeApproval: Schema.optionalKey(CoordinatorNeedsYouMergeApproval),
+  /** `options` stays empty, so a client that cannot show the change offers no Apply. */
+  constitutionProposal: Schema.optionalKey(CoordinatorNeedsYouConstitutionProposal),
   status: CoordinatorNeedsYouStatus,
   chosenOptionId: Schema.NullOr(TrimmedNonEmptyString),
   humanNote: Schema.NullOr(Schema.String),

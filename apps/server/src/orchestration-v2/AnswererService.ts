@@ -16,10 +16,12 @@ import { buildInterThreadEnvelope } from "../mcp/threadAccess.ts";
 import { instanceDefaultModel } from "../provider/instanceDefaultModel.ts";
 import { ProviderRegistry } from "../provider/ProviderRegistry.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
+import { tuneOpening } from "./constitutionTune.ts";
 import { ThreadManagementService } from "./ThreadManagementService.ts";
 import { ThreadConstitutionService } from "./ThreadConstitutionService.ts";
 
 const isValidationError = Schema.is(ThreadConstitutionValidationError);
+const NO_MODEL = "Enable a Claude or Codex instance with a model for this project to use Ask.";
 
 function answererBrief(messages: ReadonlyArray<OrchestrationV2ConversationMessage>) {
   const request = messages.findLast(
@@ -70,12 +72,61 @@ export const make = Effect.gen(function* () {
   });
 
   const execute = Effect.fn("AnswererService.execute")(function* (
-    { threadId, action }: { threadId: ThreadId; action: "ask" | "handoff" },
+    { threadId, action }: { threadId: ThreadId; action: "ask" | "handoff" | "tune" },
     actor: GovernanceActor,
   ) {
     const invalid = (reason: string) => new ThreadConstitutionValidationError({ threadId, reason });
     if (actor.kind !== "user") return yield* invalid("Only the user can use this shortcut.");
     const source = yield* constitutions.get(threadId);
+    if (action === "tune") {
+      const { thread: target } = yield* threads.getThreadRecords(threadId, []);
+      if (source.tunesThreadId !== undefined) return yield* invalid("This thread is a helper.");
+      if (target.deletedAt || target.archivedAt || target.settledOverride === "settled") {
+        return yield* invalid("This thread is closed. Open it again first.");
+      }
+      const modelSelection = yield* modelForAnswerer(target);
+      if (!modelSelection) return yield* invalid(NO_MODEL);
+      const candidateId = ThreadId.make(yield* random.uuidV4().pipe(Effect.orDie));
+      const helperId = yield* constitutions.openTune(threadId, candidateId);
+      // Fixed command ids: a second start repeats only a step that a crash left out.
+      yield* threads.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make(`tune:${helperId}:create`),
+        threadId: helperId,
+        createdBy: "user",
+        creationSource: "server",
+        title: `Tune: ${target.title}`,
+        projectId: target.projectId,
+        worktreePath: null,
+        branch: null,
+        modelSelection,
+        runtimeMode: "approval-required",
+        interactionMode: "default",
+        constitution: { threadRole: "answerer" },
+      });
+      const undo = CommandId.make(`tune:${helperId}:undo`);
+      yield* threads
+        .dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make(`tune:${helperId}:start`),
+          threadId: helperId,
+          messageId: MessageId.make(`tune:${helperId}:start`),
+          text: tuneOpening(threadId, target.title),
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+          createdBy: "system",
+          creationSource: "server",
+        })
+        .pipe(
+          // A refused command stays refused, so the next start must get a new helper.
+          Effect.tapError(() =>
+            threads
+              .dispatch({ type: "thread.archive", commandId: undo, threadId: helperId })
+              .pipe(Effect.ignore({ log: true })),
+          ),
+        );
+      return { threadId: helperId };
+    }
     const ownerId = action === "ask" ? threadId : source.pairedOwnerThreadId;
     if (!ownerId) return yield* invalid("No paired Owner.");
     const role =
@@ -94,10 +145,7 @@ export const make = Effect.gen(function* () {
         return { threadId: existing };
       }
       const modelSelection = yield* modelForAnswerer(owner);
-      if (!modelSelection)
-        return yield* invalid(
-          "Enable a Claude or Codex instance with a model for this project to use Ask.",
-        );
+      if (!modelSelection) return yield* invalid(NO_MODEL);
       const answererId = ThreadId.make(id);
       yield* threads.dispatch({
         type: "thread.create",

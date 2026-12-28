@@ -368,6 +368,8 @@ export const BUILTIN_ENVIRONMENT_TEMPLATES: Readonly<
       memory: "deferred",
       issues: "deferred",
       pullRequests: "deferred",
+      // A Constitution helper asks with deva_needs_you. The gate still refuses it to an Answerer.
+      coordinatorQueues: "deferred",
     },
     allowChildTemplates: [],
   },

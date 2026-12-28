@@ -57,6 +57,8 @@ const LOCAL_LINEAGE_TOOLS: ReadonlySet<string> = new Set([
 ]);
 
 // Readonly annotations also cover notifications and rendered apps. Only inspection belongs here.
+const HELPER_ASKS: ToolActions = { deva_needs_you: ["add", "list"] };
+
 const ANSWERER_READS: ReadonlySet<string> = new Set([
   "tool_search",
   "orchestrator_capabilities",
@@ -113,6 +115,7 @@ export function governanceToolRefusal(input: {
   readonly roleLabel: string;
   readonly threadRole?: GovernanceRoleId;
   readonly pairedOwnerThreadId?: ThreadId | undefined;
+  readonly tunesThreadId?: ThreadId | undefined;
   readonly authority: GovernanceAuthority;
   /** The tool carries the `Tool.Readonly` annotation. */
   readonly readOnlyTool: boolean;
@@ -124,6 +127,15 @@ export function governanceToolRefusal(input: {
   if (input.threadRole === "answerer") {
     if (ANSWERER_READS.has(toolName) && (input.readOnlyTool || toolName === "deva_thread_read"))
       return undefined;
+    if (input.tunesThreadId !== undefined) {
+      // The update tool makes a card for a helper. The question card stays on its own thread.
+      const asks =
+        hasAction(HELPER_ASKS, toolName, input.params) &&
+        [undefined, input.callerThreadId].includes(targetThreadId(input.params));
+      return !input.remote && (asks || toolName === "deva_thread_constitution_update")
+        ? undefined
+        : refusal("This helper can only read, ask the person, and propose a Constitution.");
+    }
     if (
       !input.remote &&
       toolName === "deva_thread_send" &&

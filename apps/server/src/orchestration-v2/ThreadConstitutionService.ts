@@ -36,6 +36,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ServerSettings from "../serverSettings.ts";
 import { GovernanceEventSink } from "./GovernanceEventSink.ts";
+import { findOpenTune, TUNE_HELPER_PROMPT, TUNE_LIFETIME } from "./constitutionTune.ts";
 import { assertConstitutionChangeAllowed } from "./ThreadGovernanceEscalationGuard.ts";
 import {
   applyConstitutionInput,
@@ -82,6 +83,11 @@ export class ThreadConstitutionService extends Context.Service<
     readonly findAnswerer: (
       ownerId: ThreadId,
     ) => Effect.Effect<ThreadId | undefined, ThreadConstitutionError>;
+    /** Gives the one open helper of a thread, or reserves it. The only writer of the mark. */
+    readonly openTune: (
+      targetId: ThreadId,
+      candidateId: ThreadId,
+    ) => Effect.Effect<ThreadId, ThreadConstitutionError>;
     readonly getSummary: (
       threadId: ThreadId,
     ) => Effect.Effect<ThreadConstitutionSummary | undefined, ThreadConstitutionError>;
@@ -320,7 +326,7 @@ const make = Effect.gen(function* () {
       ${next.threadId},
       ${next.threadRole},
       ${next.customRoleId ?? null},
-      ${next.pairedOwnerThreadId !== undefined ? encodePairingJson({ pairedOwnerThreadId: next.pairedOwnerThreadId }) : next.ownerScope === undefined ? null : encodeOwnerScopeJson(next.ownerScope)},
+      ${next.threadRole === "answerer" ? encodePairingJson(next) : next.ownerScope === undefined ? null : encodeOwnerScopeJson(next.ownerScope)},
       ${encodeStakeholdersJson(next.stakeholders)},
       ${next.mainMergeGrant === null ? null : encodeGrantJson(next.mainMergeGrant)},
       ${next.standingAuthority ?? "ask-first"},
@@ -356,6 +362,50 @@ const make = Effect.gen(function* () {
         `;
   };
 
+  const openTune: ThreadConstitutionService["Service"]["openTune"] = Effect.fn(
+    "ThreadConstitutionService.openTune",
+  )(function* (targetId, candidateId) {
+    const startedAt = yield* DateTime.now;
+    const now = DateTime.formatIso(startedAt);
+    return yield* sql
+      .withTransaction(
+        Effect.gen(function* () {
+          const open = yield* findOpenTune(sql, targetId, now);
+          if (open !== undefined) return open;
+          yield* writeConstitution(
+            {
+              ...defaultConstitution(candidateId),
+              threadRole: "answerer",
+              tunesThreadId: targetId,
+              tuneEndsAt: DateTime.formatIso(DateTime.add(startedAt, TUNE_LIFETIME)),
+              promptSnapshot: TUNE_HELPER_PROMPT,
+              promptRevision: NonNegativeInt.make(1),
+              promptSourceHash: computePromptSourceHash(TUNE_HELPER_PROMPT),
+              revision: NonNegativeInt.make(1),
+              updatedAt: now,
+            },
+            "insertIfAbsent",
+          );
+          return candidateId;
+        }),
+      )
+      .pipe(Effect.mapError(fail(targetId, "initialize")));
+  });
+
+  /** A helper writes no Constitution, and nobody turns a helper into a thread with other rights. */
+  const assertNoHelper = Effect.fn("ThreadConstitutionService.assertNoHelper")(function* (
+    current: ThreadConstitution,
+    actor: GovernanceActor,
+  ) {
+    const callerId = actor.kind === "agent" ? actor.threadId : undefined;
+    const caller = callerId === undefined ? undefined : yield* readConstitution(callerId);
+    if ((current.tunesThreadId ?? caller?.tunesThreadId) === undefined) return;
+    return yield* new ThreadConstitutionValidationError({
+      threadId: current.threadId,
+      reason: "A helper thread keeps its Constitution and only proposes one. A person applies it.",
+    });
+  });
+
   /** Reads, checks the expected revision, applies `next`, and writes in one transaction. */
   const transition = Effect.fn("ThreadConstitutionService.transition")(function* (
     threadId: ThreadId,
@@ -381,6 +431,7 @@ const make = Effect.gen(function* () {
               actualRevision: current.revision,
             });
           }
+          yield* assertNoHelper(current, actor);
           const updated = next(current, sources, now);
           yield* assertConstitutionChangeAllowed(actor, current, updated, sources);
           yield* validatePair(updated, false);
@@ -562,6 +613,7 @@ const make = Effect.gen(function* () {
   return ThreadConstitutionService.of({
     authorityFor,
     findAnswerer,
+    openTune,
     get,
     getSummary,
     update,

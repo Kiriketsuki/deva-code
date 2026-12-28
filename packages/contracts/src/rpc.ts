@@ -1081,7 +1081,10 @@ const WsThreadConstitutionUpdateRpc = Rpc.make(WS_METHODS.threadConstitutionUpda
 });
 
 const WsThreadAnswererRpc = Rpc.make(WS_METHODS.threadAnswerer, {
-  payload: Schema.Struct({ threadId: ThreadId, action: Schema.Literals(["ask", "handoff"]) }),
+  payload: Schema.Struct({
+    threadId: ThreadId,
+    action: Schema.Literals(["ask", "handoff", "tune"]),
+  }),
   success: Schema.Struct({ threadId: ThreadId }),
   error: Schema.Union([ThreadConstitutionError, EnvironmentAuthorizationError]),
 });

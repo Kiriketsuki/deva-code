@@ -9,6 +9,7 @@ import {
   ProviderInstanceId,
   ThreadId,
 } from "@deva/contracts";
+import * as McpProviderSessions from "@deva/provider-core/server/McpProviderSessions";
 import type * as ProviderAdapter from "@deva/provider-core/server/ProviderAdapter";
 import * as Effect from "effect/Effect";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
@@ -29,10 +30,12 @@ import * as ProjectionStore from "../src/orchestration-v2/ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "../src/orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ThreadLaunch from "../src/orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "../src/orchestration-v2/ThreadManagementService.ts";
+import * as ThreadViewers from "../src/orchestration-v2/ThreadViewers.ts";
 import * as PeerLinks from "../src/peer/PeerLinks.ts";
 import { descriptorOf } from "../src/peer/PeerLinks.testkit.ts";
 import * as PeerMcpClient from "../src/peer/PeerMcpClient.ts";
 import * as SqlitePersistence from "../src/persistence/Sqlite.ts";
+import * as PreviewBrowser from "../src/preview/PreviewBrowser.ts";
 import * as ProviderRegistryMock from "../src/provider/testUtils/providerRegistryMock.ts";
 import * as DocumentText from "../src/provider/DocumentText.ts";
 import * as ServerSettings from "../src/serverSettings.ts";
@@ -49,6 +52,14 @@ export const adapter: ProviderAdapter.ProviderAdapter["Service"] = {
   planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" }),
   openSession: () => Effect.die("No provider process needed for these commands"),
 };
+
+const layerNoPreviewBrowser = Layer.mergeAll(
+  McpProviderSessions.layer,
+  ThreadViewers.layer,
+  Layer.succeed(PreviewBrowser.PreviewBrowser, {
+    installed: Effect.succeedNone,
+  } as unknown as PreviewBrowser.PreviewBrowser["Service"]),
+);
 
 export const makeTestLayer = () => {
   const layerDatabase = SqlitePersistence.layerMemory.pipe(Layer.provide(NodeServices.layer));
@@ -168,6 +179,7 @@ export const makeTestLayer = () => {
   return Layer.mergeAll(
     McpHttpServer.layerOrchestratorToolkit,
     McpHttpServer.layerThreadToolkit,
+    McpHttpServer.layerCoordinatorQueuesToolkit.pipe(Layer.provide(layerNoPreviewBrowser)),
     McpHttpServer.layerProjectRegistration,
   ).pipe(
     Layer.provide(DocumentText.layer.pipe(Layer.provideMerge(NodeServices.layer))),

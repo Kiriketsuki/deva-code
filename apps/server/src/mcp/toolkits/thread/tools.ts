@@ -37,6 +37,7 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Schema from "effect/Schema";
 import { McpSchema, Tool, Toolkit } from "effect/ai";
 
+import * as CoordinatorQueueService from "../../../orchestration-v2/CoordinatorQueueService.ts";
 import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import * as PriorityQuotaService from "../../../orchestration-v2/PriorityQuotaService.ts";
@@ -337,8 +338,14 @@ const ThreadConstitutionUpdateTool = Tool.make("deva_thread_constitution_update"
     byteLength: NonNegativeInt,
     truncated: Schema.Boolean,
     overSoftLimit: Schema.Boolean,
+    /** Only for a helper: nothing is saved, and `constitution` is the present one. */
+    proposal: Schema.optionalKey(Schema.String),
   }),
-  dependencies: [...commandTool.dependencies, ThreadConstitutionService.ThreadConstitutionService],
+  dependencies: [
+    ...commandTool.dependencies,
+    ThreadConstitutionService.ThreadConstitutionService,
+    CoordinatorQueueService.CoordinatorQueueService,
+  ],
 })
   .annotate(Tool.Title, "Update thread constitution")
   .annotate(Tool.Destructive, true);
