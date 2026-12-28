@@ -21,7 +21,11 @@ function PairedText(props: {
     >
       <Text
         textRole="body"
-        className={cn("text-foreground", !stacked && "shrink", props.strong && "font-t3-semibold")}
+        className={cn(
+          "text-foreground",
+          !stacked && "shrink-0",
+          props.strong && "font-t3-semibold",
+        )}
       >
         {props.label}
       </Text>

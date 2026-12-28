@@ -103,8 +103,8 @@ export function RoleRightsPart({ role }: { readonly role: BuiltInRole }) {
 
 const DIFF_LINES = {
   same: ["  ", "text-foreground-muted"],
-  added: ["+ ", "text-success"],
-  removed: ["- ", "text-danger"],
+  added: ["+ ", "text-adaptive-emerald-600-400"],
+  removed: ["- ", "text-danger-foreground"],
 } as const;
 
 /** The role prompt. A built-in role compares its text with the shipped one and can take it back. */

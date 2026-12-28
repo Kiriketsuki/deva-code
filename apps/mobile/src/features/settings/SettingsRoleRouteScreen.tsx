@@ -176,6 +176,11 @@ function RolePage({
     starterPrompt: gt`Starter prompt must be 2,000 characters or fewer.`,
   };
   const submit = async () => {
+    // Without a change there is nothing to send. An old half still gets its other record.
+    if (own?.tools && own.permissions && !edited) {
+      close();
+      return;
+    }
     const problem = builtIn ? undefined : validateTemplateDraft(draft);
     if (problem) {
       setFailure(problems[problem.field]);

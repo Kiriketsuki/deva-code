@@ -556,6 +556,19 @@ describe("the pages for roles", () => {
     ]);
   });
 
+  it("sends nothing without a change, but completes an old half", async () => {
+    openRole(own, withRole);
+    await press("Save");
+    expect(mocks.update).not.toHaveBeenCalled();
+    expect(mocks.goBack).toHaveBeenCalledOnce();
+
+    act(() => root.render(null));
+    openRole(own, { ...withRole, threadCustomRoles: [] });
+    answer("arrives");
+    await press("Save");
+    expect(server().threadCustomRoles).toMatchObject([{ id: "release-helper", prompt: "" }]);
+  });
+
   it("stays usable when the save finishes under another page", async () => {
     openRole(own, withRole);
     type("Role prompt", "Mine.");
