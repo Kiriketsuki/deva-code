@@ -986,7 +986,7 @@ describe("threadTopology", () => {
       };
     }
 
-    it("an idle helper row adds no visible row and no count to its parent", () => {
+    it("an idle helper row counts for its parent once, and only while its item is open", () => {
       // The server sends such a row while the helper has an open item.
       const rootThreadId = ThreadId.make("p-items");
       const base = { archivedAt: null, projectId: ProjectId.make("project") };
@@ -1009,6 +1009,11 @@ describe("threadTopology", () => {
       expect(resolveThreadCoordinationStates([parent, helper]).get(parentKey)).toEqual(
         resolveThreadCoordinationStates([parent]).get(parentKey),
       );
+      const open = resolveThreadCoordinationStates([parent, helper], {
+        openNeedsYouThreadKeys: new Set([`${ENV_A}:${helper.id}`]),
+      }).get(parentKey);
+      expect(open).toMatchObject({ status: "child_needs_attention", attentionChildCount: 1 });
+      expect(resolveCoordinationBadge(open, "ready")).toBe("child_needs_attention");
     });
 
     it("resolves all 6 coordination statuses with exact precedence", () => {

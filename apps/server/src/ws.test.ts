@@ -3991,7 +3991,13 @@ const addOpenItem = (threadId: ThreadId) =>
 const connectShellClient = Effect.fn("test.connectShellClient")(function* (
   input: Parameters<typeof subscribeOrchestrationV2Shell>[0],
 ) {
-  const items: Array<OrchestrationV2ShellStreamItem> = [];
+  const items = yield* Queue.unbounded<
+    {
+      readonly kind: OrchestrationV2ShellStreamItem["kind"];
+      readonly rows: ReadonlyArray<string>;
+    },
+    Effect.Error<ReturnType<typeof subscribeOrchestrationV2Shell>>
+  >();
   const enrichments = yield* PubSub.unbounded<ProjectEnrichment.ProjectEnrichmentChange>();
   let held: OrchestrationV2ShellSnapshot | undefined;
   const stream = yield* subscribeOrchestrationV2Shell({
@@ -4004,99 +4010,87 @@ const connectShellClient = Effect.fn("test.connectShellClient")(function* (
     }),
   );
   yield* stream.pipe(
-    Stream.runForEach((item) =>
-      Effect.sync(() => {
-        items.push(item);
-        if (item.kind === "snapshot") held = item.snapshot;
-        else if ("sequence" in item && held) held = applyShellStreamEvents(held, [item]);
-      }),
-    ),
+    Stream.runForEach((item) => {
+      if (item.kind === "snapshot") held = item.snapshot;
+      else if ("sequence" in item && held) held = applyShellStreamEvents(held, [item]);
+      const rows = (held?.threads ?? []).map((thread) => thread.id).toSorted();
+      return Queue.offer(items, { kind: item.kind, rows });
+    }),
+    // A stream that ends fails the next read of the queue.
+    Effect.catchCause((cause) => Queue.failCause(items, cause)),
     Effect.forkScoped,
   );
-  // Longer than the stream groups a burst, so a list that should not come has time to come.
-  const settle = Effect.sleep("250 millis");
-  yield* settle;
-  return {
-    settle,
-    items,
-    lists: () => items.filter((item) => item.kind === "snapshot").length,
-    rows: () => (held?.threads ?? []).map((thread) => thread.id).toSorted(),
-  };
+  let opening = yield* Queue.take(items);
+  while (opening.kind !== "synchronized") opening = yield* Queue.take(items);
+  // The clock passes the window that groups a burst, and settles the work that it wakes.
+  const received = Effect.andThen(TestClock.adjust("1 second"), Queue.clear(items));
+  return { opening: opening.rows, first: yield* received, received };
 });
 
 const omitIdle = { omitIdleSubagents: true, omitOlderSettled: true } as const;
+const listOf = (...ids: ReadonlyArray<ThreadId>) => ({
+  kind: "snapshot" as const,
+  rows: [...ids, ...listedOnly].toSorted(),
+});
 
-it.live(
-  "a connected client gets an idle helper with an open item and its chain, then loses it",
-  () =>
-    Effect.gen(function* () {
-      yield* seedOpenItemThreads;
-      const queues = yield* CoordinatorQueueService.CoordinatorQueueService;
-      const client = yield* connectShellClient(omitIdle);
-      assert.deepEqual(client.rows(), listedOnly);
-      assert.equal(client.lists(), 1);
+it.effect("a connected client gets an idle helper with an open item, then loses it", () =>
+  Effect.gen(function* () {
+    yield* seedOpenItemThreads;
+    const queues = yield* CoordinatorQueueService.CoordinatorQueueService;
+    const client = yield* connectShellClient(omitIdle);
+    assert.deepEqual(client.opening, listOf().rows);
+    assert.deepEqual(client.first, []);
 
-      const leafItem = yield* addOpenItem(openItemLeaf);
-      yield* client.settle;
-      assert.deepEqual(client.rows(), [openItemLeaf, openItemMiddle, ...listedOnly].toSorted());
-      assert.equal(client.lists(), 2);
+    const leafItem = yield* addOpenItem(openItemLeaf);
+    assert.deepEqual(yield* client.received, [listOf(openItemLeaf, openItemMiddle)]);
 
-      // A wait, an item of a listed thread and a second item of the same helper change no row.
-      yield* queues.addWait({
-        threadId: openItemSideHelper,
-        label: "Build",
-        kind: "external",
-        targetKey: "build",
-      });
-      yield* addOpenItem(openItemRoot);
-      const second = yield* queues.addNeedsYou({
-        threadId: openItemLeaf,
-        title: "Which size?",
-        summary: "Pick one.",
-        category: "other",
-      });
-      yield* client.settle;
-      assert.equal(client.lists(), 2);
+    // A wait, an item of a listed thread and a second item of the same helper change no row.
+    yield* queues.addWait({
+      threadId: openItemSideHelper,
+      label: "Build",
+      kind: "external",
+      targetKey: "build",
+    });
+    yield* addOpenItem(openItemRoot);
+    const second = yield* queues.addNeedsYou({
+      threadId: openItemLeaf,
+      title: "Which size?",
+      summary: "Pick one.",
+      category: "other",
+    });
+    assert.deepEqual(yield* client.received, []);
 
-      yield* queues.dismissNeedsYou({ id: leafItem.id, maker: { kind: "user" } });
-      yield* client.settle;
-      assert.equal(client.lists(), 2);
-      yield* queues.dismissNeedsYou({ id: second.id, maker: { kind: "user" } });
-      yield* client.settle;
-      assert.deepEqual(client.rows(), listedOnly);
-      assert.equal(client.lists(), 3);
-    }).pipe(Effect.scoped, Effect.provide(Layer.fresh(ReplayTestLayer))),
+    yield* queues.dismissNeedsYou({ id: leafItem.id, maker: { kind: "user" } });
+    assert.deepEqual(yield* client.received, []);
+    yield* queues.dismissNeedsYou({ id: second.id, maker: { kind: "user" } });
+    assert.deepEqual(yield* client.received, [listOf()]);
+    assert.deepEqual(yield* client.received, []);
+  }).pipe(Effect.scoped, Effect.provide(Layer.fresh(ReplayTestLayer))),
 );
 
-it.live("items of several idle helpers in one burst cause one list", () =>
+it.effect("items of several idle helpers in one burst cause one list", () =>
   Effect.gen(function* () {
     yield* seedOpenItemThreads;
     const client = yield* connectShellClient(omitIdle);
     yield* Effect.forEach([openItemLeaf, openItemSideHelper, openItemMiddle], addOpenItem);
-    yield* client.settle;
-    assert.deepEqual(
-      client.rows(),
-      [openItemLeaf, openItemMiddle, openItemSideHelper, ...listedOnly].toSorted(),
-    );
-    assert.equal(client.lists(), 2);
+    assert.deepEqual(yield* client.received, [
+      listOf(openItemLeaf, openItemMiddle, openItemSideHelper),
+    ]);
+    assert.deepEqual(yield* client.received, []);
   }).pipe(Effect.scoped, Effect.provide(Layer.fresh(ReplayTestLayer))),
 );
 
-it.live(
-  "a first list and a resume bring an idle helper with an open item or a merge approval",
-  () =>
-    Effect.gen(function* () {
-      yield* seedOpenItemThreads;
-      const store = yield* OrchestrationEventStore.OrchestrationEventStore;
-      const sql = yield* SqlClient.SqlClient;
-      const afterSequence = yield* store.latestApplicationSequence;
-      const quiet = yield* connectShellClient({ ...omitIdle, afterSequence });
-      assert.isFalse(
-        quiet.items.some((item) => item.kind === "snapshot" && item.snapshot.threads.length > 0),
-      );
+it.effect("a first list and a resume bring a helper with an open item or a merge approval", () =>
+  Effect.gen(function* () {
+    yield* seedOpenItemThreads;
+    const store = yield* OrchestrationEventStore.OrchestrationEventStore;
+    const sql = yield* SqlClient.SqlClient;
+    const afterSequence = yield* store.latestApplicationSequence;
+    const quiet = yield* connectShellClient({ ...omitIdle, afterSequence });
+    assert.deepEqual(quiet.first, []);
 
-      yield* addOpenItem(openItemSideHelper);
-      yield* sql`
+    yield* addOpenItem(openItemSideHelper);
+    yield* sql`
       INSERT INTO governance_merge_approvals (
         id, thread_id, pr_url, head_sha, base_ref, created_at
       ) VALUES (
@@ -4104,24 +4098,57 @@ it.live(
         '2026-10-23T00:00:00.000Z'
       )
     `;
-      const expected = [openItemMiddle, openItemSideHelper, ...listedOnly].toSorted();
-      assert.deepEqual((yield* connectShellClient(omitIdle)).rows(), expected);
-      assert.deepEqual(
-        (yield* connectShellClient({ ...omitIdle, afterSequence })).rows(),
-        expected,
-      );
-    }).pipe(Effect.scoped, Effect.provide(Layer.fresh(ReplayTestLayer))),
+    const expected = listOf(openItemMiddle, openItemSideHelper);
+    assert.deepEqual((yield* connectShellClient(omitIdle)).opening, expected.rows);
+    const resumed = yield* connectShellClient({ ...omitIdle, afterSequence });
+    assert.deepEqual(resumed.first, [expected]);
+  }).pipe(Effect.scoped, Effect.provide(Layer.fresh(ReplayTestLayer))),
 );
 
-it.live("a client without omitIdleSubagents gets nothing for an item change", () =>
+it.effect("a client without omitIdleSubagents gets nothing for an item change", () =>
   Effect.gen(function* () {
     yield* seedOpenItemThreads;
     const client = yield* connectShellClient({});
-    const before = client.items.length;
-    assert.equal(client.rows().length, 5);
+    assert.equal(client.opening.length, 5);
     yield* addOpenItem(openItemLeaf);
-    yield* client.settle;
-    assert.equal(client.items.length, before);
+    assert.deepEqual(yield* client.received, []);
+  }).pipe(Effect.scoped, Effect.provide(Layer.fresh(ReplayTestLayer))),
+);
+
+it.effect("a failed read of the open items keeps the threads, and the next change retries", () =>
+  Effect.gen(function* () {
+    yield* seedOpenItemThreads;
+    const sql = yield* SqlClient.SqlClient;
+    let failing = false;
+    let failures = 0;
+    const failItemRead: Statement.Transformer = (statement) => {
+      const [query] = statement.compile();
+      if (!failing || !/^\s*SELECT t\.thread_id AS "id"/.test(query))
+        return Effect.succeed(statement);
+      failures++;
+      return Effect.succeed(sql`SELECT id FROM missing_table`);
+    };
+    yield* Effect.gen(function* () {
+      const client = yield* connectShellClient(omitIdle);
+      failing = true;
+      yield* addOpenItem(openItemLeaf);
+      assert.deepEqual(yield* client.received, []);
+      assert.equal(failures, 1);
+
+      const added = ThreadId.make("thread:item-added");
+      yield* seedOmittableShellThread({
+        id: added,
+        projectId: ProjectId.make("project:items"),
+        instanceId: ProviderInstanceId.make("codex-items"),
+      });
+      assert.deepEqual(yield* client.received, [{ ...listOf(added), kind: "thread.updated" }]);
+
+      failing = false;
+      yield* addOpenItem(openItemSideHelper);
+      assert.deepEqual(yield* client.received, [
+        listOf(added, openItemLeaf, openItemMiddle, openItemSideHelper),
+      ]);
+    }).pipe(Effect.provideService(Statement.CurrentTransformer, failItemRead));
   }).pipe(Effect.scoped, Effect.provide(Layer.fresh(ReplayTestLayer))),
 );
 

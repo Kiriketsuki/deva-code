@@ -2205,7 +2205,16 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
       Stream.make(undefined),
     ).pipe(
       Stream.groupedWithin(SHELL_EVENT_BATCH_SIZE, Duration.millis(50)),
-      Stream.mapEffect(() => listOpenItemHelperIds(sql)),
+      // The items are an addition. A failed read must not end the threads, and the next change retries.
+      Stream.flatMap(() =>
+        Stream.fromEffect(listOpenItemHelperIds(sql)).pipe(
+          Stream.catchCause((cause) =>
+            Stream.fromEffectDrain(
+              Effect.logWarning("Failed to read the helpers with an open item", { cause }),
+            ),
+          ),
+        ),
+      ),
       Stream.changesWith(
         (left, right) =>
           left.length === right.length && left.every((id, index) => id === right[index]),
