@@ -66,6 +66,19 @@ export function thrownErrorMessage(error: unknown, resolve: M = mSource): string
   return text === undefined ? error.message : resolveMarkedText(text, resolve);
 }
 
+/** The reason of the server for a person, or null when it names this thread or a run by its ID. */
+export function readableErrorReason(
+  error: unknown,
+  threadId: string,
+  resolve: M = mSource,
+): string | null {
+  const reason = thrownErrorMessage(error, resolve);
+  const namesId =
+    reason !== null &&
+    (reason.includes(threadId) || /\w:\w|[0-9a-f]{8}-[0-9a-f]{4}-/i.test(reason));
+  return namesId ? null : reason;
+}
+
 /** Carries another error's message, and its marked text when it has one, into `detail`. */
 export function detailFromError(error: { readonly message: string }): {
   readonly detail: string;

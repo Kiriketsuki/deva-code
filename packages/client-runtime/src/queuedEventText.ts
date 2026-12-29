@@ -57,6 +57,11 @@ const pullRequestCopy = (type: string): PullRequestCopy | undefined =>
     ? PULL_REQUEST_EVENTS[type as keyof typeof PULL_REQUEST_EVENTS]
     : undefined;
 
+/** False for a message that somebody wrote: its own text shows. */
+export function isQueuedEvent({ envelope }: Pick<QueuedEvent, "envelope">): boolean {
+  return envelope?.origin === "system_event" && !WRITTEN_MESSAGES.has(envelope.eventType);
+}
+
 /** The thread whose title `queuedEventText` needs, or null when the text names no thread. */
 export function queuedEventThreadId({ envelope }: QueuedEvent): ThreadId | null {
   return envelope?.origin === "system_event" && envelope.sourceId && threadCopy(envelope.eventType)
@@ -84,7 +89,7 @@ export function queuedEventText(
   titleLimit = Infinity,
 ): string | null {
   const { envelope, text } = message;
-  if (envelope?.origin !== "system_event" || WRITTEN_MESSAGES.has(envelope.eventType)) return null;
+  if (envelope?.origin !== "system_event" || !isQueuedEvent(message)) return null;
   const { eventType } = envelope;
   // A settled thread can be gone from the client, but its event carries the title.
   const title = () => readableCommsTitle(threadTitle) ?? settledCommsTitle(text);

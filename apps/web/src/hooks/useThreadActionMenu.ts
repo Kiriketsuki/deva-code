@@ -6,7 +6,7 @@ import {
   ungrouped,
   useSetThreadGroups,
 } from "../components/ThreadGroupDialog";
-import { thrownErrorMessage } from "@deva/client-runtime/errors";
+import { readableErrorReason, thrownErrorMessage } from "@deva/client-runtime/errors";
 import { scopeProjectRef, scopedThreadKey } from "@deva/client-runtime/environment";
 import { requestCustomSnooze } from "../components/customSnoozeDialogStore";
 import {
@@ -85,6 +85,7 @@ import {
   readEnvironmentSupportsSettlePolicy,
   readProjects,
   readEnvironmentSupportsThreadTopology,
+  readThreadProjection,
   readThreadShell,
   readThreadShells,
 } from "../state/entities";
@@ -102,6 +103,10 @@ import {
   selectProjectGroupingSettings,
 } from "@deva/client-runtime/state/project-grouping";
 import { buildPhysicalToLogicalProjectKeyMap } from "../sidebarProjectGrouping";
+import {
+  deriveThreadQueueWorkflowState,
+  DIRECT_DELIVERY_COPY,
+} from "@deva/client-runtime/state/thread-workflows";
 import { threadRuntimeCanArchive } from "@deva/client-runtime/state/models";
 import { useCopyToClipboard } from "./useCopyToClipboard";
 import { useNewThreadHandler } from "./useHandleNewThread";
@@ -124,11 +129,13 @@ export function useThreadActionMenu(input: {
   /** Omitted where no inline title editor is rendered; the rename item is then disabled. */
   readonly onStartRename?: (() => void) | undefined;
   readonly onFind?: ((threadRef: ScopedThreadRef) => void) | undefined;
+  /** The page holds the full thread, so the menu can read its settings without a load. */
+  readonly isOpenThread?: boolean;
   /** Only where the menu belongs to the open thread, which is what the shortcuts act on. */
   readonly shortcutLabel?: ThreadActionMenuState["shortcutLabel"];
 }) {
   const m = useMessages();
-  const { threadRef, projectCwd, onStartRename, onFind, shortcutLabel } = input;
+  const { threadRef, projectCwd, onStartRename, onFind, shortcutLabel, isOpenThread } = input;
   const router = useRouter();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const projectGroupingSettings = useClientSettings(selectProjectGroupingSettings);
@@ -263,6 +270,10 @@ export function useThreadActionMenu(input: {
     const serverConfig = appAtomRegistry
       .get(environmentServerConfigsAtom)
       .get(threadRef.environmentId);
+    const openProjection =
+      isOpenThread === true && serverConfig?.environment.capabilities.queueDelivery === true
+        ? readThreadProjection(threadRef)
+        : null;
     const freshContextSupported = serverConfig?.environment.capabilities.freshContext === true;
     const threadDriverKind = serverConfig?.providers.find(
       (provider) => provider.instanceId === thread.modelSelection.instanceId,
@@ -303,6 +314,15 @@ export function useThreadActionMenu(input: {
         settlePolicy:
           thread.settlePolicy ?? (thread.autoSettleDisabledAt == null ? "inherit" : "explicit"),
         roleSettlePolicy: roleDefaultSettlePolicy(thread.hierarchyRole),
+        ...(openProjection
+          ? {
+              directDelivery: {
+                on: openProjection.thread.directDelivery !== false,
+                takesNextTurnOnly: deriveThreadQueueWorkflowState(openProjection, m)
+                  .takesNextTurnOnly,
+              },
+            }
+          : {}),
         isSnoozed: supports.snooze && effectiveSnoozed(thread, { now: now.toISOString() }),
         canSnoozeNow: canSnooze(thread, { now: now.toISOString() }),
         isRegeneratingTitle,
@@ -558,6 +578,24 @@ export function useThreadActionMenu(input: {
           await reportFailure(m(msg("Failed to update the settle policy")), () =>
             setThreadSettlePolicy(threadRef, settlePolicy),
           );
+          return;
+        }
+        case "direct-delivery": {
+          const result = await updateThreadMetadata({
+            environmentId: threadRef.environmentId,
+            input: {
+              threadId: threadRef.threadId,
+              directDelivery: openProjection?.thread.directDelivery === false,
+            },
+          });
+          if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+            const reason = readableErrorReason(
+              squashAtomCommandFailure(result),
+              threadRef.threadId,
+              m,
+            );
+            failureToast(m(DIRECT_DELIVERY_COPY.failure), reason && new Error(reason), m);
+          }
           return;
         }
         case "rename":

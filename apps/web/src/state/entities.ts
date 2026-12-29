@@ -402,6 +402,11 @@ export function waitForProjectRemoval(ref: ScopedProjectRef, timeoutMs = 5_000):
   });
 }
 
+/** The open thread as it is loaded, for a handler that reads it once instead of subscribing. */
+export function readThreadProjection(ref: ScopedThreadRef) {
+  return appAtomRegistry.get(environmentThreadDetails.quietThreadAtom(ref))?.projection ?? null;
+}
+
 /** The thread's loaded timeline, for a handler that reads it once instead of subscribing. */
 export function readThreadTurnItems(ref: ScopedThreadRef) {
   return (

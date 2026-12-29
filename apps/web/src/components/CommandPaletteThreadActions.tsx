@@ -94,7 +94,7 @@ export function useCommandPaletteThreadActions(input: {
   readonly threadRef: ScopedThreadRef | null;
   readonly projectCwd: string | null;
 }): Array<CommandPaletteActionItem | CommandPaletteSubmenuItem> {
-  const { readMenu } = useThreadActionMenu(input);
+  const { readMenu } = useThreadActionMenu({ ...input, isOpenThread: true });
   const menu = readMenu();
   if (!menu) return [];
 
