@@ -8,6 +8,7 @@ import {
   THREAD_CONSTITUTION_HARD_MAX_BYTES,
   GOVERNANCE_ROLE_DEFAULT_PROMPTS,
   computePromptSourceHash,
+  coordinatorPromptHistory,
   utf8ByteLength,
 } from "@deva/contracts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -20,6 +21,7 @@ import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import { BUILD_MIGRATION_HEAD, runMigrations } from "../persistence/Migrations.ts";
+import { ServerSettingsService } from "../serverSettings.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ThreadConstitutionService from "./ThreadConstitutionService.ts";
 
@@ -349,4 +351,110 @@ it.effect("ThreadConstitutionService syncDefault restores the role default promp
     assert.isTrue(Exit.isFailure(stale));
     assert.include(String(stale), "ThreadConstitutionRevisionConflictError");
   }).pipe(Effect.provide(makeTestLayer())),
+);
+
+it.effect("a provider turn refreshes only its own unchanged parent prompt and honors undo", () =>
+  Effect.gen(function* () {
+    yield* runMigrations();
+    const service = yield* ThreadConstitutionService.ThreadConstitutionService;
+    for (const role of ["owner", "orch"] as const) {
+      const threadId = ThreadId.make("parent-" + role);
+      const old = coordinatorPromptHistory(role).at(-2)!;
+      const prompt = GOVERNANCE_ROLE_DEFAULT_PROMPTS[role];
+      yield* service.initializeForThread(
+        threadId,
+        {
+          threadRole: role,
+          promptSnapshot: old,
+          threadDoc: "Keep the project rules.",
+        },
+        USER_ACTOR,
+      );
+      if (role === "orch") {
+        // Model a thread that already received one automatic update on an older build.
+        const sql = yield* SqlClient.SqlClient;
+        const prior = coordinatorPromptHistory(role).at(-3)!;
+        const source = computePromptSourceHash(old) + ":" + computePromptSourceHash(prior);
+        yield* sql`UPDATE thread_constitutions SET prompt_source_hash = ${source} WHERE thread_id = ${threadId}`;
+        assert.strictEqual((yield* service.get(threadId)).previousDefaultPrompt, prior);
+      }
+      assert.strictEqual((yield* service.get(threadId)).promptSnapshot, old);
+      const published: number[] = [];
+      const turn = service.forProvider(threadId, undefined, (saved) =>
+        Effect.sync(() => {
+          published.push(saved.revision);
+        }),
+      );
+      const [input, concurrent] = yield* Effect.all([turn, turn], { concurrency: 2 });
+      assert.strictEqual(concurrent?.revision, 2);
+      assert.include(input!.renderedText, prompt);
+      assert.strictEqual(input?.revision, 2);
+      const refreshed = yield* service.get(threadId);
+      assert.strictEqual(refreshed.previousDefaultPrompt, old);
+      assert.strictEqual(refreshed.promptRevision, 2);
+      assert.strictEqual(refreshed.promptSourceHash, computePromptSourceHash(prompt));
+      assert.strictEqual(refreshed.threadDoc, "Keep the project rules.");
+      yield* turn;
+      const changed = yield* service.update({ threadId, threadDoc: "New rules." }, USER_ACTOR);
+      assert.strictEqual((yield* service.get(threadId)).previousDefaultPrompt, old);
+      yield* service.update(
+        {
+          threadId,
+          expectedRevision: changed.revision,
+          promptSnapshot: old,
+        },
+        USER_ACTOR,
+      );
+      const restored = yield* turn;
+      assert.include(restored!.renderedText, old);
+      assert.notInclude(restored!.renderedText, prompt);
+      assert.isUndefined((yield* service.get(threadId)).previousDefaultPrompt);
+      assert.deepStrictEqual(published, [2]);
+    }
+  }).pipe(Effect.provide(makeTestLayer())),
+);
+
+it.effect("the refresh leaves edits and custom roles intact even with an old source hash", () =>
+  Effect.gen(function* () {
+    yield* runMigrations();
+    const service = yield* ThreadConstitutionService.ThreadConstitutionService;
+    const old = coordinatorPromptHistory("owner")[0]!;
+    const threadId = ThreadId.make("edited-owner");
+    yield* service.initializeForThread(
+      threadId,
+      { threadRole: "owner", promptSnapshot: old },
+      USER_ACTOR,
+    );
+    const edited = yield* service.update(
+      { threadId, promptSnapshot: old + " " },
+      { kind: "agent", threadId },
+    );
+    yield* service.forProvider(threadId);
+    assert.strictEqual((yield* service.get(threadId)).revision, edited.revision);
+    const overrideId = ThreadId.make("override-owner");
+    yield* service.initializeForThread(
+      overrideId,
+      { threadRole: "owner", promptSnapshot: old },
+      USER_ACTOR,
+    );
+    const settings = yield* ServerSettingsService;
+    yield* settings.updateSettings({ threadRoleDefaultPrompts: { owner: "Workspace prompt." } });
+    yield* service.forProvider(overrideId);
+    assert.strictEqual((yield* service.get(overrideId)).revision, 1);
+    yield* settings.updateSettings({ threadRoleDefaultPrompts: {} });
+    const customId = ThreadId.make("custom-owner");
+    yield* service.initializeForThread(
+      customId,
+      {
+        threadRole: "owner",
+        customRoleId: "project-owner",
+        promptSnapshot: old,
+      },
+      USER_ACTOR,
+    );
+    yield* service.forProvider(customId);
+    assert.strictEqual((yield* service.get(customId)).revision, 1);
+  }).pipe(
+    Effect.provide(makeTestLayer().pipe(Layer.provideMerge(ServerSettingsService.layerTest()))),
+  ),
 );

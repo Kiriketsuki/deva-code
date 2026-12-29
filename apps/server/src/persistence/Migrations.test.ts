@@ -301,18 +301,42 @@ describe("runMigrations", () => {
   it.effect("keeps old PR waits due and quiet until the first open result", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
-      assert.strictEqual(BUILD_MIGRATION_HEAD, 177);
-      assert.deepStrictEqual(migrationManifest.at(-1), [177, "PullRequestWaits"]);
-      yield* runMigrations({ toMigrationInclusive: 176 });
+      assert.strictEqual(BUILD_MIGRATION_HEAD, 179);
+      assert.deepStrictEqual(migrationManifest.at(-1), [179, "PullRequestWaits"]);
+      yield* runMigrations({ toMigrationInclusive: 178 });
       yield* sql`
         INSERT INTO coordinator_wait_items (
           item_id, thread_id, label, kind, target_key, status, created_at, updated_at
         ) VALUES ('wait', 'thread', 'Merge', 'pr', 'sample-org/app#12', 'open', '2026-12-22', '2026-12-22')
       `;
-      assert.deepStrictEqual(yield* runMigrations(), [[177, "PullRequestWaits"]]);
+      assert.deepStrictEqual(yield* runMigrations(), [[179, "PullRequestWaits"]]);
       assert.deepStrictEqual(
         yield* sql`SELECT status, wake_on_resolve, pr_armed, pr_check_after FROM coordinator_wait_items`,
         [{ status: "open", wake_on_resolve: 1, pr_armed: 0, pr_check_after: null }],
+      );
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect("adds the column of a compressed turn item at 177 and keeps each stored text", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      assert.deepStrictEqual(
+        migrationManifest.find(([id]) => id === 177),
+        [177, "CompressedTurnItems"],
+      );
+      yield* runMigrations({ toMigrationInclusive: 176 });
+      yield* sql`
+        INSERT INTO orchestration_v2_projection_turn_items (
+          turn_item_id, thread_id, ordinal, type, status, updated_at, payload_json
+        ) VALUES (
+          'item', 'thread-1', 1, 'reasoning', 'completed', '2026-12-28T00:00:00.000Z', '{"a":1}'
+        )`;
+      assert.deepStrictEqual(yield* runMigrations({ toMigrationInclusive: 177 }), [
+        [177, "CompressedTurnItems"],
+      ]);
+      assert.deepStrictEqual(
+        yield* sql`SELECT payload_json, payload_zstd FROM orchestration_v2_projection_turn_items`,
+        [{ payload_json: '{"a":1}', payload_zstd: null }],
       );
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
@@ -335,6 +359,39 @@ describe("runMigrations", () => {
       assert.deepStrictEqual(
         yield* sql`SELECT item_id, constitution_proposal_json FROM coordinator_needs_you_items`,
         [{ item_id: "card", constitution_proposal_json: null }],
+      );
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect("records only new child run ends after the update", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      assert.deepStrictEqual(
+        migrationManifest.find(([id]) => id === 178),
+        [178, "ChildResults"],
+      );
+      yield* runMigrations({ toMigrationInclusive: 177 });
+      yield* sql`
+        INSERT INTO orchestration_v2_projection_threads (
+          thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
+          created_at, updated_at, payload_json
+        ) VALUES ('child','app','Build','test','auto','default','a','a','{"hierarchyParentThreadId":"parent"}')
+      `;
+      yield* sql`
+        INSERT INTO orchestration_v2_projection_runs (
+          run_id,thread_id,ordinal,provider,status,requested_at,completed_at,payload_json
+        ) VALUES ('old','child',1,'test','completed','a','b','{}'),
+                 ('new','child',2,'test','running','c',NULL,'{}')
+      `;
+      assert.deepStrictEqual(yield* runMigrations({ toMigrationInclusive: 178 }), [
+        [178, "ChildResults"],
+      ]);
+      yield* sql`UPDATE orchestration_v2_projection_runs SET completed_at = 'b' WHERE run_id = 'old'`;
+      assert.isEmpty(yield* sql`SELECT run_id FROM orchestration_v2_child_results`);
+      yield* sql`UPDATE orchestration_v2_projection_runs SET completed_at = 'd', status = 'completed' WHERE run_id = 'new'`;
+      assert.deepStrictEqual(
+        yield* sql`SELECT run_id, pending FROM orchestration_v2_child_results`,
+        [{ run_id: "new", pending: 1 }],
       );
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );

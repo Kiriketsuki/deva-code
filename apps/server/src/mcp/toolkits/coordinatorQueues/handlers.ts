@@ -13,7 +13,11 @@ import * as Path from "effect/Path";
 
 import { openMediaFile } from "../../../assets/MediaFile.ts";
 import { resolveAttachmentRelativePath } from "../../../attachmentPaths.ts";
-import { createAttachmentId, parseAttachmentFileExtension } from "../../../attachmentStore.ts";
+import {
+  createAttachmentId,
+  parseAttachmentFileExtension,
+  parseThreadSegmentFromAttachmentId,
+} from "../../../attachmentStore.ts";
 import { makeIsServerInternalPath } from "../../../auth/serverInternalPaths.ts";
 import * as ServerConfig from "../../../config.ts";
 import * as HtmlRender from "../../../htmlRender/HtmlRender.ts";
@@ -26,6 +30,7 @@ import {
   OPEN_QUESTION_GUIDANCE,
   CoordinatorQueuesToolkit,
   type CoordinatorVisualArtifactInput,
+  type OptionInput,
 } from "./tools.ts";
 
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
@@ -125,6 +130,7 @@ const isImageBytes = (bytes: Uint8Array): boolean => {
 const ingestLocalImage = Effect.fn("CoordinatorQueuesToolkit.ingestLocalImage")(function* (input: {
   readonly threadId: ThreadId;
   readonly filePath: string;
+  readonly createdFiles?: string[] | undefined;
   readonly mimeType?: string | undefined;
   readonly caption?: string | undefined;
   readonly alt?: string | undefined;
@@ -195,6 +201,7 @@ const ingestLocalImage = Effect.fn("CoordinatorQueuesToolkit.ingestLocalImage")(
       message: "Failed to allocate attachment storage for image.",
     });
   }
+  input.createdFiles?.push(targetPath);
   yield* fileSystem.makeDirectory(config.attachmentsDir, { recursive: true }).pipe(
     Effect.andThen(fileSystem.writeFile(targetPath, bytes)),
     Effect.tapError((cause) => Effect.logWarning("Failed to store image attachment.", { cause })),
@@ -226,6 +233,7 @@ const ingestVisualArtifact = Effect.fn("CoordinatorQueuesToolkit.ingestVisualArt
   threadId: ThreadId,
   input: CoordinatorVisualArtifactInput | undefined,
   fullAccess: boolean,
+  createdFiles?: string[],
 ): Effect.fn.Return<
   CoordinatorVisualArtifact | undefined,
   OrchestratorMcpFailure,
@@ -300,12 +308,21 @@ const ingestVisualArtifact = Effect.fn("CoordinatorQueuesToolkit.ingestVisualArt
     };
   }
 
+  return yield* ingestImage(threadId, input, fullAccess, createdFiles);
+});
+
+const ingestImage = Effect.fn("CoordinatorQueuesToolkit.ingestImage")(function* (
+  threadId: ThreadId,
+  input: Omit<Extract<CoordinatorVisualArtifactInput, { kind: "image" }>, "kind">,
+  fullAccess: boolean,
+  createdFiles?: string[],
+) {
   const imageSourceCount =
     (input.attachmentId !== undefined ? 1 : 0) + (input.path !== undefined ? 1 : 0);
   if (imageSourceCount !== 1) {
     return yield* new OrchestratorMcpFailure({
       code: "invalid_request",
-      message: "Image visualArtifact requires exactly one of attachmentId or path.",
+      message: "An image requires exactly one of attachmentId or path.",
     });
   }
   if (input.attachmentId !== undefined) {
@@ -331,6 +348,7 @@ const ingestVisualArtifact = Effect.fn("CoordinatorQueuesToolkit.ingestVisualArt
   return yield* ingestLocalImage({
     threadId,
     filePath: input.path!,
+    createdFiles,
     mimeType: input.mimeType,
     caption: input.caption,
     alt: input.alt,
@@ -459,26 +477,89 @@ export const layer = McpToolAccess.toLayer(CoordinatorQueuesToolkit, {
           const category = yield* required(input.category, "category", input.action);
           const caller = yield* loadCaller();
           const threadId = yield* resolveTargetThreadId(caller, input.threadId);
-          const visualArtifact = yield* ingestVisualArtifact(
-            threadId,
-            input.visualArtifact,
-            caller.limits.runtimeMode === "full-access",
-          );
-          const item = yield* service
-            .addNeedsYou({
+          const fullAccess = caller.limits.runtimeMode === "full-access";
+          const optionsWithImages = (options: readonly OptionInput[]) =>
+            options.filter((option) => option.image).length;
+          const imageCount =
+            optionsWithImages(input.options ?? []) +
+            (input.questions ?? []).reduce(
+              (count, question) =>
+                count + Number(!!question.image) + optionsWithImages(question.options),
+              0,
+            );
+          if (imageCount > 20) {
+            return yield* new OrchestratorMcpFailure({
+              code: "invalid_request",
+              message: "Use at most 20 question and option images per card.",
+            });
+          }
+          const createdFiles: string[] = [];
+          const readImage = (image: string) =>
+            ingestImage(
               threadId,
-              title,
-              summary,
-              category,
-              priority: input.priority,
-              options: input.options,
-              questions: input.questions,
-              dedupeKey: input.dedupeKey,
-              allowCustomAnswer: input.allowCustomAnswer,
-              defaultTaken: input.defaultTaken,
-              visualArtifact,
-            })
-            .pipe(Effect.mapError(toQueueFailure));
+              parseThreadSegmentFromAttachmentId(image) === null
+                ? { path: image }
+                : { attachmentId: image },
+              fullAccess,
+              createdFiles,
+            );
+          const readOptions = (options: readonly OptionInput[]) =>
+            Effect.forEach(options, ({ image, ...option }) =>
+              image
+                ? readImage(image).pipe(Effect.map((image) => ({ ...option, image })))
+                : Effect.succeed(option),
+            );
+          const readPictures = Effect.gen(function* () {
+            const options = input.options ? yield* readOptions(input.options) : undefined;
+            const questions = input.questions
+              ? yield* Effect.forEach(input.questions, ({ image, options, ...question }) =>
+                  Effect.gen(function* () {
+                    return {
+                      ...question,
+                      ...(image ? { image: yield* readImage(image) } : {}),
+                      options: yield* readOptions(options),
+                    };
+                  }),
+                )
+              : undefined;
+            const visualArtifact = yield* ingestVisualArtifact(
+              threadId,
+              input.visualArtifact,
+              fullAccess,
+              createdFiles,
+            );
+            return { options, questions, visualArtifact };
+          });
+          // Let reads cancel, but finish the database write before deciding whether to remove new files.
+          const item = yield* Effect.uninterruptibleMask((restore) =>
+            restore(readPictures).pipe(
+              Effect.flatMap(({ options, questions, visualArtifact }) =>
+                service
+                  .addNeedsYou({
+                    threadId,
+                    title,
+                    summary,
+                    category,
+                    priority: input.priority,
+                    options,
+                    questions,
+                    dedupeKey: input.dedupeKey,
+                    allowCustomAnswer: input.allowCustomAnswer,
+                    defaultTaken: input.defaultTaken,
+                    visualArtifact,
+                  })
+                  .pipe(Effect.mapError(toQueueFailure)),
+              ),
+              Effect.onError(() =>
+                Effect.forEach(createdFiles, (path) =>
+                  FileSystem.FileSystem.pipe(
+                    Effect.flatMap((fs) => fs.remove(path, { force: true })),
+                    Effect.ignore,
+                  ),
+                ),
+              ),
+            ),
+          );
           return { item, guidance: OPEN_QUESTION_GUIDANCE };
         }),
     ),

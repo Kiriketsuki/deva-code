@@ -398,12 +398,14 @@ function StandardDigestRequest({ environmentId, item, openThread }: DigestReques
         </p>
       ) : (
         <div className="flex flex-wrap gap-2">
-          {item.questions?.length ? (
-            <QuestionForm
-              threadRef={{ environmentId, threadId: item.threadId }}
-              items={openThreadQuestions([item], item.threadId)}
-              onComplete={setState}
-            />
+          {item.questions?.length || item.options.some((option) => option.image) ? (
+            <div className="flex w-full min-w-0 flex-col gap-2">
+              <QuestionForm
+                threadRef={{ environmentId, threadId: item.threadId }}
+                items={openThreadQuestions([item], item.threadId)}
+                onComplete={setState}
+              />
+            </div>
           ) : (
             item.options.map((option) => (
               <Button

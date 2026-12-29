@@ -49,6 +49,7 @@ import {
   usePendingNewTasks,
   type PendingNewTask,
 } from "../../state/use-pending-new-tasks";
+import { openItemTargets } from "../../state/coordinatorQueues";
 import { useQueuedThreadKeys } from "../../state/use-thread-outbox";
 import { useWorkspaceState } from "../../state/workspace";
 import { useSavedEnvironmentLabels } from "../../state/use-remote-environment-registry";
@@ -211,6 +212,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
   const launchingThreads = useLaunchingThreads(threads);
   const activeNewTask = useActiveNewTask();
   const queuedThreadKeys = useQueuedThreadKeys();
+  const openItemRows = useAtomValue(openItemTargets.rows);
   const selectDetail = useSelectWorkspaceDetail();
   const { confirmDeletePendingTask } = usePendingTaskListActions((params) =>
     selectDetail({ name: "Thread", params }),
@@ -382,6 +384,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     olderSettledShelf,
     olderSettledFailed,
   } = useThreadList({
+    openItemRows,
     delegatedTasks: {
       tasksByParentKey: delegatedTasksByParentKey,
       expandedKeys: expandedDelegatedTaskKeys,

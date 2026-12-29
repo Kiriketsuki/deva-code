@@ -41,6 +41,7 @@ import {
   isThreadWorking,
 } from "@deva/client-runtime/state/thread-inbox";
 import {
+  createMemoizedSettledThreadSorter,
   deriveThreadListShelves,
   filterVisibleThreadListThreads,
   partitionThreadList,
@@ -94,6 +95,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  use,
   useSyncExternalStore,
   type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -302,7 +304,10 @@ import {
   type SidebarProviderEntry,
   type SidebarSweepAction,
 } from "./sidebar/SidebarThreadRow";
-import { coordinatorQueuesGlobal } from "~/state/coordinatorQueues";
+import {
+  coordinatorQueuesGlobal,
+  CoordinatorQueuesRuntimeContext,
+} from "~/state/coordinatorQueues";
 import { createSidebarHierarchyCueCache } from "./sidebar/sidebarHierarchyCues";
 import { SidebarDelegatedTaskRow } from "./sidebar/SidebarDelegatedTaskRow";
 import {
@@ -393,6 +398,7 @@ export const sidebarProviderEntriesAtom = Atom.make((get) => {
 // Most sidebar renders, such as each environment's reconnect, leave a row's props unchanged.
 const MemoSortableThreadRow = memo(SortableThreadRow);
 const readSidebarHierarchyCues = createSidebarHierarchyCueCache();
+const sortSettled = createMemoizedSettledThreadSorter<EnvironmentThreadShell>();
 /** Task rows nest this deep under a listed row. A deeper chain stays reachable from its own row. */
 const SIDEBAR_DELEGATED_TASK_MAX_DEPTH = 2;
 const NO_TASK_EXPANSION: ReadonlyMap<string, boolean> = new Map();
@@ -471,6 +477,7 @@ type SidebarOptimisticDrop = {
 };
 
 interface SidebarThreadPartitionInput {
+  readonly openItemRows: ReadonlySet<string>;
   readonly threads: readonly EnvironmentThreadShell[];
   readonly scopedProjectKeys: ReadonlySet<string> | null;
   /** Tasks linked environments run for a listed thread; they show under it. */
@@ -633,7 +640,9 @@ function useSidebarThreads(input: {
       ? settledTail.count
       : THREAD_LIST_SETTLED_INITIAL_COUNT;
 
+  const openItemRows = useAtomValue(use(CoordinatorQueuesRuntimeContext).groups.openItemRowsAtom);
   const partition = partitionSidebarThreads({
+    openItemRows,
     threads,
     scopedProjectKeys,
     delegatedUnderParent,
@@ -811,6 +820,8 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
   // Availability gates dragging only; sorting stays consistent across clients.
   const partition = partitionThreadList({
     threads: regrouped,
+    openItemRows: input.openItemRows,
+    sortSettled,
     now: preciseNow,
     scopedProjectKeys,
     delegatedUnderParent,

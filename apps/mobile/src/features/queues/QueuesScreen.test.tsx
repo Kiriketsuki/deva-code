@@ -14,7 +14,10 @@ import {
   type SupervisorConnectionState,
 } from "@deva/client-runtime/connection";
 import type { EnvironmentCatalogState } from "@deva/client-runtime/state/connections";
-import { setMergeGuardClockForTesting } from "@deva/client-runtime/state/merge-approval-card";
+import {
+  MERGE_ACTION_SETTLE_MS,
+  setMergeGuardClockForTesting,
+} from "@deva/client-runtime/state/merge-approval-card";
 import type { EnvironmentThreadShell } from "@deva/client-runtime/state/models";
 import { RegistryContext } from "@effect/atom-react";
 import * as Effect from "effect/Effect";
@@ -137,15 +140,17 @@ vi.mock("../../components/ui/ScreenContent", () => ({
 }));
 vi.mock("../../components/ui/SheetHeader", () => ({
   SheetHeader: (props: {
+    title: string;
     subtitle?: string;
     onClose: () => void;
     actions: { accessibilityLabel: string; onPress: () => void }[];
   }) => (
     <>
+      <header>{props.title}</header>
       {props.subtitle ? <h1>{props.subtitle}</h1> : null}
       <button type="button" aria-label="Back" onClick={props.onClose} />
       {props.actions.map((action) => (
-        <button key="action" type="button" onClick={action.onPress}>
+        <button key={action.accessibilityLabel} type="button" onClick={action.onPress}>
           {action.accessibilityLabel}
         </button>
       ))}
@@ -206,6 +211,22 @@ vi.mock("../agent-awareness/awaySheet", () => ({
     return awaySheetOpen;
   },
 }));
+vi.mock("./QuestionPicture", async () => {
+  const { useVisualVisible } = await import("./visualLoading");
+  return {
+    QuestionPicture: (props: {
+      environmentId: string;
+      pictures: readonly { image: { attachmentId: string } }[];
+      index: number;
+    }) => (
+      <figure>
+        {useVisualVisible()
+          ? `${props.environmentId}/${props.pictures[props.index]!.image.attachmentId}`
+          : "not loaded"}
+      </figure>
+    ),
+  };
+});
 vi.mock("./VisualArtifactPreview", async () => {
   const { useVisualVisible } = await import("./visualLoading");
   return {
@@ -235,9 +256,12 @@ vi.mock("../../state/coordinatorQueues", async () => {
   const { createGroupQueueAtoms } = await import("@deva/client-runtime/state/group-queues");
   const { createQueueViewAtom } = await import("../../state/queueView");
   const command = (run: unknown) => ({ run, permissionAtom: () => permission });
-  type Options = { readonly includeResolved?: boolean };
+  type Options = { readonly includeResolved?: boolean; readonly includeDecisionImages?: boolean };
   const globalSnapshotAtom = (id: EnvironmentId, options?: Options) =>
-    query(id, options?.includeResolved ? "all" : "open");
+    query(
+      id,
+      options?.includeResolved ? "all" : options?.includeDecisionImages ? "pictures" : "open",
+    );
   const threadSnapshotAtom = (id: EnvironmentId, _thread: ThreadId, options?: Options) =>
     query(id, options?.includeResolved ? "thread-all" : "thread-open");
   const coordinatorQueuesGlobal = createCoordinatorQueuesGlobalAtoms({
@@ -257,13 +281,15 @@ vi.mock("../../state/coordinatorQueues", async () => {
     queueConnectedSinceAtom: coordinatorQueuesGlobal.connectedSinceAtom,
     threadGroupNameAtom: groupQueues.groupNameAtom,
     queueViewAtom: createQueueViewAtom({
+      catalogValueAtom: Atom.make((get) => get(catalog)),
       listedEnvironmentIdsAtom: coordinatorQueuesGlobal.listedEnvironmentIdsAtom,
-      connectedSinceAtom: coordinatorQueuesGlobal.connectedSinceAtom,
+      currentSessionAtom: (id: EnvironmentId) => currentSessionAtom(id),
       groupMembershipAtom: groupQueues.membershipAtom,
       globalSnapshotAtom,
       threadSnapshotAtom,
     }),
     coordinatorQueuesEnvironment: {
+      currentSessionAtom: (id: EnvironmentId) => currentSessionAtom(id),
       globalSnapshotAtom,
       threadSnapshotAtom,
       followThreadQueue: { run: mocks.follow },
@@ -297,6 +323,12 @@ const catalog = Atom.make(
 const phase = Atom.family((_id: EnvironmentId) =>
   Atom.make<"connected" | "reconnecting">("connected").pipe(Atom.keepAlive),
 );
+const received = Atom.family((_id: EnvironmentId) =>
+  Atom.make<Pick<WeakSet<object>, "has">>({ has: () => true }).pipe(Atom.keepAlive),
+);
+const currentSessionAtom = Atom.family((id: EnvironmentId) =>
+  Atom.make((get) => (get(phase(id)) === "connected" ? get(received(id)) : null)),
+);
 const connectedSince = Atom.make(0).pipe(Atom.keepAlive);
 const connection = Atom.family((id: EnvironmentId) =>
   Atom.make((get) =>
@@ -315,7 +347,7 @@ const environments = Atom.make((get) =>
     connectionState: get(phase(id)),
   })),
 );
-type Query = "open" | "all" | "thread-open" | "thread-all";
+type Query = "open" | "pictures" | "all" | "thread-open" | "thread-all";
 type QueryResult = AsyncResult.AsyncResult<CoordinatorQueueSnapshot, Error>;
 // Every query has its own atom, so a surface that reads the wrong one fails its test.
 const queries = Atom.family((_key: string) =>
@@ -431,6 +463,7 @@ function setup(items: Items | null) {
     set("open", openItems(next), id);
     set("thread-open", openItems(next), id);
     set("all", next, id);
+    set("pictures", next, id);
     set("thread-all", next, id);
   };
   if (items) publish(items);
@@ -875,7 +908,7 @@ it("keeps the open cards and their text until the resolved items arrive", async 
   expect(screen.text()).toContain("Could not load every item from Desk.");
 });
 
-it("drops the waits of a disconnected host from the pill, the thread and the global list", async () => {
+it("drops the wait count from the pill but keeps visible waits while the host reconnects", async () => {
   using screen = setup({ waits: [wait] });
   const thread = { environmentId, threadId };
   const surfaces = (
@@ -890,8 +923,109 @@ it("drops the waits of a disconnected host from the pill, the thread and the glo
   expect(screen.text().split("CI on the branch")).toHaveLength(3);
   await act(async () => screen.registry.set(phase(environmentId), "reconnecting"));
   expect(screen.button("Waiting For, 1 wait")).toBeUndefined();
-  expect(screen.text()).not.toContain("CI on the branch");
-  expect(screen.text().split("Not connected")).toHaveLength(3);
+  expect(screen.text().split("CI on the branch")).toHaveLength(3);
+  for (const card of screen.container.querySelectorAll("section")) {
+    expect(card.textContent).toContain("Not connected");
+  }
+  expect(screen.button("Resolve")?.disabled).toBe(true);
+  expect(screen.button("Open target thread")?.disabled).toBe(false);
+});
+
+it.each([true, false])(
+  "keeps both cards and their drafts through a short loss (always on %s)",
+  async (always) => {
+    const items = { needsYou: [{ ...question, allowCustomAnswer: true }] };
+    using screen = setup(items);
+    screen.registry.set(alwaysOn, always);
+    screen.registry.set(hosts, [environmentId, otherEnvironmentId]);
+    screen.publish({ needsYou: [{ ...question, title: "Size?" }] }, otherEnvironmentId);
+    await screen.render(screenFor("needs-you"));
+    const cards = [...screen.container.querySelectorAll("section")];
+    const card = cards.find((node) => node.textContent?.includes("Colour?"))!;
+    const other = cards.find((node) => node !== card)!;
+    const action = (node: Element, label: string) =>
+      [...node.querySelectorAll("button")].find(
+        (b) => (b.getAttribute("aria-label") ?? b.textContent) === label,
+      )!;
+    const old = screen.registry.get(query(environmentId, "open"));
+    if (!AsyncResult.isSuccess(old)) throw new Error("Missing open queue");
+    await act(async () => screen.registry.set(phase(environmentId), "reconnecting"));
+    expect(screen.container.querySelector("header")?.textContent).toBe("Not connected to Desk");
+    expect(screen.container.querySelector("p")).toBeNull();
+    expect(card.textContent).toContain("Not connected");
+    expect(action(card, "Dismiss").disabled).toBe(true);
+    expect(action(other, "Dismiss").disabled).toBe(false);
+    await typeInto(screen, "Other", "Green");
+    expect(action(card, "Send answers").disabled).toBe(true);
+    const fresh = snapshot(items);
+    await act(async () => {
+      screen.registry.set(received(environmentId), new WeakSet([fresh]));
+      screen.registry.set(connectedSince, old.timestamp + 1);
+      screen.registry.set(phase(environmentId), "connected");
+    });
+    expect(action(card, "Send answers").disabled).toBe(true);
+    expect(action(card, "Dismiss").disabled).toBe(true);
+    await act(async () =>
+      screen.registry.set(
+        query(environmentId, "open"),
+        AsyncResult.success(fresh, { timestamp: old.timestamp - 1000 }),
+      ),
+    );
+    expect(field(screen, "Other")).toBe("Green");
+    expect(action(card, "Send answers").disabled).toBe(false);
+    expect(action(card, "Dismiss").disabled).toBe(false);
+    expect(card.textContent).not.toContain("Not connected");
+    expect(screen.container.querySelector("header")?.textContent).toBe("Coordinator queues");
+    expect([...screen.container.querySelectorAll("section")]).toEqual(cards);
+  },
+);
+
+it("waits for the thread query before it enables a wait or its retry", async () => {
+  using screen = setup({ waits: [{ ...wait, wakeStatus: "failed" }] });
+  await screen.render(screenFor("waiting-for", { environmentId, threadId }));
+  const old = screen.registry.get(query(environmentId, "thread-open"));
+  if (!AsyncResult.isSuccess(old)) throw new Error("Missing thread queue");
+  expect(screen.text()).not.toContain("Connected");
+  await act(async () => screen.registry.set(phase(environmentId), "reconnecting"));
+  expect(screen.button("Retry steer")?.disabled).toBe(true);
+  const fresh = { ...old.value };
+  await act(async () => {
+    screen.registry.set(received(environmentId), new WeakSet([fresh]));
+    screen.registry.set(connectedSince, old.timestamp + 1);
+    screen.registry.set(phase(environmentId), "connected");
+    screen.registry.set(
+      query(environmentId, "open"),
+      AsyncResult.success(old.value, { timestamp: old.timestamp + 2 }),
+    );
+  });
+  expect(screen.button("Retry steer")?.disabled).toBe(true);
+  expect(screen.button("Resolve")?.disabled).toBe(true);
+  await act(async () =>
+    screen.registry.set(
+      query(environmentId, "thread-open"),
+      AsyncResult.success(fresh, { timestamp: old.timestamp - 1000 }),
+    ),
+  );
+  expect(screen.button("Retry steer")?.disabled).toBe(false);
+  expect(screen.button("Resolve")?.disabled).toBe(false);
+});
+
+it("does not confirm an override after a disconnect and keeps the draft editable", async () => {
+  using screen = setup({ decisions: [decision] });
+  await screen.render(screenFor("made-decisions"));
+  await screen.press("Override & steer");
+  await screen.press("Apply override & steer");
+  await act(async () => screen.registry.set(phase(environmentId), "reconnecting"));
+  await act(async () => mocks.confirm.mock.calls[0]![0].onConfirm());
+  expect(mocks.override).not.toHaveBeenCalled();
+  expect(screen.button("Apply override & steer")?.disabled).toBe(true);
+  await typeInto(screen, "Optional override note", "Keep this");
+  await act(async () => {
+    screen.registry.set(phase(environmentId), "connected");
+    screen.publish({ decisions: [decision] });
+  });
+  expect(field(screen, "Optional override note")).toBe("Keep this");
+  expect(screen.button("Apply override & steer")?.disabled).toBe(false);
 });
 
 it("reads a thread from its own query", async () => {
@@ -1066,7 +1200,9 @@ it.each(["offline", "removed", "gone"])(
       if (state === "removed") screen.registry.set(hosts, []);
       if (state === "gone") screen.publish({ decisions: [] });
     });
-    expect(field(screen, "Optional override note")).toBeUndefined();
+    expect(field(screen, "Optional override note")).toBe(
+      state === "offline" ? "Because" : undefined,
+    );
     await screen.press("Hide resolved");
     await act(async () => {
       screen.registry.set(hosts, [environmentId]);
@@ -1385,6 +1521,7 @@ async function proposalList() {
   await screen.render(screenFor("needs-you"));
   now += 10_000;
   return Object.assign(screen, {
+    settleCard: () => (now += MERGE_ACTION_SETTLE_MS),
     [Symbol.dispose]: ((dispose) => () => {
       dispose();
       restore();
@@ -1454,7 +1591,9 @@ it("keeps the words of a change, and shows the next proposal as its own card", a
   await writeWords(screen, "More");
   expect(screen.text()).not.toContain("The helper did not get your words");
   hold(mocks.send);
+  screen.settleCard();
   await screen.press("Send to the helper");
+  expect(mocks.send).toHaveBeenCalledTimes(2);
   expect(screen.text()).toContain("You asked for a change");
   expect(screen.text()).not.toContain("The helper did not get your words");
 });
@@ -1470,6 +1609,9 @@ it("keeps unsent words on their closed card until the person sends them with the
   expect(screen.text()).toContain("The helper did not get your words:Less strict.");
   expect(screen.container.querySelector("input")!.value).toBe("Less strict.");
   hold(mocks.send);
+  await screen.press("Send to the helper");
+  expect(mocks.send).not.toHaveBeenCalled();
+  screen.settleCard();
   await screen.press("Send to the helper");
   expect(mocks.send.mock.calls[0]![1].input.items[0]).toMatchObject({
     id: "next",
@@ -1968,23 +2110,32 @@ it("keeps the merge buttons off after a lost connection until new data arrives",
   const approve = () => screen.button("Approve and merge #421 into main, shop-app");
   expect(approve()?.disabled).toBe(false);
 
-  await act(async () => screen.registry.set(phase(environmentId), "reconnecting"));
-  expect(approve()?.disabled).toBe(true);
-  expect(screen.button("Decline #421 into main, shop-app")?.disabled).toBe(true);
-  expect(screen.text()).toContain("Not connected");
+  const decline = () => screen.button("Decline #421 into main, shop-app");
+  for (let i = 0; i < 3; i++) {
+    const old = screen.registry.get(query(environmentId, "open"));
+    if (!AsyncResult.isSuccess(old)) throw new Error("Missing open queue");
+    await act(async () => screen.registry.set(phase(environmentId), "reconnecting"));
+    expect(approve()?.disabled).toBe(true);
+    expect(decline()?.disabled).toBe(true);
+    expect(screen.text()).toContain("Not connected");
 
-  // The connection starts after the saved copy arrived.
-  await act(async () => {
-    screen.registry.set(connectedSince, Number.MAX_SAFE_INTEGER);
-    screen.registry.set(phase(environmentId), "connected");
-  });
-  expect(approve()?.disabled).toBe(true);
-
-  await act(async () => {
-    screen.registry.set(connectedSince, 0);
-    screen.publish({ needsYou: [first] });
-  });
-  expect(approve()?.disabled).toBe(false);
+    const next = { ...old.value };
+    await act(async () => {
+      screen.registry.set(received(environmentId), new WeakSet([next]));
+      screen.registry.set(connectedSince, old.timestamp + (i === 2 ? 60_000 : 1));
+      screen.registry.set(phase(environmentId), "connected");
+    });
+    expect(approve()?.disabled).toBe(true);
+    expect(decline()?.disabled).toBe(true);
+    await act(async () =>
+      screen.registry.set(
+        query(environmentId, "open"),
+        AsyncResult.success(next, { timestamp: old.timestamp }),
+      ),
+    );
+    expect(approve()?.disabled).toBe(false);
+    expect(decline()?.disabled).toBe(false);
+  }
 });
 
 it("blocks taps for 500 ms when a new merge arrives above a question and keeps Merged when reply beats push (F2, F4)", async () => {
@@ -2046,4 +2197,30 @@ it("opens Merge rules for the card's machine when two machines have merge cards"
   expect(mocks.navigate).toHaveBeenCalledExactlyOnceWith("SettingsGovernance", {
     environmentId: otherEnvironmentId,
   });
+});
+
+it("shows the original options of a decision only from its own host and thread", async () => {
+  const original = {
+    ...question,
+    status: "resolved" as const,
+    options: [
+      {
+        id: "red",
+        label: "Red",
+        image: { kind: "image" as const, attachmentId: "red", mimeType: "image/png" },
+      },
+    ],
+  };
+  using screen = setup({
+    decisions: [{ ...decision, sourceNeedsYouId: question.id }],
+    needsYou: [{ ...original, threadId: ThreadId.make("elsewhere") }],
+  });
+  screen.registry.set(hosts, [environmentId, otherEnvironmentId]);
+  screen.publish({ needsYou: [original] }, otherEnvironmentId);
+  await screen.render(screenFor("made-decisions"));
+  await screen.press("Scroll to the last card");
+  expect(screen.container.querySelector("figure")).toBeNull();
+  await act(async () => screen.set("pictures", { needsYou: [original] }));
+  expect(screen.container.querySelector("figure")?.textContent).toBe("env/red");
+  expect(screen.button("Send answers")).toBeUndefined();
 });

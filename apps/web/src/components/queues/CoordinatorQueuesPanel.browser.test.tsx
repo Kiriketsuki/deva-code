@@ -24,6 +24,88 @@ import { CoordinatorQueuesPanel } from "./CoordinatorQueuesPanel";
 import { setCoordinatorQueuesSection } from "./coordinatorQueuesSectionStore";
 
 describe("CoordinatorQueuesPanel", () => {
+  it("compares pictures without changing the answer and keeps them in the decision ledger", async () => {
+    const environmentId = EnvironmentId.make("env-layout");
+    const threadId = ThreadId.make("thread-layout");
+    const threadRef = { environmentId, threadId };
+    const fixture = createFixtureSnapshot(threadId);
+    const image = (attachmentId: string) => ({
+      kind: "image" as const,
+      attachmentId,
+      mimeType: "image/png",
+    });
+    const item = {
+      ...fixture.needsYou[0]!,
+      title: "Which look for the group page?",
+      summary: "Both show the **same threads**.",
+      priority: "normal" as const,
+      category: "ui" as const,
+      allowCustomAnswer: false,
+      options: [
+        { id: "cards", label: "A: Cards", recommended: true, image: image("cards") },
+        {
+          id: "list",
+          label: "B: One list",
+          description: "**More rows** fit",
+          image: image("list"),
+        },
+      ],
+    };
+    const question = {
+      id: "layout",
+      prompt: item.title,
+      image: { ...image("overview"), alt: "Current layout" },
+      options: item.options,
+    };
+    using harness = createPanelTestHarness({
+      ...threadRef,
+      pictures: [
+        ["cards", "A: Cards"],
+        ["list", "B: One list"],
+        ["overview", item.title],
+      ],
+      snapshot: { ...fixture, needsYou: [item] },
+      resolvedSnapshot: {
+        ...fixture,
+        needsYou: [
+          {
+            ...item,
+            status: "resolved",
+            options: [],
+            questions: [question],
+            answers: [{ questionId: question.id, optionIds: ["cards"] }],
+          },
+        ],
+        decisions: [{ ...fixture.decisions[0]!, sourceNeedsYouId: item.id }],
+      },
+    });
+    await using screen = await render(
+      <RegistryContext value={harness.registry}>
+        <CoordinatorQueuesRuntimeContext value={harness.runtimeValue}>
+          <CoordinatorQueuesPanel threadRef={threadRef} />
+        </CoordinatorQueuesRuntimeContext>
+      </RegistryContext>,
+    );
+    const cards = screen.getByRole("radio", { name: /A: Cards/ });
+    await userEvent.click(cards);
+    expect(screen.getByText("same threads").element().tagName).toBe("STRONG");
+    expect(screen.getByText("More rows").element().tagName).toBe("STRONG");
+    await userEvent.click(screen.getByRole("button", { name: "Expand B: One list" }));
+    const dialog = page.getByRole("dialog");
+    await expect.element(dialog).toHaveAccessibleName("B: One list");
+    await userEvent.click(dialog.getByRole("button", { name: "Expand A: Cards" }));
+    await expect.element(dialog).toHaveAccessibleName("A: Cards");
+    await userEvent.click(dialog.getByRole("button", { name: "Close image preview" }));
+    await expect.element(cards).toBeChecked();
+    expect(harness.resolveCalls).toHaveLength(0);
+    await userEvent.click(screen.getByRole("button", { name: /Made Decisions/ }));
+    await expect.element(screen.getByRole("button", { name: "Expand B: One list" })).toBeVisible();
+    await expect.element(screen.getByRole("img", { name: "Current layout" })).toBeVisible();
+    expect(screen.getByText("More rows").element().tagName).toBe("STRONG");
+    await expect.element(cards).toBeDisabled();
+    await expect.element(cards).toBeChecked();
+  });
+
   it("renders 3 tabs with live badge counts and handles explicit batch submission with in-flight disable", async () => {
     const envId = EnvironmentId.make("env-panel-atomic");
     const threadId = ThreadId.make("thread-panel-atomic");

@@ -1,6 +1,5 @@
 import { awayDigestCount } from "@deva/client-runtime/state/away-notifications";
 import { hasConstitutionProposal } from "@deva/client-runtime/state/constitution-proposal";
-import { isQueueResultStale } from "@deva/client-runtime/state/coordinator-queues";
 import {
   hasCompleteMergeApproval,
   mergeApprovalLockKey,
@@ -9,6 +8,7 @@ import {
   type MergeApprovalNeedsYouItem,
 } from "@deva/client-runtime/state/merge-approval-card";
 import {
+  type CoordinatorQueueSnapshot,
   type EnvironmentId,
   type ThreadId,
   type AwayDigest,
@@ -21,7 +21,7 @@ import { NavigationContainerRefContext } from "@react-navigation/native";
 import * as Schema from "effect/Schema";
 import * as Notifications from "expo-notifications";
 import { useGT, useMessages, part, plural } from "gt-react-native";
-import { useContext, useEffect, useState } from "react";
+import { createContext, useContext, useEffect, useState } from "react";
 import { AppState, Linking, Platform, Pressable, View } from "react-native";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text, AppTextInput } from "../../components/ui/AppText";
@@ -31,10 +31,9 @@ import { Sheet } from "../../components/ui/Sheet";
 import { SheetScrollView } from "../../components/ui/SheetScrollView";
 import { away, selectedDigestAtom, pendingDigestsAtom } from "../../state/awayNotifications";
 import { appAtomRegistry } from "../../state/atom-registry";
-import {
-  coordinatorQueuesEnvironment as queues,
-  queueConnectedSinceAtom,
-} from "../../state/coordinatorQueues";
+import { coordinatorQueuesEnvironment as queues } from "../../state/coordinatorQueues";
+import { useStableCallback } from "../../lib/useStableCallback";
+import { isFreshResult } from "../../state/queueView";
 import { connectedEnvironmentIdsAtom } from "../../state/presentation";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { rootNavigationRef, whenRootNavigationReady } from "../../lib/rootNavigation";
@@ -44,6 +43,7 @@ import {
   MergeApprovalNeedsYouCard,
   type MergeApprovalActionFeedback,
 } from "../queues/MergeApprovalNeedsYouCard";
+import { DecisionPictures, QuestionHistory } from "../queues/QuestionHistory";
 import { VisualArtifactPreview } from "../queues/VisualArtifactPreview";
 import { VisualLoadingContext, makeSheetVisual } from "../queues/visualLoading";
 import { AgentText } from "../threads/AgentText";
@@ -118,6 +118,7 @@ export function AwayNotificationsHost({ navigate }: { navigate: (href: string) =
         <DigestSheet
           key={next.key}
           environmentId={next.environmentId}
+          offline={next.offline}
           digest={next.digest}
           navigate={navigate}
         />
@@ -189,13 +190,14 @@ function CardSheet({ target, close }: { target: typeof AwayCardTarget.Type; clos
     queues.threadSnapshotAtom(target.environmentId, target.threadId, { includeResolved: true }),
   );
   const snapshot = result._tag === "Success" ? result.value : null;
+  const session = useAtomValue(queues.currentSessionAtom(target.environmentId));
   // oxlint-disable-next-line deva/no-unreasoned-state-sync -- Releases connection-lost locks when a fresh snapshot arrives in the alert sheet.
   useEffect(() => {
-    if (snapshot === null) return;
+    if (snapshot === null || !session?.has(snapshot)) return;
     syncMergeApprovalsWithSnapshot(registry, target.environmentId, snapshot, {
       threadId: target.threadId,
     });
-  }, [registry, target.environmentId, target.threadId, snapshot]);
+  }, [registry, target.environmentId, target.threadId, snapshot, session]);
   const item = snapshot?.needsYou.find((request) => request.id === target.needsYouId) ?? null;
   const openMergeRules = () => {
     close();
@@ -222,6 +224,7 @@ function CardSheet({ target, close }: { target: typeof AwayCardTarget.Type; clos
           <VisualLoadingContext value={sheetVisual}>
             <RequestCard
               item={item}
+              offline={!isFreshResult(result, session)}
               environmentId={target.environmentId}
               openThread={close}
               openMergeRules={openMergeRules}
@@ -239,22 +242,31 @@ function CardSheet({ target, close }: { target: typeof AwayCardTarget.Type; clos
   );
 }
 
+// A digest records the moment the person returned. A later copy can still describe a closed card.
+const DigestQueue = createContext<CoordinatorQueueSnapshot | null>(null);
+
 const sections = ["needsYou", "decisions", "readyForReview", "blockedOrFailed"] as const;
 function DigestSheet({
   environmentId,
   digest,
+  offline,
   navigate,
 }: {
   environmentId: EnvironmentId;
   digest: AwayDigest;
+  offline: boolean;
   navigate: (href: string) => void;
 }) {
   const gt = useGT();
   const m = useMessages();
   const allowed = useAtomValue(away.ack.permissionAtom(environmentId));
+  const session = useAtomValue(queues.currentSessionAtom(environmentId));
+  const queue = useAtomValue(queues.globalSnapshotAtom(environmentId));
+  const current =
+    !offline && queue._tag === "Success" && session?.has(queue.value) ? queue.value : null;
   const ack = useAtomCommand(away.ack);
   const [pending, setPending] = useState(false);
-  const [sheetVisual] = useState(makeSheetVisual);
+  const [sheetVisual] = useState(() => makeSheetVisual(true));
   const [notice, setNotice] = useState<{
     readonly message: string;
     readonly description?: string;
@@ -275,6 +287,7 @@ function DigestSheet({
     }
   };
   const markReviewed = async () => {
+    if (offline || !allowed || pending) return;
     setPending(true);
     const result = await ack({ environmentId, input: { digestId: digest.digestId } });
     if (result._tag === "Success") later();
@@ -291,8 +304,8 @@ function DigestSheet({
   };
   const duration = formatDuration(Date.parse(digest.windowEnd) - Date.parse(digest.windowStart), m);
   const count = awayDigestCount(digest);
-  return (
-    <Sheet title={gt`While you were away`} onClose={later}>
+  const content = (
+    <Sheet title={offline ? gt`Not connected` : gt`While you were away`} onClose={later}>
       <SheetScrollView
         onScrollBeginDrag={sheetVisual.onDrag}
         keyboardShouldPersistTaps="handled"
@@ -320,6 +333,7 @@ function DigestSheet({
                           <RequestCard
                             environmentId={environmentId}
                             item={item}
+                            offline={current === null}
                             openThread={() => openThread(item.threadId)}
                             openMergeRules={openMergeRules}
                             onMergeResult={(feedback) =>
@@ -330,7 +344,9 @@ function DigestSheet({
                       ))
                     : section === "decisions"
                       ? group.decisions.map((item) => (
-                          <DecisionCard key={item.id} item={item} environmentId={environmentId} />
+                          <VisualLoadingContext key={item.id} value={sheetVisual}>
+                            <DecisionCard item={item} environmentId={environmentId} />
+                          </VisualLoadingContext>
                         ))
                       : group[section].map((item) => (
                           <Button
@@ -365,7 +381,7 @@ function DigestSheet({
           <Button
             label={gt`Mark all reviewed`}
             tone="primary"
-            disabled={!allowed}
+            disabled={!allowed || offline}
             loading={pending}
             onPress={() => void markReviewed()}
           />
@@ -373,9 +389,11 @@ function DigestSheet({
       </SheetScrollView>
     </Sheet>
   );
+  return <DigestQueue value={current}>{content}</DigestQueue>;
 }
 
 type RequestCardProps = {
+  offline: boolean;
   item: AwayDigestGroup["needsYou"][number];
   environmentId: EnvironmentId;
   openThread: () => void;
@@ -414,14 +432,17 @@ function MergeRequestCard({
     queues.threadSnapshotAtom(environmentId, item.threadId, { includeResolved: true }),
   );
   const snapshot = result._tag === "Success" ? result.value : null;
+  const session = useAtomValue(queues.currentSessionAtom(environmentId));
   // oxlint-disable-next-line deva/no-unreasoned-state-sync -- Syncs live thread snapshots in the digest so disconnects release and closed cards update.
   useEffect(() => {
-    if (snapshot === null) return;
+    if (snapshot === null || !session?.has(snapshot)) return;
     syncMergeApprovalsWithSnapshot(registry, environmentId, snapshot, { threadId: item.threadId });
-  }, [registry, environmentId, item.threadId, snapshot]);
+  }, [registry, environmentId, item.threadId, snapshot, session]);
 
-  const connectedSince = useAtomValue(queueConnectedSinceAtom(environmentId));
-  const liveItem = snapshot?.needsYou.find((candidate) => candidate.id === item.id) ?? item;
+  // The digest is historical. A fresh list can omit a card that closed while we were away.
+  const current = snapshot?.needsYou.find((candidate) => candidate.id === item.id);
+  const fresh = isFreshResult(result, session);
+  const liveItem = current ?? item;
   const key = mergeApprovalLockKey(environmentId, item.mergeApproval.approvalId);
   const recorded = outcomes.get(key);
   const closedOutcome =
@@ -435,8 +456,8 @@ function MergeRequestCard({
       <MergeApprovalNeedsYouCard
         environmentId={environmentId}
         item={liveItem}
-        offline={isQueueResultStale(result, connectedSince)}
-        closedOutcome={closedOutcome}
+        offline={!fresh}
+        closedOutcome={closedOutcome ?? (fresh && !current ? "closed" : null)}
         closedCause={closedOutcome === "not_merged" ? (recorded?.cause ?? null) : null}
         dismissible={false}
         onOpenPullRequest={(url) => {
@@ -450,13 +471,39 @@ function MergeRequestCard({
   );
 }
 
-function StandardRequestCard({ item, environmentId, openThread, closed }: RequestCardProps) {
+// Place the warning on the card edge so it cannot move actions below it.
+function CardWarning({ message }: { message: string }) {
+  return (
+    <Text
+      numberOfLines={1}
+      textRole="caption"
+      className="absolute -top-2 right-4 rounded-full bg-grouped-card px-1.5 text-foreground-secondary"
+    >
+      {message}
+    </Text>
+  );
+}
+
+function StandardRequestCard({
+  item: original,
+  environmentId,
+  openThread,
+  closed: alreadyClosed,
+  offline,
+}: RequestCardProps) {
   const gt = useGT();
+  const current = useContext(DigestQueue);
+  const live = current?.needsYou.find((request) => request.id === original.id);
+  const item = live ?? original;
+  const form = item.questions?.length || item.options.some((option) => option.image);
+  // The paged form reads its own queue and keeps its delivery receipt after closure.
+  const closed = alreadyClosed ?? (current !== null && !form && live?.status !== "open");
   const allowed = useAtomValue(queues.resolveNeedsYou.permissionAtom(environmentId));
   const resolve = useAtomCommand(queues.resolveNeedsYou);
   const [state, setState] = useState<"open" | "pending" | "answered">("open");
   const [note, setNote] = useState("");
   const answer = async (chosenOptionId?: string) => {
+    if (disabled || offline) return;
     setState("pending");
     const result = await resolve({
       environmentId,
@@ -474,14 +521,14 @@ function StandardRequestCard({ item, environmentId, openThread, closed }: Reques
   return (
     <View className="gap-2 rounded-2xl bg-grouped-card p-4">
       <Text className="font-t3-medium text-foreground">{agentPlainText(item.title)}</Text>
-      {!(answerable && item.questions?.length) ? (
+      {!(answerable && form) ? (
         <SheetSummary
           summary={item.summary}
           thread={{ environmentId, threadId: item.threadId }}
           surface="--color-grouped-card"
         />
       ) : null}
-      {item.visualArtifact && !(answerable && item.questions?.length) ? (
+      {item.visualArtifact && !(answerable && form) ? (
         <VisualArtifactPreview
           environmentId={environmentId}
           threadId={item.threadId}
@@ -490,20 +537,26 @@ function StandardRequestCard({ item, environmentId, openThread, closed }: Reques
         />
       ) : null}
       {closed || state === "answered" ? (
-        <Text className="text-foreground">
-          {state === "answered" ? gt`Answered` : gt`This request is closed.`}
-        </Text>
-      ) : item.questions?.length ? (
+        <>
+          <QuestionHistory item={item} environmentId={environmentId} />
+          <Text className="text-foreground">
+            {state === "answered" ? gt`Answered` : gt`This request is closed.`}
+          </Text>
+        </>
+      ) : form ? (
         <ThreadQuestionsCard
           environmentId={environmentId}
           threadId={item.threadId}
+          offline={offline}
           requestId={item.id}
           sheetSummary={item.summary}
           maxHeight={380}
+          pictureMaxHeight={470}
           onInputFocusChange={() => {}}
         />
       ) : (
         <>
+          {offline ? <CardWarning message={gt`Not connected`} /> : null}
           <View className="flex-row flex-wrap gap-2">
             {item.options.map((option) => (
               <Button
@@ -511,7 +564,7 @@ function StandardRequestCard({ item, environmentId, openThread, closed }: Reques
                 label={option.label}
                 size="compact"
                 tone={option.tone === "danger" ? "danger" : "secondary"}
-                disabled={disabled}
+                disabled={disabled || offline}
                 onPress={() => void answer(option.id)}
               />
             ))}
@@ -527,7 +580,7 @@ function StandardRequestCard({ item, environmentId, openThread, closed }: Reques
               />
               <Button
                 size="compact"
-                disabled={disabled || !note.trim()}
+                disabled={disabled || offline || !note.trim()}
                 label={gt`Send answer`}
                 onPress={() => void answer()}
               />
@@ -548,14 +601,19 @@ function DecisionCard({
   environmentId: EnvironmentId;
 }) {
   const gt = useGT();
+  const current = useContext(DigestQueue);
+  const offline = current === null;
+  const changed =
+    current !== null &&
+    !current.decisions.some((live) => live.id === item.id && live.version === item.version);
   const allowed = useAtomValue(queues.overrideDecision.permissionAtom(environmentId));
   const override = useAtomCommand(queues.overrideDecision);
   const [choice, setChoice] = useState<string | null>(null);
   const [state, setState] = useState<"open" | "pending" | "saved">("open");
   const disabled = !allowed || state === "pending";
-  const apply = async () => {
+  const apply = useStableCallback(async () => {
     const overrideChoice = choice?.trim();
-    if (!overrideChoice || disabled) return;
+    if (!overrideChoice || disabled || offline || changed) return;
     setState("pending");
     const result = await override({
       environmentId,
@@ -563,7 +621,7 @@ function DecisionCard({
     });
     setState(result._tag === "Success" ? "saved" : "open");
     if (result._tag === "Failure") Dialog.alert(gt`Could not override this decision.`);
-  };
+  });
   const confirm = () => {
     if (item.reversible) void apply();
     else
@@ -578,18 +636,22 @@ function DecisionCard({
     <View className="gap-2 rounded-2xl bg-grouped-card p-4">
       <Text className="font-t3-medium text-foreground">{agentPlainText(item.title)}</Text>
       <Text className="text-foreground">{item.chosenOption}</Text>
+      {state !== "saved" && (offline || changed) ? (
+        <CardWarning message={offline ? gt`Not connected` : gt`Decision changed`} />
+      ) : null}
       <AgentText
         look="rationale"
         value={item.rationale}
         thread={{ environmentId, threadId: item.threadId }}
       />
+      <DecisionPictures environmentId={environmentId} decision={item} />
       {state === "saved" ? (
         <Text className="text-foreground">{gt`Decision overridden and steered`}</Text>
       ) : choice === null ? (
         <Button
           label={gt`Override`}
           size="compact"
-          disabled={disabled}
+          disabled={disabled || offline || changed}
           onPress={() => setChoice("")}
         />
       ) : (
@@ -606,7 +668,7 @@ function DecisionCard({
               label={gt`Apply override & steer`}
               tone="primary"
               size="compact"
-              disabled={disabled || !choice.trim()}
+              disabled={disabled || offline || changed || !choice.trim()}
               onPress={confirm}
             />
             <Button

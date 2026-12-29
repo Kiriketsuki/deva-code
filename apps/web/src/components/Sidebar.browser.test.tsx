@@ -1787,6 +1787,50 @@ describe("sidebar Rails + Focus", () => {
   const checkedEntry = () =>
     document.querySelector<HTMLElement>('[data-sidebar-focus-index] [aria-current="true"]');
 
+  it("mounts only the row menus a user reaches, including after Escape restores All", async () => {
+    const { screen, row, stack } = await renderGroupedSidebar(3, { fill: 8 });
+    await using _stack = stack;
+    // Base UI assigns each mounted menu trigger an id to link its popup.
+    const triggers = () =>
+      screen.container.querySelectorAll(
+        '[data-thread-item] [aria-haspopup="menu"][id], [data-group-item] [aria-haspopup="menu"][id]',
+      );
+    const snooze = () =>
+      row("other-2")?.querySelector<HTMLButtonElement>('[aria-label="Snooze thread"]');
+    await expect.poll(snooze).toBeTruthy();
+    expect(triggers()).toHaveLength(0);
+
+    // An assistive click can reach an offscreen action without a pointer or Tab first.
+    snooze()!.click();
+    await expect.element(page.getByRole("menu")).toBeVisible();
+    expect(triggers()).toHaveLength(1);
+    await userEvent.keyboard("{Escape}");
+    await expect.poll(() => document.activeElement).toBe(snooze());
+
+    await userEvent.click(
+      page.getByRole("button", { name: "Focus Group 1 with a long descriptive name" }),
+    );
+    await expect.poll(() => row("other-2")).toBeNull();
+    checkedEntry()!.focus();
+    await userEvent.keyboard("{Escape}");
+    await expect.poll(snooze).toBeTruthy();
+    expect(triggers()).toHaveLength(0);
+    const actions = page.getByRole("button", {
+      name: "Group actions for Group 1 with a long descriptive name",
+    });
+    actions.element().focus();
+    await userEvent.keyboard("{ArrowDown}");
+    await expect.element(page.getByRole("menu")).toBeVisible();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(actions).toHaveFocus();
+    const first = page.getByRole("button", {
+      name: "Group actions for Group 2 with a long descriptive name",
+    });
+    await userEvent.click(first);
+    await expect.element(page.getByRole("menu")).toBeVisible();
+    await userEvent.keyboard("{Escape}");
+  });
+
   it("focuses a group from its heading by keyboard, shows the group once, and Escape restores All", async () => {
     const { screen, row, stack } = await renderGroupedSidebar(2);
     await using _stack = stack;
@@ -2836,8 +2880,7 @@ describe("sidebar thread group queues", () => {
     };
   }
 
-  // The root group holds a listed subagent and a sub-group. Settled and unlisted threads do not
-  // count on a heading (issue 248), but the global queues still count them.
+  // The settled thread counts on the heading while its question brings it back into the group.
   const groupThreads = [
     shell("root-lead", ROOT),
     shell("root-subagent", null, {
@@ -2861,7 +2904,7 @@ describe("sidebar thread group queues", () => {
         question("ny-root", "root-lead", "Root question", status("ny-root")),
         question("ny-subagent", "root-subagent", "Subagent question", status("ny-subagent")),
         question("ny-sub", "sub-worker", "Sub question", status("ny-sub")),
-        question("ny-settled", "root-settled", "Settled question"),
+        question("ny-settled", "root-settled", "Settled question", status("ny-settled")),
         question("ny-other", "other-worker", "Other question"),
         question("ny-loose", "loose-worker", "Loose question"),
         question("ny-idle", "idle-subagent", "Idle subagent question"),
@@ -2989,6 +3032,51 @@ describe("sidebar thread group queues", () => {
     return { screen, harness, toggle, count, indicator, stack: stack.move() };
   }
 
+  it("shows a side chat question on its parent and leaves an independent fork alone", async () => {
+    const parent = shell("report", null, { title: "Prepare the report" });
+    const fork = {
+      parentThreadId: parent.id,
+      rootThreadId: parent.id,
+      relationshipToParent: "fork" as const,
+    };
+    const { screen, harness, stack } = await renderQueueSidebar({
+      desktop: true,
+      width: 340,
+      threads: [
+        parent,
+        shell("side", null, { lineage: { ...fork, sideChat: true } }),
+        shell("notes", null, { title: "Project notes", lineage: fork }),
+        shell("layout", null, { title: "Review the layout", settledOverride: "settled" }),
+      ],
+      snapshot: queueSnapshot({
+        sequence: 1,
+        needsYou: [
+          question("one", "side", "Which section goes first?"),
+          question("two", "layout", "Which layout?"),
+        ],
+      }),
+    });
+    await using _stack = stack;
+    const row = (id: string) => screen.container.querySelector(`[data-thread-item$="${id}"]`);
+    await expect.poll(() => row("report")?.textContent).toContain("Needs you");
+    expect(row("layout")?.textContent).toContain("Needs you");
+    expect(row("side")).toBeNull();
+    await act(() =>
+      harness.publish(
+        queueSnapshot({ sequence: 2, needsYou: [question("three", "notes", "Which notes?")] }),
+      ),
+    );
+    await expect.poll(() => row("report")?.textContent).not.toContain("Needs you");
+    expect(row("notes")?.textContent).toContain("Needs you");
+    // Earlier tests may leave the Settled shelf expanded.
+    expect(
+      screen.container.querySelector(
+        '[data-thread-item$=":layout"]:not([data-sidebar-section="settled"])',
+      ),
+    ).toBeNull();
+    expect(row("layout")?.textContent ?? "").not.toContain("Needs you");
+  });
+
   it("counts a closed group, its sub-groups and live answers, and hides a zero count", async () => {
     const { harness, toggle, count, stack } = await renderQueueSidebar({
       threads: groupThreads,
@@ -2996,7 +3084,7 @@ describe("sidebar thread group queues", () => {
     });
     await using _stack = stack;
 
-    await expect.poll(() => count(ROOT.id, "needs-you")?.textContent).toBe("3");
+    await expect.poll(() => count(ROOT.id, "needs-you")?.textContent).toBe("4");
     expect(count(ROOT.id, "waiting-for")?.textContent).toBe("1");
     expect(count(SUB.id, "needs-you")?.textContent).toBe("1");
     expect(count(SUB.id, "waiting-for")?.textContent).toBe("1");
@@ -3004,28 +3092,30 @@ describe("sidebar thread group queues", () => {
     expect(toggle(QUIET.id)).not.toBeNull();
     expect(count(QUIET.id, "needs-you")).toBeNull();
     expect(count(QUIET.id, "waiting-for")).toBeNull();
-    // The idle subagent and the settled thread count only in the global queues (issue 248).
+    // The missing idle subagent counts only in the global queues (issue 248).
     expect(harness.registry.get(harness.runtimeValue.global.globalCountsAtom).openNeedsYou).toBe(7);
 
     await expect
-      .element(page.getByRole("button", { name: `${LONG_NAME}, Needs You, 3 items need you` }))
+      .element(page.getByRole("button", { name: `${LONG_NAME}, Needs You, 4 items need you` }))
       .toBeVisible();
     await expect
       .element(page.getByRole("button", { name: `${LONG_NAME}, Waiting For, 1 wait` }))
       .toBeVisible();
-    expect(toggle(ROOT.id)?.textContent).toContain("Needs You, 3 items need you");
+    expect(toggle(ROOT.id)?.textContent).toContain("Needs You, 4 items need you");
     expect(toggle(ROOT.id)?.textContent).toContain("Waiting For, 1 wait");
     expect(toggle(QUIET.id)?.textContent).not.toContain("Needs You");
 
     await userEvent.click(toggle(ROOT.id)!);
     await expect.element(toggle(ROOT.id)!).toHaveAttribute("aria-expanded", "false");
-    expect(count(ROOT.id, "needs-you")?.textContent).toBe("3");
+    expect(count(ROOT.id, "needs-you")?.textContent).toBe("4");
     expect(count(ROOT.id, "needs-you")?.dataset.urgent).toBe("true");
     expect(count(ROOT.id, "waiting-for")?.dataset.urgent).toBe("false");
 
-    await act(() => harness.publish(groupItems(2, new Set(["ny-root"]))));
+    await act(() => harness.publish(groupItems(2, new Set(["ny-root", "ny-settled"]))));
     await expect.poll(() => count(ROOT.id, "needs-you")?.textContent).toBe("2");
-    await act(() => harness.publish(groupItems(3, new Set(["ny-root", "ny-subagent"]))));
+    await act(() =>
+      harness.publish(groupItems(3, new Set(["ny-root", "ny-settled", "ny-subagent"]))),
+    );
     await expect.poll(() => count(ROOT.id, "needs-you")?.textContent).toBe("1");
     // The closed heading draws its one open card in the destructive red, the waits stay muted.
     const probe = document.createElement("span");
@@ -3035,7 +3125,9 @@ describe("sidebar thread group queues", () => {
     probe.remove();
     expect(getComputedStyle(count(ROOT.id, "needs-you")!).backgroundColor).toBe(red);
     expect(getComputedStyle(count(ROOT.id, "waiting-for")!).backgroundColor).not.toBe(red);
-    await act(() => harness.publish(groupItems(4, new Set(["ny-root", "ny-subagent", "ny-sub"]))));
+    await act(() =>
+      harness.publish(groupItems(4, new Set(["ny-root", "ny-settled", "ny-subagent", "ny-sub"]))),
+    );
     await expect.poll(() => count(ROOT.id, "needs-you")).toBeNull();
     expect(count(ROOT.id, "waiting-for")?.textContent).toBe("1");
     expect(toggle(ROOT.id)?.textContent).not.toContain("Needs You");
@@ -3047,7 +3139,7 @@ describe("sidebar thread group queues", () => {
       snapshot: groupItems(1),
     });
     await using _stack = stack;
-    await expect.poll(() => count(ROOT.id, "needs-you")?.textContent).toBe("3");
+    await expect.poll(() => count(ROOT.id, "needs-you")?.textContent).toBe("4");
 
     await userEvent.click(count(ROOT.id, "needs-you")!);
     const dialog = page.getByRole("dialog");
@@ -3060,14 +3152,10 @@ describe("sidebar thread group queues", () => {
     await expect
       .element(dialog.getByRole("button", { name: /^Needs You/ }))
       .toHaveAttribute("aria-pressed", "true");
+    await expect.element(dialog.getByText("Settled question").first()).toBeVisible();
     await expect.element(dialog.getByText("Subagent question").first()).toBeVisible();
     await expect.element(dialog.getByText("Sub question").first()).toBeVisible();
-    for (const hidden of [
-      "Other question",
-      "Loose question",
-      "Idle subagent question",
-      "Settled question",
-    ]) {
+    for (const hidden of ["Other question", "Loose question", "Idle subagent question"]) {
       expect(dialog.getByText(hidden).elements()).toHaveLength(0);
     }
 
@@ -3124,7 +3212,7 @@ describe("sidebar thread group queues", () => {
       desktop: true,
     });
     await using _stack = stack;
-    await expect.poll(() => count(ROOT.id, "needs-you")?.textContent).toBe("3");
+    await expect.poll(() => count(ROOT.id, "needs-you")?.textContent).toBe("4");
     const heading = toggle(ROOT.id)!.closest("li")!;
     expect(heading.querySelector('[data-testid="sidebar-group-focus-button"]')).not.toBeNull();
     const frame = screen.container.querySelector<HTMLElement>('div[style*="width: 208px"]')!;

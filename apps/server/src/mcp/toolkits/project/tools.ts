@@ -236,7 +236,7 @@ const ThreadLaunchTool = Tool.make("deva_thread_launch", {
     notifyOnCompletion: Schema.optional(
       Schema.Boolean.annotate({
         description:
-          "Wake you once when its first run ends, only to act on its result. Best effort.",
+          "Local children report when their work ends. Request a first-run notice for other launches.",
       }),
     ),
     parentThreadId: Schema.optional(Schema.NullOr(ThreadId)).annotateKey({

@@ -1021,7 +1021,7 @@ describe("real blocked merge paths and verdict parity with 05ee999e175", () => {
       mustNotMatch: /few seconds|Retry the merge later/i,
     },
     {
-      name: "unstable mergeable state opens approval",
+      name: "conflicting check reports still need approval",
       preset: { preset: "autonomous" },
       edit: (forge) => {
         forge.pr = { ...forge.pr, mergeableState: "unstable" };
@@ -1030,7 +1030,8 @@ describe("real blocked merge paths and verdict parity with 05ee999e175", () => {
       expectedMerges: 0,
       expectedApprovals: 1,
       expectedCode: "pr_not_mergeable",
-      mustMatch: /as unstable instead of clean.*The user approves or declines this merge/,
+      mustMatch: /CI checks passing.*has not passed.*The user approves or declines this merge/,
+      mustNotMatch: /unstable|instead of clean/i,
     },
   ];
 

@@ -47,6 +47,7 @@ import { SettingsSection } from "./components/SettingsSection";
 import { AddClaudeAccount, ClaudeAccount } from "./ClaudeAccounts";
 import { DeepSeekHarnessAccount } from "./DeepSeekHarnessAccount";
 import { CLAUDE_DRIVER } from "./claude-accounts";
+import { ProviderUpdates } from "./ProviderUpdates";
 import { ProviderEnvironments } from "./ProviderEnvironments";
 import { useSettingsEnvironmentFilter, type SettingsTarget } from "./settings-environment-filter";
 
@@ -66,6 +67,7 @@ export function SettingsProviderAccountsRouteScreen() {
       contentContainerClassName="gap-6 px-5 pt-4"
       contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 18) + 18 }}
     >
+      <ProviderUpdates permitted={permittedEnvironments} />
       {selectedTargets.length === 0 ? (
         <Text className="text-foreground-muted">
           <T>Select a connected environment.</T>

@@ -177,6 +177,7 @@ function CoordinatorQueuesPanelView(props: {
           ) : (
             <MadeDecisionsTab
               items={merged.decisions}
+              sources={merged.needsYou}
               showThreadLink={isGlobal}
               onOpenThread={openThread}
             />
@@ -200,7 +201,11 @@ function ThreadCoordinatorQueuesPanel(props: {
     queues.threadSnapshotAtom(
       props.threadRef.environmentId,
       props.threadRef.threadId,
-      showResolved ? { includeResolved: true } : undefined,
+      showResolved
+        ? { includeResolved: true }
+        : activeTab === "made-decisions"
+          ? { includeDecisionImages: true }
+          : undefined,
     ),
   );
   const { environmentId } = props.threadRef;
@@ -234,7 +239,11 @@ function GlobalCoordinatorQueuesPanel(props: {
   const [showResolved, setShowResolved] = useState(false);
   const [activeTab, setActiveTab] = useState<CoordinatorQueuesTab>(props.initialTab ?? "needs-you");
   const snapshots = useAtomValue(
-    showResolved ? queuesGlobal.globalSnapshotsWithResolvedAtom : queuesGlobal.globalSnapshotsAtom,
+    showResolved
+      ? queuesGlobal.globalSnapshotsWithResolvedAtom
+      : activeTab === "made-decisions"
+        ? queuesGlobal.globalDecisionSnapshotsAtom
+        : queuesGlobal.globalSnapshotsAtom,
   );
   // The heading counts read this membership too, so the sheet lists exactly what they count.
   const membership = useAtomValue(

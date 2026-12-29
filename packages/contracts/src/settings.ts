@@ -30,7 +30,7 @@ import {
   TrimmedNonEmptyString,
   TrimmedString,
 } from "./baseSchemas.ts";
-import { GovernanceRoleId, RoleDefinition } from "./governanceRoles.ts";
+import { GovernanceRoleId, RoleDefinition, RoleDefinitionId } from "./governanceRoles.ts";
 import { canonicalJsonDigest } from "./canonicalDigest.ts";
 import { UsageLimitSourceId } from "./usageLimitSourceId.ts";
 import { UsageModelFilter } from "./usage.ts";
@@ -2324,6 +2324,10 @@ export const ServerSettingsPatch = Schema.Struct({
   workflowsEnabled: Schema.optionalKey(Schema.Boolean),
   threadRoleDefaultPrompts: Schema.optionalKey(ThreadRoleDefaultPrompts),
   threadCustomRoles: Schema.optionalKey(Schema.Array(RoleDefinition)),
+  /** Takes precedence over the list that clients include for older servers. */
+  setThreadCustomRoles: Schema.optionalKey(
+    Schema.Record(RoleDefinitionId, Schema.NullOr(RoleDefinition)),
+  ),
   governanceMainAutoMergePaused: Schema.optionalKey(Schema.Boolean),
   governanceLocalShellGuardEnabled: Schema.optionalKey(Schema.Boolean),
   workflowSkippedRunsKept: Schema.optionalKey(WorkflowSkippedRunsKept),

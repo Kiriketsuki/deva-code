@@ -2,6 +2,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, expect, it } from "@effect/vitest";
 import {
+  type CoordinatorNeedsYouItem,
   EnvironmentId,
   ProjectId,
   ProviderInstanceId,
@@ -408,6 +409,50 @@ it.effect("refuses local HTML and image file paths from non-full-access threads"
     );
     assert.isTrue(imagePathOutcome.isFailure);
     expect(imagePathOutcome.result).toMatchObject({ code: "capability_denied" });
+    const nested = yield* callTool(
+      "deva_needs_you",
+      {
+        action: "add",
+        title: "Layout",
+        summary: "Choose one.",
+        category: "ui",
+        questions: [
+          {
+            id: "layout",
+            prompt: "Which layout?",
+            options: [{ id: "list", label: "List", image: "sample.png" }],
+          },
+        ],
+      },
+      scope,
+    );
+    expect(nested.result).toMatchObject({ code: "capability_denied" });
+    const tooMany = yield* callTool(
+      "deva_needs_you",
+      {
+        action: "add",
+        category: "ui",
+        title: "Layout",
+        summary: "Choose one.",
+        questions: [
+          {
+            id: "layout",
+            prompt: "Which layout?",
+            image: "sample.png",
+            options: Array.from({ length: 20 }, (_, i) => ({
+              id: String(i),
+              label: String(i),
+              image: "sample.png",
+            })),
+          },
+        ],
+      },
+      scope,
+    );
+    expect(tooMany.result).toMatchObject({
+      code: "invalid_request",
+      message: expect.stringContaining("20"),
+    });
   }).pipe(Effect.provide(makeTestLayer())),
 );
 
@@ -524,6 +569,25 @@ it.effect(
       assert.isFalse(resolvedWait.isFailure);
       expect(resolvedWait.result).toMatchObject({ wait: { id: waitId, status: "resolved" } });
 
+      const tempDir = yield* fs.makeTempDirectory({ prefix: "t3-coord-img-" });
+      const imgPath = path.join(tempDir, "preview.png");
+      yield* fs.writeFile(imgPath, TINY_PNG);
+      const rejected = yield* callTool(
+        "deva_needs_you",
+        {
+          action: "add",
+          category: "ui",
+          title: "Layout",
+          summary: "Choose one.",
+          options: [
+            { id: "first", label: "Cards", image: imgPath },
+            { id: "second", label: "List", image: path.join(tempDir, "absent.png") },
+          ],
+        },
+        scope,
+      );
+      assert.isTrue(rejected.isFailure);
+      assert.isEmpty(yield* fs.readDirectory(config.attachmentsDir));
       const ny = yield* callTool(
         "deva_needs_you",
         {
@@ -531,16 +595,18 @@ it.effect(
           title: "API shape",
           dedupeKey: "api shape",
           summary: "REST or RPC?",
-          category: "architecture",
+          category: "ui",
           options: [
-            { id: "rpc", label: "WS RPC" },
+            { id: "rpc", label: "WS RPC", image: imgPath },
             { id: "rest", label: "REST" },
           ],
         },
         scope,
       );
       assert.isFalse(ny.isFailure);
-      const nyId = (ny.result as { readonly item: { readonly id: string } }).item.id;
+      const { id: nyId, options } = (ny.result as { item: CoordinatorNeedsYouItem }).item;
+      expect(options[0]?.image).toMatchObject({ kind: "image", mimeType: "image/png", width: 1 });
+      const attachmentId = options[0]!.image!.attachmentId;
       const update = yield* callTool(
         "deva_needs_you",
         {
@@ -550,15 +616,32 @@ it.effect(
           category: "architecture",
           dedupeKey: "api shape",
           questions: [
-            { id: "protocol", prompt: "Protocol?", options: [{ id: "rpc", label: "RPC" }] },
+            {
+              id: "protocol",
+              prompt: "Protocol?",
+              image: imgPath,
+              options: [{ id: "rpc", label: "RPC", image: attachmentId }],
+            },
           ],
         },
         scope,
       );
       expect(update.result).toMatchObject({
-        item: { id: nyId, revision: 2, status: "open", questions: [{ id: "protocol" }] },
+        item: {
+          id: nyId,
+          revision: 2,
+          status: "open",
+          questions: [
+            {
+              id: "protocol",
+              image: { kind: "image", width: 1 },
+              options: [{ image: { kind: "image", attachmentId, mimeType: "image/png" } }],
+            },
+          ],
+        },
         guidance: expect.stringMatching(/never repeat/i),
       });
+      expect(JSON.stringify(update.result)).not.toContain(imgPath);
       const openItems = yield* callTool(
         "deva_needs_you",
         { action: "list", status: "open" },
@@ -578,10 +661,6 @@ it.effect(
 
       const nyList = yield* callTool("deva_needs_you", { action: "list", status: "open" }, scope);
       expect(nyList.result).toEqual({ items: [] });
-
-      const tempDir = yield* fs.makeTempDirectory({ prefix: "t3-coord-img-" });
-      const imgPath = path.join(tempDir, "preview.png");
-      yield* fs.writeFile(imgPath, TINY_PNG);
 
       const loggedDecision = yield* callTool(
         "deva_decision",

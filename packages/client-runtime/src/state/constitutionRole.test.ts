@@ -102,11 +102,21 @@ describe("Constitution role", () => {
 
   it.each([
     ["review", { threadDoc: "My rules" }, "Review"],
-    ["default", { customRoleId: "missing" }, "missing"],
+    ["default", { customRoleId: "missing" }, "Deleted role"],
     ["default", { threadRole: "none" }, null],
     ["default", { threadRole: "reviewer" }, "Reviewer"],
   ] as const)("shows the composer role for %s with %j", (id, input, label) => {
     expect(composerRoleLabel(roles[id], input, true, DEFAULT_SERVER_SETTINGS, mSource)).toBe(label);
+  });
+
+  it("distinguishes missing settings from a deleted role in a running thread", () => {
+    const current = { customRoleId: "sample-1234" };
+    expect(composerRoleLabel(roles.default, current, false, null, mSource)).toBe(
+      "Role unavailable",
+    );
+    expect(composerRoleLabel(roles.default, current, false, DEFAULT_SERVER_SETTINGS, mSource)).toBe(
+      "Deleted role",
+    );
   });
 
   it("gives a new thread the role of its template and keeps the fields of the draft", () => {

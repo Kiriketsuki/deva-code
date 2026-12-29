@@ -510,11 +510,27 @@ it.effect.each(["sqlite"] as const)(
           ],
         },
       });
+      const sql = yield* SqlClient.SqlClient;
+      const picture = (n: number) => ({
+        image: {
+          attachmentId: `thread-completion-reads-0b9f6c1${n}-3c1d-4f7a-9d2e-5a6b7c8d9e0f-png`,
+        },
+      });
+      yield* sql`
+        INSERT INTO coordinator_needs_you_items
+          (item_id, thread_id, title, summary, category, priority, options_json, questions_json, status, created_at, updated_at)
+        VALUES ('card', ${threadId}, 'Layout', '', 'ui', 'normal', ${JSON.stringify([picture(1)])},
+          ${JSON.stringify([{ ...picture(2), options: [picture(3), picture(1), { image: { attachmentId: "foreign" } }] }])},
+          'dismissed', '2026-01-01', '2026-01-01')
+      `;
       assert.deepEqual((yield* store.getThreadAttachmentIds(threadId)).toSorted(), [
         "answer-document",
         "answer-image",
         "attachment:old",
         "message-file",
+        picture(1).image.attachmentId,
+        picture(2).image.attachmentId,
+        picture(3).image.attachmentId,
         renderAttachmentId,
       ]);
     }).pipe(Effect.provide(layerDatabase)),

@@ -242,7 +242,17 @@ const make = Effect.gen(function* () {
       if (autonomous) {
         // The plan gives no required checks, so every current check must still pass.
         const result = evaluateCurrentChecks(checks, protection.requiredCheckNames);
-        return planLimited && result.passed
+        if (!result.passed) {
+          return { ...result, reason: `"CI checks passing" is on. ${result.reason}` };
+        }
+        // The PR and its checks come from separate reads. Keep both rules strict if they disagree.
+        if (grant.requireCleanMergeable && pr.mergeableState === "unstable") {
+          return failed(
+            "first_run_green_checks",
+            renderMergeBlockCause("pr_not_mergeable", { state: pr.mergeableState }),
+          );
+        }
+        return planLimited
           ? {
               ...result,
               reason: `${PLAN_LIMIT_NOTE} The gate used the checks on this commit. ${result.reason}`,

@@ -64,6 +64,14 @@ Restart `vp run dev --share` and open its printed pairing URL once per browser p
 - `apps/web` uses real Chromium (`*.browser.test.{ts,tsx}`) for DOM/React tests and Node for `*.test.ts`.
 - `vp run check` runs `effect-tsgo vp check` across the workspace (format, lint, type checks, Effect rules). Stock `vp lint` and `vp check` fail on the `effecttsgo` plugin.
 
+## Releases
+
+Run `gh workflow run build-platforms.yml --ref main -f publish_release=true -f build_android=true` to publish.
+Never publish by hand. The workflow checks migration order and uploads all files to a draft before publication.
+If a run fails, check the release and tag before you retry.
+Fix the cause and dispatch again. The workflow replaces an incomplete draft.
+If the version is public or its tag points to another commit, use a new version.
+
 ## Desktop Artifacts
 
 Unsigned local builds write to `release/`:

@@ -1,5 +1,6 @@
 import {
   formatTemplateTitleWithPrefix,
+  singleLineThreadTitle,
   resolveTemplateTitlePrefix,
   titleHasPrefix,
   resolveEffectiveEnvironmentTemplate,
@@ -237,7 +238,7 @@ const make = Effect.gen(function* () {
         modelSelection: settings.textGenerationModelSelection,
         projectId: projection.thread.projectId,
       });
-      const generatedTitle = result.title.trim();
+      const generatedTitle = singleLineThreadTitle(result.title);
       if (generatedTitle === "New thread") return { status: "unchanged" as const };
       const template = resolveEffectiveEnvironmentTemplate(
         rawSettings,

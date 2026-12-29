@@ -3,8 +3,7 @@
   "templateRef": "v0.1.1",
   "modules": [
     "branching=legacy-action",
-    "hierarchy",
-    "release"
+    "hierarchy"
   ],
   "files": {
     ".github/actions/sanitize-branch-name/action.yml": {
@@ -22,20 +21,10 @@
       "class": "owned",
       "sha256": "07d10008f77c9249b649b5474a35e40c6180f066b7e5a779a619b537d3bd1b31"
     },
-    ".github/workflows/release.yml": {
-      "module": "release",
-      "class": "owned",
-      "sha256": "7d23f56033b3ea27db8724292e52250fd499ea33a51701184b8db140f58e735e"
-    },
     ".github/workflows/ste-lint.yml": {
       "module": "steLint",
       "class": "owned",
       "sha256": "30e189febab364712e8b876968592e2217e0c3f6938815a9131df8ee429c4d9a"
-    },
-    "cliff.toml": {
-      "module": "release",
-      "class": "seeded",
-      "seedSha256": "343af6d3dc586e8ba30261feac34fb28b494f8a81a11fcfbb351f8e09443c6d6"
     },
     "hierarchy.json": {
       "module": "hierarchy",

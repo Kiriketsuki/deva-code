@@ -1,5 +1,7 @@
 import {
   computePromptSourceHash,
+  coordinatorPromptHistory,
+  GOVERNANCE_ROLE_DEFAULT_PROMPTS,
   hasActiveThreadConstitution,
   IsoDateTime,
   MainMergeGrant,
@@ -106,12 +108,43 @@ function decodeOptionalJson<A>(
   return json === null ? undefined : Option.getOrUndefined(decode(json));
 }
 
+const oldPrompts = (role: "owner" | "orch") =>
+  new Map(
+    coordinatorPromptHistory(role)
+      .slice(0, -1)
+      .map((text) => [computePromptSourceHash(text), text]),
+  );
+
+const shipped = { owner: oldPrompts("owner"), orch: oldPrompts("orch") };
+
+function previousPrompt(role: string, hash: string) {
+  return role === "owner" || role === "orch" ? shipped[role].get(hash) : undefined;
+}
+
+export function canRefreshCoordinatorPrompt(current: ThreadConstitution) {
+  return (
+    current.customRoleId === undefined &&
+    current.promptSnapshot !== GOVERNANCE_ROLE_DEFAULT_PROMPTS[current.threadRole] &&
+    previousPrompt(current.threadRole, current.promptSourceHash) === current.promptSnapshot
+  );
+}
+
+// The source column holds the current digest and, until a manual edit, one prior
+// digest for undo. Neither the wire hash nor the provider instructions include it.
+export function storedPromptSource(current: ThreadConstitution) {
+  return current.previousDefaultPrompt === undefined
+    ? current.promptSourceHash
+    : current.promptSourceHash + ":" + computePromptSourceHash(current.previousDefaultPrompt);
+}
+
 export function decodeConstitutionRow(
   threadId: ThreadId,
   row: ThreadConstitutionRow,
 ): ThreadConstitution {
   const customRoleId = decodeStoredCustomRoleId(row.custom_role_id);
   const ownerScope = decodeOptionalJson(row.owner_scope_json, decodeOwnerScope);
+  const [promptSourceHash = "", previous] = row.prompt_source_hash.split(":");
+  const previousDefaultPrompt = previous && previousPrompt(row.thread_role, previous);
   return {
     threadId,
     ...pairingFromRow(row),
@@ -126,7 +159,8 @@ export function decodeConstitutionRow(
     mainMergeGrant: decodeOptionalJson(row.main_merge_grant_json, decodeGrant) ?? null,
     promptSnapshot: row.prompt_snapshot,
     promptRevision: nonNegative(row.prompt_revision),
-    promptSourceHash: row.prompt_source_hash,
+    promptSourceHash,
+    ...(previousDefaultPrompt ? { previousDefaultPrompt } : {}),
     threadDoc: row.thread_doc,
     revision: nonNegative(row.revision),
     updatedAt: IsoDateTime.make(row.updated_at),
@@ -252,6 +286,10 @@ export function applyConstitutionInput(
       ? NonNegativeInt.make(current.promptRevision + 1)
       : current.promptRevision,
     promptSourceHash,
+    previousDefaultPrompt:
+      promptChanged || roleChanged || customRoleId !== current.customRoleId
+        ? undefined
+        : current.previousDefaultPrompt,
     threadDoc: input.threadDoc ?? current.threadDoc,
     revision: NonNegativeInt.make(current.revision + 1),
     updatedAt: IsoDateTime.make(stamp.updatedAt),
@@ -267,6 +305,7 @@ export function syncConstitutionDefaultPrompt(
   const promptSnapshot = resolveRolePromptSource(current.threadRole, current.customRoleId, sources);
   return {
     ...current,
+    previousDefaultPrompt: undefined,
     promptSnapshot,
     promptRevision:
       promptSnapshot === current.promptSnapshot

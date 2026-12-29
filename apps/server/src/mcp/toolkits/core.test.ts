@@ -41,6 +41,7 @@ import * as TestClock from "effect/testing/TestClock";
 import { McpSchema, McpServer } from "effect/ai";
 
 import * as McpToolkitSupport from "../../../testkit/McpToolkitSupport.ts";
+import { makeMessage, messageUpdatedEvent } from "../../../testkit/PersistenceFixtures.ts";
 import { governanceFailure } from "./thread/handlers.ts";
 import * as AssetSigner from "../../assets/AssetSigner.ts";
 import * as ServerConfig from "../../config.ts";
@@ -1633,6 +1634,7 @@ const makeSettleBusHarness = () => {
         args: Record<string, unknown>,
       ) => Effect.Effect<McpSchema.CallToolResult, never>;
       readonly flush: Effect.Effect<void>;
+      readonly systemWakes: (targetId: ThreadId) => Effect.Effect<ReadonlyArray<string>>;
       readonly settleWakes: (targetId: ThreadId) => Effect.Effect<ReadonlyArray<string>>;
       readonly settleSelf: (ordinal: number) => Effect.Effect<void>;
     }) => Effect.Effect<A, E, R>,
@@ -1674,18 +1676,18 @@ const makeSettleBusHarness = () => {
           yield* TestClock.adjust(Duration.millis(300));
           yield* bus.drain;
         }).pipe(Effect.orDie);
-        const settleWakes = (targetId: ThreadId) =>
+        const systemWakes = (targetId: ThreadId) =>
           threads.getThreadRecords(targetId, ["messages"]).pipe(
             Effect.map(({ messages }) =>
               messages
-                .filter(
-                  (message) =>
-                    message.envelope?.origin === "system_event" &&
-                    message.text.includes("[thread.settled]"),
-                )
+                .filter((message) => message.envelope?.origin === "system_event")
                 .map((message) => message.text),
             ),
             Effect.orDie,
+          );
+        const settleWakes = (targetId: ThreadId) =>
+          systemWakes(targetId).pipe(
+            Effect.map((texts) => texts.filter((text) => text.includes("[thread.settled]"))),
           );
         const settleSelf = (ordinal: number) =>
           Effect.gen(function* () {
@@ -1736,6 +1738,13 @@ const makeSettleBusHarness = () => {
             yield* eventSink.write({
               commandId: CommandId.make(`cmd:mcp-settle-self-end:${ordinal}`),
               events: [
+                messageUpdatedEvent(
+                  `event:mcp-settle-answer:${ordinal}`,
+                  makeMessage(childId, MessageId.make(`msg:mcp-settle-answer:${ordinal}`), endAt, {
+                    runId,
+                    text: "All checks passed.",
+                  }),
+                ),
                 {
                   id: EventId.make(`event:mcp-settle-self-end:${ordinal}`),
                   type: "run.updated",
@@ -1755,6 +1764,7 @@ const makeSettleBusHarness = () => {
           childShell,
           organize,
           flush,
+          systemWakes,
           settleWakes,
           settleSelf,
         });
@@ -1853,25 +1863,31 @@ it.effect(
     ),
 );
 
-it.effect(
-  "still notifies the parent when a child settles itself through deva_thread_organize",
-  () =>
-    makeSettleBusHarness().run(({ parentId, childId, flush, settleWakes, settleSelf }) =>
-      Effect.gen(function* () {
-        const bus = yield* OrchestrationEventBus.OrchestrationEventBus;
-        yield* bus.start();
+it.effect("delivers one result when a child settles itself through deva_thread_organize", () =>
+  makeSettleBusHarness().run(({ parentId, childId, flush, systemWakes, settleSelf }) =>
+    Effect.gen(function* () {
+      const bus = yield* OrchestrationEventBus.OrchestrationEventBus;
+      yield* bus.start();
 
-        yield* settleSelf(1);
-        yield* flush;
-
-        expect(yield* settleWakes(parentId)).toHaveLength(1);
-        expect((yield* settleWakes(parentId))[0]).toContain(childId);
-      }),
-    ),
+      yield* settleSelf(1);
+      yield* flush;
+      expect(yield* systemWakes(parentId)).toHaveLength(0);
+      yield* TestClock.adjust(Duration.minutes(3));
+      yield* flush;
+      const results = yield* systemWakes(parentId);
+      expect(results).toHaveLength(1);
+      expect(results[0]).toContain(childId);
+      expect(results[0]).toContain("completed.\n\nAll checks passed.");
+      expect(results[0]).not.toContain("[thread.settled]");
+      yield* TestClock.adjust(Duration.minutes(3));
+      yield* flush;
+      expect(yield* systemWakes(parentId)).toEqual(results);
+    }),
+  ),
 );
 
 it.effect("ignores a spoofed settledByThreadId sent by a WebSocket client command", () =>
-  makeSettleBusHarness().run(({ parentId, childId, flush, settleWakes }) =>
+  makeSettleBusHarness().run(({ parentId, childId, flush, systemWakes }) =>
     Effect.gen(function* () {
       const bus = yield* OrchestrationEventBus.OrchestrationEventBus;
       const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -1895,13 +1911,18 @@ it.effect("ignores a spoofed settledByThreadId sent by a WebSocket client comman
       yield* orchestrator.dispatch(sanitized);
       yield* flush;
 
-      expect(yield* settleWakes(parentId)).toHaveLength(1);
+      const wakes = yield* systemWakes(parentId);
+      expect(wakes).toHaveLength(1);
+      expect(wakes[0]).toContain("[thread.settled]");
+      yield* TestClock.adjust(Duration.minutes(6));
+      yield* flush;
+      expect(yield* systemWakes(parentId)).toEqual(wakes);
     }),
   ),
 );
 
 it.effect("delivers an old stored thread.settled event with no settledByThreadId as before", () =>
-  makeSettleBusHarness().run(({ parentId, childId, childShell, flush, settleWakes }) =>
+  makeSettleBusHarness().run(({ parentId, childId, childShell, flush, systemWakes }) =>
     Effect.gen(function* () {
       const bus = yield* OrchestrationEventBus.OrchestrationEventBus;
       const sql = yield* SqlClient.SqlClient;
@@ -1933,7 +1954,12 @@ it.effect("delivers an old stored thread.settled event with no settledByThreadId
       yield* bus.start();
       yield* flush;
 
-      expect(yield* settleWakes(parentId)).toHaveLength(1);
+      const wakes = yield* systemWakes(parentId);
+      expect(wakes).toHaveLength(1);
+      expect(wakes[0]).toContain("[thread.settled]");
+      yield* TestClock.adjust(Duration.minutes(6));
+      yield* flush;
+      expect(yield* systemWakes(parentId)).toEqual(wakes);
     }),
   ),
 );

@@ -14,17 +14,41 @@ export const GOVERNANCE_ROLE_IDS = [
 export const GovernanceRoleId = Schema.Literals(GOVERNANCE_ROLE_IDS);
 export type GovernanceRoleId = typeof GovernanceRoleId.Type;
 
+const coordinatorBase = {
+  owner:
+    "You are the standing entry point and accountable Owner for this product, repo, or sub-product. Split work into issues, direct Orchs and workers, coordinate peer-to-peer with sibling Owners, merge integration PRs under your policy, and respect the enforced main merge gate.",
+  orch: "You coordinate workers for your stakeholder Owners. Dispatch tasks, review child PRs, merge them into the integration branch if your merge mode allows, and report to every stakeholder Owner.",
+};
+const queueGuidance =
+  " Keep deva_wait, deva_needs_you and deva_decision current. Omit CHANGED:, WAITING ON: and NEEDS YOU: status footers from chat.";
+const groupGuidance =
+  " When groups are available, launch distinct workstreams and batches in nested sub-groups (depth 3 maximum). Use deva_thread_launch group with nestUnderCurrentGroup: true or parentGroupId. Move existing threads atomically with deva_thread_group threadIds.";
+const settlement =
+  " The server settles a finished child after one quiet hour, except an Owner or an Orch";
+const settlementGuidance = settlement + ", and a note in your next turn names the rest.";
 const coordinatorGuidance =
-  " Give each child the goal, reason, hard limits and expected result. Share facts and risks the child cannot see. Omit optional steps, files and designs, even as suggestions. The child chooses how. You steer and verify. The server settles a finished child after one quiet hour, except an Owner or an Orch, and a note in your next turn names the rest. When groups are available, launch distinct workstreams and batches in nested sub-groups (depth 3 maximum). Use deva_thread_launch group with nestUnderCurrentGroup: true or parentGroupId. Move existing threads atomically with deva_thread_group threadIds.";
+  queueGuidance +
+  " Give each child the goal, reason, hard limits and expected result. Share facts and risks the child cannot see. Omit optional steps, files and designs, even as suggestions. The child chooses how. You steer and verify." +
+  settlementGuidance +
+  groupGuidance;
+
+/** Append a version for each change. Existing threads need every earlier text for matching and undo. */
+export function coordinatorPromptHistory(role: "owner" | "orch") {
+  const base = coordinatorBase[role];
+  return [
+    base,
+    base + groupGuidance,
+    base + queueGuidance + groupGuidance,
+    base + queueGuidance + settlement + "." + groupGuidance,
+    base + queueGuidance + settlementGuidance + groupGuidance,
+    base + coordinatorGuidance,
+  ];
+}
 
 export const GOVERNANCE_ROLE_DEFAULT_PROMPTS: Readonly<Record<GovernanceRoleId, string>> = {
   none: "",
-  owner:
-    "You are the standing entry point and accountable Owner for this product, repo, or sub-product. Split work into issues, direct Orchs and workers, coordinate peer-to-peer with sibling Owners, merge integration PRs under your policy, and respect the enforced main merge gate. Keep deva_wait, deva_needs_you and deva_decision current. Omit CHANGED:, WAITING ON: and NEEDS YOU: status footers from chat." +
-    coordinatorGuidance,
-  orch:
-    "You coordinate workers for your stakeholder Owners. Dispatch tasks, review child PRs, merge them into the integration branch if your merge mode allows, and report to every stakeholder Owner. Keep deva_wait, deva_needs_you and deva_decision current. Omit CHANGED:, WAITING ON: and NEEDS YOU: status footers from chat." +
-    coordinatorGuidance,
+  owner: coordinatorPromptHistory("owner").at(-1)!,
+  orch: coordinatorPromptHistory("orch").at(-1)!,
   worker:
     "You build one scoped task on your own branch. Open a PR against the base you were given, make checks pass, and report back. Do not merge.",
   answerer:

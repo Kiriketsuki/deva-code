@@ -140,6 +140,72 @@ function strictSecretReferencePaths(
 }
 
 it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings", (it) => {
+  const first = {
+    id: "first",
+    name: "First",
+    baseRole: "owner",
+    deny: ["merge"],
+    prompt: "",
+  } as const;
+  const second = { ...first, id: "2", name: "Second", deny: ["spawn"] } as const;
+
+  it.effect("keeps both roles when two clients add to the same empty list", () =>
+    Effect.gen(function* () {
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      for (const role of [first, second]) {
+        const patch = yield* decodeServerSettingsPatch({
+          threadCustomRoles: [role],
+          setThreadCustomRoles: { [role.id]: role },
+        });
+        yield* service.updateSettings(patch);
+      }
+      assert.deepEqual((yield* service.getSettings).threadCustomRoles, [first, second]);
+    }).pipe(Effect.provide(layerServerSettings())),
+  );
+
+  it.effect("keeps an edit and a deletion from the same role list in either order", () =>
+    Effect.gen(function* () {
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      const last = { ...first, id: "last" };
+      const edited = { ...first, deny: ["write"] } as const;
+      const change = yield* decodeServerSettingsPatch({
+        threadCustomRoles: [edited, second, last],
+        setThreadCustomRoles: { first: edited },
+      });
+      const remove = yield* decodeServerSettingsPatch({
+        threadCustomRoles: [first, last],
+        setThreadCustomRoles: { [second.id]: null },
+      });
+      for (const patches of [
+        [change, remove],
+        [remove, change],
+      ]) {
+        yield* service.updateSettings({ threadCustomRoles: [first, second, last] });
+        for (const patch of patches) yield* service.updateSettings(patch);
+        assert.deepEqual((yield* service.getSettings).threadCustomRoles, [edited, last]);
+      }
+    }).pipe(Effect.provide(layerServerSettings())),
+  );
+
+  it.effect("refuses a direct deletion of a role that only the policy supplies", () =>
+    Effect.gen(function* () {
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      const patch = yield* decodeServerSettingsPatch({ setThreadCustomRoles: { first: null } });
+      const refused = yield* service.updateSettings(patch).pipe(Effect.flip);
+      assert.equal(refused.operation, "write-managed-setting");
+      assert.equal(refused.managedSetting, "threadCustomRoles");
+      assert.deepEqual((yield* service.getSettings).threadCustomRoles, [first]);
+    }).pipe(
+      Effect.provide(
+        layerServerSettings({
+          schemaVersion: 1,
+          organization: "sample-org",
+          settings: { threadCustomRoles: { value: [first], locked: true } },
+        }),
+      ),
+    ),
+  );
+
   it.effect("persists and revokes one Codex tool approval without losing another", () =>
     Effect.gen(function* () {
       const service = yield* ServerSettingsModule.ServerSettingsService;

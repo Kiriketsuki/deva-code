@@ -123,8 +123,13 @@ export function constitutionRoleLabel(
   const name =
     current?.customRoleName ??
     findCustomRoleDefinition(settings, custom)?.name ??
-    custom ??
-    (matches ? template.name : ROLE_LABELS[id] ? m(ROLE_LABELS[id]) : id);
+    (custom
+      ? m(settings ? msg("Deleted role") : msg("Role unavailable"))
+      : matches
+        ? template.name
+        : ROLE_LABELS[id]
+          ? m(ROLE_LABELS[id])
+          : id);
   return { matches, name };
 }
 

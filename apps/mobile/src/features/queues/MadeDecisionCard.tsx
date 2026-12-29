@@ -12,8 +12,10 @@ import { AppText as Text, AppTextInput } from "../../components/ui/AppText";
 import * as Dialog from "../../components/ui/Dialog";
 import { PillAction } from "../../components/ui/PillAction";
 import { coordinatorQueuesEnvironment as queues } from "../../state/coordinatorQueues";
+import { useStableCallback } from "../../lib/useStableCallback";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { AgentText } from "../threads/AgentText";
+import { DecisionPictures } from "./QuestionHistory";
 import { QueueBadge, QueueCard, QueueSteerStatus, type OpenQueueThread } from "./QueueCard";
 import { useQueueCommand } from "./useQueueCommand";
 import { VisualArtifactPreview } from "./VisualArtifactPreview";
@@ -33,7 +35,9 @@ let lastDraftId = 0;
 const nextDraftId = () => ++lastDraftId;
 
 export function MadeDecisionCard(props: {
+  readonly offline: boolean;
   readonly entry: ScopedCoordinatorDecisionItem;
+  readonly showResolved: boolean;
   readonly onOpenThread: OpenQueueThread | null;
   /** The screen owns the draft, so the text survives when the card leaves the list. */
   readonly draft: OverrideDraft | null;
@@ -59,7 +63,8 @@ export function MadeDecisionCard(props: {
   const editable = canOverride && !locked;
   const changed = draft !== null && draft.version !== item.version && !locked;
 
-  const apply = async (read: OverrideDraft) => {
+  const apply = useStableCallback(async (read: OverrideDraft) => {
+    if (props.offline || !editable || draft !== read) return;
     const note = read.note.trim();
     // The guard can refuse a second tap. That tap must not touch the draft of the first one.
     let started = false;
@@ -95,7 +100,7 @@ export function MadeDecisionCard(props: {
       .finally(() => {
         if (started) props.onDraftSettled(read, saved);
       });
-  };
+  });
   const requestApply = (read: OverrideDraft) => {
     if (item.reversible) {
       void apply(read);
@@ -112,6 +117,7 @@ export function MadeDecisionCard(props: {
 
   return (
     <QueueCard
+      offline={props.offline}
       thread={scopeThreadRef(environmentId, item.threadId)}
       onOpenThread={props.onOpenThread}
       title={item.title}
@@ -158,6 +164,13 @@ export function MadeDecisionCard(props: {
           artifact={item.visualArtifact}
         />
       ) : null}
+      {item.sourceNeedsYouId ? (
+        <DecisionPictures
+          environmentId={environmentId}
+          decision={item}
+          showResolved={props.showResolved}
+        />
+      ) : null}
       {item.overrideChoice !== null ? (
         <View className="rounded-xl bg-subtle px-3 py-2">
           <Text textRole="footnote" className="font-t3-medium">
@@ -174,7 +187,7 @@ export function MadeDecisionCard(props: {
         <View className="flex-row">
           <PillAction
             label={gt`Override & steer`}
-            disabled={!editable}
+            disabled={props.offline || !editable}
             onPress={() =>
               onDraftChange({
                 id: nextDraftId(),
@@ -235,7 +248,7 @@ export function MadeDecisionCard(props: {
             <PillAction
               primary
               label={gt`Apply override & steer`}
-              disabled={!editable || changed || choice.length === 0}
+              disabled={props.offline || !editable || changed || choice.length === 0}
               onPress={() => requestApply(draft)}
             />
           </View>
@@ -245,7 +258,7 @@ export function MadeDecisionCard(props: {
         status={item.steerStatus}
         error={item.steerError}
         allowRetry={allowRetry}
-        pending={pending}
+        pending={pending || props.offline}
         sign={sign}
         onRetry={() => void retry()}
       />

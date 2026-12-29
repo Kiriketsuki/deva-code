@@ -750,6 +750,10 @@ export function titleHasPrefix(title: string, prefix: string) {
   );
 }
 
+export function singleLineThreadTitle(title: string) {
+  return /[\r\n\u2028\u2029]/.test(title) ? title.replace(/\s+/g, " ").trim() : title.trim();
+}
+
 export function formatTemplateTitleWithPrefix(title: string, prefix: string | undefined) {
   const text = title.trim();
   const clean = prefix?.trim();

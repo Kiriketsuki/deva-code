@@ -20,7 +20,7 @@ import {
   syncMergeApprovalsWithSnapshot,
   type MergeApprovalNeedsYouItem,
 } from "@deva/client-runtime/state/merge-approval-card";
-import { isQueueResultStale } from "@deva/client-runtime/state/coordinator-queues";
+import { isFreshResult } from "../../state/queueView";
 import {
   actOnMainMerge,
   mainMergeRequestsAtom,
@@ -44,10 +44,7 @@ import { View } from "react-native";
 
 import { Toast } from "../../components/ui/Toast";
 import { useNavigateToPullRequest } from "../../native/useOpenPullRequest";
-import {
-  coordinatorQueuesEnvironment,
-  queueConnectedSinceAtom,
-} from "../../state/coordinatorQueues";
+import { coordinatorQueuesEnvironment } from "../../state/coordinatorQueues";
 import { readThreadShell } from "../../state/entities";
 import { threadConstitutionEnvironment } from "../../state/threadConstitution";
 import { threadGovernanceEnvironment } from "../../state/threadGovernance";
@@ -145,8 +142,8 @@ export function GovernanceMergeApprovalCard({
 
   const snapshotResult = useAtomValue(queues.threadSnapshotAtom(environmentId, threadId));
   const snapshot = AsyncResult.isSuccess(snapshotResult) ? snapshotResult.value : null;
-  const connectedSince = useAtomValue(queueConnectedSinceAtom(environmentId));
-  const offline = isQueueResultStale(snapshotResult, connectedSince);
+  const session = useAtomValue(queues.currentSessionAtom(environmentId));
+  const offline = !isFreshResult(snapshotResult, session);
   const closedNotices = useAtomValue(mergeApprovalClosedNoticesAtom);
   const legacyApproved = useAtomValue(legacyApprovedUnmergedAtom);
   const outcomes = useAtomValue(mergeApprovalOutcomesAtom);
@@ -157,7 +154,13 @@ export function GovernanceMergeApprovalCard({
 
   const [legacyAtom] = useState(() =>
     isOwner
-      ? mainMergeRequestsAtom(environmentId, threadId, governance, constitution)
+      ? mainMergeRequestsAtom(
+          environmentId,
+          threadId,
+          governance,
+          constitution,
+          queues.currentSessionAtom(environmentId),
+        )
       : EMPTY_APPROVALS_ATOM,
   );
   const legacyRequests = useAtomValue(legacyAtom);
@@ -179,7 +182,7 @@ export function GovernanceMergeApprovalCard({
 
   // oxlint-disable-next-line deva/no-unreasoned-state-sync -- Syncs fresh snapshots into lock release, outcome cleanup, and refused-card notices.
   useEffect(() => {
-    if (snapshot === null) return;
+    if (offline || snapshot === null) return;
     syncMergeApprovalsWithSnapshot(registry, environmentId, snapshot, { threadId });
     const currentOutcomes = registry.get(mergeApprovalOutcomesAtom);
 
@@ -209,7 +212,7 @@ export function GovernanceMergeApprovalCard({
       }
     }
     prevOpenItemsRef.current = openNow;
-  }, [registry, environmentId, threadId, snapshot]);
+  }, [registry, environmentId, threadId, snapshot, offline]);
 
   const snapshotOpenItems: ReadonlyArray<MergeApprovalNeedsYouItem> =
     snapshot === null
@@ -298,7 +301,9 @@ export function GovernanceMergeApprovalCard({
       : NO_RESOLVED_SNAPSHOT_ATOM,
   );
   const resolvedSnapshot =
-    hasThreadNotices && AsyncResult.isSuccess(resolvedSnapshotResult)
+    hasThreadNotices &&
+    AsyncResult.isSuccess(resolvedSnapshotResult) &&
+    session?.has(resolvedSnapshotResult.value)
       ? resolvedSnapshotResult.value
       : null;
 
@@ -418,7 +423,7 @@ export function GovernanceMergeApprovalCard({
           key={approval.id}
           environmentId={environmentId}
           item={item}
-          offline={offline}
+          offline={offline || !session?.has(legacyRequests)}
           queues={queues}
           layoutGuard={listGuard}
           onOpenPullRequest={(url) => openPr(url, item.projectId)}

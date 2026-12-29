@@ -32,6 +32,8 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { useRemoteConnections } from "../../state/use-remote-environment-registry";
 import { ConnectionEnvironmentRow } from "../connection/ConnectionEnvironmentRow";
 import { EnvironmentRoutesSection } from "./EnvironmentRoutesSection";
+import { EnvironmentIdentity } from "./EnvironmentIdentity";
+import { EnvironmentAccess } from "./EnvironmentAccess";
 import { OutdatedServerUpdateSection } from "./OutdatedServerUpdateSection";
 import { ListActionRow as SettingsActionRow } from "../../components/ui/ListActionRow";
 import { SettingsScreen } from "./components/SettingsScreen";
@@ -209,6 +211,7 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
   return (
     <SettingsScreen title={environment?.environmentLabel ?? gt`Environment`}>
       <ScreenScrollView
+        keyboardShouldPersistTaps="handled"
         contentInsetAdjustmentBehavior="automatic"
         className="flex-1"
         contentContainerClassName="gap-6 px-5 pt-4"
@@ -231,6 +234,11 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
                 onSetPinned={connections.onSetEnvironmentPinned}
                 onUpdate={connections.onUpdateEnvironment}
               />
+              <EnvironmentIdentity
+                environmentId={environmentId}
+                connected={connected}
+                config={config}
+              />
               <SettingsSwitchRow
                 icon="pin"
                 label={gt({ context: "verb, keep the environment at the top" })`Pin`}
@@ -247,6 +255,12 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
               onAddRoute={() =>
                 navigation.navigate("SettingsEnvironmentNew", { routeFor: environmentId })
               }
+            />
+            <EnvironmentAccess
+              environmentId={environmentId}
+              label={environment.environmentLabel}
+              connected={connected && !outdated}
+              config={config}
             />
             {outdated ? (
               <OutdatedServerUpdateSection

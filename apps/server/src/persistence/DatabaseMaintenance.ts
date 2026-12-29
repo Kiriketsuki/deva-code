@@ -393,6 +393,10 @@ const make = Effect.gen(function* () {
           yield* onStep("vacuum");
           // VACUUM is required to enable incremental auto_vacuum on existing databases.
           yield* sql`PRAGMA auto_vacuum = INCREMENTAL`;
+          yield* sql`
+            DELETE FROM orchestration_v2_projection_metadata
+            WHERE projection_name = ${ProjectionMaintenance.TURN_ITEMS_COMPRESSED_THROUGH}
+          `;
           yield* sql`VACUUM`;
           yield* onStep("rebuild-search");
           yield* rebuildMessageSearch(sql);

@@ -10,6 +10,7 @@ import {
   PullRequestOperationError,
   ProviderInstanceId,
   RunId,
+  SourceControlProviderKind,
   ThreadId,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2Run,
@@ -17,6 +18,7 @@ import {
   type PullRequestState,
 } from "@deva/contracts";
 import { withoutNeedsYouAnswerMarks } from "@deva/shared/needsYouAnswer";
+import { PullRequestProviderError } from "@deva/source-control-core/server/PullRequestProvider";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -483,6 +485,25 @@ it.effect(
         "png",
         new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
       );
+      const image = { kind: "image" as const, attachmentId: ownPngId, mimeType: "image/png" };
+      const layout = {
+        title: "Layout",
+        summary: "Choose one.",
+        category: "ui" as const,
+        questions: [
+          {
+            id: "layout",
+            prompt: "Which layout?",
+            options: [{ id: "list", label: "List", image }],
+          },
+        ],
+      };
+      const foreign = yield* service
+        .addNeedsYou({ ...layout, threadId: otherThreadId })
+        .pipe(Effect.flip);
+      assert.strictEqual(foreign._tag, "CoordinatorQueueValidationError");
+      const illustrated = yield* service.addNeedsYou({ ...layout, threadId });
+      assert.deepEqual(illustrated.questions, layout.questions);
       const wrongExt = yield* service
         .addNeedsYou({
           threadId,
@@ -510,6 +531,36 @@ it.effect(
       if (created.visualArtifact?.kind === "html") {
         assert.strictEqual(created.visualArtifact.attachmentId, ownHtmlId);
       }
+      const { decisions } = yield* service.answerNeedsYouBatch({
+        maker: { kind: "user" },
+        threadId,
+        steerThread: false,
+        items: [
+          { id: illustrated.id, answers: [{ questionId: "layout", optionIds: ["list"] }] },
+          {
+            id: created.id,
+            answers: [{ questionId: created.id, optionIds: [], customText: "Compact" }],
+          },
+        ],
+      });
+      const pictured = { threadId, includeDecisionImages: true };
+      assert.isEmpty((yield* service.getSnapshot({ threadId })).needsYou);
+      assert.deepEqual(
+        (yield* service.getSnapshot(pictured)).needsYou.map((item) => item.id),
+        [illustrated.id],
+      );
+      assert.lengthOf(
+        (yield* service.getSnapshot({ threadId, includeResolved: true })).needsYou,
+        2,
+      );
+      yield* service.overrideDecision({
+        maker: { kind: "user" },
+        id: decisions[0]!.id,
+        expectedVersion: 1,
+        overrideChoice: "Cards",
+        steerThread: false,
+      });
+      assert.isEmpty((yield* service.getSnapshot(pictured)).needsYou);
     }).pipe(Effect.provide(makeHarnessLayer())),
 );
 
@@ -637,12 +688,20 @@ it.effect("the watch sweep resolves unlinked PR waits once, including after a re
     yield* (yield* makeWatch).sweep;
     assert.deepStrictEqual(reads.toSorted(), [12, 13]);
     assert.lengthOf(yield* service.listWaits({ status: "open" }), 3);
+    const child = yield* service.addWait({
+      threadId,
+      label: "Child work",
+      kind: "thread",
+      targetKey: other,
+      targetThreadId: other,
+    });
     open = false;
     const restarted = yield* makeWatch;
     yield* restarted.sweep;
     yield* restarted.sweep;
     const waits = yield* service.listWaits({ status: "resolved" });
     assert.lengthOf(waits, 3);
+    assert.deepStrictEqual(yield* service.listWaits({ status: "open" }), [child]);
     assert.strictEqual(waits.find((wait) => wait.id === silent.id)?.wakeStatus, "skipped");
     assert.include(waits.find((wait) => wait.id === closed.id)?.resolutionSummary, "closed");
     const calls = yield* recorder.getCalls;
@@ -738,6 +797,158 @@ it.effect("clears old merges quietly and arms old waits only after seeing the PR
     assert.lengthOf(sent, 1);
     assert.strictEqual(sent[0]?.threadId, ThreadId.make("thread-owner-2"));
   }).pipe(Effect.provide(makeHarnessLayer())),
+);
+
+it.effect("rechecks a legacy wait after access returns and keeps one wake", () =>
+  Effect.gen(function* () {
+    const service = yield* CoordinatorQueueService.CoordinatorQueueService;
+    const sql = yield* SqlClient.SqlClient;
+    const threadId = ThreadId.make("thread-owner-1");
+    const add = service.addWait({
+      threadId,
+      label: "Merge",
+      kind: "pr",
+      targetKey: "sample-org/app#12",
+    });
+    const wait = yield* add;
+    yield* sql`
+      UPDATE coordinator_wait_items
+      SET target_key = 'Review', pr_armed = 0, pr_check_after = 3600000, wake_error = 'No access'
+      WHERE item_id = ${wait.id}
+    `;
+    const again = yield* add;
+    assert.strictEqual(again.id, wait.id);
+    assert.isNull(again.wakeError);
+    assert.lengthOf(yield* service.listWaits({ status: "open" }), 1);
+    yield* service.checkPullRequestWaits({
+      type: "sweep",
+      read: () => Effect.succeed({ status: "", remarks: "", state: "merged" }),
+    });
+    assert.lengthOf(yield* (yield* SentCallsRecorder).getCalls, 1);
+  }).pipe(
+    Effect.provide(
+      makeHarnessLayer({
+        read: () => Effect.succeed({ status: "", remarks: "", state: "open" }),
+      }),
+    ),
+  ),
+);
+
+it.effect("a watched owner gets no extra wake when a failed read recovers on the sweep", () =>
+  Effect.gen(function* () {
+    const service = yield* CoordinatorQueueService.CoordinatorQueueService;
+    const threadId = ThreadId.make("thread-owner-1");
+    const wait = yield* service.addWait({
+      threadId,
+      label: "Merge",
+      kind: "pr",
+      targetKey: "sample-org/app#12",
+    });
+    assert.include(wait.summary, "GitHub account");
+    yield* TestClock.adjust("1 hour");
+    yield* service.checkPullRequestWaits({
+      type: "sweep",
+      watched: new Map([["project-1 github.com/sample-org/app#12", new Set([threadId])]]),
+      read: () => Effect.succeed({ status: "", remarks: "", state: "merged" }),
+    });
+    const [resolved] = yield* service.listWaits({ status: "resolved" });
+    assert.strictEqual(resolved?.wakeStatus, "skipped");
+    assert.lengthOf(yield* (yield* SentCallsRecorder).getCalls, 0);
+  }).pipe(Effect.provide(makeHarnessLayer({ read: () => Effect.succeed(null) }))),
+);
+
+it.effect("recovers an interrupted PR wake and retries a failed send once with the same id", () =>
+  Effect.gen(function* () {
+    const service = yield* CoordinatorQueueService.CoordinatorQueueService;
+    const sql = yield* SqlClient.SqlClient;
+    const recorder = yield* SentCallsRecorder;
+    const threadId = ThreadId.make("thread-owner-1");
+    const wait = yield* service.addWait({
+      threadId,
+      label: "Merge",
+      kind: "pr",
+      targetKey: "sample-org/app#12",
+    });
+    yield* sql`
+      UPDATE coordinator_wait_items SET status = 'resolved', wake_status = 'pending',
+        resolved_by_event_id = 'pr.merged:sample-org/app#12', resolution_summary = 'Merged'
+      WHERE item_id = ${wait.id}
+    `;
+    const sweep = service.checkPullRequestWaits({
+      type: "sweep",
+      read: () => Effect.die("unexpected read"),
+    });
+    yield* sweep;
+    yield* sweep;
+    assert.lengthOf(yield* recorder.getCalls, 1);
+    yield* TestClock.adjust("2 minutes");
+    yield* sweep;
+    yield* TestClock.adjust("2 minutes");
+    yield* sweep;
+    const calls = yield* recorder.getCalls;
+    assert.lengthOf(calls, 2);
+    assert.strictEqual(calls[0]?.commandId, calls[1]?.commandId);
+    assert.strictEqual(calls[0]?.messageId, calls[1]?.messageId);
+    const [resolved] = yield* service.listWaits({ status: "resolved" });
+    assert.strictEqual(resolved?.wakeStatus, "sent");
+  }).pipe(
+    Effect.provide(
+      makeHarnessLayer({
+        onSend: (input, index) =>
+          index === 0
+            ? Effect.fail(
+                new ThreadManagementService.ThreadManagementThreadNotFoundError({
+                  projectId: input.projectId,
+                  threadId: input.threadId,
+                }),
+              )
+            : Effect.succeed(makeStubSendResult(input, RunId.make("run:retry-ok"))),
+      }),
+    ),
+  ),
+);
+
+it.effect("honors the host retry time for a rate limit", () =>
+  Effect.gen(function* () {
+    const service = yield* CoordinatorQueueService.CoordinatorQueueService;
+    const threadId = ThreadId.make("thread-owner-1");
+    const wait = yield* service.addWait({
+      threadId,
+      label: "Merge",
+      kind: "pr",
+      targetKey: "sample-org/app#12",
+    });
+    assert.include(wait.summary, "rate limit");
+    const sweep = service.checkPullRequestWaits({
+      type: "sweep",
+      read: () => Effect.succeed({ status: "", remarks: "", state: "closed" }),
+    });
+    yield* TestClock.adjust("4 minutes");
+    yield* sweep;
+    assert.lengthOf(yield* service.listWaits({ status: "open" }), 1);
+    yield* TestClock.adjust("1 minute");
+    yield* sweep;
+    assert.lengthOf(yield* service.listWaits({ status: "resolved" }), 1);
+  }).pipe(
+    Effect.provide(
+      makeHarnessLayer({
+        read: () =>
+          Effect.fail(
+            new PullRequestOperationError({
+              operation: "watchFingerprint",
+              detail: "Limited",
+              cause: new PullRequestProviderError({
+                provider: SourceControlProviderKind.make("github"),
+                operation: "watchFingerprint",
+                reason: "rate-limited",
+                detail: "Limited",
+                retryAt: 300000,
+              }),
+            }),
+          ),
+      }),
+    ),
+  ),
 );
 
 it.effect("only wakes a different owner when registration returns the merge", () =>

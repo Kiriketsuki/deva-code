@@ -52,8 +52,9 @@ import {
   ThreadId,
 } from "@deva/contracts";
 import * as NodeSqliteClient from "@deva/shared/nodeSqliteClient";
-import * as Clock from "effect/Clock";
 import { NEEDS_YOU_ANSWER_MESSAGE_PREFIX, needsYouAnswerMark } from "@deva/shared/needsYouAnswer";
+import { PullRequestProviderError } from "@deva/source-control-core/server/PullRequestProvider";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
@@ -100,6 +101,8 @@ const MAX_OPEN_NEEDS_YOU_PER_THREAD = 50;
 const MAX_DECISIONS_PER_THREAD = 500;
 const MAX_STEER_ERROR_CHARS = 500;
 const PENDING_STEER_TIMEOUT_MINUTES = 2;
+const isProviderError = Schema.is(PullRequestProviderError);
+const PR_WAKE_RETRY_MS = 120_000;
 
 type ReadFingerprint = PullRequestService.PullRequestService["Service"]["watchFingerprint"];
 
@@ -107,7 +110,7 @@ type PullRequestCheck =
   | {
       readonly type: "sweep";
       readonly read: ReadFingerprint;
-      readonly watched?: ReadonlySet<string>;
+      readonly watched?: ReadonlyMap<string, ReadonlySet<ThreadId>>;
     }
   | {
       readonly type: "add";
@@ -134,6 +137,35 @@ function pullRequestTarget(key: string, url?: string | null) {
   const pr = fromKey ?? fromUrl;
   if (!pr || !Number.isSafeInteger(pr.number) || pr.number < 1) return;
   return { ...pr, key: `${pr.repository}#${pr.number}` };
+}
+
+function nextPullRequestCheck(
+  state: "open" | "invalid" | PullRequestProviderError | null | undefined,
+  now: number,
+  createdAt: string,
+) {
+  if (state === "open") {
+    const age = now - Date.parse(createdAt);
+    const minutes = age >= 86_400_000 ? 30 : age >= 3_600_000 ? 10 : 0;
+    return { reason: null, retryAt: minutes ? now + minutes * 60_000 : null };
+  }
+  if (state === "invalid") {
+    return { reason: "This wait needs a GitHub pull request URL or owner/name#12.", retryAt: null };
+  }
+  if (state?.reason === "rate-limited" || state?.reason === "failed") {
+    return {
+      reason:
+        state.reason === "rate-limited"
+          ? "GitHub rate limit reached. The server will check again after the limit resets."
+          : "GitHub could not return this pull request. The server will try again.",
+      retryAt: Math.max(now + 120_000, state.retryAt ?? 0),
+    };
+  }
+  return {
+    reason:
+      "Cannot read this pull request. Check the repository, number and GitHub account. No wake until access returns.",
+    retryAt: now + 3_600_000,
+  };
 }
 
 export interface AddWaitInput {
@@ -1144,7 +1176,19 @@ const make = Effect.gen(function* () {
           SELECT ${sql.unsafe(NEEDS_YOU_SELECT_COLUMNS)}
           FROM coordinator_needs_you_items
           WHERE (${threadId} IS NULL OR thread_id = ${threadId})
-            AND (${includeResolved ? 1 : 0} = 1 OR status = 'open')
+            AND (${includeResolved ? 1 : 0} = 1 OR status = 'open' OR (
+              ${input.includeDecisionImages ? 1 : 0} = 1 AND status = 'resolved'
+              AND EXISTS (
+                SELECT 1 FROM coordinator_decisions AS decision
+                WHERE decision.source_needs_you_id = coordinator_needs_you_items.item_id
+                  AND decision.thread_id = coordinator_needs_you_items.thread_id
+                  AND decision.status = 'active'
+              )
+              AND (
+                EXISTS (SELECT 1 FROM json_tree(options_json) WHERE key = 'image' AND type = 'object')
+                OR EXISTS (SELECT 1 FROM json_tree(questions_json) WHERE key = 'image' AND type = 'object')
+              )
+            ))
           ORDER BY
             CASE WHEN status = 'open' THEN 0 ELSE 1 END ASC,
             CASE priority
@@ -1234,30 +1278,32 @@ const make = Effect.gen(function* () {
     const wakeOnResolve = input.wakeOnResolve === false ? 0 : 1;
 
     const write = Effect.gen(function* () {
-      const existing = yield* sql`
-        SELECT ${sql.unsafe(WAIT_SELECT_COLUMNS)}
+      const open = yield* sql<{ id: CoordinatorWaitId; key: string; url: string | null }>`
+        SELECT item_id AS id, target_key AS key, target_url AS url
         FROM coordinator_wait_items
         WHERE thread_id = ${input.threadId}
           AND kind = ${input.kind}
-          AND target_key = ${targetKey}
+          AND (target_key = ${targetKey} OR kind = 'pr')
           AND status = 'open'
-        LIMIT 1
       `;
-      if (existing.length > 0) {
+      // Before migration 179 the same PR could have a URL or a label as its key.
+      const existing =
+        open.find((row) => row.key === targetKey) ??
+        (pr && open.find((row) => pullRequestTarget(row.key, row.url)?.key === targetKey));
+      if (existing) {
         const [updated] = yield* sql`
           UPDATE coordinator_wait_items
           SET label = ${label},
             project_id = COALESCE(${projectId}, project_id),
+            target_key = ${targetKey},
             target_thread_id = COALESCE(${targetThreadId}, target_thread_id),
             target_url = COALESCE(${targetUrl}, target_url),
             summary = COALESCE(${summary}, summary),
             pr_armed = ${pr ? 1 : 0},
+            pr_check_after = NULL,
             wake_on_resolve = ${wakeOnResolve},
             updated_at = ${now}
-          WHERE thread_id = ${input.threadId}
-            AND kind = ${input.kind}
-            AND target_key = ${targetKey}
-            AND status = 'open'
+          WHERE item_id = ${existing.id} AND status = 'open'
           RETURNING ${sql.unsafe(WAIT_SELECT_COLUMNS)}
         `;
         const [decoded] = yield* decodeWaitRows(updated === undefined ? [] : [updated]);
@@ -1332,9 +1378,17 @@ const make = Effect.gen(function* () {
     const now = DateTime.formatIso(yield* DateTime.now);
     const wakeStatus: CoordinatorSteerStatus = delivered.ok ? "sent" : "failed";
     const wakeError = delivered.ok ? null : delivered.error;
+    const retryAt =
+      !delivered.ok &&
+      wait.kind === "pr" &&
+      wait.wakeStatus === "pending" &&
+      wait.resolvedByEventId?.startsWith("pr.")
+        ? Date.parse(now) + PR_WAKE_RETRY_MS
+        : null;
     const rows = yield* sql`
       UPDATE coordinator_wait_items
       SET wake_status = ${wakeStatus},
+        pr_check_after = ${retryAt},
         wake_error = ${wakeError},
         updated_at = ${now}
       WHERE item_id = ${wait.id}
@@ -1389,6 +1443,7 @@ const make = Effect.gen(function* () {
         SET status = ${nextStatus},
           resolution_summary = COALESCE(${resolutionSummary}, resolution_summary),
           wake_status = ${initialWakeStatus},
+          pr_check_after = NULL,
           wake_error = NULL,
           updated_at = ${now},
           resolved_at = ${now}
@@ -1435,19 +1490,8 @@ const make = Effect.gen(function* () {
       });
     }
     const visualArtifact = input.visualArtifact ?? null;
-    if (
-      input.category === "ui" &&
-      (visualArtifact === null ||
-        (visualArtifact.kind !== "html" && visualArtifact.kind !== "image"))
-    ) {
-      return yield* new CoordinatorQueueValidationError({
-        field: "visualArtifact",
-        reason:
-          'Needs-you items with category "ui" require a visualArtifact of kind "html" or "image".',
-      });
-    }
     yield* validateVisualArtifact(input.threadId, visualArtifact);
-
+    let hasVisual = visualArtifact?.kind === "html" || visualArtifact?.kind === "image";
     const options = input.options ?? [];
     if (input.questions && (input.questions.length === 0 || input.questions.length > 10)) {
       return yield* invalid("questions", "Provide between one and ten questions.");
@@ -1457,6 +1501,12 @@ const make = Effect.gen(function* () {
         ? { ...question, allowCustomAnswer: input.allowCustomAnswer }
         : question,
     );
+    if (questions && options.some((option) => option.image)) {
+      return yield* invalid(
+        "options",
+        "Put option images inside questions when you supply questions.",
+      );
+    }
     const seenQuestions = new Set<string>();
     for (const question of questions ?? []) {
       if (!question.id.trim() || seenQuestions.has(question.id) || !question.prompt.trim()) {
@@ -1466,6 +1516,10 @@ const make = Effect.gen(function* () {
         );
       }
       seenQuestions.add(question.id);
+      if (question.image) {
+        yield* validateVisualArtifact(input.threadId, question.image);
+        hasVisual = true;
+      }
       if (!question.options.length && question.allowCustomAnswer === false) {
         return yield* invalid("questions", "Offer options or allow a custom answer.");
       }
@@ -1474,6 +1528,14 @@ const make = Effect.gen(function* () {
       if (new Set(choices.map((option) => option.id)).size !== choices.length) {
         return yield* invalid("options", "Option ids must be unique within each question.");
       }
+      for (const option of choices) {
+        if (!option.image) continue;
+        yield* validateVisualArtifact(input.threadId, option.image);
+        hasVisual = true;
+      }
+    }
+    if (input.category === "ui" && !hasVisual) {
+      return yield* invalid("visualArtifact", "UI questions need an image or HTML preview.");
     }
     // An explicit item id is the caller's own identity, so it also keys the card.
     const dedupeKey =
@@ -2593,6 +2655,7 @@ const make = Effect.gen(function* () {
             resolution_summary = COALESCE(${resolutionSummary}, resolution_summary),
             resolved_by_event_id = COALESCE(${eventId}, resolved_by_event_id),
             wake_status = CASE WHEN (${wakeOwners} = 1 AND wake_on_resolve = 1) THEN 'pending' ELSE 'skipped' END,
+            pr_check_after = NULL,
             wake_error = NULL,
             updated_at = ${now},
             resolved_at = ${now}
@@ -2628,6 +2691,21 @@ const make = Effect.gen(function* () {
       const nowIso = DateTime.formatIso(DateTime.makeUnsafe(now));
       const id = input.type === "add" ? input.id : null;
       const startup = input.type === "sweep" && firstSweep;
+      if (input.type === "sweep") {
+        // Resume the commit-to-send gap with the original command id. A failed send gets one retry.
+        const stale = DateTime.formatIso(DateTime.makeUnsafe(now - PR_WAKE_RETRY_MS));
+        const pending = yield* sql`
+          SELECT ${sql.unsafe(WAIT_SELECT_COLUMNS)} FROM coordinator_wait_items
+          WHERE kind = 'pr' AND status = 'resolved' AND wake_status IN ('pending', 'failed')
+            AND pr_armed = 1 AND resolved_by_event_id LIKE 'pr.%'
+            AND ((wake_status = 'pending' AND (${startup ? 1 : 0} = 1 OR updated_at <= ${stale}))
+              OR (wake_status = 'failed' AND pr_check_after <= ${now}))
+        `.pipe(NodeSqliteClient.readOnly, mapPersistenceError("checkPullRequestWaits"));
+        const wakes = yield* decodeWaitRows(pending).pipe(
+          mapPersistenceError("checkPullRequestWaits"),
+        );
+        for (const row of wakes) yield* deliverWaitWake(toWaitItem(row));
+      }
       const rows = yield* sql<{
         id: CoordinatorWaitId;
         threadId: ThreadId;
@@ -2658,9 +2736,15 @@ const make = Effect.gen(function* () {
             const { projectId, pr } = group[0]!;
             if (input.type === "watch" && key !== `${input.projectId} ${input.key.toLowerCase()}`)
               return;
+            const notified =
+              input.type === "watch"
+                ? input.notified
+                : input.type === "sweep"
+                  ? input.watched?.get(key)
+                  : undefined;
             if (
+              notified &&
               input.type === "sweep" &&
-              input.watched?.has(key) &&
               group.every((wait) => wait.armed && !wait.reason)
             )
               return;
@@ -2677,11 +2761,16 @@ const make = Effect.gen(function* () {
                       })
                       .pipe(
                         Effect.map((fp) => fp?.state),
-                        Effect.orElseSucceed(() => null),
+                        Effect.catch((error) => {
+                          const cause =
+                            error._tag === "PullRequestOperationError" ? error.cause : null;
+                          return Effect.succeed(isProviderError(cause) ? cause : null);
+                        }),
                       )
                   : null;
             for (const wait of group) {
-              if (pr && (state === "merged" || state === "closed")) {
+              if (state === "merged" || state === "closed") {
+                if (!pr) continue;
                 yield* resolveWaitsByTarget({
                   kind: "pr",
                   targetKey: wait.targetKey,
@@ -2691,23 +2780,20 @@ const make = Effect.gen(function* () {
                   wakeOwners:
                     wait.armed === 1 &&
                     !(input.type === "add" && input.own) &&
-                    !(input.type === "watch" && input.notified.has(wait.threadId)),
+                    !notified?.has(wait.threadId),
                 });
                 continue;
               }
-              const reason =
-                state === "open"
-                  ? null
-                  : !pr
-                    ? "This wait needs a GitHub pull request URL or owner/name#12."
-                    : "Cannot read this pull request. Check the repository, number and GitHub account. No wake until access returns.";
-              const age = now - Date.parse(wait.createdAt);
-              const minutes = reason ? 60 : age >= 86_400_000 ? 30 : age >= 3_600_000 ? 10 : 0;
-              if (minutes === 0 && wait.armed && wait.reason === null) continue;
+              const { reason, retryAt } = nextPullRequestCheck(
+                pr ? state : "invalid",
+                now,
+                wait.createdAt,
+              );
+              if (!retryAt && wait.reason === reason && (wait.armed || !pr)) continue;
               const changed = yield* sql`
                 UPDATE coordinator_wait_items
                 SET pr_armed = CASE WHEN ${state === "open" ? 1 : 0} = 1 THEN 1 ELSE pr_armed END,
-                    pr_check_after = ${minutes ? now + minutes * 60_000 : null},
+                    pr_check_after = ${retryAt},
                     wake_error = ${reason},
                     updated_at = CASE WHEN wake_error IS ${reason} THEN updated_at ELSE ${nowIso} END
                 WHERE item_id = ${wait.id} AND status = 'open'

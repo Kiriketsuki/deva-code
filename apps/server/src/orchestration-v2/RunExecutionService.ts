@@ -693,6 +693,7 @@ export const RunExecutionServiceV2Error = Schema.Union([
 export type RunExecutionServiceV2Error = typeof RunExecutionServiceV2Error.Type;
 
 export interface RunExecutionServiceV2StartRootRunInput {
+  readonly publishPromptRefresh?: ThreadConstitutionService.PublishPromptRefresh | undefined;
   readonly commandId: CommandId;
   readonly appThread: OrchestrationV2AppThread;
   readonly providerSessionId: ProviderSessionId;
@@ -2554,6 +2555,7 @@ export const layer: Layer.Layer<
               const threadConstitution = yield* threadConstitutionService.forProvider(
                 input.run.threadId,
                 input.runtimePolicy.cwd,
+                input.publishPromptRefresh,
               );
               const runtimePolicy = yield* ThreadConstitutionService.runtimePolicyForTurn(
                 threadConstitutionService,

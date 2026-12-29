@@ -2,6 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { Atom } from "effect/reactivity";
 import { msg, part, plural, T, useGT, useMessages, Var, type Msg } from "gt-react-native";
 import { useNavigation } from "@react-navigation/native";
+import { BackgroundActivitySection } from "./BackgroundActivitySection";
 import { SettingsRow } from "./components/SettingsRow";
 import {
   AuthSettingsWriteScope,
@@ -52,6 +53,7 @@ import {
   type ScopedMobileSettingsTarget,
 } from "./settings-scoped-server";
 import { PullRequestGlyph } from "../pull-requests/pullRequestGlyphs";
+import { ThreadComputerSettings } from "./ThreadComputerSettings";
 import { AutoSettleSettingsRows, ThreadGroupsSettingsSection } from "./ThreadSettingsSections";
 import {
   T3_TOOLS_TITLE,
@@ -326,6 +328,7 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
     targets.map((target) => target.environment.serverConfig.managedPolicy),
     m,
   );
+  const hasInlineEditor = props.page === "maintenance" || props.page === "threads";
   const disabledFor = (key: string) =>
     disabled ||
     managed(key) !== undefined ||
@@ -337,12 +340,18 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
   return (
     <SettingsScreen title={m(PAGE_TITLES[props.page])} menus={[environmentMenu]}>
       <ScrollView
+        keyboardShouldPersistTaps={hasInlineEditor ? "handled" : undefined}
+        automaticallyAdjustKeyboardInsets={hasInlineEditor}
         contentInsetAdjustmentBehavior="automatic"
         showsVerticalScrollIndicator={false}
         className="flex-1"
         contentContainerClassName="gap-6 px-5 pt-4"
         contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 18) + 18 }}
       >
+        {props.page === "maintenance" && !projectSelected ? (
+          <BackgroundActivitySection writable={writableEnvironments} />
+        ) : null}
+        {props.page === "threads" && !projectSelected ? <ThreadComputerSettings /> : null}
         {!hasConnectedSelection || reference === null ? (
           <Text className="px-2 text-base text-foreground-muted">
             {projectSelected

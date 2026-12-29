@@ -943,6 +943,11 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
       ),
     ).pipe(Effect.map((landed) => landed.every(Boolean)));
 
+  const watchOwners = (group: WatchGroup) =>
+    new Set(
+      group.targets.filter((target) => !endedByAgent(target)).map((target) => target.thread.id),
+    );
+
   const finishWaits = (group: WatchGroup, state: "merged" | "closed") => {
     const first = group.targets[0]!;
     if (identityOf(first.link).host !== "github.com" || Option.isNone(queues)) return Effect.void;
@@ -953,9 +958,7 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
         projectId: first.thread.projectId,
         key: prKey,
         state,
-        notified: new Set(
-          group.targets.filter((target) => !endedByAgent(target)).map((target) => target.thread.id),
-        ),
+        notified: watchOwners(group),
       })
       .pipe(Effect.catchCause(logFailure("pull request wait resolution failed", { prKey })));
   };
@@ -967,7 +970,7 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
     return eachTarget({ ...group, targets: merged }, (target) =>
       target.link.snapshot ? finished(group.key, target, target.link.snapshot) : Effect.void,
     ).pipe(
-      Effect.tap(() => finishWaits({ ...group, targets: merged }, "merged")),
+      Effect.tap(() => finishWaits(group, "merged")),
       Effect.as({ ...group, targets: group.targets.filter((target) => !merged.includes(target)) }),
     );
   };
@@ -1935,7 +1938,7 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
               .checkPullRequestWaits({
                 type: "sweep",
                 read: pullRequests.watchFingerprint,
-                watched: new Set(byPullRequest.keys()),
+                watched: new Map(groups.map((group) => [group.key, watchOwners(group)])),
               })
               .pipe(Effect.catchCause(logFailure("pull request wait check failed", {})))
           : Effect.void,

@@ -12,9 +12,10 @@ import { awaySheetOpenAtom } from "../agent-awareness/awaySheet";
  */
 export type VisualLoading = "visible" | "hidden" | ReturnType<typeof makeSheetVisual>;
 
-export function makeSheetVisual() {
+export function makeSheetVisual(digest = false) {
   let cancel: (() => void) | null = null;
   return {
+    digest,
     choice: Atom.make<string | null>(null),
     onDrag: () => cancel?.(),
     setPending: (close: (() => void) | null) => {
@@ -56,13 +57,15 @@ export function useVisualVisible(): boolean {
 }
 
 /** Null outside a sheet, where a visual always shows. */
-export function useVisualFold() {
+export function useVisualFold(digestOnly = false) {
   const loading = use(VisualLoadingContext);
   const id = useId();
   const choiceAtom = typeof loading === "string" ? NO_CHOICE : loading.choice;
   const open = useAtomValue(choiceAtom) === id;
   const choose = useAtomSet(choiceAtom);
-  return typeof loading === "string" ? null : { open, toggle: () => choose(open ? null : id) };
+  return typeof loading === "string" || (digestOnly && !loading.digest)
+    ? null
+    : { open, toggle: () => choose(open ? null : id) };
 }
 
 /** Keeps the last value from while the visual was on the screen, so a hidden card keeps its height. */

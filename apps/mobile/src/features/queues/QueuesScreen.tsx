@@ -44,7 +44,7 @@ import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import type { AppBarAction } from "../../components/ui/AppBar.types";
 import { AppText as Text } from "../../components/ui/AppText";
 import { EmptyState } from "../../components/ui/EmptyState";
-import { Notice } from "../../components/ui/Notice";
+import * as Dialog from "../../components/ui/Dialog";
 import { ScreenContent } from "../../components/ui/ScreenContent";
 import { SheetHeader } from "../../components/ui/SheetHeader";
 import { cn } from "../../lib/cn";
@@ -355,12 +355,13 @@ function Queues(props: {
   const setOnScreen = useAtomSet(onScreenAtom);
   const outcomes = useAtomValue(mergeApprovalOutcomesAtom);
   const inFlight = useAtomValue(mergeApprovalsInFlightAtom);
-  const { snapshots, unfilteredSnapshots, listed, loaded, failed } = useAtomValue(
+  const { snapshots, unfilteredSnapshots, listed, loaded, failed, fresh } = useAtomValue(
     queueViewAtom(thread, showResolved, group?.id ?? null),
   );
   // oxlint-disable-next-line deva/no-unreasoned-state-sync -- Syncs fresh server snapshots into the registry lock and outcome stores.
   useEffect(() => {
-    for (const { environmentId, snapshot } of unfilteredSnapshots) {
+    for (const { environmentId, snapshot, stale } of unfilteredSnapshots) {
+      if (stale) continue;
       syncMergeApprovalsWithSnapshot(
         registry,
         environmentId,
@@ -533,8 +534,17 @@ function Queues(props: {
           }));
   const disconnected = disconnectedQueueLabels(environments);
   const unread = failedQueueLabels(environments, failed);
-
-  const actions: ReadonlyArray<AppBarAction> = [
+  const connectionWarning = disconnected.length
+    ? gt`Not connected to ${{ environments: disconnected.join(", ") }}. Some items can be missing or out of date.`
+    : null;
+  const loadWarning = unread.length
+    ? gt`Could not load every item from ${{ environments: unread.join(", ") }}.`
+    : null;
+  const warning = [connectionWarning, loadWarning].filter(Boolean).join("\n");
+  const title = disconnected.length
+    ? gt`Not connected to ${{ environment: disconnected.join(", ") }}`
+    : (loadWarning ?? gt`Coordinator queues`);
+  const actions: AppBarAction[] = [
     {
       accessibilityLabel: showResolved ? gt`Hide resolved` : gt`Show resolved`,
       icon: showResolved ? "eye.slash" : "eye",
@@ -542,6 +552,13 @@ function Queues(props: {
       onPress: toggleResolved,
     },
   ];
+  // The title has one line. The button also gives access to names that do not fit.
+  if (warning)
+    actions.unshift({
+      accessibilityLabel: warning,
+      icon: connectionWarning ? "wifi.slash" : "exclamationmark.triangle",
+      onPress: () => Dialog.alert(gt`Coordinator queues`, warning),
+    });
   const header: ReactNode = (
     <View className="gap-3 pb-3">
       <ScrollView
@@ -570,25 +587,13 @@ function Queues(props: {
           onPress={() => setSection("made-decisions")}
         />
       </ScrollView>
-      {disconnected.length > 0 && snapshots.length > 0 ? (
-        <Notice
-          icon="wifi.slash"
-          message={gt`Not connected to ${{ environments: disconnected.join(", ") }}. Some items can be missing or out of date.`}
-        />
-      ) : null}
-      {unread.length > 0 && rows.length > 0 ? (
-        <Notice
-          icon="exclamationmark.triangle"
-          message={gt`Could not load every item from ${{ environments: unread.join(", ") }}.`}
-        />
-      ) : null}
     </View>
   );
 
   return (
     <>
       <SheetHeader
-        title={gt`Coordinator queues`}
+        title={title}
         {...(groupName !== null ? { subtitle: groupName } : {})}
         actions={actions}
         onClose={onClose}
@@ -665,6 +670,7 @@ function Queues(props: {
                 ) : row.kind === "needs-you" ? (
                   <NeedsYouCard
                     entry={row.entry}
+                    offline={!fresh.has(row.entry.environmentId)}
                     layoutGuard={listGuard}
                     onOpenThread={onOpenThread}
                     onOpenPullRequest={(url) => {
@@ -691,6 +697,7 @@ function Queues(props: {
                 ) : row.kind === "waiting-for" ? (
                   <WaitCard
                     entry={row.entry}
+                    offline={!fresh.has(row.entry.environmentId)}
                     onOpenThread={onOpenThread}
                     onOpenTarget={onOpenTarget}
                     openPullRequest={openPullRequest}
@@ -698,7 +705,9 @@ function Queues(props: {
                   />
                 ) : (
                   <MadeDecisionCard
+                    showResolved={showResolved}
                     entry={row.entry}
+                    offline={!fresh.has(row.entry.environmentId)}
                     onOpenThread={onOpenThread}
                     draft={row.draft}
                     onDraftChange={(draft) => setDraft(row.entry, draft)}

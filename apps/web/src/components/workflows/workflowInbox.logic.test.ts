@@ -73,6 +73,14 @@ describe("workflow inbox queue", () => {
     }
   });
 
+  it("links a run once for step items and keeps its own question answerable", () => {
+    const withSteps = workflowInboxRows(snapshot, new Map([["b", new Set(["check", "review"])]]));
+    expect(withSteps).toEqual([
+      ...rows,
+      expect.objectContaining({ runId: "b", ask: null, key: "run:b" }),
+    ]);
+  });
+
   it("advances to the next open row, then back, then to nothing at the end", () => {
     const [a, b, c] = keys(rows) as [string, string, string];
     expect(workflowInboxNext(rows, a, (key) => key !== a)).toBe(b);

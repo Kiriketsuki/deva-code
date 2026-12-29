@@ -756,6 +756,67 @@ describe("Autonomous", () => {
   });
 });
 
+describe("Autonomous merge rules", () => {
+  const merge = "merge";
+  const wait = "wait";
+  const ask = "ask";
+  const green = makeFakeForge().checks[0]!;
+  const checks = {
+    passing: [green],
+    failed: [{ ...green, conclusion: "failure" }],
+    running: [{ ...green, status: "in_progress", conclusion: null }],
+    missing: [],
+  };
+  const allow = { passing: merge, failed: merge, running: merge, missing: merge };
+  const checkOnly = { passing: merge, failed: ask, running: wait, missing: ask };
+  const waitForBranch = { passing: wait, failed: wait, running: wait, missing: wait };
+  const askForDraft = { passing: ask, failed: ask, running: ask, missing: ask };
+  const states = [
+    { state: "unknown", cleanOnly: waitForBranch, both: { ...checkOnly, passing: wait } },
+    { state: "behind", cleanOnly: waitForBranch, both: { ...checkOnly, passing: wait } },
+    { state: "blocked", cleanOnly: waitForBranch, both: { ...checkOnly, passing: wait } },
+    { state: "dirty", cleanOnly: waitForBranch, both: { ...checkOnly, passing: wait } },
+    { state: "draft", cleanOnly: askForDraft, both: askForDraft },
+    { state: "unstable", cleanOnly: allow, both: { ...checkOnly, passing: ask } },
+    { state: "has_hooks", cleanOnly: allow, both: checkOnly },
+    { state: "clean", cleanOnly: allow, both: checkOnly },
+  ] as const;
+
+  it.effect.each(states)(
+    "separates checks from mergeability for $state",
+    ({ state, cleanOnly, both }) => {
+      const value = setup(({ forge }) => {
+        forge.pr = { ...forge.pr, mergeableState: state, isDraft: state === "draft" };
+      });
+      return run(
+        value,
+        Effect.gen(function* () {
+          for (const { requireChecksPassing, requireCleanMergeable, outcomes } of [
+            { requireChecksPassing: false, requireCleanMergeable: false, outcomes: allow },
+            { requireChecksPassing: false, requireCleanMergeable: true, outcomes: cleanOnly },
+            { requireChecksPassing: true, requireCleanMergeable: false, outcomes: checkOnly },
+            { requireChecksPassing: true, requireCleanMergeable: true, outcomes: both },
+          ]) {
+            const grant = resolveMainMergeGrant(
+              { preset: "autonomous", requireChecksPassing, requireCleanMergeable },
+              STAMP,
+            );
+            for (const check of ["passing", "failed", "running", "missing"] as const) {
+              value.forge.checks = checks[check];
+              const result = yield* evaluate(value, { grant });
+              assert.strictEqual(
+                result.passed ? merge : result.notReadyReasons.length ? wait : ask,
+                outcomes[check],
+                `${check}, CI=${requireChecksPassing}, clean=${requireCleanMergeable}`,
+              );
+            }
+          }
+        }),
+      );
+    },
+  );
+});
+
 describe("not-ready classification", () => {
   const success = makeFakeForge().checks[0]!;
   const pendingRun = { ...success, status: "in_progress", conclusion: null };

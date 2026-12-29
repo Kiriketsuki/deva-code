@@ -403,6 +403,7 @@ export function mainMergeRequestsAtom(
   threadId: ThreadId,
   governance: ReturnType<typeof createThreadGovernanceEnvironmentAtoms>,
   constitution: ReturnType<typeof createThreadConstitutionEnvironmentAtoms>,
+  currentSession?: Atom.Atom<WeakSet<object> | null>,
 ) {
   let latest: ReadonlyArray<GovernanceMergeApproval> = [];
   return Atom.make<ReadonlyArray<GovernanceMergeApproval>>((get) => {
@@ -410,6 +411,9 @@ export function mainMergeRequestsAtom(
       latest = [];
       return [];
     }
+    // Older servers list pending approvals separately. Reconnect must refresh that list too.
+    const session = currentSession && get(currentSession);
+    if (session === null) return latest;
     const registry = get.registry;
 
     let active = true;
@@ -424,6 +428,7 @@ export function mainMergeRequestsAtom(
         const pendingRequests = result.value.approvals.filter(
           (item) => item.mainRequest !== undefined && item.status === "pending",
         );
+        session?.add(pendingRequests);
         latest = pendingRequests;
         get.setSelf(pendingRequests);
         if (pendingRequests.length)

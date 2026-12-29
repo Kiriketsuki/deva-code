@@ -11,6 +11,7 @@ import { Button } from "~/components/ui/button";
 import { CardLine, CardText } from "./CardText";
 import { ConstitutionProposalEntry } from "./ConstitutionProposalEntry";
 import { MergeApprovalNeedsYouCard } from "./MergeApprovalNeedsYouCard";
+import { hasQuestionImage, QuestionHistory } from "./QuestionFields";
 import { QuestionForm } from "./QuestionForm";
 import { SteerStatusRow } from "./SteerStatusRow";
 import {
@@ -130,9 +131,10 @@ function StandardDecisionCard(props: DecisionCardProps) {
         <QuestionForm threadRef={threadRef} items={openThreadQuestions([item], item.threadId)} />
       ) : (
         <div className="flex flex-col gap-1 rounded-md bg-muted/40 px-2.5 py-2 text-xs">
+          <QuestionHistory environmentId={environmentId} item={item} />
           {item.questions?.map((question) => {
             const answer = item.answers?.find((entry) => entry.questionId === question.id);
-            if (!answer) return null;
+            if (!answer || hasQuestionImage(question)) return null;
             return (
               <div key={question.id}>
                 <p className="font-medium">
@@ -145,7 +147,7 @@ function StandardDecisionCard(props: DecisionCardProps) {
               </div>
             );
           })}
-          {chosenOptionLabel !== null ? (
+          {chosenOptionLabel !== null && !item.options.some((option) => option.image) ? (
             <p className="font-medium text-foreground">
               <T>
                 Chosen: <Var>{chosenOptionLabel}</Var>

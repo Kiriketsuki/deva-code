@@ -26,6 +26,7 @@ const harness = vi.hoisted(() => ({
   webView: null as unknown,
   image: null as unknown,
   send: vi.fn(),
+  resolve: vi.fn(),
   viewer: vi.fn(),
   requests: vi.fn(),
   refresh: vi.fn(),
@@ -38,7 +39,7 @@ const image = () =>
   harness.image as {
     source: { uri: string };
     contentFit: string;
-    onLoad: () => void;
+    onLoad: (event: { source: { width: number; height: number } }) => void;
     onError: () => void;
   };
 
@@ -55,7 +56,7 @@ vi.mock("react-native", async () => {
       style?: { width?: number; height?: number; minHeight?: number };
     },
   ) => {
-    useEffect(() => props.onLayout?.({ nativeEvent: { layout: { width: 320 } } }), []);
+    useEffect(() => props.onLayout?.({ nativeEvent: { layout: { width: 320, height: 640 } } }), []);
     return (
       <div
         data-width={props.style?.width}
@@ -73,6 +74,8 @@ vi.mock("react-native", async () => {
   return {
     AccessibilityInfo: { announceForAccessibilityWithOptions: () => {} },
     Platform: { OS: "android" },
+    Modal: View,
+    useWindowDimensions: () => ({ width: 360 }),
     AppState: { currentState: "active" },
     Keyboard: { dismiss: () => {} },
     View,
@@ -96,6 +99,9 @@ vi.mock("react-native", async () => {
     ),
   };
 });
+vi.mock("react-native-safe-area-context", () => ({
+  useSafeAreaInsets: () => ({ top: 0, bottom: 0 }),
+}));
 vi.mock("react-native-webview", () => ({
   WebView: (props: WebViewProps) => {
     harness.webView = props;
@@ -169,7 +175,11 @@ vi.mock("../../components/ui/AppText", () => ({
   ),
 }));
 vi.mock("../../components/ui/Button", () => ({
-  Button: (props: { label: string }) => <button type="button">{props.label}</button>,
+  Button: (props: { label: string; disabled?: boolean }) => (
+    <button type="button" disabled={props.disabled}>
+      {props.label}
+    </button>
+  ),
 }));
 vi.mock("../../components/ui/Dialog", () => ({ alert: vi.fn() }));
 vi.mock("../../components/ui/Sheet", () => ({
@@ -224,14 +234,16 @@ vi.mock("../../state/coordinatorQueues", () => {
   const command = { run: vi.fn(), permissionAtom: () => permission };
   return {
     queueConnectedAtom: () => permission,
+    queueConnectedSinceAtom: () => Atom.make(0),
     coordinatorQueuesEnvironment: {
+      currentSessionAtom: () => session,
       followThreadQueue: command,
       globalSnapshotAtom: () => snapshot,
       threadSnapshotAtom: () => snapshot,
       answerNeedsYouBatch: { ...command, run: harness.send },
       retrySteer: command,
       dismissNeedsYou: command,
-      resolveNeedsYou: command,
+      resolveNeedsYou: { ...command, run: harness.resolve },
     },
   };
 });
@@ -259,6 +271,9 @@ import { VisualArtifactPreview } from "./VisualArtifactPreview";
 
 const registry = AtomRegistry.make();
 const permission = Atom.make(true);
+const session = Atom.make<Pick<WeakSet<object>, "has"> | null>({ has: () => true }).pipe(
+  Atom.keepAlive,
+);
 const noIds = Atom.make<ReadonlyArray<EnvironmentId>>([]);
 const selectedDigest = Atom.make<string | null>(null).pipe(Atom.keepAlive);
 const pendingDigests = Atom.make<ReadonlyArray<object>>([]).pipe(Atom.keepAlive);
@@ -299,6 +314,8 @@ const diff = {
 function setup() {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   for (const spy of [
+    harness.send,
+    harness.resolve,
     harness.viewer,
     harness.requests,
     harness.refresh,
@@ -314,6 +331,7 @@ function setup() {
   }));
   registry.set(assetUrl, "https://host/first");
   registry.set(selectedDigest, null);
+  registry.set(session, { has: () => true });
   // The server signs a new URL for each request.
   harness.refresh.mockImplementation(async () => {
     registry.set(assetUrl, "https://host/fresh");
@@ -874,11 +892,12 @@ it.each([picture, mock, diff])(
   },
 );
 
-function selectDigest(needsYou: CoordinatorNeedsYouItem[]) {
+function selectDigest(needsYou: CoordinatorNeedsYouItem[], offline = false) {
   registry.set(selectedDigest, "digest");
   registry.set(pendingDigests, [
     {
       key: "digest",
+      offline,
       environmentId,
       digest: {
         digestId: "digest",
@@ -900,6 +919,86 @@ function selectDigest(needsYou: CoordinatorNeedsYouItem[]) {
     },
   ]);
 }
+
+it("keeps merge actions off in alerts and digests until their thread answers", async () => {
+  using screen = setup();
+  const item = {
+    ...awayItem(picture),
+    mergeApproval: {
+      approvalId: "review",
+      repository: "sample-org/app",
+      prNumber: 42,
+      prTitle: "Keep the search bar",
+      baseRef: "main",
+      prUrl: "https://github.com/sample-org/app/pull/42",
+      headSha: "abcdef1234",
+      changedLines: null,
+      checksPassed: null,
+      checksTotal: null,
+      lastError: null,
+      lastErrorCode: null,
+      reasons: [],
+    },
+  } as unknown as CoordinatorNeedsYouItem;
+  registry.set(snapshot, AsyncResult.success({ needsYou: [item] }));
+  openAwayCard({ environmentId, threadId, needsYouId: "card" });
+  await screen.render(<AwayNotificationsHost navigate={() => {}} />);
+  for (const surface of ["alert", "digest"]) {
+    if (surface === "digest") {
+      await screen.press("Close sheet");
+      await act(async () => selectDigest([item]));
+    }
+    const approve = () => screen.button("Approve and merge");
+    expect(approve()?.disabled).toBe(false);
+    await act(async () => registry.set(session, null));
+    expect(approve()?.disabled).toBe(true);
+    const fresh = { needsYou: [item] };
+    await act(async () => registry.set(session, new WeakSet([fresh])));
+    expect(approve()?.disabled).toBe(true);
+    expect(screen.button("Decline")?.disabled).toBe(true);
+    await act(async () => registry.set(snapshot, AsyncResult.success(fresh)));
+    expect(approve()?.disabled).toBe(false);
+    expect(screen.button("Decline")?.disabled).toBe(false);
+  }
+  const empty = { needsYou: [] };
+  await act(async () => {
+    registry.set(session, new WeakSet([empty]));
+    registry.set(snapshot, AsyncResult.success(empty));
+  });
+  expect(screen.button("Approve and merge")).toBeUndefined();
+  expect(screen.button("Decline")).toBeUndefined();
+});
+
+it("guards a direct alert answer and digest actions until their own data returns", async () => {
+  using screen = setup();
+  const item = {
+    ...awayItem(picture),
+    questions: [],
+    options: [{ id: "yes", label: "Yes" }],
+  } as unknown as CoordinatorNeedsYouItem;
+  registry.set(snapshot, AsyncResult.success({ needsYou: [item] }, { timestamp: 1 }));
+  openAwayCard({ environmentId, threadId, needsYouId: "card" });
+  await screen.render(<AwayNotificationsHost navigate={() => {}} />);
+  expect(screen.button("Yes")?.disabled).toBe(false);
+  await act(async () => registry.set(session, null));
+  expect(screen.button("Yes")?.disabled).toBe(true);
+  expect(screen.text()).toContain("Not connected");
+  const fresh = { needsYou: [item] };
+  await act(async () => registry.set(session, new WeakSet([fresh])));
+  expect(screen.button("Yes")?.disabled).toBe(true);
+  await act(async () => registry.set(snapshot, AsyncResult.success(fresh)));
+  expect(screen.button("Yes")?.disabled).toBe(false);
+  await screen.press("Close sheet");
+  await act(async () => selectDigest([item], true));
+  expect(screen.button("Yes")?.disabled).toBe(true);
+  expect(screen.button("Mark all reviewed")?.disabled).toBe(true);
+  expect(screen.button("Later")?.disabled).toBe(false);
+  await act(async () => selectDigest([item]));
+  expect(screen.button("Yes")?.disabled).toBe(false);
+  expect(screen.button("Mark all reviewed")?.disabled).toBe(false);
+  expect(screen.text()).not.toContain("Connected");
+  expect(screen.text()).not.toContain("Not connected");
+});
 
 it.each(["New context", ""])(
   "uses the live summary %j until the question leaves the digest snapshot",
@@ -1008,4 +1107,89 @@ it("loads nothing in the digest sheet until the user asks for it", async () => {
   expect(screen.container.querySelectorAll("iframe")).toHaveLength(0);
   expect(screen.container.querySelectorAll("img")).toHaveLength(1);
   await cancelPicture(screen, "drag");
+});
+
+it("keeps the answer when a person opens another picture or an image fails in an alert", async () => {
+  using screen = setup();
+  const item = {
+    ...awayItem(diff, "compare"),
+    questions: [
+      {
+        id: "layout",
+        prompt: "Choose a layout",
+        image: { ...picture, attachmentId: "question", alt: "Current view" },
+        options: [
+          { id: "a", label: "Cards", image: picture },
+          { id: "b", label: "List", image: { ...picture, attachmentId: "list", alt: "Picture B" } },
+        ],
+      },
+    ],
+  };
+  registry.set(snapshot, AsyncResult.success({ needsYou: [item] }));
+  openAwayCard({ environmentId, threadId, needsYouId: item.id });
+  await screen.render(<AwayNotificationsHost navigate={() => {}} />);
+  expect(screen.button("Open Current view")).toBeDefined();
+  await screen.press("Cards");
+  await screen.press("Open Picture B");
+  expect(screen.button("Close image")).toBeDefined();
+  expect(harness.requests).toHaveBeenLastCalledWith(environmentId, {
+    _tag: "attachment",
+    attachmentId: "list",
+    mimeType: "image/png",
+  });
+  await act(async () => image().onLoad({ source: { width: 1600, height: 900 } }));
+  await screen.press("3×");
+  const enlarged = '[data-width="960"][data-height="540"] img';
+  expect(screen.container.querySelector(enlarged)).not.toBeNull();
+  await screen.press("1×");
+  expect(screen.container.querySelector(enlarged)).toBeNull();
+  expect(screen.button("3×")).toBeDefined();
+  await screen.press("Close image");
+  expect(screen.button("Cards")?.getAttribute("aria-checked")).toBe("true");
+  expect(screen.button("List")?.getAttribute("aria-checked")).toBe("false");
+  expect(harness.send).not.toHaveBeenCalled();
+  await act(async () => registry.set(assetUrl, null));
+  expect(screen.button("Open Picture B")).toBeUndefined();
+  await screen.press("List");
+  expect(screen.button("List")?.getAttribute("aria-checked")).toBe("true");
+  expect(harness.send).not.toHaveBeenCalled();
+  harness.send.mockReturnValueOnce(Effect.succeed({ items: [], decisions: [] }));
+  await screen.press("Send answers");
+  expect(harness.send.mock.calls[0]?.[1]).toMatchObject({
+    environmentId,
+    input: {
+      threadId,
+      items: [{ id: item.id, answers: [{ questionId: "layout", optionIds: ["b"] }] }],
+    },
+  });
+});
+
+it("keeps the choice and delivery receipt for a pictured legacy option in the digest", async () => {
+  using screen = setup();
+  const { questions: _, ...legacy } = awayItem(diff, "legacy-pictures");
+  const item = { ...legacy, options: [{ id: "a", label: "Cards", image: picture }] };
+  selectDigest([item]);
+  registry.set(snapshot, AsyncResult.success({ needsYou: [item] }));
+  await screen.render(<AwayNotificationsHost navigate={() => {}} />);
+  expect(harness.requests).not.toHaveBeenCalled();
+  await screen.press("Show picture");
+  await screen.press("Open Picture A");
+  await screen.press("Close image");
+  expect(screen.button("Cards")?.getAttribute("aria-checked")).toBe("false");
+  await screen.press("Cards");
+  expect(screen.button("Cards")?.getAttribute("aria-checked")).toBe("true");
+  expect(harness.resolve).not.toHaveBeenCalled();
+  expect(harness.send).not.toHaveBeenCalled();
+  await act(async () => registry.set(session, null));
+  expect(screen.text()).toContain("Not connected");
+  await screen.press("Send answers");
+  expect(harness.send).not.toHaveBeenCalled();
+  await act(async () => registry.set(session, { has: () => true }));
+  const saved = { ...item, status: "resolved" as const, steerStatus: "failed" as const };
+  harness.send.mockReturnValueOnce(Effect.succeed({ items: [saved], decisions: [] }));
+  await screen.press("Send answers");
+  expect(harness.send).toHaveBeenCalledOnce();
+  await act(async () => registry.set(snapshot, AsyncResult.success({ needsYou: [] })));
+  expect(screen.text()).toContain("Answers saved. Delivery failed.");
+  expect(screen.button("Retry")).toBeDefined();
 });
