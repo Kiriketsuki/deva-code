@@ -23,6 +23,7 @@ const { Children, mocks } = vi.hoisted(() => ({
   mocks: {
     targets: [] as unknown[],
     readOnly: false,
+    allowed: true,
     providers: new Map<string, unknown[]>(),
     mutate: null as unknown,
   },
@@ -45,21 +46,31 @@ vi.mock("@effect/atom-react", async () => {
   const { createContext } = await import("react");
   return {
     RegistryContext: createContext({ get: () => null }),
-    useAtomValue: () => mocks.providers,
+    useAtomValue: (atom: unknown) =>
+      atom === "settings" ? mocks.allowed : atom === "initial" ? null : mocks.providers,
   };
 });
 vi.mock("../../state/presentation", () => ({ environmentPresentations: {} }));
 vi.mock("../../state/query", () => ({ useEnvironmentQuery: () => ({}) }));
-vi.mock("../../state/server", () => ({ serverEnvironment: { configValueAtom: () => null } }));
+vi.mock("../../state/server", () => ({
+  serverEnvironment: {
+    configValueAtom: () => null,
+    updateSettings: { permissionAtom: () => "settings" },
+  },
+}));
 vi.mock("../../state/session", () => ({
+  environmentSession: { initialConfigValueAtom: () => "initial" },
   useEnvironmentsWithScope: () => new Set(mocks.readOnly ? [] : ["env"]),
 }));
 vi.mock("../../state/use-atom-command", () => ({
   useAtomCommand: () => (request: never) => (mocks.mutate as (request: never) => unknown)(request),
 }));
 vi.mock("../../lib/openExternalUrl", () => ({ tryOpenExternalUrl: vi.fn() }));
+vi.mock("../../state/environments", () => ({
+  useEnvironments: () => ({ environments: mocks.targets }),
+}));
 vi.mock("./settings-environment-filter", () => ({
-  useSettingsEnvironmentFilter: () => ({ selectedTargets: mocks.targets }),
+  useSettingsEnvironmentFilter: () => ({ selectedTargets: mocks.targets, selectedIds: null }),
 }));
 vi.mock("./components/SettingsEnvironmentFilterHeader", () => ({
   useSettingsEnvironmentMenu: () => null,
@@ -75,8 +86,20 @@ vi.mock("../../components/ui/Dialog", () => ({ alert: vi.fn() }));
 vi.mock("../../components/ui/Menu", () => ({ Menu: Children }));
 vi.mock("../../components/ui/ScreenScrollView", () => ({ ScreenScrollView: Children }));
 vi.mock("../../components/ui/ListRowLayout", () => ({
-  ListRowLayout: ({ label, description }: { label: string; description?: string }) =>
-    `${label} ${description}`,
+  ListRowLayout: ({
+    label,
+    description,
+    accessory,
+  }: {
+    label: string;
+    description?: string;
+    accessory?: ReactNode;
+  }) => (
+    <>
+      {`${label} ${description}`}
+      {accessory}
+    </>
+  ),
 }));
 
 interface ButtonMock {
@@ -93,6 +116,7 @@ function ButtonStub({ label, accessibilityLabel, disabled, children, onPress }: 
     </button>
   );
 }
+vi.mock("../../components/ui/Button", () => ({ Button: ButtonStub }));
 vi.mock("../../components/ui/ControlPill", () => ({ ControlPill: ButtonStub }));
 vi.mock("../../components/ui/ListActionRow", () => ({ ListActionRow: ButtonStub }));
 vi.mock("../../components/ui/RowPressable", () => ({ RowPressable: ButtonStub }));
@@ -158,9 +182,11 @@ function configure(
   environment: ReadonlyArray<ProviderInstanceEnvironmentVariable>,
   managedPolicy?: ManagedPolicySummary,
   driver = "claudeAgent",
+  autoUpdateProviders = false,
 ) {
   const settings = {
     ...DEFAULT_SERVER_SETTINGS,
+    autoUpdateProviders,
     providerInstances: {
       claude_proxy: { driver, displayName: "Proxy", config, environment },
       opencode_off: { driver: "opencode", displayName: "Open off", enabled: false },
@@ -170,7 +196,12 @@ function configure(
     {
       environmentId: EnvironmentId.make("env"),
       label: "Laptop",
-      serverConfig: { settings, managedPolicy, environment: { platform: { os: "linux" } } },
+      connection: { phase: "connected" },
+      serverConfig: {
+        settings,
+        managedPolicy,
+        environment: { serverVersion: "0.56.0", platform: { os: "linux" } },
+      },
     },
   ];
   mocks.providers = new Map([
@@ -193,6 +224,7 @@ const type = (label: string, text: string) =>
 
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  mocks.allowed = true;
   mocks.readOnly = false;
   mocks.mutate = vi.fn<Mutate>(async () => AsyncResult.success({}));
   element = document.createElement("div");
@@ -376,7 +408,9 @@ it("lists the variables of a read-only connection with no edit control", async (
   expect(element.textContent).toContain("Limited permissions");
   expect(element.textContent).toContain("FAKE_TOKENSensitive value saved");
   expect(element.textContent).toContain("OPENshown");
-  expect(element.querySelector("input, [role=switch], [aria-label='Add variable']")).toBeNull();
+  expect(element.querySelector("input, [aria-label='Add variable']")).toBeNull();
+  expect([...element.querySelectorAll("[role=switch]")]).toEqual([labelled(updates)]);
+  expect(labelled<HTMLButtonElement>(updates).disabled).toBe(true);
 });
 
 it("shows a variable the policy pins by name and reason only", async () => {
@@ -391,4 +425,78 @@ it("shows a variable the policy pins by name and reason only", async () => {
   expect(element.innerHTML).not.toContain("fake.invalid");
   expect(element.querySelector("[aria-label='Remove environment variable PINNED']")).toBeNull();
   labelled("Remove environment variable FAKE_TOKEN");
+});
+
+const updates = "Automatically update provider CLIs on Laptop";
+it("asks before installing and waits for the computer to show the change", async () => {
+  configure([]);
+  await show();
+  await press(updates);
+  await press("Cancel");
+  expect(mocks.mutate).not.toHaveBeenCalled();
+  await press(updates);
+  await press("Turn on");
+  expect(mocks.mutate).toHaveBeenCalledExactlyOnceWith({
+    environmentId: "env",
+    input: { patch: { autoUpdateProviders: true } },
+  });
+  expect(labelled(updates).getAttribute("aria-checked")).toBe("false");
+  expect(element.textContent).not.toContain("Saved");
+  configure([], undefined, "claudeAgent", true);
+  await show();
+  expect(element.textContent).toContain("Saved");
+  await press(updates);
+  expect(mocks.mutate).toHaveBeenLastCalledWith({
+    environmentId: "env",
+    input: { patch: { autoUpdateProviders: false } },
+  });
+});
+
+it("does not claim success when the setting arrives before a refusal", async () => {
+  configure([]);
+  const reply = Promise.withResolvers<Awaited<ReturnType<Mutate>>>();
+  mocks.mutate = vi.fn(() => reply.promise);
+  await show();
+  await press(updates);
+  await press("Turn on");
+  configure([], undefined, "claudeAgent", true);
+  await show();
+  expect(element.textContent).not.toContain("Saved");
+  await act(async () => reply.resolve(AsyncResult.failure(Cause.fail(new Error("Refused")))));
+  expect(element.textContent).not.toContain("Saved");
+  expect(labelled<HTMLButtonElement>(updates).disabled).toBe(false);
+});
+
+it("withdraws confirmation when a policy or the connection blocks updates", async () => {
+  configure([]);
+  await show();
+  await press(updates);
+  configure([], {
+    organization: "Office",
+    lockedSettings: ["autoUpdateProviders"],
+  } as unknown as ManagedPolicySummary);
+  await show();
+  expect(element.textContent).toContain("Managed by Office");
+  expect(element.textContent).not.toContain("Turn on");
+  configure([]);
+  mocks.allowed = false;
+  await show();
+  expect(labelled<HTMLButtonElement>(updates).disabled).toBe(true);
+  mocks.allowed = true;
+  mocks.readOnly = true;
+  await show();
+  expect(labelled<HTMLButtonElement>(updates).disabled).toBe(true);
+  expect(mocks.mutate).not.toHaveBeenCalled();
+});
+
+it("reports a matching setting without claiming success after an interruption", async () => {
+  configure([]);
+  mocks.mutate = vi.fn(async () => AsyncResult.failure(Cause.interrupt()));
+  await show();
+  await press(updates);
+  await press("Turn on");
+  configure([], undefined, "claudeAgent", true);
+  await show();
+  expect(element.textContent).not.toContain("Saved");
+  expect(element.textContent).toContain("No reply");
 });

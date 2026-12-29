@@ -29,6 +29,7 @@ const { Children, mocks } = vi.hoisted(() => {
   const mocks = {
     first: null as unknown,
     settingsPermission: true,
+    listeners: new Set<() => void>(),
     branchNaming: { onChange: (_patch: ServerSettingsPatch) => {} },
     updateSettings: vi.fn(),
     setKillSwitch: vi.fn(),
@@ -89,6 +90,8 @@ vi.mock("@effect/atom-react", () => ({
   useAtomValue: (atom: unknown) => {
     if (atom === "first") return mocks.first;
     if (atom === "settings") return mocks.settingsPermission;
+    if (typeof atom === "string" && atom.startsWith("config:"))
+      return mocks.targets.find((e) => e.environmentId === atom.slice(7))?.serverConfig ?? null;
     if (atom === mocks.permissionAtom) return mocks.canSetKillSwitch;
     if (typeof atom === "object" && atom !== null && "cachedThreadKey" in atom) {
       return (
@@ -124,6 +127,7 @@ vi.mock("../../state/session", () => ({
 vi.mock("../../state/server", () => ({
   serverEnvironment: {
     updateSettings: { permissionAtom: () => "settings" },
+    configValueAtom: (id: string) => "config:" + id,
     setHumanPresence: mocks.presenceCommand,
   },
 }));
@@ -140,11 +144,22 @@ vi.mock("../../state/entities", () => ({
   useThreadShells: () => mocks.threadShells,
 }));
 vi.mock("../../state/workspace", () => ({ useWorkspaceEnvironments: () => [] }));
-vi.mock("../../state/environments", () => ({
-  useEnvironments: () => ({
-    environments: mocks.allEnvironments.length > 0 ? mocks.allEnvironments : mocks.targets,
-  }),
-}));
+vi.mock("../../state/environments", async () => {
+  const { useSyncExternalStore } = await import("react");
+  return {
+    useEnvironments: () => ({
+      environments: useSyncExternalStore(
+        (listener) => {
+          mocks.listeners.add(listener);
+          return () => {
+            mocks.listeners.delete(listener);
+          };
+        },
+        () => (mocks.allEnvironments.length > 0 ? mocks.allEnvironments : mocks.targets),
+      ),
+    }),
+  };
+});
 vi.mock("../../state/use-atom-command", () => ({
   useAtomCommand: (command: unknown) =>
     command === mocks.killSwitchCommand
@@ -354,6 +369,7 @@ vi.mock("./settings-environment-filter", () => ({
 }));
 
 import { BackgroundActivitySection } from "./BackgroundActivitySection";
+import { WorkflowSettings } from "./ThreadComputerSettings";
 import { SettingsGovernanceRouteScreen } from "./SettingsGovernanceRouteScreen";
 import {
   SettingsEnvironmentMaintenanceRouteScreen,
@@ -382,7 +398,7 @@ function environment(
       },
       ...(options?.managedPolicy === undefined ? {} : { managedPolicy: options.managedPolicy }),
       environment: {
-        serverVersion: "0.54.9",
+        serverVersion: "0.56.0",
         databaseMigration:
           options !== undefined && "databaseMigration" in options ? options.databaseMigration : 175,
         capabilities: { projectSettingsOverrides: true, threadAutoSettlement: true },
@@ -435,6 +451,93 @@ afterEach(() => {
 });
 
 describe("SettingsServerControlsRouteScreen", () => {
+  const publishSettings = () =>
+    act(() => {
+      for (const notify of mocks.listeners) notify();
+    });
+  const pressControl = (label: string) =>
+    act(async () => {
+      const button = [...container.querySelectorAll("button")].find(
+        (b) => b.getAttribute("aria-label") === label || b.textContent === label,
+      );
+      if (!button) throw new Error(label);
+      button.click();
+    });
+  const enter = (label: string, text: string) =>
+    act(() => {
+      const field = container.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!;
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, text);
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  it("writes the idle mode to one computer and limits older switches to two modes", async () => {
+    const remote = environment("remote", "Office");
+    Object.assign(remote.serverConfig.settings, { idleCompaction: "onReturn" });
+    mocks.targets.push(remote);
+    act(() => root.render(<SettingsThreadsRouteScreen />));
+    await pressControl("Thread behavior on Office");
+    await pressControl("Never");
+    expect(mocks.updateSettings).toHaveBeenCalledExactlyOnceWith({
+      environmentId: "remote",
+      input: { patch: { idleCompaction: "off" } },
+    });
+    mocks.targets = [environment("remote", "Office")];
+    Object.assign(mocks.targets[0]!.serverConfig.settings, {
+      idleCompaction: undefined,
+      compactIdleThreads: false,
+    });
+    publishSettings();
+    expect(container.querySelector('[aria-label="Never"]')).toBeNull();
+    await pressControl("Before the cache expires (beta)");
+    expect(mocks.updateSettings).toHaveBeenLastCalledWith({
+      environmentId: "remote",
+      input: { patch: { compactIdleThreads: true } },
+    });
+  });
+  it("keeps a title draft through a disconnect and blocks a conflicting edit", async () => {
+    const local = mocks.targets[0]!;
+    act(() => root.render(<SettingsThreadsRouteScreen />));
+    await pressControl("Thread behavior on Local");
+    enter("Thread title instructions", "First word");
+    mocks.allEnvironments = [{ ...local, connection: { phase: "disconnected" } }];
+    mocks.targets = [];
+    publishSettings();
+    await pressControl("Save");
+    expect(mocks.updateSettings).not.toHaveBeenCalled();
+    mocks.allEnvironments = [];
+    mocks.targets = [environment("local", "Local")];
+    mocks.targets[0]!.serverConfig.settings.threadTitleInstructions = "Changed";
+    publishSettings();
+    expect(
+      container.querySelector<HTMLInputElement>('[aria-label="Thread title instructions"]')?.value,
+    ).toBe("First word");
+    await pressControl("Save");
+    expect(mocks.updateSettings).not.toHaveBeenCalled();
+  });
+  it("confirms workflow activation and a reduction of skipped history", async () => {
+    act(() => root.render(<WorkflowSettings />));
+    await pressControl("Workflows on Local");
+    await pressControl("Workflows");
+    expect(mocks.updateSettings).not.toHaveBeenCalled();
+    await pressControl("Turn on");
+    expect(mocks.updateSettings).toHaveBeenCalledExactlyOnceWith({
+      environmentId: "local",
+      input: { patch: { workflowsEnabled: true } },
+    });
+    mocks.targets = [environment("local", "Local")];
+    mocks.targets[0]!.serverConfig.settings.workflowsEnabled = true;
+    publishSettings();
+    enter("Skipped runs kept", "10001");
+    await pressControl("Save");
+    enter("Skipped runs kept", "0");
+    await pressControl("Save");
+    expect(mocks.updateSettings).toHaveBeenCalledTimes(1);
+    await pressControl("Reduce history");
+    expect(mocks.updateSettings).toHaveBeenLastCalledWith({
+      environmentId: "local",
+      input: { patch: { workflowSkippedRunsKept: 0 } },
+    });
+  });
+
   it("titles the submodule choices Submodules", () => {
     act(() => root.render(<SettingsWorktreesRouteScreen />));
 

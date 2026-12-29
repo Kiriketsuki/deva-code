@@ -53,6 +53,7 @@ import {
   type ScopedMobileSettingsTarget,
 } from "./settings-scoped-server";
 import { PullRequestGlyph } from "../pull-requests/pullRequestGlyphs";
+import { ThreadComputerSettings } from "./ThreadComputerSettings";
 import { AutoSettleSettingsRows, ThreadGroupsSettingsSection } from "./ThreadSettingsSections";
 import {
   T3_TOOLS_TITLE,
@@ -327,6 +328,7 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
     targets.map((target) => target.environment.serverConfig.managedPolicy),
     m,
   );
+  const hasInlineEditor = props.page === "maintenance" || props.page === "threads";
   const disabledFor = (key: string) =>
     disabled ||
     managed(key) !== undefined ||
@@ -338,8 +340,8 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
   return (
     <SettingsScreen title={m(PAGE_TITLES[props.page])} menus={[environmentMenu]}>
       <ScrollView
-        keyboardShouldPersistTaps={props.page === "maintenance" ? "handled" : undefined}
-        automaticallyAdjustKeyboardInsets={props.page === "maintenance"}
+        keyboardShouldPersistTaps={hasInlineEditor ? "handled" : undefined}
+        automaticallyAdjustKeyboardInsets={hasInlineEditor}
         contentInsetAdjustmentBehavior="automatic"
         showsVerticalScrollIndicator={false}
         className="flex-1"
@@ -349,6 +351,7 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
         {props.page === "maintenance" && !projectSelected ? (
           <BackgroundActivitySection writable={writableEnvironments} />
         ) : null}
+        {props.page === "threads" && !projectSelected ? <ThreadComputerSettings /> : null}
         {!hasConnectedSelection || reference === null ? (
           <Text className="px-2 text-base text-foreground-muted">
             {projectSelected
