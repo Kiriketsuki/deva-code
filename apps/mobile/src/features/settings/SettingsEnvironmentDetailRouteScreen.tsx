@@ -33,6 +33,7 @@ import { useRemoteConnections } from "../../state/use-remote-environment-registr
 import { ConnectionEnvironmentRow } from "../connection/ConnectionEnvironmentRow";
 import { EnvironmentRoutesSection } from "./EnvironmentRoutesSection";
 import { EnvironmentIdentity } from "./EnvironmentIdentity";
+import { EnvironmentAccess } from "./EnvironmentAccess";
 import { OutdatedServerUpdateSection } from "./OutdatedServerUpdateSection";
 import { ListActionRow as SettingsActionRow } from "../../components/ui/ListActionRow";
 import { SettingsScreen } from "./components/SettingsScreen";
@@ -254,6 +255,12 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
               onAddRoute={() =>
                 navigation.navigate("SettingsEnvironmentNew", { routeFor: environmentId })
               }
+            />
+            <EnvironmentAccess
+              environmentId={environmentId}
+              label={environment.environmentLabel}
+              connected={connected && !outdated}
+              config={config}
             />
             {outdated ? (
               <OutdatedServerUpdateSection

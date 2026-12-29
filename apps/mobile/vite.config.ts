@@ -47,6 +47,7 @@ const reactTests = [
   "src/features/queues/staticHtmlPage.test.tsx",
   "src/features/settings/EnvironmentIdentity.test.tsx",
   "src/features/settings/MoneyManager.test.tsx",
+  "src/features/settings/EnvironmentAccess.test.tsx",
   "src/features/settings/settings-environment-filter.test.tsx",
   "src/features/settings/SettingsServerControlsRouteScreen.test.tsx",
   "src/features/settings/SettingsSkillsRouteScreen.test.tsx",

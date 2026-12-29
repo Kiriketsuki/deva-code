@@ -32,6 +32,9 @@ const SETTINGS_SEARCH_TERMS = {
     msg({ context: "settings search keyword" })`remote`,
     msg({ context: "settings search keyword" })`linked environments`,
     msg({ context: "settings search keyword" })`link machine`,
+    msg({ context: "settings search keyword" })`device approval`,
+    msg({ context: "settings search keyword" })`preview tunnel`,
+    msg({ context: "settings search keyword" })`access`,
     "tailscale",
   ],
   SettingsNotifications: [
@@ -159,6 +162,8 @@ const SETTINGS_SEARCH_TERMS = {
     msg({ context: "settings search keyword" })`judge`,
   ],
   SettingsProjectOverview: [
+    msg({ context: "settings search keyword" })`project actions`,
+    msg({ context: "settings search keyword" })`scripts`,
     msg({ context: "settings search keyword" })`project`,
     msg({ context: "settings search keyword" })`overview`,
     msg({ context: "settings search keyword" })`checkouts`,
@@ -180,6 +185,10 @@ const SETTINGS_SEARCH_TERMS = {
     msg({ context: "settings search keyword" })`last project`,
   ],
   SettingsThreads: [
+    msg({ context: "settings search keyword" })`suggest next prompt`,
+    msg({ context: "settings search keyword" })`thread title instructions`,
+    msg({ context: "settings search keyword" })`keep threads with a PR`,
+    msg({ context: "settings search keyword" })`compact idle threads`,
     msg("Money Manager"),
     msg({ context: "settings search keyword" })`budget`,
     msg({ context: "settings search keyword" })`spend`,
@@ -253,6 +262,8 @@ const SETTINGS_SEARCH_TERMS = {
     msg({ context: "settings search keyword" })`unarchive`,
   ],
   SettingsProviderAccounts: [
+    msg({ context: "settings search keyword" })`automatically update provider CLIs`,
+    msg({ context: "settings search keyword" })`automatic provider updates`,
     msg({ context: "settings search keyword" })`environment variables`,
     msg({ context: "settings search keyword" })`provider accounts`,
     "codex",
@@ -316,6 +327,8 @@ const SETTINGS_SEARCH_TERMS = {
     msg({ context: "settings search keyword" })`external disk`,
   ],
   SettingsLabs: [
+    msg({ context: "settings search keyword" })`workflows`,
+    msg({ context: "settings search keyword" })`skipped runs kept`,
     msg({ context: "settings search keyword" })`beta`,
     msg({ context: "settings search keyword" })`boring sidebar`,
     msg({ context: "settings search keyword" })`group by project`,
