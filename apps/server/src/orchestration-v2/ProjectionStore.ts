@@ -9542,6 +9542,14 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             AND visual_artifact_json IS NOT NULL
             AND json_extract(visual_artifact_json, '$.attachmentId') IS NOT NULL
           UNION
+          SELECT image.value AS id
+          FROM coordinator_needs_you_items AS card, json_tree(card.options_json) AS image
+          WHERE card.thread_id = ${threadId} AND image.key = 'attachmentId' AND image.type = 'text'
+          UNION
+          SELECT image.value AS id
+          FROM coordinator_needs_you_items AS card, json_tree(card.questions_json) AS image
+          WHERE card.thread_id = ${threadId} AND image.key = 'attachmentId' AND image.type = 'text'
+          UNION
           SELECT DISTINCT json_extract(visual_artifact_json, '$.attachmentId') AS id
           FROM coordinator_decisions
           WHERE thread_id = ${threadId}
