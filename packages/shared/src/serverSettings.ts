@@ -402,6 +402,19 @@ export function setProjectMcpServer(
   };
 }
 
+export function mergeThreadCustomRoles(
+  current: ServerSettings["threadCustomRoles"],
+  changes: NonNullable<ServerSettingsPatch["setThreadCustomRoles"]>,
+) {
+  // A Map preserves list positions even for numeric role IDs.
+  const roles = new Map(current.map((role) => [role.id, role]));
+  for (const [id, role] of Object.entries(changes)) {
+    if (role === null) roles.delete(id);
+    else roles.set(id, { ...role, id });
+  }
+  return [...roles.values()];
+}
+
 export function applyServerSettingsPatch(
   current: ServerSettings,
   rawPatch: ServerSettingsPatch,
@@ -429,6 +442,7 @@ export function applyServerSettingsPatch(
     usageModelAliases: usageModelAliasesPatch,
     mcpServers: mcpServersPatch,
     environmentTemplates: environmentTemplatesPatch,
+    setThreadCustomRoles,
     removeProjectMcpServer,
     rememberCodexMcpToolApproval,
     revokeCodexMcpToolApprovals,
@@ -440,6 +454,12 @@ export function applyServerSettingsPatch(
     projectScriptOverrides: _legacyScripts,
     ...patchForMerge
   } = patch;
+  if (setThreadCustomRoles !== undefined) {
+    patchForMerge.threadCustomRoles = mergeThreadCustomRoles(
+      current.threadCustomRoles,
+      setThreadCustomRoles,
+    );
+  }
   let codexMcpToolApprovals = current.codexMcpToolApprovals;
   if (rememberCodexMcpToolApproval !== undefined) {
     const key = codexMcpToolApprovalKey(rememberCodexMcpToolApproval);
