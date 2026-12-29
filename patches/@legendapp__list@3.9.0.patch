@@ -1,8 +1,34 @@
 diff --git a/react-native.js b/react-native.js
-index 785118ab1ac204e831ea6167331a6e8dbc34ed98..6716f967020436c59ed4626c3096e73d1ef217fd 100644
+index 785118ab1ac204e831ea6167331a6e8dbc34ed98..9ef9ec54ad5e7fbc39510aff804b077e37024e52 100644
 --- a/react-native.js
 +++ b/react-native.js
-@@ -1344,7 +1344,8 @@ function checkAtBottom(ctx, allowedEdge, allowGateCreatedInCurrentCheck) {
+@@ -329,7 +329,7 @@ function useSelector$(signalName, selector) {
+ function getContentInsetEndAdjustmentEnd(adjustment) {
+   return Math.max(0, adjustment != null ? adjustment : 0);
+ }
+-function getContentInsetEnd(ctx, contentInsetEndAdjustmentOverride) {
++function getContentInsetEnd(ctx, contentInsetEndAdjustmentOverride, anchoredEndSpaceSize = peek$(ctx, "anchoredEndSpaceSize")) {
+   var _a3;
+   const state = ctx.state;
+   const { props } = state;
+@@ -339,11 +339,15 @@ function getContentInsetEnd(ctx, contentInsetEndAdjustmentOverride) {
+   const contentInsetEndAdjustment = getContentInsetEndAdjustmentEnd(
+     contentInsetEndAdjustmentOverride != null ? contentInsetEndAdjustmentOverride : props.contentInsetEndAdjustment
+   );
+-  const anchoredEndSpaceSize = peek$(ctx, "anchoredEndSpaceSize");
+   const anchoredEndInset = props.anchoredEndSpace && anchoredEndSpaceSize ? anchoredEndSpaceSize : 0;
+   const overrideInset = (_a3 = state.contentInsetOverride) != null ? _a3 : void 0;
+   const mergedInset = overrideInset ? { bottom: 0, left: 0, right: 0, ...baseInset, ...overrideInset } : baseInset;
+   const endInset = ((horizontal ? getHorizontalInsetEnd(state, mergedInset) : mergedInset == null ? void 0 : mergedInset.bottom) || 0) + contentInsetEndAdjustment;
++  // T3 patch: a keyboard scroll view reports anchoredEndSpace back in its inset, some frames late. What
++  // covers the list it reports apart, so a larger inset is an old space, or a keyboard that closes.
++  // Without that report, or with another owner, the inset stays as reported.
++  const coveredEnd = props.anchoredEndSpace && props.anchoredEndSpaceOwner === "scroll" ? state.viewabilityInsetEnd : void 0;
++  if (coveredEnd !== void 0) return Math.max(Math.min(endInset, coveredEnd), anchoredEndInset);
+   return Platform.OS !== "web" && props.anchoredEndSpaceOwner === "list" && !isHorizontalRTL(state) ? endInset + anchoredEndInset : Math.max(endInset, anchoredEndInset);
+ }
+ 
+@@ -1344,7 +1348,8 @@ function checkAtBottom(ctx, allowedEdge, allowGateCreatedInCurrentCheck) {
      return;
    }
    if (contentSize > 0 && queuedInitialLayout) {
@@ -12,7 +38,78 @@ index 785118ab1ac204e831ea6167331a6e8dbc34ed98..6716f967020436c59ed4626c3096e73d
      const isAtEnd = isContentLess || distanceFromEnd <= EDGE_POSITION_EPSILON;
      const deferEndExit = !isAtEnd && state.measuringContainersInLayout && (maintainingScrollAtEnd === "pending-instant" || maintainingScrollAtEnd === "pending-animated") && !state.endFollowInterrupted && peek$(ctx, "isAtEnd");
      if (!deferEndExit) set$(ctx, "isAtEnd", isAtEnd);
-@@ -7486,6 +7487,10 @@ function handleLayout(ctx, layoutParam, setCanRender) {
+@@ -1836,6 +1841,31 @@ function resolvePendingNativeMVCPAdjust(ctx, newScroll) {
+   }
+   return false;
+ }
++// T3 patch: anchoredEndSpace shrinks only after a new row is measured, and a keyboard scroll view
++// reports it back some frames later. Until then the content end counts the old space and the new row,
++// and following that end scrolls every row off the screen. So the end comes from the current rows.
++// A later version can drop these parts when prepareMVCP and doMaintainScrollAtEnd no longer use a
++// stale space. legendListAtEnd.test.ts then passes without them.
++function getCurrentAnchoredEndSpace(ctx) {
++  const state = ctx.state;
++  const { anchoredEndSpace, anchoredEndSpaceOwner, data } = state.props;
++  const endSpace = peek$(ctx, "anchoredEndSpaceSize");
++  if (!anchoredEndSpace || !endSpace) return void 0;
++  const { anchorIndex, anchorMaxSize, anchorOffset = 0 } = anchoredEndSpace;
++  if (anchorIndex < 0 || anchorIndex >= data.length) return void 0;
++  let below = (peek$(ctx, "footerSize") || 0) + getStylePaddingEnd(state.props) - ctx.scrollAxisGap;
++  for (let index = anchorIndex; index < data.length; index++) {
++    const size = getKnownOrFixedItemSize(ctx, index) || state.sizes.get(getId(state, index)) || 0;
++    below += index === anchorIndex && anchorMaxSize !== void 0 ? Math.min(size, Math.max(0, anchorMaxSize)) : size;
++  }
++  const otherInset = anchoredEndSpaceOwner === "list" ? getContentInsetEnd(ctx) - endSpace : 0;
++  return Math.max(0, state.scrollLength - below - anchorOffset - otherInset);
++}
++function getCurrentScrollRangeEnd(ctx) {
++  const space = getCurrentAnchoredEndSpace(ctx);
++  if (space === void 0) return getScrollRangeEnd(ctx);
++  return getScrollRangeEnd(ctx, getContentSize(ctx) - getContentInsetEnd(ctx) + getContentInsetEnd(ctx, void 0, space));
++}
+ function prepareMVCP(ctx, dataChanged, adjustmentSource) {
+   var _a3, _b, _c;
+   const state = ctx.state;
+@@ -2005,6 +2035,7 @@ function prepareMVCP(ctx, dataChanged, adjustmentSource) {
+           }
+           scrollingTo.itemSize = newSize;
+         }
++        if (scrollingTo.isScrollToEnd && getCurrentAnchoredEndSpace(ctx) > 0) positionDiff = 0;
+       }
+       updateAnchorLock(state, {
+         anchorId: anchorIdForLock,
+@@ -2016,7 +2047,7 @@ function prepareMVCP(ctx, dataChanged, adjustmentSource) {
+       const follow = state.props.maintainScrollAtEnd;
+       const shouldMaintainEnd = follow && !follow.animated && (dataChanged ? shouldMaintainScrollAtEndOnDataChange(state) : adjustmentSource === "item-size" ? follow.onItemLayout : adjustmentSource === "layout" && follow.onLayout) && state.didFinishInitialScroll && !state.isDragging && state.userScrollContentSize === void 0 && !state.visibleContentAnchor && !state.scrollingTo && !((_a4 = ctx.scrollRequestTracker) == null ? void 0 : _a4.isWaitingToRun()) && peek$(ctx, "isFollowingEnd");
+       if (shouldMaintainEnd) {
+-        const endOffset = getScrollRangeEnd(ctx);
++        const endOffset = getCurrentScrollRangeEnd(ctx);
+         if (state.scroll > endOffset) {
+           state.scroll = endOffset;
+           state.scrollPending = endOffset;
+@@ -2438,6 +2469,8 @@ function doMaintainScrollAtEnd(ctx, options) {
+     state.pendingMaintainScrollAtEnd = true;
+     return false;
+   }
++  // T3 patch: a row can have exactly its guessed size. Then nothing updated anchoredEndSpace yet.
++  if (anchorIndex !== void 0) maybeUpdateAnchoredEndSpace(ctx);
+   if (state.scrollingTo || state.pendingScrollResolve) {
+     if ((options == null ? void 0 : options.immediate) && !maintainScrollAtEnd.animated && ((_o = state.scrollingTo) == null ? void 0 : _o.isScrollToEnd) && !state.scrollingTo.animated) {
+       state.pendingMaintainScrollAtEnd = false;
+@@ -2467,7 +2500,12 @@ function doMaintainScrollAtEnd(ctx, options) {
+       } else if (state.scrollingTo || state.pendingScrollResolve) {
+         state.pendingMaintainScrollAtEnd = true;
+         state.maintainingScrollAtEnd = void 0;
++      } else if (anchorIndex !== void 0 && anchorIndex >= 0 && anchorIndex < state.props.data.length && !areKnownOrFixedItemSizesAvailable(ctx, anchorIndex, state.props.data.length - 1)) {
++        // T3 patch: this step can run later, after a new row came. It then waits as above.
++        state.pendingMaintainScrollAtEnd = true;
++        state.maintainingScrollAtEnd = void 0;
+       } else {
++        if (anchorIndex !== void 0) maybeUpdateAnchoredEndSpace(ctx);
+         state.maintainingScrollAtEnd = activeState;
+         const scrollPromise = getScrollRequestTracker(ctx).runNowIfIdle(
+           () => ctx.scrollToEnd({ animated: maintainScrollAtEnd.animated })
+@@ -7486,6 +7524,10 @@ function handleLayout(ctx, layoutParam, setCanRender) {
      if (state) {
        const crossAxisPadding = state.props.horizontal ? (state.props.stylePaddingTop || 0) + (state.props.stylePaddingBottom || 0) : (state.props.stylePaddingLeft || 0) + (state.props.stylePaddingRight || 0);
        state.needsOtherAxisSize = otherAxisSize - crossAxisPadding < 10;
@@ -23,7 +120,7 @@ index 785118ab1ac204e831ea6167331a6e8dbc34ed98..6716f967020436c59ed4626c3096e73d
      }
      if (IS_DEV && measuredLength === 0) {
        warnDevOnce(
-@@ -8288,7 +8293,10 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+@@ -8288,7 +8330,10 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
        contentLength: getContentSize(ctx),
        data: state.props.data,
        dataKey: state.props.dataKey,
@@ -36,10 +133,36 @@ index 785118ab1ac204e831ea6167331a6e8dbc34ed98..6716f967020436c59ed4626c3096e73d
          var _a3;
          return (_a3 = ctx.viewRefs.get(findContainerId(ctx, getId(state, index)))) == null ? void 0 : _a3.current;
 diff --git a/react-native.mjs b/react-native.mjs
-index 8aae009e1fcd890150e5f216c488ef8ee1747940..ab32020e23a18cddeb06730786cd6d4ada6bb3cb 100644
+index 8aae009e1fcd890150e5f216c488ef8ee1747940..534b7ce5379e062ed3176090dfd83a0b5b62ec0f 100644
 --- a/react-native.mjs
 +++ b/react-native.mjs
-@@ -1323,7 +1323,8 @@ function checkAtBottom(ctx, allowedEdge, allowGateCreatedInCurrentCheck) {
+@@ -308,7 +308,7 @@ function useSelector$(signalName, selector) {
+ function getContentInsetEndAdjustmentEnd(adjustment) {
+   return Math.max(0, adjustment != null ? adjustment : 0);
+ }
+-function getContentInsetEnd(ctx, contentInsetEndAdjustmentOverride) {
++function getContentInsetEnd(ctx, contentInsetEndAdjustmentOverride, anchoredEndSpaceSize = peek$(ctx, "anchoredEndSpaceSize")) {
+   var _a3;
+   const state = ctx.state;
+   const { props } = state;
+@@ -318,11 +318,15 @@ function getContentInsetEnd(ctx, contentInsetEndAdjustmentOverride) {
+   const contentInsetEndAdjustment = getContentInsetEndAdjustmentEnd(
+     contentInsetEndAdjustmentOverride != null ? contentInsetEndAdjustmentOverride : props.contentInsetEndAdjustment
+   );
+-  const anchoredEndSpaceSize = peek$(ctx, "anchoredEndSpaceSize");
+   const anchoredEndInset = props.anchoredEndSpace && anchoredEndSpaceSize ? anchoredEndSpaceSize : 0;
+   const overrideInset = (_a3 = state.contentInsetOverride) != null ? _a3 : void 0;
+   const mergedInset = overrideInset ? { bottom: 0, left: 0, right: 0, ...baseInset, ...overrideInset } : baseInset;
+   const endInset = ((horizontal ? getHorizontalInsetEnd(state, mergedInset) : mergedInset == null ? void 0 : mergedInset.bottom) || 0) + contentInsetEndAdjustment;
++  // T3 patch: a keyboard scroll view reports anchoredEndSpace back in its inset, some frames late. What
++  // covers the list it reports apart, so a larger inset is an old space, or a keyboard that closes.
++  // Without that report, or with another owner, the inset stays as reported.
++  const coveredEnd = props.anchoredEndSpace && props.anchoredEndSpaceOwner === "scroll" ? state.viewabilityInsetEnd : void 0;
++  if (coveredEnd !== void 0) return Math.max(Math.min(endInset, coveredEnd), anchoredEndInset);
+   return Platform.OS !== "web" && props.anchoredEndSpaceOwner === "list" && !isHorizontalRTL(state) ? endInset + anchoredEndInset : Math.max(endInset, anchoredEndInset);
+ }
+ 
+@@ -1323,7 +1327,8 @@ function checkAtBottom(ctx, allowedEdge, allowGateCreatedInCurrentCheck) {
      return;
    }
    if (contentSize > 0 && queuedInitialLayout) {
@@ -49,7 +172,78 @@ index 8aae009e1fcd890150e5f216c488ef8ee1747940..ab32020e23a18cddeb06730786cd6d4a
      const isAtEnd = isContentLess || distanceFromEnd <= EDGE_POSITION_EPSILON;
      const deferEndExit = !isAtEnd && state.measuringContainersInLayout && (maintainingScrollAtEnd === "pending-instant" || maintainingScrollAtEnd === "pending-animated") && !state.endFollowInterrupted && peek$(ctx, "isAtEnd");
      if (!deferEndExit) set$(ctx, "isAtEnd", isAtEnd);
-@@ -7465,6 +7466,10 @@ function handleLayout(ctx, layoutParam, setCanRender) {
+@@ -1815,6 +1820,31 @@ function resolvePendingNativeMVCPAdjust(ctx, newScroll) {
+   }
+   return false;
+ }
++// T3 patch: anchoredEndSpace shrinks only after a new row is measured, and a keyboard scroll view
++// reports it back some frames later. Until then the content end counts the old space and the new row,
++// and following that end scrolls every row off the screen. So the end comes from the current rows.
++// A later version can drop these parts when prepareMVCP and doMaintainScrollAtEnd no longer use a
++// stale space. legendListAtEnd.test.ts then passes without them.
++function getCurrentAnchoredEndSpace(ctx) {
++  const state = ctx.state;
++  const { anchoredEndSpace, anchoredEndSpaceOwner, data } = state.props;
++  const endSpace = peek$(ctx, "anchoredEndSpaceSize");
++  if (!anchoredEndSpace || !endSpace) return void 0;
++  const { anchorIndex, anchorMaxSize, anchorOffset = 0 } = anchoredEndSpace;
++  if (anchorIndex < 0 || anchorIndex >= data.length) return void 0;
++  let below = (peek$(ctx, "footerSize") || 0) + getStylePaddingEnd(state.props) - ctx.scrollAxisGap;
++  for (let index = anchorIndex; index < data.length; index++) {
++    const size = getKnownOrFixedItemSize(ctx, index) || state.sizes.get(getId(state, index)) || 0;
++    below += index === anchorIndex && anchorMaxSize !== void 0 ? Math.min(size, Math.max(0, anchorMaxSize)) : size;
++  }
++  const otherInset = anchoredEndSpaceOwner === "list" ? getContentInsetEnd(ctx) - endSpace : 0;
++  return Math.max(0, state.scrollLength - below - anchorOffset - otherInset);
++}
++function getCurrentScrollRangeEnd(ctx) {
++  const space = getCurrentAnchoredEndSpace(ctx);
++  if (space === void 0) return getScrollRangeEnd(ctx);
++  return getScrollRangeEnd(ctx, getContentSize(ctx) - getContentInsetEnd(ctx) + getContentInsetEnd(ctx, void 0, space));
++}
+ function prepareMVCP(ctx, dataChanged, adjustmentSource) {
+   var _a3, _b, _c;
+   const state = ctx.state;
+@@ -1984,6 +2014,7 @@ function prepareMVCP(ctx, dataChanged, adjustmentSource) {
+           }
+           scrollingTo.itemSize = newSize;
+         }
++        if (scrollingTo.isScrollToEnd && getCurrentAnchoredEndSpace(ctx) > 0) positionDiff = 0;
+       }
+       updateAnchorLock(state, {
+         anchorId: anchorIdForLock,
+@@ -1995,7 +2026,7 @@ function prepareMVCP(ctx, dataChanged, adjustmentSource) {
+       const follow = state.props.maintainScrollAtEnd;
+       const shouldMaintainEnd = follow && !follow.animated && (dataChanged ? shouldMaintainScrollAtEndOnDataChange(state) : adjustmentSource === "item-size" ? follow.onItemLayout : adjustmentSource === "layout" && follow.onLayout) && state.didFinishInitialScroll && !state.isDragging && state.userScrollContentSize === void 0 && !state.visibleContentAnchor && !state.scrollingTo && !((_a4 = ctx.scrollRequestTracker) == null ? void 0 : _a4.isWaitingToRun()) && peek$(ctx, "isFollowingEnd");
+       if (shouldMaintainEnd) {
+-        const endOffset = getScrollRangeEnd(ctx);
++        const endOffset = getCurrentScrollRangeEnd(ctx);
+         if (state.scroll > endOffset) {
+           state.scroll = endOffset;
+           state.scrollPending = endOffset;
+@@ -2417,6 +2448,8 @@ function doMaintainScrollAtEnd(ctx, options) {
+     state.pendingMaintainScrollAtEnd = true;
+     return false;
+   }
++  // T3 patch: a row can have exactly its guessed size. Then nothing updated anchoredEndSpace yet.
++  if (anchorIndex !== void 0) maybeUpdateAnchoredEndSpace(ctx);
+   if (state.scrollingTo || state.pendingScrollResolve) {
+     if ((options == null ? void 0 : options.immediate) && !maintainScrollAtEnd.animated && ((_o = state.scrollingTo) == null ? void 0 : _o.isScrollToEnd) && !state.scrollingTo.animated) {
+       state.pendingMaintainScrollAtEnd = false;
+@@ -2446,7 +2479,12 @@ function doMaintainScrollAtEnd(ctx, options) {
+       } else if (state.scrollingTo || state.pendingScrollResolve) {
+         state.pendingMaintainScrollAtEnd = true;
+         state.maintainingScrollAtEnd = void 0;
++      } else if (anchorIndex !== void 0 && anchorIndex >= 0 && anchorIndex < state.props.data.length && !areKnownOrFixedItemSizesAvailable(ctx, anchorIndex, state.props.data.length - 1)) {
++        // T3 patch: this step can run later, after a new row came. It then waits as above.
++        state.pendingMaintainScrollAtEnd = true;
++        state.maintainingScrollAtEnd = void 0;
+       } else {
++        if (anchorIndex !== void 0) maybeUpdateAnchoredEndSpace(ctx);
+         state.maintainingScrollAtEnd = activeState;
+         const scrollPromise = getScrollRequestTracker(ctx).runNowIfIdle(
+           () => ctx.scrollToEnd({ animated: maintainScrollAtEnd.animated })
+@@ -7465,6 +7503,10 @@ function handleLayout(ctx, layoutParam, setCanRender) {
      if (state) {
        const crossAxisPadding = state.props.horizontal ? (state.props.stylePaddingTop || 0) + (state.props.stylePaddingBottom || 0) : (state.props.stylePaddingLeft || 0) + (state.props.stylePaddingRight || 0);
        state.needsOtherAxisSize = otherAxisSize - crossAxisPadding < 10;
@@ -60,7 +254,7 @@ index 8aae009e1fcd890150e5f216c488ef8ee1747940..ab32020e23a18cddeb06730786cd6d4a
      }
      if (IS_DEV && measuredLength === 0) {
        warnDevOnce(
-@@ -8267,7 +8272,10 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+@@ -8267,7 +8309,10 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
        contentLength: getContentSize(ctx),
        data: state.props.data,
        dataKey: state.props.dataKey,
