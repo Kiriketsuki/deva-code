@@ -677,6 +677,14 @@
       "types": "./src/generatedImageMarkdown.ts",
       "import": "./src/generatedImageMarkdown.ts"
     },
+    "./agentMarkdown": {
+      "types": "./src/agentMarkdown.ts",
+      "import": "./src/agentMarkdown.ts"
+    },
+    "./markdownEdits": {
+      "types": "./src/markdownEdits.ts",
+      "import": "./src/markdownEdits.ts"
+    },
     "./markdownPipeline": {
       "types": "./src/markdownPipeline.ts",
       "import": "./src/markdownPipeline.ts"

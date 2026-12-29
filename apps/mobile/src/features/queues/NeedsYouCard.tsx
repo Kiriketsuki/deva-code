@@ -10,12 +10,14 @@ import {
   type MergeActionTapGuard,
 } from "@deva/client-runtime/state/merge-approval-card";
 import { needsYouQuestions, type CoordinatorNeedsYouItem } from "@deva/contracts";
+import { agentPlainText } from "@deva/shared/agentMarkdown";
 import { useGT, useMessages } from "gt-react-native";
 import { use } from "react";
 import { View } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
 import { queueItemKey } from "@deva/client-runtime/state/queue-items-in-flight";
+import { AgentText, type AgentTextSource } from "../threads/AgentText";
 import { answerDeliveryLabel, ThreadQuestionsCard } from "../threads/ThreadQuestionsCard";
 import { ConstitutionProposalCard } from "./ConstitutionProposalCard";
 import { MergeApprovalNeedsYouCard } from "./MergeApprovalNeedsYouCard";
@@ -30,7 +32,13 @@ import { QueueNoticeContext } from "./queueNotice";
 import { useDeliveryNotice, useQueueCommand } from "./useQueueCommand";
 import { VisualArtifactPreview } from "./VisualArtifactPreview";
 
-function ClosedAnswers({ item }: { readonly item: CoordinatorNeedsYouItem }) {
+function ClosedAnswers({
+  item,
+  thread,
+}: {
+  readonly item: CoordinatorNeedsYouItem;
+  readonly thread: AgentTextSource;
+}) {
   const gt = useGT();
   const chosen =
     item.chosenOptionId === null
@@ -44,9 +52,7 @@ function ClosedAnswers({ item }: { readonly item: CoordinatorNeedsYouItem }) {
         if (!answer) return null;
         return (
           <View key={question.id}>
-            <Text textRole="footnote" className="font-t3-medium">
-              {question.prompt}
-            </Text>
+            <AgentText look="closedPrompt" value={question.prompt} thread={thread} />
             {answer.optionIds.map((id) => (
               <Text key={id} textRole="footnote" className="text-foreground-secondary">
                 {question.options.find((option) => option.id === id)?.label ?? id}
@@ -116,6 +122,7 @@ export function NeedsYouCard(props: NeedsYouCardProps) {
 
 function StandardNeedsYouCard(props: NeedsYouCardProps) {
   const { environmentId, item } = props.entry;
+  const thread = { ...scopeThreadRef(environmentId, item.threadId), projectId: item.projectId };
   const gt = useGT();
   const m = useMessages();
   const notify = use(QueueNoticeContext);
@@ -123,7 +130,7 @@ function StandardNeedsYouCard(props: NeedsYouCardProps) {
     environmentId,
     threadId: item.threadId,
     target: { targetKind: "needs_you" as const, id: item.id },
-    name: item.title,
+    name: agentPlainText(item.title),
     onUndelivered: props.onUndelivered,
   };
   const announce = useDeliveryNotice(identity);
@@ -133,7 +140,7 @@ function StandardNeedsYouCard(props: NeedsYouCardProps) {
   const urgent = item.priority === "urgent" || item.priority === "high";
   return (
     <QueueCard
-      thread={scopeThreadRef(environmentId, item.threadId)}
+      thread={thread}
       onOpenThread={props.onOpenThread}
       title={open && titleIsPrompt ? null : item.title}
       badges={
@@ -153,7 +160,7 @@ function StandardNeedsYouCard(props: NeedsYouCardProps) {
     >
       {item.defaultTaken !== null ? (
         <Text textRole="footnote" className="text-warning-foreground">
-          {gt`Default already taken: ${{ choice: item.defaultTaken }}`}
+          {gt`Default already taken: ${{ choice: agentPlainText(item.defaultTaken) }}`}
         </Text>
       ) : null}
       {open ? (
@@ -167,7 +174,7 @@ function StandardNeedsYouCard(props: NeedsYouCardProps) {
             onClosed={(message, tone) =>
               notify(queueItemKey(environmentId, identity.target), {
                 message,
-                description: item.title,
+                description: identity.name,
                 ...(tone ? { tone } : {}),
               })
             }
@@ -182,9 +189,7 @@ function StandardNeedsYouCard(props: NeedsYouCardProps) {
       ) : (
         <>
           {item.summary.trim() ? (
-            <Text textRole="footnote" className="text-foreground-secondary">
-              {item.summary}
-            </Text>
+            <AgentText look="summary" value={item.summary} thread={thread} />
           ) : null}
           {item.visualArtifact ? (
             <VisualArtifactPreview
@@ -193,7 +198,7 @@ function StandardNeedsYouCard(props: NeedsYouCardProps) {
               artifact={item.visualArtifact}
             />
           ) : null}
-          <ClosedAnswers item={item} />
+          <ClosedAnswers item={item} thread={thread} />
         </>
       )}
       <QueueSteerStatus

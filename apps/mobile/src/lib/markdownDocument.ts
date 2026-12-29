@@ -2,6 +2,13 @@ import type { Root, RootContent } from "mdast";
 import { unified, type Processor } from "unified";
 import remarkParse from "remark-parse";
 import remarkGfm from "remark-gfm";
+import {
+  applyMarkdownEdits,
+  bangBefore,
+  markdownDestination,
+  splitLeadingBom,
+  type MarkdownEdit,
+} from "@deva/shared/markdownEdits";
 import { remarkKeepWindowsProsePaths } from "@deva/shared/markdownWindowsPaths";
 import {
   absoluteFilePathMatches,
@@ -29,31 +36,6 @@ let lastParse: { readonly markdown: string; readonly root: Root } | null = null;
 function parse(markdown: string): Root {
   if (lastParse?.markdown !== markdown) lastParse = { markdown, root: parser.parse(markdown) };
   return lastParse.root;
-}
-
-interface MarkdownEdit {
-  readonly start: number;
-  readonly end: number;
-  readonly content: string;
-}
-
-/** remark-parse omits one initial BOM from its source offsets, so they index the text after it. */
-export function splitLeadingBom(markdown: string): readonly [bom: string, source: string] {
-  return markdown.startsWith("\uFEFF") ? ["\uFEFF", markdown.slice(1)] : ["", markdown];
-}
-
-function applyMarkdownEdits(markdown: string, edits: MarkdownEdit[]): string {
-  if (edits.length === 0) return markdown;
-  const [bom, source] = splitLeadingBom(markdown);
-  const parts: string[] = [bom];
-  let offset = 0;
-  // AST traversal emits disjoint edits in source order.
-  for (const edit of edits) {
-    parts.push(source.slice(offset, edit.start), edit.content);
-    offset = edit.end;
-  }
-  parts.push(source.slice(offset));
-  return parts.join("");
 }
 
 function decodeCodePoint(codePoint: number, entity: string): string {
@@ -105,12 +87,6 @@ function attribute(tag: string, name: string): string | null {
   return null;
 }
 
-function markdownDestination(url: string): string {
-  const normalized = url.replace(/[\r\n]/g, "");
-  const escaped = normalized.replace(/&/g, isWindowsAbsolutePath(normalized) ? "&amp;" : "\\&");
-  return `<${escaped.replace(/</g, "%3C").replace(/>/g, "%3E").replace(/\|/g, "%7C")}>`;
-}
-
 const ANCHOR_TAG = /^<\/?a[\s/>]/i;
 
 /** Replacements for the anchor tags still ahead, how many emitted links are open, and whether the label's output ends a line. */
@@ -133,14 +109,6 @@ function labelOutput(output: string, anchors: AnchorState): string {
   const label = anchors.lineEnd ? output.replace(/^[ \t\r\n]+$|^(?:[ \t]*[\r\n])+/, "") : output;
   if (label) anchors.lineEnd = /[\r\n][ \t]*$/.test(label);
   return label;
-}
-
-// An unescaped "!" before the inserted "[" would turn the link into an image.
-function bangBefore(text: string, index: number): boolean {
-  if (text[index - 1] !== "!") return false;
-  let backslashes = 0;
-  while (text[index - 2 - backslashes] === "\\") backslashes += 1;
-  return backslashes % 2 === 0;
 }
 
 /**
@@ -411,48 +379,6 @@ export function markdownWithHtml(markdown: string): string {
       if (content.startsWith("[") && !linkLabel && bangBefore(source, start))
         edits.push({ start: start - 1, end: start, content: "\\!" });
       edits.push({ start, end, content });
-    }
-  };
-  visit(parse(markdown), false, false);
-  return applyMarkdownEdits(markdown, edits);
-}
-
-// A character reference never opens Markdown syntax, a link or math, unlike a backslash escape.
-const literalMarkdown = (text: string) =>
-  text.replace(/[!-/:-@[-`{-~]/g, (character) => `&#${character.charCodeAt(0)};`);
-
-/**
- * For text that must not load anything by itself, in a view that opens only web links: raw HTML
- * shows as its text, an image as a link, and any other link as its label.
- */
-export function markdownWithoutEmbeds(markdown: string): string {
-  if (!/<[!/?a-z]|!\[|\]\(/i.test(markdown)) return markdown;
-  const [, source] = splitLeadingBom(markdown);
-  const edits: MarkdownEdit[] = [];
-  const visit = (node: MarkdownNode, inLink: boolean, isBlock: boolean) => {
-    const start = node.position?.start.offset ?? 0;
-    const end = node.position?.end.offset ?? 0;
-    if (node.type === "html") {
-      const lines = node.value.trim().replace(/\s*[\r\n]\s*/g, "\n");
-      // The blank line keeps the next block out of this paragraph.
-      edits.push({ start, end, content: literalMarkdown(lines) + (isBlock ? "\n" : "") });
-    } else if (node.type === "image" || node.type === "imageReference") {
-      const target = node.type === "image" ? node.url : node.identifier;
-      const label = literalMarkdown(node.alt?.trim() || target);
-      const address = node.type === "image" ? `(${markdownDestination(target)})` : `[${target}]`;
-      if (!inLink && bangBefore(source, start))
-        edits.push({ start: start - 1, end: start, content: "\\!" });
-      edits.push({ start, end, content: inLink ? label : `[${label}]${address}` });
-    } else if (node.type === "link" && !/^(?:https?|mailto|tel):/i.test(node.url)) {
-      const labelStart = node.children[0]?.position?.start.offset ?? end;
-      edits.push({ start, end: labelStart, content: "" });
-      for (const child of node.children) visit(child, inLink, false);
-      const labelEnd = node.children.at(-1)?.position?.end.offset ?? end;
-      edits.push({ start: labelEnd, end, content: "" });
-    } else if ("children" in node) {
-      const holdsBlocks = ["root", "blockquote", "listItem"].includes(node.type);
-      const isLink = inLink || node.type === "link" || node.type === "linkReference";
-      for (const child of node.children) visit(child, isLink, holdsBlocks);
     }
   };
   visit(parse(markdown), false, false);

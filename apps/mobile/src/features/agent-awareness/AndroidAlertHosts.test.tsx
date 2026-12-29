@@ -40,6 +40,7 @@ vi.mock("../../state/awayNotifications", () => ({
 vi.mock("../queues/MergeApprovalNeedsYouCard", () => ({}));
 vi.mock("../queues/VisualArtifactPreview", () => ({}));
 vi.mock("../queues/visualLoading", () => ({}));
+vi.mock("../threads/AgentText", () => ({}));
 vi.mock("../threads/ThreadQuestionsCard", () => ({}));
 vi.mock("./androidNotifications", () => ({}));
 vi.mock("./awayAlerts", () => ({}));

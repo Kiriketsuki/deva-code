@@ -1,4 +1,5 @@
 import { QUEUE_ACTION_BUSY_LABELS } from "@deva/client-runtime/state/queue-item-command";
+import { hasAgentMarkdown } from "@deva/shared/agentMarkdown";
 import type {
   CoordinatorNeedsYouId,
   CoordinatorNeedsYouItem,
@@ -16,6 +17,7 @@ import { cn } from "../../lib/cn";
 import { QueueCommandSign } from "../queues/QueueCommandSign";
 import { useSpokenOnce } from "../queues/useQueueItemCommand";
 import { VisualArtifactPreview } from "../queues/VisualArtifactPreview";
+import { AgentText, agentTextLabel, type AgentTextSource } from "./AgentText";
 import { customAnswer, toggleOption } from "./threadQuestions";
 import { useThreadQuestions } from "./useThreadQuestions";
 
@@ -135,9 +137,32 @@ function QuestionBody({
   );
 }
 
-export function SheetSummary({ summary }: { summary: string }) {
+export function SheetSummary({
+  summary,
+  thread,
+  surface,
+}: {
+  summary: string;
+  thread: AgentTextSource;
+  surface: "--color-card-alt" | "--color-grouped-card";
+}) {
   const gt = useGT();
   const [expanded, setExpanded] = useState(false);
+  const renderToggle = (open: boolean, onPress: () => void) => (
+    <View className="flex-row">
+      <PillAction label={open ? gt`Show less` : gt`Show more`} expanded={open} onPress={onPress} />
+    </View>
+  );
+  if (hasAgentMarkdown(summary)) {
+    return (
+      <AgentText
+        look="summary"
+        value={summary}
+        thread={thread}
+        fold={{ lines: 3, surface, renderToggle }}
+      />
+    );
+  }
   // A native line count arrives after layout. Avoid moving the options after the first paint.
   const long = summary.length > 90 || summary.split("\n", 4).length > 3;
   return (
@@ -149,15 +174,7 @@ export function SheetSummary({ summary }: { summary: string }) {
       >
         {summary}
       </Text>
-      {long ? (
-        <View className="flex-row">
-          <PillAction
-            label={expanded ? gt`Show less` : gt`Show more`}
-            expanded={expanded}
-            onPress={() => setExpanded(!expanded)}
-          />
-        </View>
-      ) : null}
+      {long ? renderToggle(expanded, () => setExpanded(!expanded)) : null}
     </>
   );
 }
@@ -199,8 +216,15 @@ export function ThreadQuestionsCard(
     canRetry,
   } = useThreadQuestions(props);
   const summary = page ? page.item.summary : props.sheetSummary;
+  const thread = {
+    environmentId: props.environmentId,
+    threadId: page?.item.threadId ?? props.threadId,
+    ...(page && { projectId: page.item.projectId }),
+  };
   const sheetSummary =
-    props.sheetSummary !== undefined && summary ? <SheetSummary summary={summary} /> : null;
+    props.sheetSummary !== undefined && summary ? (
+      <SheetSummary summary={summary} thread={thread} surface="--color-card-alt" />
+    ) : null;
   const receiptText = receipt
     ? answerDeliveryLabel(gt, receipt.steerStatus, receipt.steerDelivery)
     : null;
@@ -337,7 +361,7 @@ export function ThreadQuestionsCard(
           >
             {feedback}
             <View className="flex-row flex-wrap items-center gap-1.5">
-              <Text className="font-t3-semibold">{page.question.prompt}</Text>
+              <AgentText look="prompt" value={page.question.prompt} thread={thread} />
               {page.question.multiSelect ? (
                 <Text
                   textRole="footnote"
@@ -353,9 +377,7 @@ export function ThreadQuestionsCard(
                 sheetSummary
               ) : null
             ) : page.item.summary && page.item.summary !== page.question.prompt ? (
-              <Text textRole="footnote" className="text-foreground-secondary">
-                {page.item.summary}
-              </Text>
+              <AgentText look="summary" value={page.item.summary} thread={thread} />
             ) : null}
             <View className="flex-row flex-wrap gap-1.5">
               {page.question.options.map((option) => {
@@ -365,6 +387,11 @@ export function ThreadQuestionsCard(
                     key={option.id}
                     accessibilityRole={page.question.multiSelect ? "checkbox" : "radio"}
                     accessibilityState={{ checked: selected, disabled: !editable }}
+                    accessibilityLabel={agentTextLabel([
+                      option.label,
+                      option.recommended ? gt`Recommended` : null,
+                      option.description,
+                    ])}
                     disabled={!editable}
                     onPress={() => change(toggleOption(page.question, page.answer, option.id))}
                     className={cn(
@@ -400,9 +427,7 @@ export function ThreadQuestionsCard(
                         <Text className="text-xs text-primary-text">{gt`Recommended`}</Text>
                       ) : null}
                       {option.description ? (
-                        <Text className="text-xs text-foreground-secondary">
-                          {option.description}
-                        </Text>
+                        <AgentText look="description" value={option.description} thread={thread} />
                       ) : null}
                     </View>
                   </Pressable>

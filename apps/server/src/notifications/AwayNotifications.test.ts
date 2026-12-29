@@ -218,6 +218,65 @@ const makeSetup = Effect.fnUntraced(function* (failStreams = false) {
 
 const setup = makeSetup();
 
+it.effect.each([
+  {
+    name: "a bold text at the cut",
+    prompt: `${"word ".repeat(47)}**bold at the cut**`,
+    body: `${"word ".repeat(47)}bold `,
+  },
+  {
+    name: "an emoji at the cut",
+    prompt: `${"a".repeat(239)}\u{1F600}`,
+    body: "a".repeat(239),
+  },
+  {
+    name: "a code, in one step only",
+    prompt: "Rename `_cache_` or `&amp;`?",
+    body: "Rename _cache_ or &amp;?",
+  },
+  {
+    // The end of this bold text is past the part that the server parses.
+    name: "a very long text, in its first 4000 characters",
+    prompt: `**${"a".repeat(4000)}**`,
+    body: `**${"a".repeat(238)}`,
+  },
+])("reads the Markdown of $name", ({ prompt, body }) =>
+  Effect.gen(function* () {
+    const { start, queues, batches } = yield* setup;
+    yield* start;
+    yield* queues.addNeedsYou({
+      threadId,
+      title: "Update `app`?",
+      summary: "",
+      priority: "urgent",
+      category: "other",
+      options: [],
+      questions: [{ id: "q", prompt, options: [] }],
+    });
+    yield* TestClock.adjust(5000);
+    const items = batches.flatMap((batch) => batch.items);
+    assert.deepEqual(
+      items.map((item) => ({ title: item.title, body: item.body })),
+      [{ title: "Update app?", body }],
+    );
+  }).pipe(Effect.provide(harness)),
+);
+
+it.effect("still sends the next alert after a text with thousands of quote signs", () =>
+  Effect.gen(function* () {
+    const { start, batches } = yield* setup;
+    yield* start;
+    yield* card(`${"> ".repeat(1900)}a <b>`);
+    yield* TestClock.adjust(5000);
+    yield* card("Next");
+    yield* TestClock.adjust(5000);
+    assert.deepEqual(
+      batches.map(({ items }) => items.map((item) => item.title.slice(0, 4))),
+      [["> > "], ["Next"]],
+    );
+  }).pipe(Effect.provide(harness)),
+);
+
 it.effect("drops the overlay when presence changes during flush", () =>
   Effect.gen(function* () {
     const { start, returnDuringFlush, batches, published } = yield* setup;

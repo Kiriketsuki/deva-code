@@ -62,6 +62,7 @@ import {
   MergeApprovalNeedsYouCard,
 } from "./MergeApprovalNeedsYouCard";
 import { NeedsYouCard } from "./NeedsYouCard";
+import { AgentLinkContext, type OpenAgentLink } from "../threads/AgentText";
 import { QueueThreadLink, type OpenQueueThread } from "./QueueCard";
 import { QueueCountBadge } from "./QueueControls";
 import { QueueNoticeContext, QueueNoticeProvider } from "./queueNotice";
@@ -498,6 +499,10 @@ function Queues(props: {
         : { environmentId: String(entry.environmentId), projectId: String(projectId) },
     );
   };
+  const openAgentLink: OpenAgentLink = (url, { environmentId, threadId, ...source }) => {
+    const projectId = source.projectId ?? readThreadShell({ environmentId, threadId })?.projectId;
+    void openPullRequest(url, projectId ? { environmentId, projectId } : null);
+  };
   const openMergeRules = (environmentId: EnvironmentId) =>
     navigation.navigate("SettingsGovernance", { environmentId });
   const rows: QueueRow[] =
@@ -589,132 +594,134 @@ function Queues(props: {
         onClose={onClose}
       />
       <ScreenContent>
-        <LegendList
-          key={section}
-          renderScrollComponent={QueueScrollView}
-          data={rows}
-          keyExtractor={rowKey}
-          estimatedItemSize={240}
-          className="flex-1"
-          contentInsetAdjustmentBehavior="automatic"
-          onViewableItemsChanged={({ viewableItems }: OnViewableItemsChangedInfo<QueueRow>) =>
-            setOnScreen(viewableItems.map(({ item }) => rowKey(item)))
-          }
-          keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "on-drag"}
-          keyboardShouldPersistTaps="handled"
-          showsVerticalScrollIndicator={false}
-          contentContainerStyle={{
-            paddingHorizontal: 12,
-            paddingTop: 12,
-            paddingBottom: Math.max(insets.bottom, 16) + 72,
-          }}
-          ListHeaderComponent={header}
-          renderItem={({ item: row }) => (
-            <QueueRowVisuals rowKey={rowKey(row)} onScreenAtom={onScreenAtom}>
-              {row.kind === "merges-heading" ? (
-                <View className="flex-row items-center gap-2 pb-2 pt-1">
-                  <Text
-                    accessibilityRole="header"
-                    textRole="footnote"
-                    className="font-t3-semibold uppercase tracking-wide text-foreground-muted"
-                  >
-                    {gt`Merges (${{ count: String(row.openCount) }})`}
-                  </Text>
-                </View>
-              ) : row.kind === "needs-you-heading" ? (
-                <View className="flex-row items-center gap-2 pb-2 pt-2">
-                  <Text
-                    accessibilityRole="header"
-                    textRole="footnote"
-                    className="font-t3-semibold uppercase tracking-wide text-foreground-muted"
-                  >
-                    {gt`Questions (${{ count: String(row.count) }})`}
-                  </Text>
-                </View>
-              ) : row.kind === "merge-approval" ? (
-                <MergeApprovalNeedsYouCard
-                  environmentId={row.entry.environmentId}
-                  item={row.entry.item}
-                  offline={row.entry.offline}
-                  closedOutcome={row.entry.closedOutcome}
-                  closedCause={row.entry.closedCause}
-                  dismissible={false}
-                  layoutGuard={listGuard}
-                  threadHeader={
-                    onOpenThread ? (
-                      <QueueThreadLink
-                        thread={scopeThreadRef(row.entry.environmentId, row.entry.item.threadId)}
-                        onOpen={onOpenThread}
-                      />
-                    ) : null
-                  }
-                  onOpenPullRequest={(url) => openMergePullRequest(row.entry, url)}
-                  onOpenMergeRules={() => openMergeRules(row.entry.environmentId)}
-                  onResult={(feedback) => {
-                    if (feedback.steerStatus === "failed") {
-                      notify(rowKey(row), formatMergeApprovalFeedback(gt, feedback));
+        <AgentLinkContext value={openAgentLink}>
+          <LegendList
+            key={section}
+            renderScrollComponent={QueueScrollView}
+            data={rows}
+            keyExtractor={rowKey}
+            estimatedItemSize={240}
+            className="flex-1"
+            contentInsetAdjustmentBehavior="automatic"
+            onViewableItemsChanged={({ viewableItems }: OnViewableItemsChangedInfo<QueueRow>) =>
+              setOnScreen(viewableItems.map(({ item }) => rowKey(item)))
+            }
+            keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "on-drag"}
+            keyboardShouldPersistTaps="handled"
+            showsVerticalScrollIndicator={false}
+            contentContainerStyle={{
+              paddingHorizontal: 12,
+              paddingTop: 12,
+              paddingBottom: Math.max(insets.bottom, 16) + 72,
+            }}
+            ListHeaderComponent={header}
+            renderItem={({ item: row }) => (
+              <QueueRowVisuals rowKey={rowKey(row)} onScreenAtom={onScreenAtom}>
+                {row.kind === "merges-heading" ? (
+                  <View className="flex-row items-center gap-2 pb-2 pt-1">
+                    <Text
+                      accessibilityRole="header"
+                      textRole="footnote"
+                      className="font-t3-semibold uppercase tracking-wide text-foreground-muted"
+                    >
+                      {gt`Merges (${{ count: String(row.openCount) }})`}
+                    </Text>
+                  </View>
+                ) : row.kind === "needs-you-heading" ? (
+                  <View className="flex-row items-center gap-2 pb-2 pt-2">
+                    <Text
+                      accessibilityRole="header"
+                      textRole="footnote"
+                      className="font-t3-semibold uppercase tracking-wide text-foreground-muted"
+                    >
+                      {gt`Questions (${{ count: String(row.count) }})`}
+                    </Text>
+                  </View>
+                ) : row.kind === "merge-approval" ? (
+                  <MergeApprovalNeedsYouCard
+                    environmentId={row.entry.environmentId}
+                    item={row.entry.item}
+                    offline={row.entry.offline}
+                    closedOutcome={row.entry.closedOutcome}
+                    closedCause={row.entry.closedCause}
+                    dismissible={false}
+                    layoutGuard={listGuard}
+                    threadHeader={
+                      onOpenThread ? (
+                        <QueueThreadLink
+                          thread={scopeThreadRef(row.entry.environmentId, row.entry.item.threadId)}
+                          onOpen={onOpenThread}
+                        />
+                      ) : null
                     }
-                  }}
-                />
-              ) : row.kind === "needs-you" ? (
-                <NeedsYouCard
-                  entry={row.entry}
-                  layoutGuard={listGuard}
-                  onOpenThread={onOpenThread}
-                  onOpenPullRequest={(url) => {
-                    const projectId =
-                      row.entry.item.projectId ??
-                      readThreadShell({
-                        environmentId: row.entry.environmentId,
-                        threadId: row.entry.item.threadId,
-                      })?.projectId ??
-                      null;
-                    void openPullRequest(
-                      url,
-                      projectId === null
-                        ? null
-                        : {
-                            environmentId: String(row.entry.environmentId),
-                            projectId: String(projectId),
-                          },
-                    );
-                  }}
-                  onOpenMergeRules={() => openMergeRules(row.entry.environmentId)}
-                  onUndelivered={onUndelivered}
-                />
-              ) : row.kind === "waiting-for" ? (
-                <WaitCard
-                  entry={row.entry}
-                  onOpenThread={onOpenThread}
-                  onOpenTarget={onOpenTarget}
-                  openPullRequest={openPullRequest}
-                  onUndelivered={onUndelivered}
-                />
-              ) : (
-                <MadeDecisionCard
-                  entry={row.entry}
-                  onOpenThread={onOpenThread}
-                  draft={row.draft}
-                  onDraftChange={(draft) => setDraft(row.entry, draft)}
-                  onDraftSettled={(sent, saved) =>
-                    setDrafts((current) =>
-                      settleDraft(current, decisionKey(row.entry), sent, saved),
-                    )
-                  }
-                  onUndelivered={onUndelivered}
-                />
-              )}
-            </QueueRowVisuals>
-          )}
-          ListEmptyComponent={
-            <EmptyQueue
-              state={emptyState}
-              section={section}
-              showResolved={showResolved}
-              onShowAll={() => setGroup(null)}
-            />
-          }
-        />
+                    onOpenPullRequest={(url) => openMergePullRequest(row.entry, url)}
+                    onOpenMergeRules={() => openMergeRules(row.entry.environmentId)}
+                    onResult={(feedback) => {
+                      if (feedback.steerStatus === "failed") {
+                        notify(rowKey(row), formatMergeApprovalFeedback(gt, feedback));
+                      }
+                    }}
+                  />
+                ) : row.kind === "needs-you" ? (
+                  <NeedsYouCard
+                    entry={row.entry}
+                    layoutGuard={listGuard}
+                    onOpenThread={onOpenThread}
+                    onOpenPullRequest={(url) => {
+                      const projectId =
+                        row.entry.item.projectId ??
+                        readThreadShell({
+                          environmentId: row.entry.environmentId,
+                          threadId: row.entry.item.threadId,
+                        })?.projectId ??
+                        null;
+                      void openPullRequest(
+                        url,
+                        projectId === null
+                          ? null
+                          : {
+                              environmentId: String(row.entry.environmentId),
+                              projectId: String(projectId),
+                            },
+                      );
+                    }}
+                    onOpenMergeRules={() => openMergeRules(row.entry.environmentId)}
+                    onUndelivered={onUndelivered}
+                  />
+                ) : row.kind === "waiting-for" ? (
+                  <WaitCard
+                    entry={row.entry}
+                    onOpenThread={onOpenThread}
+                    onOpenTarget={onOpenTarget}
+                    openPullRequest={openPullRequest}
+                    onUndelivered={onUndelivered}
+                  />
+                ) : (
+                  <MadeDecisionCard
+                    entry={row.entry}
+                    onOpenThread={onOpenThread}
+                    draft={row.draft}
+                    onDraftChange={(draft) => setDraft(row.entry, draft)}
+                    onDraftSettled={(sent, saved) =>
+                      setDrafts((current) =>
+                        settleDraft(current, decisionKey(row.entry), sent, saved),
+                      )
+                    }
+                    onUndelivered={onUndelivered}
+                  />
+                )}
+              </QueueRowVisuals>
+            )}
+            ListEmptyComponent={
+              <EmptyQueue
+                state={emptyState}
+                section={section}
+                showResolved={showResolved}
+                onShowAll={() => setGroup(null)}
+              />
+            }
+          />
+        </AgentLinkContext>
       </ScreenContent>
     </>
   );

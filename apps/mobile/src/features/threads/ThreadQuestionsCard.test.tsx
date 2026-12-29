@@ -50,6 +50,15 @@ vi.mock("react-native", () => ({
     </button>
   ),
 }));
+vi.mock("../../native/SelectableMarkdownText", () => import("./agentText.test-support"));
+vi.mock(
+  "../files/FileMarkdownPreview",
+  async () => (await import("./agentText.test-support")).settings,
+);
+vi.mock(
+  "../settings/appearance/AppearancePreferencesProvider",
+  async () => (await import("./agentText.test-support")).settings,
+);
 vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
 vi.mock("../../components/ui/AppText", () => ({
   AppText: ({ children }: Children) => <span>{children}</span>,
@@ -308,6 +317,38 @@ it("keeps the focused field while a visual arrives and leaves", async () => {
   expect(document.activeElement).toBe(field);
   expect(inputFocus).toHaveBeenCalledTimes(1);
   screen.container.remove();
+});
+
+it("formats a question and its descriptions, and names an option without the signs", async () => {
+  using screen = setup(multi.id);
+  const options = [
+    { id: "web", label: "Web", description: "Runs `vp test` **at once**" },
+    { id: "mobile", label: "Mobile", description: "Runs later" },
+  ];
+  screen.publish([
+    { ...multi, questions: [{ ...multi.questions[0]!, prompt: "**Where?**", options }] },
+  ]);
+  await screen.render();
+  expect([...screen.container.querySelectorAll("pre")].map((view) => view.textContent)).toEqual([
+    "**Where?**",
+    "Runs `vp test` **at once**",
+  ]);
+  expect(screen.button("Web")!.getAttribute("aria-label")).toBe("Web, Runs vp test at once");
+  expect(screen.button("Mobile")!.hasAttribute("aria-label")).toBe(false);
+});
+
+it("chooses an option with a tap on the words of a link, and opens nothing", async () => {
+  using screen = setup(multi.id);
+  const description = "See [the plan](https://example.com/plan) first";
+  const options = [{ id: "web", label: "Web", description }];
+  screen.publish([{ ...multi, questions: [{ ...multi.questions[0]!, options }] }]);
+  await screen.render();
+  const words = screen.container.querySelector("pre")!;
+  expect(words.querySelector("button")).toBeNull();
+  expect(screen.button("Web")!.getAttribute("aria-label")).toBe("Web, See the plan first");
+  expect(screen.button("Send answers")!.disabled).toBe(true);
+  await act(async () => words.click());
+  expect(screen.button("Send answers")!.disabled).toBe(false);
 });
 
 it("gates mutations and dismisses only the current item without sending answers", async () => {

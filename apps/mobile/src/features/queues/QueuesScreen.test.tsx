@@ -119,6 +119,15 @@ vi.mock("../../native/useOpenPullRequest", () => ({
   },
 }));
 vi.mock("../../lib/openExternalUrl", () => ({ tryOpenExternalUrl: mocks.openUrl }));
+vi.mock("../../native/SelectableMarkdownText", () => import("../threads/agentText.test-support"));
+vi.mock(
+  "../files/FileMarkdownPreview",
+  async () => (await import("../threads/agentText.test-support")).settings,
+);
+vi.mock(
+  "../settings/appearance/AppearancePreferencesProvider",
+  async () => (await import("../threads/agentText.test-support")).settings,
+);
 vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
 vi.mock("../../components/ui/AppActivityIndicator", () => ({
   AppActivityIndicator: () => <i>spinner</i>,
@@ -892,6 +901,86 @@ it("reads a thread from its own query", async () => {
   await screen.render(screenFor("needs-you", { environmentId, threadId }));
   expect(screen.text()).toContain("Colour?");
   expect(screen.button("Send answers")).toBeDefined();
+});
+
+it("shows the text of each card formatted, and names the card without the signs", async () => {
+  const link = "[notes](https://example.com/notes)";
+  const prompt = "Use **red**?";
+  using screen = setup({
+    needsYou: [
+      { ...question, title: prompt, summary: `Read ${link}`, defaultTaken: "`red`" },
+      {
+        ...question,
+        id: "closed" as typeof question.id,
+        title: "The `old` card",
+        summary: "- one",
+        status: "resolved",
+        humanNote: "My *own* words",
+      },
+    ],
+  });
+  await screen.render(screenFor("needs-you"));
+  const shown = () => [...screen.container.querySelectorAll("pre")].map((view) => view.textContent);
+  expect(shown()).toEqual([prompt, `Read ${link}`]);
+  expect(screen.text()).toContain("Default already taken: red");
+  await screen.press("https://example.com/notes");
+  expect(mocks.openPullRequest).toHaveBeenCalledExactlyOnceWith("https://example.com/notes", {
+    environmentId,
+    projectId: "project",
+  });
+  expect(mocks.send).not.toHaveBeenCalled();
+  expect(mocks.selectDetail).not.toHaveBeenCalled();
+  await screen.press("Show resolved");
+  expect(shown()).toContain("- one");
+  expect(screen.text()).toContain("The old card");
+  expect(screen.text()).toContain("My *own* words");
+});
+
+it("shows what the agent waits for formatted", async () => {
+  using screen = setup({
+    waits: [
+      { ...wait, summary: "**Build** runs" },
+      {
+        ...wait,
+        id: "done" as typeof wait.id,
+        status: "resolved",
+        resolutionSummary: "`abc` is green",
+      },
+    ],
+  });
+  await screen.render(screenFor("waiting-for"));
+  await screen.press("Show resolved");
+  expect([...screen.container.querySelectorAll("pre")].map((view) => view.textContent)).toEqual([
+    "**Build** runs",
+    "Resolution: `abc` is green",
+  ]);
+});
+
+it("opens a link in the project of its item, also when the thread is not loaded", async () => {
+  using screen = setup({
+    needsYou: [
+      {
+        ...question,
+        projectId: "item-project" as never,
+        summary: "Read [notes](https://example.com/notes)",
+      },
+    ],
+  });
+  await screen.render(screenFor("needs-you"));
+  await screen.press("https://example.com/notes");
+  expect(mocks.openPullRequest).toHaveBeenCalledExactlyOnceWith("https://example.com/notes", {
+    environmentId,
+    projectId: "item-project",
+  });
+});
+
+it("keeps the first block of a resolution", async () => {
+  using screen = setup({
+    waits: [{ ...wait, status: "resolved", resolutionSummary: "- one\n- two" }],
+  });
+  await screen.render(screenFor("waiting-for"));
+  await screen.press("Show resolved");
+  expect(screen.container.querySelector("pre")!.textContent).toBe("Resolution: \n\n- one\n- two");
 });
 
 it("opens pull requests through one hook for the whole screen", async () => {

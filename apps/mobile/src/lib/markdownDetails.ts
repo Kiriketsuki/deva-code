@@ -4,7 +4,8 @@ import remarkParse from "remark-parse";
 import { mSource, msg } from "gt-react-native";
 import type { MessageResolver } from "../i18n/messages";
 
-import { decodeHtmlEntities, markdownHtmlTags, splitLeadingBom } from "./markdownDocument";
+import { splitLeadingBom } from "@deva/shared/markdownEdits";
+import { decodeHtmlEntities, markdownHtmlTags } from "./markdownDocument";
 
 export type MarkdownDetailsSegment =
   | { readonly kind: "markdown"; readonly markdown: string; readonly sourceOffset: number }

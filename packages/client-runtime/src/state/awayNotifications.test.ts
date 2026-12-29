@@ -55,6 +55,21 @@ it("leads with the first urgent alert and uses client titles with server content
   expect(mostUrgentAwayAlert([])).toBeUndefined();
 });
 
+it("shows the text of the server as it is, because the server removes the Markdown signs", () => {
+  const item: AwayAlertItem = {
+    kind: "needs-you",
+    threadId,
+    title: "Rename _cache_?",
+    body: "Use &amp; or \\.ts$",
+    urgency: "high",
+    deepLink: { threadId },
+    createdAt,
+  };
+  const { title, body } = item;
+  const titles = { "needs-you": "", "sirke-escalation": "", failure: "" };
+  expect(awayAlertText(item, titles)).toEqual({ title, body });
+});
+
 it("counts omitted items once across groups and skips empty digests", () => {
   const empty: AwayDigest = {
     digestId: "digest",

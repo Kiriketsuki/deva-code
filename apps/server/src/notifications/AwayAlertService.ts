@@ -5,6 +5,7 @@ import {
   type RunId,
   type ServerSettings,
 } from "@deva/contracts";
+import { agentPlainText } from "@deva/shared/agentMarkdown";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
@@ -47,6 +48,16 @@ function enabled(item: AwayAlertItem, settings: ServerSettings, now: number) {
       return settings.awayAlertFailures;
   }
 }
+
+const MAX_PARSED_CHARS = 4000;
+/**
+ * The only step that removes the Markdown signs of an alert. No client repeats it. The signs go
+ * before the cut, because a cut can leave half of a pair. A cut never leaves half of an emoji.
+ */
+const alertText = (text: string, length: number) =>
+  agentPlainText(text.slice(0, MAX_PARSED_CHARS))
+    .slice(0, length)
+    .replace(/[\uD800-\uDBFF]$/, "");
 
 const backoff = Schedule.exponential("1 second").pipe(
   Schedule.modifyDelay(({ duration }) =>
@@ -108,7 +119,7 @@ const make = Effect.gen(function* () {
       return false;
     if (!enabled(item, yield* settings.getSettings, DateTime.toEpochMillis(yield* DateTime.now)))
       return false;
-    const short = { ...item, title: item.title.slice(0, 120), body: item.body.slice(0, 240) };
+    const short = { ...item, title: alertText(item.title, 120), body: alertText(item.body, 240) };
     if (pending) {
       const id = item.deepLink.needsYouId;
       const index = id ? pending.findIndex((entry) => entry.deepLink.needsYouId === id) : -1;
