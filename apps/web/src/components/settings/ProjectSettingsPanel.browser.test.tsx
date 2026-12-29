@@ -21,7 +21,7 @@ import {
 } from "@tanstack/react-router";
 import * as Cause from "effect/Cause";
 import { AsyncResult, Atom } from "effect/reactivity";
-import { describe, expect, it, vi } from "vite-plus/test";
+import { describe, expect, it, onTestFinished, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import { act, render, type Screen } from "../../../test/render";
@@ -611,6 +611,11 @@ describe("worktree location", () => {
 
   it("keeps a refused folder in the field of its own machine only", async () => {
     setup();
+    const shared = [...environments];
+    onTestFinished(() => {
+      environments.splice(0, environments.length, ...shared);
+      state.updateSettings.mockReset();
+    });
     setFolder(0, "/primary");
     setFolder(1, "/remote");
     await grant(primaryId, AsyncResult.success(session([AuthSettingsWriteScope])));

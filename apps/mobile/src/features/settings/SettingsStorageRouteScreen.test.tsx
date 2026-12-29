@@ -1,0 +1,207 @@
+import { DEFAULT_SERVER_SETTINGS } from "@deva/contracts";
+import { ServerSettingsError } from "@deva/contracts/settings";
+import * as Cause from "effect/Cause";
+import { AsyncResult } from "effect/reactivity";
+import { act, type ReactNode } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+
+const { Children, mocks } = vi.hoisted(() => ({
+  Children: ({ children }: { children?: ReactNode }) => children,
+  mocks: {
+    environments: [] as ReturnType<typeof environment>[],
+    selectedIds: null as ReadonlySet<string> | null,
+    readOnly: new Set<string>(),
+    /** The first settings of the present session, when they differ from the ones on the page. */
+    first: new Map<string, string>(),
+    updateSettings: vi.fn(),
+  },
+}));
+
+/* oxlint-disable deva/no-mock-soup-in-tests -- jsdom cannot load native views or the device connection. The page and the state of its fields stay real. */
+vi.mock("react-native", () => ({ View: Children, Platform: { OS: "android" } }));
+vi.mock("react-native-keyboard-controller", () => ({ KeyboardAvoidingView: Children }));
+vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ bottom: 0 }) }));
+vi.mock("@effect/atom-react", () => ({
+  useAtomValue: (atom: string | { readonly first: string }) => {
+    if (typeof atom === "string") return !mocks.readOnly.has(atom);
+    const folder = mocks.first.get(atom.first);
+    return folder === undefined ? null : { settings: { worktreesDirectory: folder } };
+  },
+}));
+vi.mock("../../state/server", () => ({
+  serverEnvironment: { updateSettings: { permissionAtom: (id: string) => id } },
+}));
+vi.mock("../../state/session", () => ({
+  environmentSession: { initialConfigValueAtom: (id: string) => ({ first: id }) },
+  useEnvironmentScopeDenied: (id: string) => mocks.readOnly.has(id),
+}));
+vi.mock("../../state/environments", () => ({
+  useEnvironments: () => ({ environments: mocks.environments }),
+}));
+vi.mock("../../state/use-atom-command", () => ({ useAtomCommand: () => mocks.updateSettings }));
+vi.mock("./settings-environment-filter", () => ({
+  useSettingsEnvironmentFilter: () => ({ selectedIds: mocks.selectedIds }),
+}));
+vi.mock("./components/SettingsEnvironmentFilterHeader", () => ({
+  useSettingsEnvironmentMenu: () => ({ title: "Filter", items: [] }),
+}));
+vi.mock("./components/SettingsScreen", () => ({ SettingsScreen: Children }));
+vi.mock("./components/SettingsSection", () => ({
+  SettingsSection: ({ title, children }: { title: string; children: ReactNode }) => (
+    <section data-title={title}>{children}</section>
+  ),
+}));
+vi.mock("../../components/ui/ScreenScrollView", () => ({ ScreenScrollView: Children }));
+vi.mock("../../components/ui/EmptyState", () => ({
+  EmptyState: ({ title }: { title: string }) => title,
+}));
+vi.mock("../../components/ui/AppText", () => ({
+  AppText: ({ children }: { children?: ReactNode }) => <p>{children}</p>,
+  AppTextInput: (props: {
+    value: string;
+    editable: boolean;
+    onChangeText: (text: string) => void;
+  }) => (
+    <input
+      value={props.value}
+      disabled={!props.editable}
+      onChange={(event) => props.onChangeText(event.target.value)}
+    />
+  ),
+}));
+vi.mock("../../components/ui/Button", () => ({
+  Button: (props: { label: string; disabled: boolean; onPress: () => void }) => (
+    <button disabled={props.disabled} onClick={props.onPress}>
+      {props.label}
+    </button>
+  ),
+}));
+
+import { SettingsStorageRouteScreen } from "./SettingsStorageRouteScreen";
+
+function environment(environmentId: string, worktreesDirectory = "", capability = true) {
+  return {
+    environmentId,
+    label: `sample-${environmentId}`,
+    connection: { phase: "connected", error: null },
+    serverConfig: {
+      settings: { ...DEFAULT_SERVER_SETTINGS, worktreesDirectory },
+      environment: { capabilities: capability ? { worktreesDirectory: true } : {} },
+    },
+  };
+}
+
+let root: Root;
+let container: HTMLDivElement;
+
+const render = () => act(() => root.render(<SettingsStorageRouteScreen />));
+const part = (id: string) => container.querySelector(`[data-title="sample-${id}"]`)!;
+const field = (id: string) => part(id).querySelector("input");
+const button = (id: string, label: string) =>
+  [...part(id).querySelectorAll("button")].find((entry) => entry.textContent === label)!;
+const press = (id: string, label: string) => act(async () => button(id, label).click());
+const type = (id: string, text: string) =>
+  act(() => {
+    const input = field(id)!;
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, text);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+/** The settings stream or the connection of one computer brings a new state. */
+const change = (id: string, next: (current: ReturnType<typeof environment>) => object) => {
+  mocks.environments = mocks.environments.map((entry) =>
+    entry.environmentId === id ? { ...entry, ...next(entry) } : entry,
+  );
+  render();
+};
+const shows = (id: string, folder: string) =>
+  change(id, () => ({ serverConfig: environment(id, folder).serverConfig }));
+const connection = (id: string, phase: string) =>
+  change(id, () => ({ connection: { phase, error: null } }));
+beforeEach(() => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  container = document.createElement("div");
+  root = createRoot(container);
+  mocks.environments = [environment("desk", "/old/desk"), environment("laptop", "D:\\laptop")];
+  mocks.selectedIds = null;
+  mocks.readOnly = new Set();
+  mocks.first.clear();
+  mocks.updateSettings.mockReset();
+  mocks.updateSettings.mockResolvedValue(AsyncResult.success(undefined));
+  render();
+});
+afterEach(() => act(() => root.unmount()));
+
+describe("SettingsStorageRouteScreen", () => {
+  it("saves to the computer of the field and says Saved only after it shows the folder", async () => {
+    expect(button("laptop", "Save").disabled).toBe(true);
+    type("laptop", " E:\\worktrees ");
+    await press("laptop", "Save");
+    expect(mocks.updateSettings.mock.calls).toEqual([
+      [{ environmentId: "laptop", input: { patch: { worktreesDirectory: "E:\\worktrees" } } }],
+    ]);
+    expect(field("desk")!.value).toBe("/old/desk");
+    expect(container.textContent).not.toContain("Saved");
+    shows("laptop", "E:\\worktrees");
+    expect(part("laptop").textContent).toContain("Saved");
+    expect(part("desk").textContent).not.toContain("Saved");
+    expect(button("laptop", "Save").disabled).toBe(true);
+  });
+
+  it("clears a refused text without a write when nothing is saved", async () => {
+    shows("desk", "");
+    expect(button("desk", "Reset to default").disabled).toBe(true);
+    const error = new ServerSettingsError({
+      settingsPath: "settings.json",
+      operation: "use-worktrees-directory",
+    });
+    mocks.updateSettings.mockResolvedValue(AsyncResult.failure(Cause.fail(error)));
+    type("desk", "relative");
+    await press("desk", "Save");
+    expect(part("desk").textContent).toContain(error.message);
+    expect(field("desk")!.value).toBe("relative");
+    await press("desk", "Reset to default");
+    expect(field("desk")!.value).toBe("");
+    expect(part("desk").textContent).not.toContain(error.message);
+    expect(mocks.updateSettings).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the old folder marked until the settings of the new session arrive", () => {
+    type("desk", "/typed");
+    connection("desk", "reconnecting");
+    expect(part("desk").textContent).toContain("Not connected to sample-desk");
+    mocks.first.set("desk", "/new/desk");
+    connection("desk", "connected");
+    expect(part("desk").textContent).not.toContain("Not connected");
+    expect(part("desk").textContent).toContain(
+      "Last known folder, possibly out of date: /old/desk",
+    );
+    expect(field("desk")!.disabled).toBe(true);
+    expect(button("desk", "Save")).toBeUndefined();
+    shows("desk", "/new/desk");
+    expect(part("desk").textContent).toContain("Current folder: /new/desk");
+    expect(field("desk")!.value).toBe("/typed");
+    expect(field("desk")!.disabled).toBe(false);
+
+    connection("laptop", "offline");
+    mocks.first.set("laptop", "D:\\laptop");
+    connection("laptop", "connected");
+    expect(field("laptop")!.disabled).toBe(false);
+  });
+
+  it("does not call a connected computer without settings not connected", () => {
+    change("desk", () => ({ serverConfig: null }));
+    expect(part("desk").textContent).toContain("Loading the settings of sample-desk");
+    expect(part("desk").textContent).not.toContain("Not connected");
+  });
+
+  it("turns off the controls of a computer that the person cannot change", () => {
+    mocks.readOnly = new Set(["desk"]);
+    change("desk", () => ({}));
+    expect(field("desk")!.value).toBe("/old/desk");
+    expect(field("desk")!.disabled).toBe(true);
+    expect(button("desk", "Reset to default").disabled).toBe(true);
+    expect(part("desk").textContent).toContain("cannot change settings on sample-desk");
+    expect(field("laptop")!.disabled).toBe(false);
+  });
+});

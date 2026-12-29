@@ -1,5 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
-import { AuthSettingsWriteScope } from "@deva/contracts";
+import { AuthSettingsWriteScope, type ServerSettings } from "@deva/contracts";
 import { useGT, useMessages } from "gt-react-native";
 import { useState } from "react";
 import { Platform, View } from "react-native";
@@ -12,7 +12,7 @@ import { EmptyState } from "../../components/ui/EmptyState";
 import { ScreenScrollView } from "../../components/ui/ScreenScrollView";
 import { useEnvironments, type EnvironmentPresentation } from "../../state/environments";
 import { serverEnvironment } from "../../state/server";
-import { useEnvironmentScopeDenied } from "../../state/session";
+import { environmentSession, useEnvironmentScopeDenied } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { environmentStatusText } from "../connection/environmentStatusText";
 import { useSettingsEnvironmentMenu } from "./components/SettingsEnvironmentFilterHeader";
@@ -52,7 +52,7 @@ export function SettingsStorageRouteScreen() {
       {shown.length > 0 ? (
         <>
           <Text className="px-4 text-sm text-foreground-muted">
-            {gt`Folder where new worktrees are created, on any drive, such as D:\\worktrees or ~/worktrees. Enter the full path. Existing worktrees stay where they are. Leave empty to use the Deva home folder.`}
+            {gt`Folder where new worktrees are created, on any drive, such as D:\\worktrees or ~/worktrees. Enter the full path on the computer that you change. Existing worktrees stay where they are. Leave empty to use the Deva home folder.`}
           </Text>
           {shown.map((environment) => (
             <SettingsSection key={environment.environmentId} title={environment.label}>
@@ -88,18 +88,30 @@ export function SettingsStorageRouteScreen() {
 function WorktreeLocation({ environment }: { readonly environment: EnvironmentPresentation }) {
   const gt = useGT();
   const m = useMessages();
-  const { connection, label, serverConfig } = environment;
-  const connected = connection.phase === "connected" && serverConfig !== null;
+  const { environmentId, connection, label, serverConfig } = environment;
+  const linked = connection.phase === "connected";
+  const settings = serverConfig?.settings ?? null;
+  const first = useAtomValue(environmentSession.initialConfigValueAtom(environmentId));
+  // The connection can return a moment before the settings of the new session replace the old ones.
+  const [oldSettings, setOldSettings] = useState<ServerSettings | null>(null);
+  if (!linked && settings !== oldSettings) setOldSettings(settings);
+  const connected =
+    linked &&
+    settings !== null &&
+    (settings !== oldSettings ||
+      first?.settings.worktreesDirectory === settings.worktreesDirectory);
   const supported = serverConfig?.environment.capabilities.worktreesDirectory === true;
   return (
     <>
       <Text className="text-base font-t3-medium text-foreground">{gt`Worktree location`}</Text>
-      {connected ? null : (
+      {connected ? null : linked ? (
+        <Text className="text-sm text-foreground-muted">
+          {gt`Loading the settings of ${{ environment: label }}…`}
+        </Text>
+      ) : (
         <Text className="text-sm text-foreground">
           {gt`Not connected to ${{ environment: label }}. Reconnect to change the worktree location.`}
-          {connection.phase === "available" || connection.phase === "connected"
-            ? null
-            : `\n${environmentStatusText(connection, m)}`}
+          {connection.phase === "available" ? null : `\n${environmentStatusText(connection, m)}`}
         </Text>
       )}
       {serverConfig !== null && supported ? (
@@ -200,6 +212,7 @@ function WorktreeLocationField({
             size="compact"
             tone="primary"
             label={gt`Save`}
+            accessibilityLabel={gt`Save the worktree location on ${{ environment: label }}`}
             loading={saving}
             disabled={disabled || text.trim() === saved}
             onPress={() => void save(text.trim())}
@@ -208,8 +221,9 @@ function WorktreeLocationField({
             size="compact"
             tone="secondary"
             label={gt`Reset to default`}
-            disabled={disabled || saved === ""}
-            onPress={() => void save("")}
+            accessibilityLabel={gt`Reset the worktree location on ${{ environment: label }} to default`}
+            disabled={disabled || (saved === "" && !edit.draft)}
+            onPress={() => (saved === "" ? setEdit(IDLE_LOCATION_EDIT) : void save(""))}
           />
         </View>
       ) : null}

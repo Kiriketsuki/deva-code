@@ -3356,6 +3356,7 @@
   "3d34e58fcc4397f3": "Row height",
   "51b6768e2444e508": "Fit each thread",
   "1ae0f59f32d82ff4": "Reset to default",
+  "a1228164797c5afe": ["Reset the worktree location on ", ["environment"], " to default"],
   "063b5aaab33156ec": "Saved",
   "e7ae666b7906506d": [
     "No answer from ",
@@ -12866,8 +12867,9 @@
   ],
   "d3d9829ec9b5cff4": "Reading skill file…",
   "ce2136b36f87b655": "Connect this environment to change its settings.",
-  "3941dd8440ee977f": "Folder where new worktrees are created, on any drive, such as D:\\worktrees or ~/worktrees. Enter the full path. Existing worktrees stay where they are. Leave empty to use the Deva home folder.",
+  "3606b242f037da07": "Folder where new worktrees are created, on any drive, such as D:\\worktrees or ~/worktrees. Enter the full path on the computer that you change. Existing worktrees stay where they are. Leave empty to use the Deva home folder.",
   "200b47a8077ebf59": "Connect to an environment to change its storage settings.",
+  "53aa77d96f5f79cf": ["Loading the settings of ", ["environment"], "…"],
   "83a36aee9447dec8": [
     "Not connected to ",
     ["environment"],
@@ -12882,6 +12884,7 @@
   "f54f512de9c372b1": ["Current folder: ", ["path"]],
   "08dbeed176a4ecfc": ["Last known folder, possibly out of date: ", ["path"]],
   "be0bc6624527df49": ["Worktree location on ", ["environment"]],
+  "8b8b12cc35d6bd20": ["Save the worktree location on ", ["environment"]],
   "4299d562ba874e4f": "New threads start as",
   "52062818f301590d": ["MCPs: ", ["status"]],
   "f72e6f50ae58ab1e": ["Skills: ", ["status"]],

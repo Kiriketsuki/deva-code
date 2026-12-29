@@ -47,6 +47,7 @@ const reactTests = [
   "src/features/settings/settings-environment-filter.test.tsx",
   "src/features/settings/SettingsServerControlsRouteScreen.test.tsx",
   "src/features/settings/SettingsSkillsRouteScreen.test.tsx",
+  "src/features/settings/SettingsStorageRouteScreen.test.tsx",
   "src/features/settings/SettingsTemplatesRouteScreen.test.tsx",
   "src/features/settings/SettingsScheduledTasksRouteScreen.test.tsx",
   "src/features/settings/SettingsProviderAccountsRouteScreen.test.tsx",
