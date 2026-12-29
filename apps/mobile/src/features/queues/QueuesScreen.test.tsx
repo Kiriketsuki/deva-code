@@ -211,6 +211,22 @@ vi.mock("../agent-awareness/awaySheet", () => ({
     return awaySheetOpen;
   },
 }));
+vi.mock("./QuestionPicture", async () => {
+  const { useVisualVisible } = await import("./visualLoading");
+  return {
+    QuestionPicture: (props: {
+      environmentId: string;
+      pictures: readonly { image: { attachmentId: string } }[];
+      index: number;
+    }) => (
+      <figure>
+        {useVisualVisible()
+          ? `${props.environmentId}/${props.pictures[props.index]!.image.attachmentId}`
+          : "not loaded"}
+      </figure>
+    ),
+  };
+});
 vi.mock("./VisualArtifactPreview", async () => {
   const { useVisualVisible } = await import("./visualLoading");
   return {
@@ -240,9 +256,12 @@ vi.mock("../../state/coordinatorQueues", async () => {
   const { createGroupQueueAtoms } = await import("@deva/client-runtime/state/group-queues");
   const { createQueueViewAtom } = await import("../../state/queueView");
   const command = (run: unknown) => ({ run, permissionAtom: () => permission });
-  type Options = { readonly includeResolved?: boolean };
+  type Options = { readonly includeResolved?: boolean; readonly includeDecisionImages?: boolean };
   const globalSnapshotAtom = (id: EnvironmentId, options?: Options) =>
-    query(id, options?.includeResolved ? "all" : "open");
+    query(
+      id,
+      options?.includeResolved ? "all" : options?.includeDecisionImages ? "pictures" : "open",
+    );
   const threadSnapshotAtom = (id: EnvironmentId, _thread: ThreadId, options?: Options) =>
     query(id, options?.includeResolved ? "thread-all" : "thread-open");
   const coordinatorQueuesGlobal = createCoordinatorQueuesGlobalAtoms({
@@ -329,7 +348,7 @@ const environments = Atom.make((get) =>
     connectionState: get(phase(id)),
   })),
 );
-type Query = "open" | "all" | "thread-open" | "thread-all";
+type Query = "open" | "pictures" | "all" | "thread-open" | "thread-all";
 type QueryResult = AsyncResult.AsyncResult<CoordinatorQueueSnapshot, Error>;
 // Every query has its own atom, so a surface that reads the wrong one fails its test.
 const queries = Atom.family((_key: string) =>
@@ -445,6 +464,7 @@ function setup(items: Items | null) {
     set("open", openItems(next), id);
     set("thread-open", openItems(next), id);
     set("all", next, id);
+    set("pictures", next, id);
     set("thread-all", next, id);
   };
   if (items) publish(items);
@@ -2169,4 +2189,30 @@ it("opens Merge rules for the card's machine when two machines have merge cards"
   expect(mocks.navigate).toHaveBeenCalledExactlyOnceWith("SettingsGovernance", {
     environmentId: otherEnvironmentId,
   });
+});
+
+it("shows the original options of a decision only from its own host and thread", async () => {
+  const original = {
+    ...question,
+    status: "resolved" as const,
+    options: [
+      {
+        id: "red",
+        label: "Red",
+        image: { kind: "image" as const, attachmentId: "red", mimeType: "image/png" },
+      },
+    ],
+  };
+  using screen = setup({
+    decisions: [{ ...decision, sourceNeedsYouId: question.id }],
+    needsYou: [{ ...original, threadId: ThreadId.make("elsewhere") }],
+  });
+  screen.registry.set(hosts, [environmentId, otherEnvironmentId]);
+  screen.publish({ needsYou: [original] }, otherEnvironmentId);
+  await screen.render(screenFor("made-decisions"));
+  await screen.press("Scroll to the last card");
+  expect(screen.container.querySelector("figure")).toBeNull();
+  await act(async () => screen.set("pictures", { needsYou: [original] }));
+  expect(screen.container.querySelector("figure")?.textContent).toBe("env/red");
+  expect(screen.button("Send answers")).toBeUndefined();
 });

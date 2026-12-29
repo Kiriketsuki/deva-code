@@ -704,6 +704,7 @@ function Queues(props: {
                   />
                 ) : (
                   <MadeDecisionCard
+                    showResolved={showResolved}
                     entry={row.entry}
                     offline={!fresh.has(row.entry.environmentId)}
                     onOpenThread={onOpenThread}

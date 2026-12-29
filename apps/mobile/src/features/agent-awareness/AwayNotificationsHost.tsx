@@ -47,6 +47,7 @@ import {
   MergeApprovalNeedsYouCard,
   type MergeApprovalActionFeedback,
 } from "../queues/MergeApprovalNeedsYouCard";
+import { DecisionPictures, QuestionHistory } from "../queues/QuestionHistory";
 import { VisualArtifactPreview } from "../queues/VisualArtifactPreview";
 import { VisualLoadingContext, makeSheetVisual } from "../queues/visualLoading";
 import { AgentText } from "../threads/AgentText";
@@ -269,7 +270,7 @@ function DigestSheet({
     !offline && queue._tag === "Success" && session?.has(queue.value) ? queue.value : null;
   const ack = useAtomCommand(away.ack);
   const [pending, setPending] = useState(false);
-  const [sheetVisual] = useState(makeSheetVisual);
+  const [sheetVisual] = useState(() => makeSheetVisual(true));
   const [notice, setNotice] = useState<{
     readonly message: string;
     readonly description?: string;
@@ -347,7 +348,9 @@ function DigestSheet({
                       ))
                     : section === "decisions"
                       ? group.decisions.map((item) => (
-                          <DecisionCard key={item.id} item={item} environmentId={environmentId} />
+                          <VisualLoadingContext key={item.id} value={sheetVisual}>
+                            <DecisionCard item={item} environmentId={environmentId} />
+                          </VisualLoadingContext>
                         ))
                       : group[section].map((item) => (
                           <Button
@@ -493,9 +496,9 @@ function StandardRequestCard({
   const current = useContext(DigestQueue);
   const live = current?.needsYou.find((request) => request.id === original.id);
   const item = live ?? original;
+  const form = item.questions?.length || item.options.some((option) => option.image);
   // The paged form reads its own queue and keeps its delivery receipt after closure.
-  const closed =
-    alreadyClosed ?? (current !== null && !original.questions?.length && live?.status !== "open");
+  const closed = alreadyClosed ?? (current !== null && !form && live?.status !== "open");
   const allowed = useAtomValue(queues.resolveNeedsYou.permissionAtom(environmentId));
   const resolve = useAtomCommand(queues.resolveNeedsYou);
   const [state, setState] = useState<"open" | "pending" | "answered">("open");
@@ -519,14 +522,14 @@ function StandardRequestCard({
   return (
     <View className="gap-2 rounded-2xl bg-grouped-card p-4">
       <Text className="font-t3-medium text-foreground">{agentPlainText(item.title)}</Text>
-      {!(answerable && item.questions?.length) ? (
+      {!(answerable && form) ? (
         <SheetSummary
           summary={item.summary}
           thread={{ environmentId, threadId: item.threadId }}
           surface="--color-grouped-card"
         />
       ) : null}
-      {item.visualArtifact && !(answerable && item.questions?.length) ? (
+      {item.visualArtifact && !(answerable && form) ? (
         <VisualArtifactPreview
           environmentId={environmentId}
           threadId={item.threadId}
@@ -535,10 +538,13 @@ function StandardRequestCard({
         />
       ) : null}
       {closed || state === "answered" ? (
-        <Text className="text-foreground">
-          {state === "answered" ? gt`Answered` : gt`This request is closed.`}
-        </Text>
-      ) : item.questions?.length ? (
+        <>
+          <QuestionHistory item={item} environmentId={environmentId} />
+          <Text className="text-foreground">
+            {state === "answered" ? gt`Answered` : gt`This request is closed.`}
+          </Text>
+        </>
+      ) : form ? (
         <ThreadQuestionsCard
           environmentId={environmentId}
           threadId={item.threadId}
@@ -546,6 +552,7 @@ function StandardRequestCard({
           requestId={item.id}
           sheetSummary={item.summary}
           maxHeight={380}
+          pictureMaxHeight={470}
           onInputFocusChange={() => {}}
         />
       ) : (
@@ -638,6 +645,7 @@ function DecisionCard({
         value={item.rationale}
         thread={{ environmentId, threadId: item.threadId }}
       />
+      <DecisionPictures environmentId={environmentId} decision={item} />
       {state === "saved" ? (
         <Text className="text-foreground">{gt`Decision overridden and steered`}</Text>
       ) : choice === null ? (

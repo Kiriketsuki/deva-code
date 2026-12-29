@@ -15,6 +15,7 @@ import { coordinatorQueuesEnvironment as queues } from "../../state/coordinatorQ
 import { useStableCallback } from "../../lib/useStableCallback";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { AgentText } from "../threads/AgentText";
+import { DecisionPictures } from "./QuestionHistory";
 import { QueueBadge, QueueCard, QueueSteerStatus, type OpenQueueThread } from "./QueueCard";
 import { useQueueCommand } from "./useQueueCommand";
 import { VisualArtifactPreview } from "./VisualArtifactPreview";
@@ -36,6 +37,7 @@ const nextDraftId = () => ++lastDraftId;
 export function MadeDecisionCard(props: {
   readonly offline: boolean;
   readonly entry: ScopedCoordinatorDecisionItem;
+  readonly showResolved: boolean;
   readonly onOpenThread: OpenQueueThread | null;
   /** The screen owns the draft, so the text survives when the card leaves the list. */
   readonly draft: OverrideDraft | null;
@@ -160,6 +162,13 @@ export function MadeDecisionCard(props: {
           environmentId={environmentId}
           threadId={item.threadId}
           artifact={item.visualArtifact}
+        />
+      ) : null}
+      {item.sourceNeedsYouId ? (
+        <DecisionPictures
+          environmentId={environmentId}
+          decision={item}
+          showResolved={props.showResolved}
         />
       ) : null}
       {item.overrideChoice !== null ? (

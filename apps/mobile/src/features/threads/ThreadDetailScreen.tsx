@@ -1323,6 +1323,11 @@ function ThreadDetailBody(
         (questionInFlow && showFloatingStatus ? FLOATING_WORKING_CONTROL_COVERAGE : 0),
     }),
   );
+  const questionHeight = (fraction: number) =>
+    Math.max(
+      164,
+      Math.min(screenAreaHeight * fraction, draftViewportHeight - composerOverlapHeight - 56),
+    );
   // A question pads itself clear of the bottom inset, below the card's own height limit.
   const questionBottomInset = activeUserInputRequestId !== null ? composerBottomInset : 0;
   const composerPanelsHeightStyle = useAnimatedStyle(() => ({
@@ -2290,13 +2295,8 @@ function ThreadDetailBody(
                               threadId={props.selectedThread.id}
                               compact={isKeyboardVisible && screenAreaHeight < 720}
                               working={props.activeThreadBusy}
-                              maxHeight={Math.max(
-                                164,
-                                Math.min(
-                                  screenAreaHeight * 0.44,
-                                  draftViewportHeight - composerOverlapHeight - 56,
-                                ),
-                              )}
+                              maxHeight={questionHeight(0.44)}
+                              pictureMaxHeight={questionHeight(0.54)}
                               onInputFocusChange={handleOwnedInputFocusChange}
                             />
                           </RouteAgentLinks>

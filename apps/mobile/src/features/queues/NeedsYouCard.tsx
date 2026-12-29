@@ -9,7 +9,7 @@ import {
   hasCompleteMergeApproval,
   type MergeActionTapGuard,
 } from "@deva/client-runtime/state/merge-approval-card";
-import { needsYouQuestions, type CoordinatorNeedsYouItem } from "@deva/contracts";
+import { needsYouQuestions } from "@deva/contracts";
 import { agentPlainText } from "@deva/shared/agentMarkdown";
 import { useGT, useMessages } from "gt-react-native";
 import { use } from "react";
@@ -17,7 +17,7 @@ import { View } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
 import { queueItemKey } from "@deva/client-runtime/state/queue-items-in-flight";
-import { AgentText, type AgentTextSource } from "../threads/AgentText";
+import { AgentText } from "../threads/AgentText";
 import { answerDeliveryLabel, ThreadQuestionsCard } from "../threads/ThreadQuestionsCard";
 import { ConstitutionProposalCard } from "./ConstitutionProposalCard";
 import { MergeApprovalNeedsYouCard } from "./MergeApprovalNeedsYouCard";
@@ -28,55 +28,10 @@ import {
   QueueThreadLink,
   type OpenQueueThread,
 } from "./QueueCard";
+import { QuestionHistory } from "./QuestionHistory";
 import { QueueNoticeContext } from "./queueNotice";
 import { useDeliveryNotice, useQueueCommand } from "./useQueueCommand";
 import { VisualArtifactPreview } from "./VisualArtifactPreview";
-
-function ClosedAnswers({
-  item,
-  thread,
-}: {
-  readonly item: CoordinatorNeedsYouItem;
-  readonly thread: AgentTextSource;
-}) {
-  const gt = useGT();
-  const chosen =
-    item.chosenOptionId === null
-      ? null
-      : (item.options.find((option) => option.id === item.chosenOptionId)?.label ??
-        item.chosenOptionId);
-  return (
-    <View className="gap-1">
-      {item.questions?.map((question) => {
-        const answer = item.answers?.find((entry) => entry.questionId === question.id);
-        if (!answer) return null;
-        return (
-          <View key={question.id}>
-            <AgentText look="closedPrompt" value={question.prompt} thread={thread} />
-            {answer.optionIds.map((id) => (
-              <Text key={id} textRole="footnote" className="text-foreground-secondary">
-                {question.options.find((option) => option.id === id)?.label ?? id}
-              </Text>
-            ))}
-            {answer.customText ? (
-              <Text textRole="footnote" className="text-foreground-secondary">
-                {answer.customText}
-              </Text>
-            ) : null}
-          </View>
-        );
-      })}
-      {chosen !== null ? (
-        <Text textRole="footnote" className="font-t3-medium">{gt`Chosen: ${{ chosen }}`}</Text>
-      ) : null}
-      {item.humanNote ? (
-        <Text textRole="footnote" className="text-foreground-secondary">
-          {item.humanNote}
-        </Text>
-      ) : null}
-    </View>
-  );
-}
 
 type NeedsYouCardProps = {
   readonly offline: boolean;
@@ -201,7 +156,7 @@ function StandardNeedsYouCard(props: NeedsYouCardProps) {
               artifact={item.visualArtifact}
             />
           ) : null}
-          <ClosedAnswers item={item} thread={thread} />
+          <QuestionHistory item={item} environmentId={environmentId} showAnswers />
         </>
       )}
       <QueueSteerStatus
