@@ -1,3 +1,4 @@
+import { LongPressable } from "../../components/ui/LongPressable";
 import { descendantActivityCount, descendantActivityLabel } from "./descendantActivity";
 import {
   priorityChoices,
@@ -374,7 +375,7 @@ export function ThreadRowStatus(props: {
   const { selected, value, hideIcon = false } = props;
   if (value.kind === "woke") {
     return (
-      <Pressable
+      <LongPressable
         className={cn("-m-2.5 flex-row items-center gap-1 p-2.5", props.shrinks && "shrink")}
         accessibilityRole="button"
         accessibilityLabel={gt`Dismiss Woke notification`}
@@ -406,7 +407,7 @@ export function ThreadRowStatus(props: {
         >
           {gt({ context: "thread came back from snooze" })`Woke`}
         </Text>
-      </Pressable>
+      </LongPressable>
     );
   }
   const { label } = value;
@@ -3447,7 +3448,7 @@ export function threadRowItemNode(
         </>
       );
       return content.issueAction ? (
-        <Pressable
+        <LongPressable
           className="-m-2.5 flex-row items-center gap-1 p-2.5"
           accessibilityRole="button"
           accessibilityLabel={content.issueAction.label}
@@ -3456,7 +3457,7 @@ export function threadRowItemNode(
           style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
         >
           {badge}
-        </Pressable>
+        </LongPressable>
       ) : (
         <View className="flex-row items-center gap-1">{badge}</View>
       );
@@ -3493,7 +3494,7 @@ export function threadRowItemNode(
         </>
       );
       return content.pullRequestAction ? (
-        <Pressable
+        <LongPressable
           // Padding cancelled by negative margin grows the touch target into
           // the row padding without moving the badge.
           className="-m-2.5 flex-row items-center gap-1 p-2.5"
@@ -3505,7 +3506,7 @@ export function threadRowItemNode(
           style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
         >
           {badge}
-        </Pressable>
+        </LongPressable>
       ) : (
         <View className="flex-row items-center gap-1">{badge}</View>
       );

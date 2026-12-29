@@ -1,3 +1,4 @@
+import { flushComposerInput } from "./flushComposerInput";
 import { PASTED_TEXT_ATTACHMENT_THRESHOLD_BYTES } from "@deva/client-runtime/text-paste";
 import { PROVIDER_SEND_TURN_MAX_INPUT_CHARS } from "@deva/contracts";
 import { collectComposerInlineTokens } from "@deva/shared/composerInlineTokens";
@@ -312,22 +313,16 @@ export function ComposerEditor({
     blur: () => settleViewCommand(nativeRef.current?.blur()),
     setSelection: (nextSelection) =>
       settleViewCommand(nativeRef.current?.setSelection(nextSelection.start, nextSelection.end)),
-    flushPendingInput: async () => {
-      const view = nativeRef.current;
-      if (!view) return false;
+    flushPendingInput: async (check) => {
       // Android clients built before readState rely on the normal change events.
-      if (!view.readState) return true;
-      const state = await Promise.resolve()
-        .then(() => view.readState?.())
-        .catch(() => undefined);
-      if (
-        !state ||
-        view !== nativeRef.current ||
-        state.pasteEventCount > mostRecentEventCountRef.current
-      )
-        return false;
-      applyNativeChange(state);
-      return true;
+      if (nativeRef.current && !nativeRef.current.readState) return true;
+      return flushComposerInput(
+        nativeRef.current,
+        () => nativeRef.current,
+        () => mostRecentEventCountRef.current,
+        applyNativeChange,
+        check,
+      );
     },
   }));
   const { systemColorsActive, fontFamilies } = useAppearancePreferences();

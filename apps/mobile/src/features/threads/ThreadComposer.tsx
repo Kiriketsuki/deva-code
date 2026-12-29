@@ -4,7 +4,7 @@ import {
 } from "@deva/client-runtime/state/thread-governance";
 import { Button } from "../../components/ui/Button";
 import * as Dialog from "../../components/ui/Dialog";
-import type { ComposerTextPaste } from "../../native/T3ComposerEditor.types";
+import type { ComposerInputFailure, ComposerTextPaste } from "../../native/T3ComposerEditor.types";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import {
   threadRuntimeIsActive,
@@ -699,14 +699,51 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     if (inFlightThreadIdsRef.current.has(threadKey)) return;
     inFlightThreadIdsRef.current.add(threadKey);
     const stillOnSourcePage = watchShownPage();
-    const flushed = await inputRef.current?.flushPendingInput();
-    if (
-      !flushed ||
-      !ownsActiveDraft() ||
-      nativePasteSubmit.deferSend(followUp) ||
-      appAtomRegistry.get(composerContextImportsAtom)[composerDraftKey]
-    ) {
+    const generation = readResetGeneration();
+    const before = getComposerDraftSnapshot(composerDraftKey);
+    const isCurrent = () => {
+      const draft = getComposerDraftSnapshot(composerDraftKey);
+      return (
+        stillOnSourcePage() &&
+        ownsActiveDraft() &&
+        generation === readResetGeneration() &&
+        draft.text === before.text &&
+        draft.attachments === before.attachments &&
+        draft.context === before.context
+      );
+    };
+    const editor = inputRef.current;
+    const failure: { reason: ComposerInputFailure } = {
+      reason: editor ? "read-failed" : "no-view",
+    };
+    const flushed = await editor
+      ?.flushPendingInput({
+        text: before.text,
+        isCurrent,
+        onFailure: (reason) => {
+          failure.reason = reason;
+        },
+      })
+      .catch(() => false);
+    const sameDraft = ownsActiveDraft() && generation === readResetGeneration();
+    if (flushed && sameDraft && nativePasteSubmit.deferSend(followUp)) {
       inFlightThreadIdsRef.current.delete(threadKey);
+      return;
+    }
+    const importing = appAtomRegistry.get(composerContextImportsAtom)[composerDraftKey];
+    if (!flushed || !sameDraft || importing) {
+      inFlightThreadIdsRef.current.delete(threadKey);
+      const reason = !flushed ? failure.reason : importing ? "paste-pending" : "draft-changed";
+      console.warn("[composer] send stopped before dispatch", reason);
+      if (!stillOnSourcePage() || !ownsActiveDraft()) return;
+      Dialog.alert(
+        gt`Message not sent`,
+        reason === "paste-pending"
+          ? gt`Wait for the paste to finish, then tap Send again.`
+          : reason === "draft-changed"
+            ? gt`The draft changed. Check the text and tap Send again.`
+            : gt`The app could not read your draft. Tap Send again.`,
+      );
       return;
     }
     const draftAtSend = getComposerDraftSnapshot(composerDraftKey);
@@ -753,6 +790,12 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     inFlightThreadIdsRef.current.delete(threadKey);
     if (AsyncResult.isFailure(sent)) {
       console.error("[composer] send failed", squashAtomCommandFailure(sent));
+      if (stillOnSourcePage() && ownsActiveDraft()) {
+        Dialog.alert(
+          gt`The app could not confirm delivery`,
+          gt`Check the thread and the queue before you send again.`,
+        );
+      }
       return;
     }
     if (sent.value === null) return;

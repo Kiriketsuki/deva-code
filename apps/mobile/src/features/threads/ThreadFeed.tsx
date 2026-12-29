@@ -1,3 +1,4 @@
+import { LongPressable } from "../../components/ui/LongPressable";
 import type { CompactionApproachMarker } from "@deva/client-runtime/state/compaction-proximity";
 import { useAtomValue } from "@effect/atom-react";
 import {
@@ -930,7 +931,7 @@ function MessageAttachmentFile(props: {
       style={{ width: 280, maxWidth: "100%" }}
     >
       <View className="min-w-0 flex-row items-center overflow-hidden rounded-xl border border-border bg-card">
-        <Pressable
+        <LongPressable
           accessibilityRole="button"
           accessibilityLabel={gt`Open ${{ name: attachment.name }}`}
           accessibilityValue={{ text: `${fileTypeLabel}, ${sizeLabel}` }}
@@ -961,7 +962,7 @@ function MessageAttachmentFile(props: {
             tintColorClassName="accent-foreground-muted"
             type="monochrome"
           />
-        </Pressable>
+        </LongPressable>
         {props.standaloneFile ? (
           <Pressable
             accessibilityRole="button"

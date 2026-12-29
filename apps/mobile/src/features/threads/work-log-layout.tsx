@@ -1,7 +1,8 @@
+import { LongPressable } from "../../components/ui/LongPressable";
 import { AppText as Text } from "../../components/ui/AppText";
 import { cn } from "../../lib/cn";
 import type { ComponentProps, ReactNode } from "react";
-import { Pressable, View } from "react-native";
+import { View } from "react-native";
 import { THREAD_WORK_ROW_MIN_HEIGHT, type deriveThreadWorkLogSizing } from "../../lib/layout";
 
 export function WorkLogBlock({
@@ -33,20 +34,20 @@ export function WorkLogPressable({
   rowSizing,
   trailing,
   ...props
-}: Omit<ComponentProps<typeof Pressable>, "children" | "className" | "style" | "hitSlop"> & {
+}: Omit<ComponentProps<typeof LongPressable>, "children" | "className" | "style" | "hitSlop"> & {
   children: ReactNode;
   rowSizing?: ReturnType<typeof deriveThreadWorkLogSizing>;
   trailing?: ReactNode;
 }) {
   const pressable = (
-    <Pressable {...props} hitSlop={4} className="rounded-md px-0.5 py-0 active:bg-subtle">
+    <LongPressable {...props} hitSlop={4} className="rounded-md px-0.5 py-0 active:bg-subtle">
       <View
         className="flex-row items-center gap-1.5"
         style={{ minHeight: rowSizing?.estimatedRowHeight ?? THREAD_WORK_ROW_MIN_HEIGHT }}
       >
         {children}
       </View>
-    </Pressable>
+    </LongPressable>
   );
   return trailing ? (
     <View className="flex-row items-center gap-2">
