@@ -5,6 +5,7 @@ import { Platform } from "react-native";
 import { getMessages, msg } from "gt-react-native";
 
 import { markedTextEnglish, type MarkedText } from "@deva/client-runtime/errors";
+import { isAppActive } from "../../lib/appState";
 import type { MessageResolver } from "../../i18n/messages";
 
 export function ensureAgentAlertChannel(m: MessageResolver) {
@@ -49,16 +50,27 @@ export class NotificationPermissionRequestError extends Schema.TaggedError<Notif
   }
 }
 
-export const requestAgentNotificationPermission: Effect.Effect<
+const requestPermission = Effect.fn("NotificationPermissions.request")(function* (
+  firstConnection: boolean,
+): Effect.fn.Return<
   NotificationPermissionResult,
   NotificationPermissionReadError | NotificationPermissionRequestError
-> = Effect.gen(function* () {
+> {
   const m = yield* Effect.promise(() => getMessages());
   if (Platform.OS !== "ios" && Platform.OS !== "android") {
     return { type: "unsupported" };
   }
 
   if (Platform.OS === "android") {
+    // Expo reports "denied" even before the first Android prompt. Both Settings and the
+    // automatic offer create this persistent channel before asking, even if the person declines.
+    if (firstConnection) {
+      const channel = yield* Effect.tryPromise({
+        try: () => Notifications.getNotificationChannelAsync("agent-alerts"),
+        catch: (cause) => new NotificationPermissionReadError({ cause }),
+      });
+      if (channel || !isAppActive()) return { type: "unsupported" };
+    }
     yield* Effect.tryPromise({
       try: () => ensureAgentAlertChannel(m),
       catch: (cause) => new NotificationPermissionRequestError({ cause }),
@@ -73,7 +85,7 @@ export const requestAgentNotificationPermission: Effect.Effect<
     return { type: "granted" };
   }
 
-  if (!existing.canAskAgain) {
+  if (!existing.canAskAgain || (firstConnection && !isAppActive())) {
     return { type: "denied", canAskAgain: false };
   }
 
@@ -92,3 +104,6 @@ export const requestAgentNotificationPermission: Effect.Effect<
     ? { type: "granted" }
     : { type: "denied", canAskAgain: requested.canAskAgain };
 });
+
+export const requestAgentNotificationPermission = requestPermission(false);
+export const offerAgentNotificationPermission = requestPermission(true);
