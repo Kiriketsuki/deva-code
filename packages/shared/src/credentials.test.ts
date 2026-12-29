@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { findCredentialKinds, githubTokenChecksum } from "./credentials.ts";
+import { findCredentialKinds, githubTokenChecksum, redactCredentialTokens } from "./credentials.ts";
 
 const BASE62 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
 const URL_SAFE = `${BASE62}-_`;
@@ -137,5 +137,117 @@ describe("findCredentialKinds", () => {
     ["a commit id", "98ea2abe7f5d3c1b0a9f8e7d6c5b4a3928170655"],
   ])("passes %s", (_name, text) => {
     expect(findCredentialKinds(text)).toEqual([]);
+  });
+});
+
+describe("redactCredentialTokens", () => {
+  const pair = (prefix: string, body: string) => `${prefix}${body}`;
+
+  it.each([
+    ["ghp_", pair("ghp_", random(36))],
+    ["gho_", pair("gho_", random(36))],
+    ["ghu_", pair("ghu_", random(36))],
+    ["ghs_ classic", pair("ghs_", random(36))],
+    ["ghs_ installation JWT", pair("ghs_123456_", jwtLike)],
+    ["ghr_ 36-char", pair("ghr_", random(36))],
+    ["ghr_ 76-char", pair("ghr_", random(76))],
+    ["github_pat_", pair("github_pat_", `${random(22)}_${random(59)}`)],
+    ["AWS AKIA", pair("AKIA", random(16, BASE32))],
+    ["AWS ASIA", pair("ASIA", random(16, BASE32))],
+    ["OpenAI sk-", pair("sk-proj-", random(32, URL_SAFE))],
+    ["Slack xoxb-", pair("xoxb-", `${random(10, "123456789")}-${random(16)}`)],
+  ])("redacts complete %s tokens", (_name, token) => {
+    expect(redactCredentialTokens(`Failed with ${token}.`)).toBe("Failed with [redacted].");
+  });
+
+  it.each([
+    ["cut ghp_", pair("ghp_", random(8))],
+    ["cut gho_", pair("gho_", random(8))],
+    ["cut ghu_", pair("ghu_", random(8))],
+    ["cut ghs_ JWT", pair("ghs_123456_", `eyJ${random(12, URL_SAFE)}.eyJ${random(6, URL_SAFE)}`)],
+    ["cut ghr_", pair("ghr_", random(8))],
+    ["cut github_pat_ before underscore", pair("github_pat_", random(10))],
+    ["cut github_pat_ after underscore", pair("github_pat_", `${random(22)}_${random(10)}`)],
+    ["cut AWS AKIA 1 char", pair("AKIA", "7")],
+    ["cut AWS AKIA 3 chars", pair("AKIA", "7B4")],
+    ["cut AWS AKIA", pair("AKIA", random(6, BASE32))],
+    ["cut AWS ASIA 2 chars with digit", pair("ASIA", "2M")],
+    ["cut AWS ASIA", pair("ASIA", random(6, BASE32))],
+  ])("redacts %s tokens", (_name, token) => {
+    expect(redactCredentialTokens(`tail: ${token}...`)).toBe("tail: [redacted]...");
+  });
+
+  it("redacts tokens after letters, digits, underscores, escapes, and ANSI codes", () => {
+    const token = pair("gho_", random(36));
+    const ghs = pair("ghs_", random(36));
+    const awsKey = pair("AKIA", random(16, BASE32));
+    expect(
+      redactCredentialTokens(`https://x-access-token:${token}@github.com/sample-org/app.git`),
+    ).toBe("https://x-access-token:[redacted]@github.com/sample-org/app.git");
+    expect(redactCredentialTokens(`token${token}`)).toBe("token[redacted]");
+    expect(redactCredentialTokens(`1${token} 1${awsKey}`)).toBe("1[redacted] 1[redacted]");
+    expect(redactCredentialTokens(`x_${token}`)).toBe("x_[redacted]");
+    expect(redactCredentialTokens(`_${token}_`)).toBe("_[redacted]");
+    expect(redactCredentialTokens(`token${ghs}`)).toBe("token[redacted]");
+    expect(redactCredentialTokens(JSON.stringify(`first\n${token}\nlast`))).toBe(
+      JSON.stringify("first\n[redacted]\nlast"),
+    );
+    expect(redactCredentialTokens(`\u001b[K${token} \u001b[K${awsKey}`)).toBe(
+      "\u001b[K[redacted] \u001b[K[redacted]",
+    );
+    expect(redactCredentialTokens(`\u001b[31m${token}\u001b[0m \u001b[32m${awsKey}\u001b[0m`)).toBe(
+      "\u001b[31m[redacted]\u001b[0m \u001b[32m[redacted]\u001b[0m",
+    );
+    expect(redactCredentialTokens(JSON.stringify(`\u001b[31m${token}\u001b[0m`))).toBe(
+      JSON.stringify("\u001b[31m[redacted]\u001b[0m"),
+    );
+  });
+
+  it("redacts complete and cut AWS secret access keys", () => {
+    const secret = pair(random(20), `/${random(19)}`);
+    const cutSecret = secret.slice(0, 16);
+    expect(redactCredentialTokens(`aws_secret_access_key = ${secret}`)).toBe(
+      "aws_secret_access_key = [redacted]",
+    );
+    expect(redactCredentialTokens(`AWS_SECRET_ACCESS_KEY=${secret}`)).toBe(
+      "AWS_SECRET_ACCESS_KEY=[redacted]",
+    );
+    expect(redactCredentialTokens(`AWS_SECRET_ACCESS_KEY=${cutSecret}...`)).toBe(
+      "AWS_SECRET_ACCESS_KEY=[redacted]...",
+    );
+    expect(redactCredentialTokens(`AWS_SECRET_ACCESS_KEY=${secret.slice(0, 3)}...`)).toBe(
+      "AWS_SECRET_ACCESS_KEY=[redacted]...",
+    );
+    expect(redactCredentialTokens(JSON.stringify({ SecretAccessKey: secret }))).toBe(
+      JSON.stringify({ SecretAccessKey: "[redacted]" }),
+    );
+    expect(redactCredentialTokens(`{"SecretAccessKey":"${secret.replaceAll("/", "\\/")}"}`)).toBe(
+      '{"SecretAccessKey":"[redacted]"}',
+    );
+    const embeddedPrefixSecret = pair(pair("wJalr", "AKIA7B4C9D2E"), pair("+", random(20)));
+    expect(redactCredentialTokens(`AWS_SECRET_ACCESS_KEY=${embeddedPrefixSecret}`)).toBe(
+      "AWS_SECRET_ACCESS_KEY=[redacted]",
+    );
+    expect(redactCredentialTokens(`aws configure set aws_secret_access_key ${secret}`)).toBe(
+      "aws configure set aws_secret_access_key [redacted]",
+    );
+    expect(redactCredentialTokens(`aws configure set aws_secret_access_key "${cutSecret}"`)).toBe(
+      'aws configure set aws_secret_access_key "[redacted]"',
+    );
+  });
+
+  it.each([
+    "npm_config_registry=https://registry.npmjs.org/",
+    "npm_lifecycle_event=test",
+    "highs_count=12 weighs_kg=70",
+    "missing GH_TOKEN and GITHUB_TOKEN",
+    "GITHUB_PAT_FILE=/etc/pat",
+    "AWS_SECRET_ACCESS_KEY is not set",
+    "Missing aws_secret_access_key in profile",
+    "region SLOVAKIA ASIA_PACIFIC Asia/Tokyo ASIAN ASIANS ASIATIC EURASIA12345",
+    "task-12345678 disk-space-warning sk-SK hf_hub_cache",
+    "Known prefixes: ghp_, gho_, github_pat_, AKIA, ASIA, xoxb-.",
+  ])("keeps normal error text readable: %s", (line) => {
+    expect(redactCredentialTokens(line)).toBe(line);
   });
 });
