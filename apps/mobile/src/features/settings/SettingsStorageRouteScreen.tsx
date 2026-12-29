@@ -1,5 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import { AuthSettingsWriteScope, type ServerSettings } from "@deva/contracts";
+import * as Equal from "effect/Equal";
 import { useGT, useMessages } from "gt-react-native";
 import { useState } from "react";
 import { Platform, View } from "react-native";
@@ -18,7 +19,8 @@ import { environmentStatusText } from "../connection/environmentStatusText";
 import { useSettingsEnvironmentMenu } from "./components/SettingsEnvironmentFilterHeader";
 import { SettingsScreen } from "./components/SettingsScreen";
 import { SettingsSection } from "./components/SettingsSection";
-import { useSettingsEnvironmentFilter, type SettingsTarget } from "./settings-environment-filter";
+import { StorageCleanup, type StorageFieldProps } from "./StorageCleanup";
+import { useSettingsEnvironmentFilter } from "./settings-environment-filter";
 import { managedSettingReason, resolveMobileSettingsTargets } from "./settings-scoped-server";
 import {
   endSave,
@@ -53,11 +55,18 @@ export function SettingsStorageRouteScreen() {
         <>
           <Text className="px-4 text-sm text-foreground-muted">
             {gt`Folder where new worktrees are created, on any drive, such as D:\\worktrees or ~/worktrees. Enter the full path on the computer that you change. Existing worktrees stay where they are. Leave empty to use the Deva home folder.`}
+            {shown.some(
+              ({ serverConfig }) =>
+                serverConfig?.environment.capabilities.storageCleanup &&
+                serverConfig.environment.capabilities.projectWorktreeCleanup,
+            )
+              ? gt` Projects can have their own worktree cleanup rules on the web.`
+              : null}
           </Text>
           {shown.map((environment) => (
             <SettingsSection key={environment.environmentId} title={environment.label}>
               <View className="gap-2.5 px-4 py-3">
-                <WorktreeLocation environment={environment} />
+                <StorageFields environment={environment} />
               </View>
             </SettingsSection>
           ))}
@@ -85,10 +94,11 @@ export function SettingsStorageRouteScreen() {
   );
 }
 
-function WorktreeLocation({ environment }: { readonly environment: EnvironmentPresentation }) {
+function StorageFields({ environment }: { readonly environment: EnvironmentPresentation }) {
   const gt = useGT();
   const m = useMessages();
   const { environmentId, connection, label, serverConfig } = environment;
+  const capabilities = serverConfig?.environment.capabilities;
   const linked = connection.phase === "connected";
   const settings = serverConfig?.settings ?? null;
   const first = useAtomValue(environmentSession.initialConfigValueAtom(environmentId));
@@ -99,8 +109,24 @@ function WorktreeLocation({ environment }: { readonly environment: EnvironmentPr
     linked &&
     settings !== null &&
     (settings !== oldSettings ||
-      first?.settings.worktreesDirectory === settings.worktreesDirectory);
-  const supported = serverConfig?.environment.capabilities.worktreesDirectory === true;
+      (first?.settings.worktreesDirectory === settings.worktreesDirectory &&
+        (serverConfig?.environment.capabilities.storageCleanup !== true ||
+          (Equal.equals(first.settings.storageCleanup, settings.storageCleanup) &&
+            Equal.equals(first.settings.worktreeCleanup, settings.worktreeCleanup) &&
+            Equal.equals(first.managedPolicy, serverConfig.managedPolicy) &&
+            Equal.equals(first.environment.capabilities, serverConfig.environment.capabilities)))));
+  const allowed = useAtomValue(serverEnvironment.updateSettings.permissionAtom(environmentId));
+  const denied = useEnvironmentScopeDenied(environmentId, AuthSettingsWriteScope);
+  const blocked = denied
+    ? gt`This connection cannot change settings on ${{ environment: label }}.`
+    : allowed
+      ? null
+      : gt`The app cannot check your access now. Try again later.`;
+  const fields = serverConfig && {
+    target: { ...environment, serverConfig },
+    connected,
+    readOnly: blocked !== null,
+  };
   return (
     <>
       <Text className="text-base font-t3-medium text-foreground">{gt`Worktree location`}</Text>
@@ -110,35 +136,31 @@ function WorktreeLocation({ environment }: { readonly environment: EnvironmentPr
         </Text>
       ) : (
         <Text className="text-sm text-foreground">
-          {gt`Not connected to ${{ environment: label }}. Reconnect to change the worktree location.`}
+          {gt`Not connected to ${{ environment: label }}. Reconnect to change storage settings.`}
           {connection.phase === "available" ? null : `\n${environmentStatusText(connection, m)}`}
         </Text>
       )}
-      {serverConfig !== null && supported ? (
-        <WorktreeLocationField target={{ ...environment, serverConfig }} connected={connected} />
+      {connected && blocked ? (
+        <Text className="text-sm text-foreground-muted">{blocked}</Text>
+      ) : null}
+      {fields && capabilities?.worktreesDirectory ? (
+        <WorktreeLocationField {...fields} />
       ) : connected ? (
         <Text className="text-sm text-foreground-muted">
           {gt`Update Deva Code on ${{ environment: label }} to choose the folder for new worktrees.`}
         </Text>
       ) : null}
+      {fields && capabilities?.storageCleanup ? <StorageCleanup {...fields} /> : null}
     </>
   );
 }
 
 /** Lives as long as the page does, so typed text survives a lost connection. */
-function WorktreeLocationField({
-  target,
-  connected,
-}: {
-  readonly target: SettingsTarget;
-  readonly connected: boolean;
-}) {
+function WorktreeLocationField({ target, connected, readOnly }: StorageFieldProps) {
   const gt = useGT();
   const m = useMessages();
   const { environmentId, label } = target;
   const saved = target.serverConfig.settings.worktreesDirectory;
-  const allowed = useAtomValue(serverEnvironment.updateSettings.permissionAtom(environmentId));
-  const denied = useEnvironmentScopeDenied(environmentId, AuthSettingsWriteScope);
   const updateSettings = useAtomCommand(serverEnvironment.updateSettings, { reportFailure: false });
   const [edit, setEdit] = useState(IDLE_LOCATION_EDIT);
   const observed = connected ? observeLocation(edit, saved) : edit;
@@ -149,15 +171,8 @@ function WorktreeLocationField({
     ["worktreesDirectory"],
     m,
   );
-  const blocked =
-    managed ??
-    (denied
-      ? gt`This connection cannot change settings on ${{ environment: label }}.`
-      : allowed
-        ? null
-        : gt`The app cannot check your access now. Try again later.`);
   const saving = edit.attempt?.state === "saving";
-  const disabled = !connected || blocked !== null || saving;
+  const disabled = !connected || readOnly || managed !== undefined || saving;
   const text = edit.draft ?? saved;
 
   const save = async (value: string) => {
@@ -178,8 +193,8 @@ function WorktreeLocationField({
           {gt`Last known folder, possibly out of date: ${{ path }}`}
         </Text>
       )}
-      {connected && blocked !== null ? (
-        <Text className="text-sm text-foreground-muted">{blocked}</Text>
+      {connected && managed !== undefined ? (
+        <Text className="text-sm text-foreground-muted">{managed}</Text>
       ) : null}
       {connected || edit.draft !== null ? (
         <AppTextInput

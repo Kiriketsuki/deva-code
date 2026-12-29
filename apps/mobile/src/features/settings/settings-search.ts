@@ -288,6 +288,24 @@ const SETTINGS_SEARCH_TERMS = {
     msg({ context: "settings search keyword" })`start from remote`,
   ],
   SettingsStorage: [
+    msg("clean up"),
+    msg("Automatic worktree cleanup"),
+    msg("Delete worktrees with deleted threads"),
+    msg("Delete merged worktrees"),
+    msg("Delete inactive worktrees"),
+    msg("Delete settled worktrees"),
+    msg("Delete unchanged worktrees"),
+    msg("Keep worktrees with local changes"),
+    msg(
+      "any local files uncommitted changes edited tracked files ignored env build output cleanup",
+    ),
+    msg(
+      "disk storage automatic delete deleted archived threads old inactive merged settled unchanged worktrees retention days project inherit off custom",
+    ),
+    msg("Artifacts and logs"),
+    msg(
+      "disk storage delete old browser artifacts screenshots captures rotated logs cleanup retention",
+    ),
     msg("Worktree location"),
     msg({ context: "settings search keyword" })`worktree`,
     msg({ context: "settings search keyword" })`folder`,

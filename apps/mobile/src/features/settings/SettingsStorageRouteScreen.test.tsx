@@ -2,6 +2,7 @@ import { DEFAULT_SERVER_SETTINGS } from "@deva/contracts";
 import { ServerSettingsError } from "@deva/contracts/settings";
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
+import { RpcClientError } from "effect/rpc";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
@@ -19,7 +20,24 @@ const { Children, mocks } = vi.hoisted(() => ({
 }));
 
 /* oxlint-disable deva/no-mock-soup-in-tests -- jsdom cannot load native views or the device connection. The page and the state of its fields stay real. */
-vi.mock("react-native", () => ({ View: Children, Platform: { OS: "android" } }));
+vi.mock("react-native", () => ({
+  View: Children,
+  Pressable: (props: {
+    children: ReactNode;
+    accessibilityRole: string;
+    disabled?: boolean;
+    onPress: () => void;
+  }) =>
+    props.accessibilityRole === "radio" ? (
+      <label>
+        <input type="radio" disabled={props.disabled} onChange={props.onPress} />
+        {props.children}
+      </label>
+    ) : (
+      props.children
+    ),
+  Platform: { OS: "android" },
+}));
 vi.mock("react-native-keyboard-controller", () => ({ KeyboardAvoidingView: Children }));
 vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ bottom: 0 }) }));
 vi.mock("@effect/atom-react", () => ({
@@ -57,7 +75,7 @@ vi.mock("../../components/ui/EmptyState", () => ({
   EmptyState: ({ title }: { title: string }) => title,
 }));
 vi.mock("../../components/ui/AppText", () => ({
-  AppText: ({ children }: { children?: ReactNode }) => <p>{children}</p>,
+  AppText: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
   AppTextInput: (props: {
     value: string;
     editable: boolean;
@@ -70,9 +88,30 @@ vi.mock("../../components/ui/AppText", () => ({
     />
   ),
 }));
+vi.mock("../../components/ui/ThemedSwitch", () => ({
+  ThemedSwitch: (props: {
+    accessibilityLabel: string;
+    value: boolean;
+    disabled: boolean;
+    onValueChange: (next: boolean) => void;
+  }) => (
+    <button
+      disabled={props.disabled}
+      aria-pressed={props.value}
+      onClick={() => props.onValueChange(!props.value)}
+    >
+      {props.accessibilityLabel}
+    </button>
+  ),
+}));
 vi.mock("../../components/ui/Button", () => ({
-  Button: (props: { label: string; disabled: boolean; onPress: () => void }) => (
-    <button disabled={props.disabled} onClick={props.onPress}>
+  Button: (props: {
+    label: string;
+    accessibilityLabel?: string;
+    disabled: boolean;
+    onPress: () => void;
+  }) => (
+    <button aria-label={props.accessibilityLabel} disabled={props.disabled} onClick={props.onPress}>
       {props.label}
     </button>
   ),
@@ -97,13 +136,14 @@ let container: HTMLDivElement;
 
 const render = () => act(() => root.render(<SettingsStorageRouteScreen />));
 const part = (id: string) => container.querySelector(`[data-title="sample-${id}"]`)!;
-const field = (id: string) => part(id).querySelector("input");
+const field = (id: string, index = 0) =>
+  part(id).querySelectorAll<HTMLInputElement>("input:not([type=radio])")[index];
 const button = (id: string, label: string) =>
   [...part(id).querySelectorAll("button")].find((entry) => entry.textContent === label)!;
 const press = (id: string, label: string) => act(async () => button(id, label).click());
-const type = (id: string, text: string) =>
+const type = (id: string, text: string, index = 0) =>
   act(() => {
-    const input = field(id)!;
+    const input = field(id, index)!;
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, text);
     input.dispatchEvent(new Event("input", { bubbles: true }));
   });
@@ -132,7 +172,142 @@ beforeEach(() => {
 });
 afterEach(() => act(() => root.unmount()));
 
+function cleanup(
+  id: string,
+  patch: Partial<typeof DEFAULT_SERVER_SETTINGS.storageCleanup> = {},
+  lockedSettings: string[] = [],
+  advanced = true,
+) {
+  change(id, ({ serverConfig }) => ({
+    serverConfig: {
+      ...serverConfig,
+      environment: {
+        capabilities: {
+          worktreesDirectory: true,
+          storageCleanup: true,
+          settledWorktreeCleanup: advanced,
+          storageCleanupRun: advanced,
+        },
+      },
+      settings: {
+        ...serverConfig.settings,
+        storageCleanup: { ...serverConfig.settings.storageCleanup, ...patch },
+      },
+      managedPolicy: { organization: "Sample", lockedSettings },
+    },
+  }));
+}
+
 describe("SettingsStorageRouteScreen", () => {
+  it("sends only the chosen age to one computer after an explicit save", async () => {
+    const label = "Delete old rotated logs on sample-desk";
+    const save = () =>
+      part("desk").querySelector<HTMLButtonElement>(`[aria-label="Save ${label}"]`)!;
+    expect(button("desk", label)).toBeUndefined();
+    cleanup("desk");
+    await press("desk", label);
+    expect(field("desk", 1)!.value).toBe("8");
+    for (const text of ["", "0", "-1", "3.5", "3651", "1e2"]) {
+      type("desk", text, 1);
+      expect(save().disabled).toBe(true);
+    }
+    type("desk", "3650", 1);
+    cleanup("desk", { logsAfterDays: 30, worktreeOnMerge: true });
+    expect(field("desk", 1)!.value).toBe("3650");
+    expect(part("desk").textContent).toContain("Current value in days: 30");
+    expect(mocks.updateSettings).not.toHaveBeenCalled();
+    await act(async () => save().click());
+    expect(mocks.updateSettings.mock.calls).toEqual([
+      [{ environmentId: "desk", input: { patch: { storageCleanup: { logsAfterDays: 3650 } } } }],
+    ]);
+    cleanup("laptop", { logsAfterDays: 3650 });
+    expect(container.textContent).not.toContain("Saved");
+    cleanup("desk", { logsAfterDays: 3650 });
+    expect(part("desk").textContent).toContain("Saved");
+    type("desk", "1", 1);
+    await press("desk", label);
+    expect(mocks.updateSettings.mock.calls.slice(1)).toEqual([
+      [{ environmentId: "desk", input: { patch: { storageCleanup: { logsAfterDays: null } } } }],
+    ]);
+  });
+
+  it("never confirms a lost reply and never sends an age from a cancelled draft", async () => {
+    cleanup("desk");
+    const label = "Delete settled worktrees on sample-desk";
+    await press("desk", label);
+    await press("desk", label);
+    expect(mocks.updateSettings).not.toHaveBeenCalled();
+    await press("desk", label);
+    type("desk", "0", 1);
+    mocks.updateSettings.mockResolvedValue(
+      AsyncResult.failure(
+        Cause.fail(
+          new RpcClientError.RpcClientError({
+            reason: new RpcClientError.RpcClientDefect({
+              message: "socket closed",
+              cause: "closed",
+            }),
+          }),
+        ),
+      ),
+    );
+    await act(async () =>
+      part("desk").querySelector<HTMLButtonElement>(`[aria-label="Save ${label}"]`)!.click(),
+    );
+    expect(mocks.updateSettings.mock.calls).toEqual([
+      [
+        {
+          environmentId: "desk",
+          input: { patch: { storageCleanup: { worktreeSettledAfterDays: 0 } } },
+        },
+      ],
+    ]);
+    cleanup("desk", { worktreeSettledAfterDays: 0 });
+    expect(part("desk").textContent).toContain("No answer");
+    expect(part("desk").textContent).not.toContain("Saved");
+  });
+
+  it("hides unsupported choices and saves file protection without enabling a cleanup", async () => {
+    cleanup("desk", {}, [], false);
+    expect(part("desk").textContent).not.toContain("Delete settled worktrees");
+    expect(part("desk").querySelector('input[type="radio"]')).toBeNull();
+    cleanup("desk");
+    const choice = [...part("desk").querySelectorAll<HTMLLabelElement>("label")].find((entry) =>
+      entry.textContent?.includes("Any local files"),
+    )!;
+    await act(async () => choice.click());
+    expect(mocks.updateSettings.mock.calls).toEqual([
+      [
+        {
+          environmentId: "desk",
+          input: { patch: { storageCleanup: { worktreeKeepWhen: "any-local-files" } } },
+        },
+      ],
+    ]);
+  });
+
+  it("respects policy, connection and access independently for each computer", async () => {
+    const merge = "Delete merged worktrees on sample-desk";
+    const logs = "Delete old rotated logs on sample-desk";
+    cleanup("desk", {}, ["worktreeCleanup"]);
+    expect(button("desk", merge).disabled).toBe(true);
+    expect(part("desk").textContent).toContain("Managed by Sample.");
+    expect(button("desk", logs).disabled).toBe(false);
+    cleanup("desk", {}, ["storageCleanup.logsAfterDays"]);
+    expect(button("desk", logs).disabled).toBe(true);
+    await press("desk", merge);
+    expect(mocks.updateSettings.mock.calls).toEqual([
+      [{ environmentId: "desk", input: { patch: { storageCleanup: { worktreeOnMerge: true } } } }],
+    ]);
+    connection("desk", "offline");
+    expect(button("desk", merge).disabled).toBe(true);
+    connection("desk", "connected");
+    expect(button("desk", merge).disabled).toBe(true);
+    mocks.readOnly.add("desk");
+    cleanup("desk");
+    expect(button("desk", logs).disabled).toBe(true);
+  });
+
   it("saves to the computer of the field and says Saved only after it shows the folder", async () => {
     expect(button("laptop", "Save").disabled).toBe(true);
     type("laptop", " E:\\worktrees ");
