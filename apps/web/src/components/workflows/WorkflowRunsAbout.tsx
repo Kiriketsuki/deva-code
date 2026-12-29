@@ -4,6 +4,7 @@ import type { WorkflowRunsAboutInput } from "@deva/contracts";
 import { Link } from "@tanstack/react-router";
 import { useGT } from "gt-react";
 
+import { openItemTargets } from "../../state/coordinatorQueues";
 import { serverEnvironment } from "../../state/server";
 import { useWorkflowEnvironmentIds } from "./useWorkflowEnvironmentIds";
 import { WorkflowChip, WorkflowStateWord } from "./WorkflowRunFeed";
@@ -17,6 +18,7 @@ export function WorkflowRunsAbout({ item }: { readonly item: WorkflowRunsAboutIn
       input: item,
     }),
   );
+  const steps = useAtomValue(openItemTargets.steps);
   if (rows.length === 0) return null;
   return (
     <section className="mt-3 space-y-1">
@@ -38,7 +40,9 @@ export function WorkflowRunsAbout({ item }: { readonly item: WorkflowRunsAboutIn
                     {readWorkflowQuestion(question).title}
                   </span>
                 )}
-                <WorkflowStateWord node={node} />
+                <WorkflowStateWord
+                  node={{ ...node, openItemSteps: steps.get(environmentId)?.get(node.run.runId) }}
+                />
               </Link>
             </li>
           );

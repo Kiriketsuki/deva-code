@@ -11,15 +11,28 @@ export const openItemThreadIdsSql = (sql: SqlClient.SqlClient) => sql`
   WHERE status = 'pending' AND json_array_length(capping_owner_thread_ids_json) = 0
 `;
 
-/** The active subagents with an open item. It reads only the threads that have one. */
-export const listOpenItemHelperIds = Effect.fn("openItemThreads.listOpenItemHelperIds")(function* (
+/** The potentially omitted threads with an open item. It reads only the threads that have one. */
+export const listOpenItemThreadIds = Effect.fn("openItemThreads.listOpenItemThreadIds")(function* (
   sql: SqlClient.SqlClient,
+  options: {
+    readonly omitIdleSubagents?: boolean | undefined;
+    readonly omitOlderSettled?: boolean | undefined;
+  },
 ) {
   const rows = yield* sql<{ readonly id: ThreadId }>`
     SELECT t.thread_id AS "id" FROM orchestration_v2_projection_threads t
     WHERE t.thread_id IN (${openItemThreadIdsSql(sql)})
       AND t.deleted_at IS NULL AND t.archived_at IS NULL
-      AND json_extract(t.payload_json, '$.lineage.relationshipToParent') = 'subagent'
+      AND (
+        (${options.omitIdleSubagents ? 1 : 0} AND json_extract(t.payload_json, '$.lineage.relationshipToParent') = 'subagent')
+        OR (${options.omitOlderSettled ? 1 : 0}
+          AND json_extract(t.payload_json, '$.settledOverride') = 'settled'
+          AND json_extract(t.payload_json, '$.settledAt') IS NOT NULL
+          AND json_extract(t.payload_json, '$.lineage.relationshipToParent') IS NOT 'subagent'
+          AND json_extract(t.payload_json, '$.lineage.sideChat') IS NOT 1
+          AND json_extract(t.payload_json, '$.lineage.workflowStep') IS NOT 1
+          AND json_extract(t.payload_json, '$.delegatedFrom') IS NULL)
+      )
     ORDER BY t.thread_id
   `.pipe(NodeSqliteClient.readOnly);
   return rows.map((row) => row.id);

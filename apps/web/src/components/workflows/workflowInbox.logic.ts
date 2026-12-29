@@ -1,6 +1,7 @@
 import {
   readWorkflowQuestion,
   type WorkflowRunNode,
+  type WorkflowOpenSteps,
   workflowReferenceIssue,
   workflowReferenceLabel,
   workflowReferencePullRequest,
@@ -66,13 +67,23 @@ const itemOf = (run: WorkflowRun | null): WorkflowInboxRow["item"] => {
   return "other";
 };
 
-export function workflowInboxRows(snapshot: WorkflowRunsSnapshot): ReadonlyArray<WorkflowInboxRow> {
+export function workflowInboxRows(
+  snapshot: WorkflowRunsSnapshot,
+  openSteps?: WorkflowOpenSteps,
+): ReadonlyArray<WorkflowInboxRow> {
   const runs = new Map(snapshot.runs.map((run) => [run.runId, run]));
-  return snapshot.questions.map((question) => {
+  const rows: WorkflowInboxRow[] = snapshot.questions.map((question) => {
     const run = runs.get(question.runId) ?? null;
     const ask = workflowInboxAsk(question);
     return { key: ask.key, runId: question.runId, run, ask, item: itemOf(run) };
   });
+  // One run link for its step items, separate from the questions answered in this inbox.
+  for (const run of snapshot.runs) {
+    if (openSteps?.get(run.runId)?.size) {
+      rows.push({ key: `run:${run.runId}`, runId: run.runId, run, ask: null, item: itemOf(run) });
+    }
+  }
+  return rows;
 }
 
 const firstQuestion = (node: WorkflowRunNode): WorkflowQuestion | undefined =>
@@ -128,15 +139,17 @@ export function workflowInboxQueue(
   const openKeys = new Set(open.map((row) => row.key));
   const rows = [...open, ...answered.filter((row) => !openKeys.has(row.key))];
   const matches = (row: WorkflowInboxRow) =>
-    (filter.kind === null || row.ask?.kind === filter.kind) && matchesText(row, filter.text);
+    (filter.kind === null || (row.ask?.kind ?? "") === filter.kind) &&
+    matchesText(row, filter.text);
   const direction = filter.sort === "oldest" ? 1 : -1;
   return rows
     .filter(matches)
     .toSorted(
       (left, right) =>
         direction *
-          (left.ask?.question.askedAt ?? "").localeCompare(right.ask?.question.askedAt ?? "") ||
-        left.key.localeCompare(right.key),
+          (left.ask?.question.askedAt ?? left.run?.updatedAt ?? "").localeCompare(
+            right.ask?.question.askedAt ?? right.run?.updatedAt ?? "",
+          ) || left.key.localeCompare(right.key),
     );
 }
 

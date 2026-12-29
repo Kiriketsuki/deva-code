@@ -228,7 +228,7 @@ import {
   type ShellApplicationEvent,
 } from "./orchestration-v2/ShellStream.ts";
 import { shellReplayFromChanges } from "./orchestration-v2/ShellChangeLog.ts";
-import { listOpenItemHelperIds } from "./orchestration-v2/openItemThreads.ts";
+import { listOpenItemThreadIds } from "./orchestration-v2/openItemThreads.ts";
 import {
   ORCHESTRATION_V2_PROJECTION_SCHEMA_VERSION,
   ProjectionStoreThreadNotFoundError,
@@ -2200,17 +2200,17 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
     );
 
     // The first read covers a resume: no event tells a client that an item came while it was away.
-    const openItemHelpers = Stream.merge(
+    const openItemThreads = Stream.merge(
       coordinatorQueues.subscribeMutations(),
       Stream.make(undefined),
     ).pipe(
       Stream.groupedWithin(SHELL_EVENT_BATCH_SIZE, Duration.millis(50)),
       // The items are an addition. A failed read must not end the threads, and the next change retries.
       Stream.flatMap(() =>
-        Stream.fromEffect(listOpenItemHelperIds(sql)).pipe(
+        Stream.fromEffect(listOpenItemThreadIds(sql, input)).pipe(
           Stream.catchCause((cause) =>
             Stream.fromEffectDrain(
-              Effect.logWarning("Failed to read the helpers with an open item", { cause }),
+              Effect.logWarning("Failed to read the threads with an open item", { cause }),
             ),
           ),
         ),
@@ -2219,11 +2219,11 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
         (left, right) =>
           left.length === right.length && left.every((id, index) => id === right[index]),
       ),
-      Stream.map((ids) => ({ kind: "open-item-helpers" as const, ids })),
+      Stream.map((ids) => ({ kind: "open-item-threads" as const, ids })),
     );
     const sideItems =
-      input.omitIdleSubagents === true
-        ? Stream.merge(enrichmentRefreshes, openItemHelpers)
+      input.omitIdleSubagents === true || input.omitOlderSettled === true
+        ? Stream.merge(enrichmentRefreshes, openItemThreads)
         : enrichmentRefreshes;
 
     // Subscribe before loading for racing enrichments; initial refresh covers pre-subscription completions and cold HTTP snapshots.

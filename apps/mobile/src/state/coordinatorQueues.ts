@@ -2,7 +2,10 @@ import {
   createCoordinatorQueuesEnvironmentAtoms,
   createCoordinatorQueuesGlobalAtoms,
 } from "@deva/client-runtime/state/coordinator-queues";
-import { createGroupQueueAtoms } from "@deva/client-runtime/state/group-queues";
+import {
+  createGroupQueueAtoms,
+  createOpenItemTargets,
+} from "@deva/client-runtime/state/group-queues";
 import { resolveThreadHierarchy } from "@deva/client-runtime/state/thread-topology";
 import { Atom } from "effect/reactivity";
 
@@ -26,6 +29,11 @@ export const coordinatorQueuesGlobal = createCoordinatorQueuesGlobalAtoms({
   serverConfigValueAtom: serverEnvironment.configValueAtom,
   globalSnapshotAtom: coordinatorQueuesEnvironment.globalSnapshotAtom,
 });
+
+export const openItemTargets = createOpenItemTargets(
+  coordinatorQueuesGlobal.openNeedsYouThreadKeysAtom,
+  environmentThreadShells.quietThreadShellAtom,
+);
 
 export const queueConnectedAtom = coordinatorQueuesGlobal.connectedAtom;
 export const queueConnectedSinceAtom = coordinatorQueuesGlobal.connectedSinceAtom;
@@ -57,6 +65,7 @@ export const requestPathsAtom = Atom.make((get) =>
 );
 
 const groupQueues = createGroupQueueAtoms({
+  openItemRowsAtom: openItemTargets.rows,
   threadShellsAtom: environmentThreadShells.quietThreadShellsAtom,
   snapshotsAtom: coordinatorQueuesGlobal.globalSnapshotsAtom,
 });

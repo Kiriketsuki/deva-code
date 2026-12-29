@@ -94,6 +94,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  use,
   useSyncExternalStore,
   type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -302,7 +303,10 @@ import {
   type SidebarProviderEntry,
   type SidebarSweepAction,
 } from "./sidebar/SidebarThreadRow";
-import { coordinatorQueuesGlobal } from "~/state/coordinatorQueues";
+import {
+  coordinatorQueuesGlobal,
+  CoordinatorQueuesRuntimeContext,
+} from "~/state/coordinatorQueues";
 import { createSidebarHierarchyCueCache } from "./sidebar/sidebarHierarchyCues";
 import { SidebarDelegatedTaskRow } from "./sidebar/SidebarDelegatedTaskRow";
 import {
@@ -471,6 +475,7 @@ type SidebarOptimisticDrop = {
 };
 
 interface SidebarThreadPartitionInput {
+  readonly openItemRows: ReadonlySet<string>;
   readonly threads: readonly EnvironmentThreadShell[];
   readonly scopedProjectKeys: ReadonlySet<string> | null;
   /** Tasks linked environments run for a listed thread; they show under it. */
@@ -633,7 +638,9 @@ function useSidebarThreads(input: {
       ? settledTail.count
       : THREAD_LIST_SETTLED_INITIAL_COUNT;
 
+  const openItemRows = useAtomValue(use(CoordinatorQueuesRuntimeContext).groups.openItemRowsAtom);
   const partition = partitionSidebarThreads({
+    openItemRows,
     threads,
     scopedProjectKeys,
     delegatedUnderParent,
@@ -811,6 +818,7 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
   // Availability gates dragging only; sorting stays consistent across clients.
   const partition = partitionThreadList({
     threads: regrouped,
+    openItemRows: input.openItemRows,
     now: preciseNow,
     scopedProjectKeys,
     delegatedUnderParent,

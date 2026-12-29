@@ -26,6 +26,7 @@ import {
   workflowRunRefreshKey,
   workflowRunChildren,
   workflowRunState,
+  workflowStepNeedsYou,
   workflowOneLine,
   workflowSaidStart,
   workflowTriggerLine,
@@ -88,6 +89,28 @@ describe("groupWorkflowRuns", () => {
     { name: "check", version: 1, triggers: [] },
     { name: "report", version: 2, triggers: ["daily at 09:00"] },
   ];
+
+  it("marks an ended agent step and its run without offering a workflow answer", () => {
+    const finished = run("one", { status: "completed", endedAt: at(9) });
+    const steps = new Map([["one", new Set(["review"])]]);
+    const groups = groupWorkflowRuns([], [finished, run("two")], [], steps);
+    const node = groups.needsYou[0]!;
+    expect(node.run.runId).toBe("one");
+    expect(node.questions).toEqual([]);
+    expect(workflowRunState(node).tone).toBe("input");
+    const timeline = buildWorkflowTimeline({
+      run: finished,
+      steps: [step("review", "agent", at(0), at(1)), step("write", "agent", at(1), at(2))],
+      children: [],
+      nowMs: Date.parse(at(9)),
+    });
+    expect(
+      timeline.rows.flatMap((beat) =>
+        beat.kind === "quick" ? [] : [workflowStepNeedsYou(node, beat)],
+      ),
+    ).toEqual([true, false]);
+    expect(groupWorkflowRuns([], [finished], []).needsYou).toEqual([]);
+  });
 
   it("puts what waits on a person first, then each workflow with its own runs", () => {
     const groups = groupWorkflowRuns(

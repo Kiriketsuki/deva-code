@@ -8,6 +8,7 @@ import {
   workflowRunLists,
   workflowRunNow,
   workflowRunState,
+  type WorkflowOpenSteps,
   type WorkflowListTab,
   type WorkflowRunNode,
   type WorkflowRunTone,
@@ -32,6 +33,7 @@ import { cn } from "../../lib/cn";
 import { useEnvironments } from "../../state/environments";
 import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/preferences";
 import { formatEnvironmentQueryError } from "../../state/query";
+import { openItemTargets } from "../../state/coordinatorQueues";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useWorkflowSubjectOpener, workflowSubjectLine } from "./WorkflowSubject";
@@ -145,6 +147,7 @@ function EnvironmentRuns(props: {
   readonly environmentId: EnvironmentId;
   readonly label: string | null;
   readonly snapshot: WorkflowRunsSnapshot;
+  readonly openSteps: WorkflowOpenSteps | undefined;
   readonly tab: WorkflowListTab;
   /** The kind of question to narrow Needs you to; null for every run in it. */
   readonly kind: string | null;
@@ -157,7 +160,7 @@ function EnvironmentRuns(props: {
   const { snapshot, tab } = props;
   const visible = listedWorkflowRuns(snapshot.runs, showSkipped);
   const inTab = workflowRunLists(
-    groupWorkflowRuns(snapshot.workflows, visible.runs, snapshot.questions),
+    groupWorkflowRuns(snapshot.workflows, visible.runs, snapshot.questions, props.openSteps),
   )[tab];
   const kind = tab === "needs-you" ? props.kind : null;
   const listed =
@@ -208,14 +211,20 @@ function EnvironmentRuns(props: {
 const TAB_ORDER: ReadonlyArray<WorkflowListTab> = ["needs-you", "running", "all"];
 
 /** What waits on a person in each environment, as the kinds of question are counted from. */
-const needsYouSources = (snapshots: ReadonlyArray<WorkflowRunsSnapshot>) =>
-  snapshots.map((snapshot) => ({
+const needsYouSources = (
+  snapshots: ReadonlyArray<{
+    snapshot: WorkflowRunsSnapshot;
+    openSteps: WorkflowOpenSteps | undefined;
+  }>,
+) =>
+  snapshots.map(({ snapshot, openSteps }) => ({
     workflows: snapshot.workflows,
     nodes: workflowRunLists(
       groupWorkflowRuns(
         snapshot.workflows,
         listedWorkflowRuns(snapshot.runs, false).runs,
         snapshot.questions,
+        openSteps,
       ),
     )["needs-you"],
   }));
@@ -232,6 +241,7 @@ export function WorkflowsScreen() {
       JSON.stringify(environments.map((environment) => environment.environmentId)),
     ),
   );
+  const steps = useAtomValue(openItemTargets.steps);
   const preferences = useAtomValue(mobilePreferencesAtom);
   const savePreferences = useAtomCommand(saveMobilePreferences);
   if (isReady && environments.length === 0) {
@@ -252,16 +262,18 @@ export function WorkflowsScreen() {
     };
   });
   const withRuns = sections.flatMap(({ environment, snapshot }) =>
-    snapshot !== null && snapshot.runs.length > 0 ? [{ environment, snapshot }] : [],
+    snapshot !== null && snapshot.runs.length > 0
+      ? [{ environment, snapshot, openSteps: steps.get(environment.environmentId) }]
+      : [],
   );
   const settled = sections.every(({ snapshot, error }) => snapshot !== null || error !== null);
   // Open on the most pressing list any environment has.
   const opening =
     TAB_ORDER.find((candidate) =>
       withRuns.some(
-        ({ snapshot }) =>
+        ({ snapshot, openSteps }) =>
           defaultWorkflowListTab(
-            groupWorkflowRuns(snapshot.workflows, snapshot.runs, snapshot.questions),
+            groupWorkflowRuns(snapshot.workflows, snapshot.runs, snapshot.questions, openSteps),
           ) === candidate,
       ),
     ) ?? "all";
@@ -271,10 +283,7 @@ export function WorkflowsScreen() {
     shown === "needs-you" && AsyncResult.isSuccess(preferences)
       ? (preferences.value.workflowQuestionKind ?? null)
       : null;
-  const kinds =
-    shown === "needs-you"
-      ? workflowQuestionKinds(needsYouSources(withRuns.map(({ snapshot }) => snapshot)), kind)
-      : [];
+  const kinds = shown === "needs-you" ? workflowQuestionKinds(needsYouSources(withRuns), kind) : [];
   const pickKind = (next: string | undefined) => {
     // Held here, so answering the kind's last question does not move the list on.
     setTab("needs-you");
@@ -345,6 +354,7 @@ export function WorkflowsScreen() {
               environmentId={environment.environmentId}
               label={environments.length > 1 ? environment.label : null}
               snapshot={snapshot}
+              openSteps={steps.get(environment.environmentId)}
               tab={shown}
               kind={kind}
             />
