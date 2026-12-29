@@ -103,6 +103,84 @@ const harness = (registry: AtomRegistry.AtomRegistry, settings = SETTINGS) => (
   </RegistryContext.Provider>
 );
 
+function liveSettings() {
+  const registries = new DisposableStack();
+  return {
+    show(settings: ServerSettings | null) {
+      const registry = registries.adopt(setup(settings), (value) => value.dispose());
+      return harness(registry, settings ?? DEFAULT_SERVER_SETTINGS);
+    },
+    [Symbol.dispose]: () => registries.dispose(),
+  };
+}
+
+const withPrompt = (prompt: string): ServerSettings => ({
+  ...SETTINGS,
+  threadCustomRoles: [{ ...HELPER, prompt }, OTHER],
+});
+
+it("refreshes the prompt before a rename and keeps the rename across two more changes", async () => {
+  using live = liveSettings();
+  await using screen = await render(live.show(SETTINGS));
+  await screen.getByRole("button", { name: "Open helper" }).click();
+  const prompt = page.getByRole("textbox", { name: "Role prompt" });
+  const name = page.getByRole("textbox", { name: "Name" });
+  const save = page.getByRole("button", { name: "Save", exact: true });
+  await screen.rerender(live.show(withPrompt("Two")));
+  await expect.element(prompt).toHaveValue("Two");
+  await name.fill("My helper");
+  await screen.rerender(live.show(withPrompt("Three")));
+  await expect.element(page.getByText(/Somebody changed this role/)).toBeVisible();
+  await expect.element(save).toBeDisabled();
+  await expect.element(name).toHaveValue("My helper");
+  await expect.element(prompt).toHaveValue("Two");
+  await page.getByRole("button", { name: "Keep my text" }).click();
+  await expect.element(save).toBeEnabled();
+  await expect.element(name).toHaveValue("My helper");
+  await screen.rerender(live.show(withPrompt("Four")));
+  await screen.rerender(live.show(withPrompt("Five")));
+  await expect.element(save).toBeDisabled();
+  await page.getByRole("button", { name: "Use the new version" }).click();
+  await expect.element(prompt).toHaveValue("Five");
+  await expect.element(name).toHaveValue(HELPER.name);
+  await expect.element(save).toBeEnabled();
+});
+
+it("protects an edited built-in prompt only when its own prompt changes", async () => {
+  using live = liveSettings();
+  await using screen = await render(live.show(SETTINGS));
+  await screen.getByRole("button", { name: "Open Coder" }).click();
+  const prompt = page.getByRole("textbox", { name: "Role prompt" });
+  const save = page.getByRole("button", { name: "Save", exact: true });
+  await prompt.fill("Mine");
+  await screen.rerender(live.show(withPrompt("Unrelated")));
+  await expect.element(save).toBeEnabled();
+  await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
+  await screen.rerender(live.show({ ...SETTINGS, threadRoleDefaultPrompts: { worker: "New" } }));
+  await expect.element(save).toBeDisabled();
+  await expect.element(prompt).toHaveValue("Mine");
+  await page.getByRole("button", { name: "Use the new version" }).click();
+  await expect.element(prompt).toHaveValue("New");
+  await expect.element(save).toBeDisabled();
+});
+
+it("keeps edits offline and allows only a copy after another device removes permissions", async () => {
+  using live = liveSettings();
+  await using screen = await render(live.show(SETTINGS));
+  await screen.getByRole("button", { name: "Open helper" }).click();
+  const prompt = page.getByRole("textbox", { name: "Role prompt" });
+  const save = page.getByRole("button", { name: "Save", exact: true });
+  await prompt.fill("Keep this");
+  await screen.rerender(live.show(null));
+  await expect.element(page.getByText(/Somebody deleted this role/)).not.toBeInTheDocument();
+  await screen.rerender(live.show({ ...SETTINGS, threadCustomRoles: [OTHER] }));
+  await expect.element(save).toBeDisabled();
+  await expect.element(page.getByText(/Somebody deleted this role/)).toBeVisible();
+  await page.getByRole("button", { name: "Make a copy" }).click();
+  await expect.element(prompt).toHaveValue("Keep this");
+  await expect.element(save).toBeEnabled();
+});
+
 it("copies a built-in role and previews its thread names", async () => {
   const registry = setup();
   using _registry = { [Symbol.dispose]: () => registry.dispose() };
@@ -136,7 +214,9 @@ it.each([
   using _registry = { [Symbol.dispose]: () => registry.dispose() };
   await using screen = await render(harness(registry));
   await screen.getByRole("button", { name: "Open helper" }).click();
-  await page.getByRole("button", { name: "Save", exact: true }).click();
+  const save = page.getByRole("button", { name: "Save", exact: true });
+  if (settings === null) await save.click();
+  else await expect.element(save).toBeDisabled();
   await expect.element(page.getByText(reason)).toBeVisible();
 });
 
@@ -146,20 +226,17 @@ it("does not bring a new role back when somebody deleted it before the retry", a
     if (array instanceof Uint8Array) array.fill(0x1f);
     return array;
   });
-  const registry = setup();
-  using _registry = { [Symbol.dispose]: () => registry.dispose() };
-  await using screen = await render(harness(registry));
+  using live = liveSettings();
+  await using screen = await render(live.show(SETTINGS));
   await screen.getByRole("button", { name: "New role" }).click();
   await page.getByRole("textbox", { name: "Name" }).fill("Night watch");
   await page.getByRole("button", { name: "Save", exact: true }).click();
   await expect.element(page.getByRole("alert")).toBeVisible();
 
   const created: RoleDefinition = { ...OTHER, id: "night-watch-1f1f1f1f", name: "Night watch" };
-  await screen.rerender(
-    harness(registry, { ...SETTINGS, threadCustomRoles: [HELPER, OTHER, created] }),
-  );
-  await screen.rerender(harness(registry));
-  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await screen.rerender(live.show({ ...SETTINGS, threadCustomRoles: [HELPER, OTHER, created] }));
+  await screen.rerender(live.show(SETTINGS));
+  await expect.element(page.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
   await expect.element(page.getByText(/Somebody deleted this role/)).toBeVisible();
 });
 

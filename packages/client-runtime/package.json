@@ -604,6 +604,10 @@
       "types": "./src/state/roleDraft.ts",
       "default": "./src/state/roleDraft.ts"
     },
+    "./state/role-editor": {
+      "types": "./src/state/roleEditor.ts",
+      "default": "./src/state/roleEditor.ts"
+    },
     "./state/role-choice": {
       "types": "./src/state/roleChoice.ts",
       "default": "./src/state/roleChoice.ts"
