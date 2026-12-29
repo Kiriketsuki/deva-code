@@ -1787,6 +1787,50 @@ describe("sidebar Rails + Focus", () => {
   const checkedEntry = () =>
     document.querySelector<HTMLElement>('[data-sidebar-focus-index] [aria-current="true"]');
 
+  it("mounts only the row menus a user reaches, including after Escape restores All", async () => {
+    const { screen, row, stack } = await renderGroupedSidebar(3, { fill: 8 });
+    await using _stack = stack;
+    // Base UI assigns each mounted menu trigger an id to link its popup.
+    const triggers = () =>
+      screen.container.querySelectorAll(
+        '[data-thread-item] [aria-haspopup="menu"][id], [data-group-item] [aria-haspopup="menu"][id]',
+      );
+    const snooze = () =>
+      row("other-2")?.querySelector<HTMLButtonElement>('[aria-label="Snooze thread"]');
+    await expect.poll(snooze).toBeTruthy();
+    expect(triggers()).toHaveLength(0);
+
+    // An assistive click can reach an offscreen action without a pointer or Tab first.
+    snooze()!.click();
+    await expect.element(page.getByRole("menu")).toBeVisible();
+    expect(triggers()).toHaveLength(1);
+    await userEvent.keyboard("{Escape}");
+    await expect.poll(() => document.activeElement).toBe(snooze());
+
+    await userEvent.click(
+      page.getByRole("button", { name: "Focus Group 1 with a long descriptive name" }),
+    );
+    await expect.poll(() => row("other-2")).toBeNull();
+    checkedEntry()!.focus();
+    await userEvent.keyboard("{Escape}");
+    await expect.poll(snooze).toBeTruthy();
+    expect(triggers()).toHaveLength(0);
+    const actions = page.getByRole("button", {
+      name: "Group actions for Group 1 with a long descriptive name",
+    });
+    actions.element().focus();
+    await userEvent.keyboard("{ArrowDown}");
+    await expect.element(page.getByRole("menu")).toBeVisible();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(actions).toHaveFocus();
+    const first = page.getByRole("button", {
+      name: "Group actions for Group 2 with a long descriptive name",
+    });
+    await userEvent.click(first);
+    await expect.element(page.getByRole("menu")).toBeVisible();
+    await userEvent.keyboard("{Escape}");
+  });
+
   it("focuses a group from its heading by keyboard, shows the group once, and Escape restores All", async () => {
     const { screen, row, stack } = await renderGroupedSidebar(2);
     await using _stack = stack;

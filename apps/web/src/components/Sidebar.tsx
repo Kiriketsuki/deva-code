@@ -41,6 +41,7 @@ import {
   isThreadWorking,
 } from "@deva/client-runtime/state/thread-inbox";
 import {
+  createMemoizedSettledThreadSorter,
   deriveThreadListShelves,
   filterVisibleThreadListThreads,
   partitionThreadList,
@@ -397,6 +398,7 @@ export const sidebarProviderEntriesAtom = Atom.make((get) => {
 // Most sidebar renders, such as each environment's reconnect, leave a row's props unchanged.
 const MemoSortableThreadRow = memo(SortableThreadRow);
 const readSidebarHierarchyCues = createSidebarHierarchyCueCache();
+const sortSettled = createMemoizedSettledThreadSorter<EnvironmentThreadShell>();
 /** Task rows nest this deep under a listed row. A deeper chain stays reachable from its own row. */
 const SIDEBAR_DELEGATED_TASK_MAX_DEPTH = 2;
 const NO_TASK_EXPANSION: ReadonlyMap<string, boolean> = new Map();
@@ -819,6 +821,7 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
   const partition = partitionThreadList({
     threads: regrouped,
     openItemRows: input.openItemRows,
+    sortSettled,
     now: preciseNow,
     scopedProjectKeys,
     delegatedUnderParent,
