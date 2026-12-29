@@ -2,7 +2,10 @@ import {
   createCoordinatorQueuesEnvironmentAtoms,
   createCoordinatorQueuesGlobalAtoms,
 } from "@deva/client-runtime/state/coordinator-queues";
-import { createGroupQueueAtoms } from "@deva/client-runtime/state/group-queues";
+import {
+  createGroupQueueAtoms,
+  createOpenItemTargets,
+} from "@deva/client-runtime/state/group-queues";
 import { createContext } from "react";
 
 import { environmentCatalog } from "../connection/catalog";
@@ -20,9 +23,15 @@ export const coordinatorQueuesGlobal = createCoordinatorQueuesGlobalAtoms({
   globalSnapshotAtom: coordinatorQueuesEnvironment.globalSnapshotAtom,
 });
 
+export const openItemTargets = createOpenItemTargets(
+  coordinatorQueuesGlobal.openNeedsYouThreadKeysAtom,
+  environmentThreadShells.quietThreadShellAtom,
+);
+
 // The thread list and the global snapshots that the mobile app reads, so a group heading and its
 // sheet count the same items on every client.
 const coordinatorQueuesGroups = createGroupQueueAtoms({
+  openItemRowsAtom: openItemTargets.rows,
   threadShellsAtom: environmentThreadShells.quietThreadShellsAtom,
   snapshotsAtom: coordinatorQueuesGlobal.globalSnapshotsAtom,
 });

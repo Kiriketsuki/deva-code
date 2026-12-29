@@ -17,7 +17,10 @@ import {
   createCoordinatorQueuesEnvironmentAtoms,
   createCoordinatorQueuesGlobalAtoms,
 } from "@deva/client-runtime/state/coordinator-queues";
-import { createGroupQueueAtoms } from "@deva/client-runtime/state/group-queues";
+import {
+  createGroupQueueAtoms,
+  createOpenItemTargets,
+} from "@deva/client-runtime/state/group-queues";
 import type { EnvironmentThreadShell } from "@deva/client-runtime/state/models";
 import {
   AuthOrchestrationOperateScope,
@@ -394,7 +397,16 @@ export function createPanelTestHarness(options: {
   const threadShellsAtom = Atom.make<ReadonlyArray<EnvironmentThreadShell>>(
     options.threadShells ?? [],
   );
+  const targets = createOpenItemTargets(global.openNeedsYouThreadKeysAtom, (ref) =>
+    Atom.make(
+      (get) =>
+        get(threadShellsAtom).find(
+          (thread) => thread.id === ref.threadId && thread.environmentId === ref.environmentId,
+        ) ?? null,
+    ),
+  );
   const groups = createGroupQueueAtoms({
+    openItemRowsAtom: targets.rows,
     threadShellsAtom,
     snapshotsAtom: global.globalSnapshotsAtom,
   });

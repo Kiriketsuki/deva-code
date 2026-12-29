@@ -135,6 +135,16 @@ it("reuses a large thread list across tab renders and updates when its inputs ch
     seen.at(-1)!.layout.items.every((item) => item.thread.environmentId === environmentId),
   ).toBe(true);
 
+  const openItemRows = new Set([`${environmentId}:thread-150`]);
+  await act(async () => root.render(<Probe input={{ ...input, openItemRows }} tab="chats" />));
+  const asking = seen.at(-1)!;
+  expect(asking.layout.settledCount).toBe(1049);
+  expect(
+    asking.items.find(
+      (item) => item.type === "list-thread" && item.item.thread.id === "thread-150",
+    ),
+  ).toMatchObject({ hasQueuedMessages: false, item: { variant: "card" } });
+
   const queuedThreadKeys = new Set([`${environmentId}:thread-150`]);
   await act(async () => root.render(<Probe input={{ ...input, queuedThreadKeys }} tab="chats" />));
   const queued = seen.at(-1)!;

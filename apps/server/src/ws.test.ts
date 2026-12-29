@@ -3885,6 +3885,7 @@ const seedOmittableShellThread = Effect.fn("test.seedOmittableShellThread")(func
   readonly parentThreadId?: ThreadId | null;
   readonly rootThreadId?: ThreadId;
   readonly sideChat?: boolean;
+  readonly settledAt?: DateTime.Utc;
   readonly worktreePath?: string | null;
   readonly archived?: boolean;
   readonly deleted?: boolean;
@@ -3896,6 +3897,7 @@ const seedOmittableShellThread = Effect.fn("test.seedOmittableShellThread")(func
     id: input.id,
     projectId: input.projectId,
     title: `Thread ${input.id}`,
+    ...(input.settledAt && { settledOverride: "settled" as const, settledAt: input.settledAt }),
     providerInstanceId: input.instanceId,
     modelSelection: { instanceId: input.instanceId, model: "gpt-5.4" },
     runtimeMode: "full-access",
@@ -4032,6 +4034,43 @@ const listOf = (...ids: ReadonlyArray<ThreadId>) => ({
   kind: "snapshot" as const,
   rows: [...ids, ...listedOnly].toSorted(),
 });
+
+it.effect(
+  "only older settled rows with open items return on a first list, live change or resume",
+  () =>
+    Effect.gen(function* () {
+      const ids = Array.from({ length: 27 }, (_, index) => ThreadId.make(`settled-${index}`));
+      yield* Effect.forEach(ids, (id, index) =>
+        seedOmittableShellThread({
+          id,
+          projectId: ProjectId.make("project:items"),
+          instanceId: ProviderInstanceId.make("codex-items"),
+          settledAt: DateTime.makeUnsafe(Date.UTC(2026, 9, 1, 0, index)),
+        }),
+      );
+      const options = { omitOlderSettled: true };
+      const client = yield* connectShellClient(options);
+      const recent = ids.slice(2).toSorted();
+      assert.deepEqual(client.opening, recent);
+      const queues = yield* CoordinatorQueueService.CoordinatorQueueService;
+      const latest = yield* addOpenItem(ids[26]!);
+      assert.deepEqual(yield* client.received, []);
+      yield* queues.dismissNeedsYou({ id: latest.id, maker: { kind: "user" } });
+      assert.deepEqual(yield* client.received, []);
+      const old = yield* addOpenItem(ids[0]!);
+      const rows = [...recent, ids[0]!].toSorted();
+      assert.deepEqual(yield* client.received, [{ kind: "snapshot", rows }]);
+      assert.deepEqual((yield* connectShellClient(omitIdle)).opening, rows);
+      const store = yield* OrchestrationEventStore.OrchestrationEventStore;
+      const resumed = yield* connectShellClient({
+        ...options,
+        afterSequence: yield* store.latestApplicationSequence,
+      });
+      assert.deepEqual(resumed.first, [{ kind: "snapshot", rows }]);
+      yield* queues.dismissNeedsYou({ id: old.id, maker: { kind: "user" } });
+      assert.deepEqual(yield* client.received, [{ kind: "snapshot", rows: recent }]);
+    }).pipe(Effect.scoped, Effect.provide(Layer.fresh(ReplayTestLayer))),
+);
 
 it.effect("a connected client gets an idle helper with an open item, then loses it", () =>
   Effect.gen(function* () {

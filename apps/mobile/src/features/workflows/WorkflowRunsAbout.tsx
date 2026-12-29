@@ -9,6 +9,7 @@ import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { cn } from "../../lib/cn";
 import { useServerConfigs } from "../../state/entities";
+import { openItemTargets } from "../../state/coordinatorQueues";
 import { serverEnvironment } from "../../state/server";
 import { PullRequestSectionHeading } from "../pull-requests/PullRequestSectionHeading";
 import { WORKFLOW_TONE_CLASS, WorkflowChip } from "./WorkflowsScreen";
@@ -24,12 +25,16 @@ export function WorkflowRunsAbout(props: { readonly item: WorkflowRunsAboutInput
   const rows = useAtomValue(
     serverEnvironment.workflowRunsAboutEverywhere({ environmentIds, input: props.item }),
   );
+  const steps = useAtomValue(openItemTargets.steps);
   if (rows.length === 0) return null;
   return (
     <View className="gap-2">
       <PullRequestSectionHeading>{gt`Workflow runs`}</PullRequestSectionHeading>
       {rows.map(({ environmentId, node }) => {
-        const state = workflowRunState(node, m);
+        const state = workflowRunState(
+          { ...node, openItemSteps: steps.get(environmentId)?.get(node.run.runId) },
+          m,
+        );
         const question = node.questions[0];
         return (
           <Pressable

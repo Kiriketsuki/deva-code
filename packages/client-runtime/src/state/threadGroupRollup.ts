@@ -224,7 +224,9 @@ function headingOf(
  */
 export function rollUpThreadGroups(input: ThreadGroupRollupInput): ThreadGroupRollup {
   const { threads } = input;
-  const index = resolveThreadGroupIndex(threads);
+  const open = input.open.flat();
+  const openKeys = new Set(open.map(keyOf));
+  const index = resolveThreadGroupIndex(threads, openKeys);
   const groups = namedGroups(threads, index.rows);
   const pathCache = new Map<string, ReadonlyArray<string>>();
   // A parent that nothing names cannot have a tile, so the path ends below it.
@@ -241,8 +243,6 @@ export function rollUpThreadGroups(input: ThreadGroupRollupInput): ThreadGroupRo
   const rootOf = (thread: EnvironmentThreadShell) =>
     thread.group ? pathOf(thread.group.id).at(-1)! : null;
 
-  const open = input.open.flat();
-  const openKeys = new Set(open.map(keyOf));
   const badgeKeys = new Set<string>();
   const questionOwners = new Set<string>();
   for (const path of input.openQuestionPaths) {

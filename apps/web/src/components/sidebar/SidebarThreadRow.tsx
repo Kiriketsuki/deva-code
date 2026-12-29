@@ -88,6 +88,7 @@ import {
   Fragment,
   useRef,
   useState,
+  use,
   useSyncExternalStore,
   type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -106,6 +107,7 @@ import { useThreadSelectionStore } from "../../threadSelectionStore";
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { vcsEnvironment, vcsBranchRevalidation } from "../../state/vcs";
 import { useEnvironmentQuery } from "../../state/query";
+import { CoordinatorQueuesRuntimeContext } from "../../state/coordinatorQueues";
 import { threadEnvironment } from "../../state/threads";
 import {
   readEnvironmentScope,
@@ -1104,6 +1106,10 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   } = props;
   const threadRef = scopeThreadRef(thread.environmentId, thread.id);
   const threadKey = scopedThreadKey(threadRef);
+  const hasOpenItem = useAtomValue(
+    use(CoordinatorQueuesRuntimeContext).groups.openItemRowsAtom,
+    (keys) => keys.has(threadKey),
+  );
   const canOperateThread = useEnvironmentScope(thread.environmentId, AuthOrchestrationOperateScope);
   const canTriageThread = !useEnvironmentScopeDenied(
     thread.environmentId,
@@ -1199,8 +1205,19 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     delegatedSummary,
   );
   // The coordination pill shows the child state, so the own label drops what only echoes it.
-  const topStatus =
-    !coordinationCoveredByTasks && hidesOwnWaitingStatus(coordinationBadge, ownStatus.status)
+  const showItem =
+    hasOpenItem &&
+    coordination?.status !== "child_needs_attention" &&
+    ownStatus.status !== "approval" &&
+    ownStatus.status !== "input";
+  const topStatus = showItem
+    ? resolveThreadStatusPresentation(gt, {
+        status: "action",
+        goal: false,
+        woke: false,
+        unread: false,
+      })
+    : !coordinationCoveredByTasks && hidesOwnWaitingStatus(coordinationBadge, ownStatus.status)
       ? null
       : ownStatus.topStatus;
   const shouldRecede = shouldRecedeThreadListRow({
