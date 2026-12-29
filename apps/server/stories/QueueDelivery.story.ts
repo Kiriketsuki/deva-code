@@ -319,6 +319,93 @@ describe("Spec: Send all (#518)", () => {
     );
   });
 
+  it.effect("two calls at the same time send each message once and hold no sender back", () => {
+    const t1 = Thread.ref("all-twice");
+    return Story.make({ name: "queue-send-all-twice" })(
+      Story.runningTurn(t1, "long work"),
+      ...["child 1", "child 2", "child 3"].map((text) =>
+        Story.when(Thread.queue(t1, text, agent("child"))),
+      ),
+      Story.when(Thread.queue(t1, "sibling 1", agent("sibling"))),
+      Story.when(Thread.queue(t1, "child 4", agent("child"))),
+      Story.when(Thread.queue(t1, "sibling 2", agent("sibling"))),
+      Story.sendAllTwice(t1, (first, second) => {
+        assert.deepEqual([first.left, second.left], [0, 0]);
+        assert.equal(first.sent + second.sent, 6);
+      }),
+      ...["child 1", "child 2", "child 3", "sibling 1", "child 4", "sibling 2"].map((text) =>
+        goesIn(t1, text),
+      ),
+      waits(t1),
+    );
+  });
+
+  it.effect.each([
+    { by: "another call", overtake: (t: ThreadId) => Thread.promoteQueued(t), steered: ["one"] },
+    {
+      by: "the automatic delivery",
+      overtake: (t: ThreadId) => Thread.promoteQueued(t, 0, { unattended: true }),
+      steered: ["one"],
+    },
+    { by: "Remove", overtake: (t: ThreadId) => Thread.cancelQueued(t), steered: [] },
+  ])("a message that $by takes in the meantime does not hold its sender back", (test) => {
+    const t1 = Thread.ref("all-overtaken");
+    return Story.make({ name: "queue-send-all-overtaken" })(
+      Story.runningTurn(t1, "long work"),
+      Story.when(Thread.queue(t1, "one", agent("child"))),
+      Story.when(Thread.queue(t1, "two", agent("child"))),
+      Story.sendAll(
+        t1,
+        (result) => assert.deepEqual(result, { sent: 1, left: 0, started: false }),
+        "send-all",
+        [Story.when(test.overtake(t1))],
+      ),
+      ...[...test.steered, "two"].map((text) => goesIn(t1, text)),
+      waits(t1),
+    );
+  });
+
+  it.effect.each([
+    { why: "it is now a command", waits: ["/context", "child 2"] },
+    { why: "the agent declined it and it came back", waits: ["child 1", "child 2"] },
+    {
+      why: "nobody knows, because the second read fails",
+      waits: ["/context", "child 2"],
+      fails: true,
+    },
+  ])("a refused message holds only its own sender back: $why", (test) => {
+    const t1 = Thread.ref("all-refused");
+    let failures = test.fails === true ? 1 : 0;
+    return Story.make({
+      name: "queue-send-all-refused",
+      failsDeliveryRead: (read) => read?.runStatuses?.join() === "queued" && failures-- > 0,
+    })(
+      Story.runningTurn(t1, "long work"),
+      Story.when(Thread.queue(t1, "child 1", agent("child"))),
+      Story.when(Thread.queue(t1, "child 2", agent("child"))),
+      Story.when(Thread.queue(t1, "sibling 1", agent("sibling"))),
+      Story.when(Thread.queue(t1, "sibling 2", agent("sibling"))),
+      Story.sendAll(
+        t1,
+        (result) => assert.deepEqual(result, { sent: 1, left: 2, started: false }),
+        "send-all",
+        [
+          test.waits[0] === "/context"
+            ? Story.when(Thread.editQueued(t1, 0, { text: "/context" }))
+            : [
+                Story.when(Thread.promoteQueued(t1)),
+                Story.call(Provider.steerTurn, { threadId: t1, text: "child 1" }),
+                Story.fail(Provider.steerTurn, Provider.steerDeclined()),
+                waits(t1, "child 1", "child 2", "sibling 1", "sibling 2"),
+              ],
+          Story.when(Thread.cancelQueued(t1, 2)),
+        ],
+      ),
+      goesIn(t1, "sibling 2"),
+      waits(t1, ...test.waits),
+    );
+  });
+
   it.effect("a repeated call does not take a message that came after the tap", () => {
     const t1 = Thread.ref("all-repeated");
     return Story.make({ name: "queue-send-all-repeated" })(

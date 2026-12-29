@@ -12,6 +12,7 @@ export const Story = {
   make: Runner.make,
   when: Step.when,
   sendAll: Step.sendAll,
+  sendAllTwice: Step.sendAllTwice,
   rejected: Step.rejected,
   call: Step.call,
   tag: Step.tag,

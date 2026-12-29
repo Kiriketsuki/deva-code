@@ -18,6 +18,7 @@ import * as Stream from "effect/Stream";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { makeFindRemovedWorktree } from "../workspace/restoreMissingWorktree.ts";
 import { BackgroundCompactions } from "./BackgroundCompactionService.ts";
 import * as HandheldCompactionStore from "./HandheldCompactionStore.ts";
 import { idleCompactionWindow } from "./IdleCompaction.ts";
@@ -35,6 +36,7 @@ export const make = Effect.gen(function* () {
   const settings = yield* ServerSettings.ServerSettingsService;
   const scheduledTasks = yield* ScheduledTaskService.ScheduledTaskService;
   const backgroundCompactions = yield* BackgroundCompactions;
+  const findRemovedWorktree = yield* makeFindRemovedWorktree();
   const handheldCompactionStore = yield* Effect.serviceOption(
     HandheldCompactionStore.HandheldCompactionStore,
   );
@@ -170,6 +172,9 @@ export const make = Effect.gen(function* () {
             .pipe(Effect.timeoutOption(Duration.millis(window.endMs - nowMs)));
           if (Option.isNone(waited) || waited.value) continue;
         }
+        // The turn would restore a removed worktree, and the wait above can be long.
+        const worktree = yield* findRemovedWorktree(yield* projections.getThread(threadId));
+        if (Option.isSome(worktree)) return;
         yield* orchestrator.dispatch({
           type: "message.dispatch",
           // One compaction per completed run, even across duplicate events.
