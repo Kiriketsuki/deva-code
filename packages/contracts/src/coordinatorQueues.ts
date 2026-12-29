@@ -138,6 +138,7 @@ export const CoordinatorNeedsYouOptionTone = Schema.Literals(["default", "primar
 export type CoordinatorNeedsYouOptionTone = typeof CoordinatorNeedsYouOptionTone.Type;
 
 export const CoordinatorNeedsYouOption = Schema.Struct({
+  image: Schema.optionalKey(CoordinatorVisualImageArtifact),
   id: TrimmedNonEmptyString,
   label: TrimmedNonEmptyString,
   description: Schema.optionalKey(Schema.String),
@@ -149,6 +150,7 @@ export type CoordinatorNeedsYouOption = typeof CoordinatorNeedsYouOption.Type;
 const NeedsYouOptions = Schema.Array(CoordinatorNeedsYouOption).annotate({ identifier: "Options" });
 
 export const CoordinatorNeedsYouQuestion = Schema.Struct({
+  image: Schema.optionalKey(CoordinatorVisualImageArtifact),
   id: TrimmedNonEmptyString,
   prompt: TrimmedNonEmptyString,
   options: NeedsYouOptions,
@@ -298,6 +300,8 @@ export type CoordinatorQueueSnapshot = typeof CoordinatorQueueSnapshot.Type;
 export const CoordinatorQueuesQueryInput = Schema.Struct({
   threadId: Schema.optionalKey(ThreadId),
   includeResolved: Schema.optionalKey(Schema.Boolean),
+  /** Also return pictured source cards for active decisions, without the rest of the history. */
+  includeDecisionImages: Schema.optionalKey(Schema.Boolean),
 });
 export type CoordinatorQueuesQueryInput = typeof CoordinatorQueuesQueryInput.Type;
 

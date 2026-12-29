@@ -111,6 +111,7 @@ import {
   useSavedRemoteConnections,
 } from "../../state/use-remote-environment-registry";
 import { chooserDraftKey } from "./AddProjectScreen.logic";
+import { showLocalRoleWarning } from "../threads/draft-role-warning";
 import { readNewTaskFlowState } from "../threads/new-task-flow-state";
 import {
   createNewTaskDraft,
@@ -795,6 +796,7 @@ function isActiveRoute(
 }
 
 function useOpenNewTaskDraft() {
+  const m = useMessages();
   const serverConfigByEnvironmentId = useServerConfigs();
   const navigation = useNavigation<NativeStackNavigationProp<ReactNavigation.RootParamList>>();
   const selectDetail = useSelectWorkspaceDetail();
@@ -824,6 +826,7 @@ function useOpenNewTaskDraft() {
         projectId: params.projectId,
       }).catch(() => false));
     if (!isActiveRoute(navigation, originRoute)) return;
+    if (carried === "local-role") return showLocalRoleWarning(m);
     selectDetail({
       name: "Thread",
       params: { draft: carried ? { ...params, draftId: chooserDraft } : params },

@@ -5,6 +5,7 @@ import {
   CoordinatorNeedsYouCategory,
   CoordinatorNeedsYouId,
   CoordinatorNeedsYouItem,
+  CoordinatorNeedsYouOption,
   CoordinatorNeedsYouQuestion,
   CoordinatorNeedsYouPriority,
   CoordinatorNeedsYouStatus,
@@ -76,6 +77,17 @@ const VisualImageInput = Schema.Struct({
   height: Schema.optionalKey(PositiveInt),
 });
 
+const image = Schema.optionalKey(TrimmedNonEmptyString);
+const OptionsInput = Schema.Array(
+  Schema.Struct({ ...CoordinatorNeedsYouOption.fields, image }),
+).annotate({ identifier: "Options" });
+export type OptionInput = (typeof OptionsInput.Type)[number];
+const QuestionInput = Schema.Struct({
+  ...CoordinatorNeedsYouQuestion.fields,
+  options: OptionsInput,
+  image,
+});
+
 export const CoordinatorVisualArtifactInput = Schema.Union([
   VisualHtmlInput,
   VisualImageInput,
@@ -116,7 +128,7 @@ export const OPEN_QUESTION_GUIDANCE =
 const NeedsYouTool = Tool.make("deva_needs_you", {
   ...sharedVisualWrite,
   description:
-    "Prefer nonblocking questions over AskUserQuestion/ask_question. Secrets use request_secret. Add title, summary, category, options or 1-10 questions. Reuse dedupeKey to update. UI requires html/image visualArtifact. Add no card for a merge approval that the gate opened.",
+    "Prefer nonblocking questions over AskUserQuestion/ask_question. Secrets use request_secret. Add title, summary, category, options or 1-10 questions. Reuse dedupeKey to update. UI needs a question or option image (absolute path or attachmentId) or html/image visualArtifact. Add no card for a merge approval that the gate opened.",
   parameters: Schema.Struct({
     action: Schema.Literals(["add", "dismiss", "list"]),
     threadId: Schema.optionalKey(ThreadId),
@@ -125,8 +137,8 @@ const NeedsYouTool = Tool.make("deva_needs_you", {
     summary: Schema.optionalKey(Schema.String),
     category: Schema.optionalKey(CoordinatorNeedsYouCategory),
     priority: Schema.optionalKey(CoordinatorNeedsYouPriority),
-    options: Schema.optionalKey(CoordinatorNeedsYouQuestion.fields.options),
-    questions: Schema.optionalKey(Schema.Array(CoordinatorNeedsYouQuestion)),
+    options: Schema.optionalKey(OptionsInput),
+    questions: Schema.optionalKey(Schema.Array(QuestionInput)),
     dedupeKey: Schema.optionalKey(TrimmedNonEmptyString),
     allowCustomAnswer: Schema.optionalKey(Schema.Boolean),
     defaultTaken: Schema.optionalKey(Schema.String),

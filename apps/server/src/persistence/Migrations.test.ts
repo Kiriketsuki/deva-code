@@ -298,11 +298,29 @@ describe("runMigrations", () => {
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 
+  it.effect("adds the column of a compressed turn item at 177 and keeps each stored text", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      assert.strictEqual(BUILD_MIGRATION_HEAD, 177);
+      assert.deepStrictEqual(migrationManifest.at(-1), [177, "CompressedTurnItems"]);
+      yield* runMigrations({ toMigrationInclusive: 176 });
+      yield* sql`
+        INSERT INTO orchestration_v2_projection_turn_items (
+          turn_item_id, thread_id, ordinal, type, status, updated_at, payload_json
+        ) VALUES (
+          'item', 'thread-1', 1, 'reasoning', 'completed', '2026-12-28T00:00:00.000Z', '{"a":1}'
+        )`;
+      assert.deepStrictEqual(yield* runMigrations(), [[177, "CompressedTurnItems"]]);
+      assert.deepStrictEqual(
+        yield* sql`SELECT payload_json, payload_zstd FROM orchestration_v2_projection_turn_items`,
+        [{ payload_json: '{"a":1}', payload_zstd: null }],
+      );
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
   it.effect("adds the column of a proposed Constitution at 176 and keeps each card", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
-      assert.strictEqual(BUILD_MIGRATION_HEAD, 176);
-      assert.deepStrictEqual(migrationManifest.at(-1), [176, "ConstitutionProposals"]);
       yield* runMigrations({ toMigrationInclusive: 175 });
       yield* sql`
         INSERT INTO coordinator_needs_you_items (
@@ -312,7 +330,9 @@ describe("runMigrations", () => {
           'card', 'thread-1', 'Title', 'Summary', 'other', 'normal', '[]', 'open',
           1, 'none', '2026-12-28T00:00:00.000Z', '2026-12-28T00:00:00.000Z'
         )`;
-      assert.deepStrictEqual(yield* runMigrations(), [[176, "ConstitutionProposals"]]);
+      assert.deepStrictEqual(yield* runMigrations({ toMigrationInclusive: 176 }), [
+        [176, "ConstitutionProposals"],
+      ]);
       assert.deepStrictEqual(
         yield* sql`SELECT item_id, constitution_proposal_json FROM coordinator_needs_you_items`,
         [{ item_id: "card", constitution_proposal_json: null }],

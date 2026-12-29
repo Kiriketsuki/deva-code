@@ -302,6 +302,40 @@ const REFUSED_FORMS = [...CREDENTIAL_FORMS, AWS_SECRET_KEY_FORM].flatMap(
 
 const ANY_PREFIX = new RegExp(REFUSED_FORMS.map(({ prefix }) => prefix).join("|"), "g");
 
+const ANSI_CSI_BEFORE = "(?<=\\x1b\\[[0-9;?]{0,20}[A-Za-z]|\\\\u001b\\[[0-9;?]{0,20}[A-Za-z])";
+const TOKEN_START = `(?:(?<![A-Za-z0-9])|(?<=\\\\[nrt])|${ANSI_CSI_BEFORE})`;
+const AWS_PREFIX_START = `(?:(?<![A-Z])|${ANSI_CSI_BEFORE})`;
+
+/**
+ * Loose pattern for error text shown to a person, where a line limit can cut a token short.
+ * Strict checks in `findCredentialKinds` require complete tokens so prose and samples pass.
+ */
+const LOOSE_CREDENTIAL_PATTERN = new RegExp(
+  [
+    "(?:github_pat_|gh[pour]_)[\\w-]+(?:\\.[\\w-]+)*",
+    `(?:(?<![a-z])|(?<=\\\\[nrt])|${ANSI_CSI_BEFORE})ghs_[\\w-]+(?:\\.[\\w-]+)*`,
+    "ghs_(?=[a-z_-]{0,20}[A-Z0-9])[\\w-]+(?:\\.[\\w-]+)*",
+    `${AWS_PREFIX_START}AKIA[A-Z0-9]{1,32}(?![A-Za-z0-9])`,
+    `${AWS_PREFIX_START}ASIA(?:[A-Z0-9]{4,32}|[A-Z0-9]{0,2}[0-9][A-Z0-9]{0,2})(?![A-Za-z0-9])`,
+    `${TOKEN_START}sk-[A-Za-z0-9][A-Za-z0-9_-]{7,}(?![A-Za-z0-9_-])`,
+    `${TOKEN_START}xox[a-zA-Z]-[A-Za-z0-9-]+(?![A-Za-z0-9-])`,
+  ].join("|"),
+  "g",
+);
+
+const AWS_SECRET_CHAR = "(?:[A-Za-z0-9/+=]|\\\\/)";
+const AWS_SECRET_ASSIGNMENT_PATTERN = new RegExp(
+  `((?:[Ss]ecret[ _]?[Aa]ccess[ _]?[Kk]ey|SECRET_ACCESS_KEY)(?:(?:\\\\?["'])?[ \\t]{0,8}[:=][ \\t]{0,8}(?:\\\\?["'])?|[ \\t]{1,8}(?:\\\\?["'])?(?=${AWS_SECRET_CHAR}{8})(?=${AWS_SECRET_CHAR}{0,20}(?:[A-Z0-9/+]|\\\\/))))${AWS_SECRET_CHAR}+(?![A-Za-z0-9/+=])`,
+  "g",
+);
+
+/** Hides known prefixed credentials and AWS secret keys, including cut tokens, in error text. */
+export function redactCredentialTokens(text: string, replacement = "[redacted]"): string {
+  return text
+    .replace(AWS_SECRET_ASSIGNMENT_PATTERN, (_match, prefix: string) => `${prefix}${replacement}`)
+    .replace(LOOSE_CREDENTIAL_PATTERN, replacement);
+}
+
 /**
  * The kinds of live credential in `text`, never the values. It walks the text once and tries the
  * bounded forms only where a known prefix starts. It leaves a sample alone, because agents write

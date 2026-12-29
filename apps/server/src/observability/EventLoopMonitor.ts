@@ -53,6 +53,10 @@ export interface EventLoopReadings {
   >;
   readonly rssBytes: number;
   readonly heapUsedBytes: number;
+  /** Free memory of the computer at the last timer before the largest delay, and right after it. */
+  readonly freeMemoryBeforeBytes: number;
+  readonly freeMemoryAfterBytes: number;
+  readonly totalMemoryBytes: number;
   /** Wall time the readings cover. */
   readonly elapsedMs: number;
   /** One-minute load average, undefined on Windows. */
@@ -63,28 +67,33 @@ export interface EventLoopReadings {
 /**
  * Largest lateness of a fixed timer, with the pending gap included at each take. Node's
  * `monitorEventLoopDelay` drops the first gap after every reset, so a stall spanning a sample,
- * including one a connecting client triggers, never showed in it.
+ * including one a connecting client triggers, never showed in it. A stall is logged up to 30 s
+ * after it ended, so the free memory on both sides of it is kept with it.
  */
-export const makeLagTracker = (timerMs: number, startedAt: number) => {
+export const makeLagTracker = (timerMs: number, startedAt: number, freeMemory: () => number) => {
   let previousAt = startedAt;
-  let maxLagMs = 0;
+  let previousFree = freeMemory();
+  let largest = { lagMs: 0, freeBefore: previousFree, freeAfter: previousFree };
   const tick = (now: number) => {
-    maxLagMs = Math.max(maxLagMs, now - previousAt - timerMs);
+    const free = freeMemory();
+    const lagMs = now - previousAt - timerMs;
+    if (lagMs > largest.lagMs) largest = { lagMs, freeBefore: previousFree, freeAfter: free };
     previousAt = now;
+    previousFree = free;
   };
   return {
     tick,
     take: (now: number) => {
       tick(now);
-      const lagMs = maxLagMs;
-      maxLagMs = 0;
-      return lagMs;
+      const taken = largest;
+      largest = { lagMs: 0, freeBefore: previousFree, freeAfter: previousFree };
+      return taken;
     },
   };
 };
 
 const makeNodeSampler = Effect.gen(function* () {
-  const lag = makeLagTracker(LAG_TIMER_MS, NodePerfHooks.performance.now());
+  const lag = makeLagTracker(LAG_TIMER_MS, NodePerfHooks.performance.now(), () => NodeOS.freemem());
   yield* Effect.sync(() => lag.tick(NodePerfHooks.performance.now())).pipe(
     Effect.repeat(Schedule.spaced(`${LAG_TIMER_MS} millis`)),
     Effect.forkScoped,
@@ -99,8 +108,9 @@ const makeNodeSampler = Effect.gen(function* () {
     const nextSampledAt = NodePerfHooks.performance.now();
     const memory = process.memoryUsage();
     const loop = NodePerfHooks.performance.eventLoopUtilization(nextElu, elu);
+    const { lagMs, freeBefore, freeAfter } = lag.take(nextSampledAt);
     const readings: EventLoopReadings = {
-      delayMaxMs: Math.round(lag.take(nextSampledAt)),
+      delayMaxMs: Math.round(lagMs),
       activeMs: loop.active,
       utilization: loop.utilization,
       usage: {
@@ -113,6 +123,9 @@ const makeNodeSampler = Effect.gen(function* () {
       },
       rssBytes: memory.rss,
       heapUsedBytes: memory.heapUsed,
+      freeMemoryBeforeBytes: freeBefore,
+      freeMemoryAfterBytes: freeAfter,
+      totalMemoryBytes: NodeOS.totalmem(),
       elapsedMs: nextSampledAt - sampledAt,
       // Windows has no load average and reports 0, which a running process never sees elsewhere.
       loadAverage: NodeOS.loadavg()[0] || undefined,
@@ -150,7 +163,7 @@ export interface StallLogOptions {
   readonly maxBytes: number;
 }
 
-const layerWith = (
+export const layerWith = (
   makeSampler: Effect.Effect<Effect.Effect<EventLoopReadings>, never, Scope.Scope>,
   stallLog: StallLogOptions,
 ) =>
@@ -211,10 +224,14 @@ const layerWith = (
           utilization: Math.round(utilization * 100) / 100,
           cpuUserMs: Math.round(usage.userCPUTime / 1000),
           cpuSystemMs: Math.round(usage.systemCPUTime / 1000),
+          // On Windows this counts all page faults, also those without a disk read.
           majorPageFaults: usage.majorPageFault,
           minorPageFaults: usage.minorPageFault,
           involuntaryContextSwitches: usage.involuntaryContextSwitches,
           rssMb: Math.round(rssBytes / 1024 / 1024),
+          freeMemoryBeforeMb: Math.round(readings.freeMemoryBeforeBytes / 1024 / 1024),
+          freeMemoryAfterMb: Math.round(readings.freeMemoryAfterBytes / 1024 / 1024),
+          totalMemoryMb: Math.round(readings.totalMemoryBytes / 1024 / 1024),
         };
         yield* Effect.logWarning(`event loop stalled for ${delayMaxMs} ms`).pipe(
           Effect.withSpan("server.eventLoop.stall", { root: true, level: "Warn", attributes }),

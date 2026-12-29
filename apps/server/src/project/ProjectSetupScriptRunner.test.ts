@@ -98,6 +98,7 @@ class FakePtyProcess implements PtyAdapter.PtyProcess {
 }
 
 const makeHarness = Effect.fn(function* (options: {
+  readonly trigger?: "setup" | "settle";
   readonly canWriteCommand?: Effect.Effect<boolean>;
   readonly command?: string;
   readonly opening?: Deferred.Deferred<void>;
@@ -288,6 +289,7 @@ const makeHarness = Effect.fn(function* (options: {
   const start = runner.runForThread({
     threadId,
     worktreePath,
+    trigger: options.trigger ?? "setup",
     ...(options.canWriteCommand ? { canWriteCommand: options.canWriteCommand } : {}),
     observeCompletion: { onOutputLine: (line) => Queue.offer(outputLines, line) },
     project: {
@@ -299,7 +301,8 @@ const makeHarness = Effect.fn(function* (options: {
           name: "Setup",
           command: options.command ?? "vp i",
           icon: "configure",
-          runOnWorktreeCreate: true,
+          runOnWorktreeCreate: options.trigger !== "settle",
+          runOnSettle: options.trigger === "settle",
         },
       ],
     },
@@ -352,12 +355,14 @@ const makeHarness = Effect.fn(function* (options: {
     emitActivity,
     emitClosed,
     openedSessions,
+    sessions: realManager.listMetadata,
     processes,
   };
 });
 
 const setup = Effect.fn(function* (
   options: {
+    readonly trigger?: "setup" | "settle";
     readonly canWriteCommand?: Effect.Effect<boolean>;
     readonly command?: string;
     readonly previousSessionHistory?: string;
@@ -457,6 +462,19 @@ describe("ProjectSetupScriptRunner", () => {
       expect(yield* result.commandWritten).toBe(false);
       expect(yield* completion).toMatchObject({ exitCode: null, skipped: true });
       expect(yield* Queue.size(writes)).toBe(0);
+    }),
+  );
+
+  it.effect("closes the settle shell when a late file change prevents the write", () =>
+    Effect.gen(function* () {
+      const { completion, writes, emitOutput, sessions } = yield* setup({
+        trigger: "settle",
+        canWriteCommand: Effect.succeed(false),
+      });
+      yield* emitOutput("% \x1b[?2004h");
+      expect(yield* completion).toMatchObject({ skipped: true });
+      expect(yield* Queue.size(writes)).toBe(0);
+      expect(yield* sessions).toHaveLength(0);
     }),
   );
 

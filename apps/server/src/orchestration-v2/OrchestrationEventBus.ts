@@ -546,28 +546,40 @@ const make = Effect.gen(function* () {
     yield* dispatchLocks.run(
       subscriberThreadId,
       Effect.gen(function* () {
-        const pendingRows = yield* sql<DeliveryRow>`
+        const rows = yield* sql<DeliveryRow>`
           SELECT *
           FROM orchestration_v2_event_deliveries
           WHERE subscriber_thread_id = ${subscriberThreadId}
             AND status = 'pending'
           ORDER BY created_at ASC, delivery_id ASC
         `;
-        if (pendingRows.length === 0) return;
+        if (rows.length === 0) return;
 
         const nowMs = yield* Clock.currentTimeMillis;
         const nowIso = isoFromMillis(nowMs);
-        const deliveryIds = pendingRows.map((row) => row.delivery_id);
-
         const targetThread = yield* projections.getThread(subscriberThreadId).pipe(Effect.option);
-        if (
+        const unavailable =
           Option.isNone(targetThread) ||
           targetThread.value.archivedAt !== null ||
-          targetThread.value.deletedAt !== null
-        ) {
+          targetThread.value.deletedAt !== null;
+        const pendingRows: DeliveryRow[] = [];
+        const skipped: string[] = [];
+        for (const row of rows) {
+          if (
+            unavailable ||
+            (targetThread.value.settledOverride === "settled" &&
+              row.event_type === "thread.settled" &&
+              row.subscription_id === null)
+          ) {
+            skipped.push(row.delivery_id);
+          } else {
+            pendingRows.push(row);
+          }
+        }
+        if (skipped.length > 0) {
           yield* sql.withTransaction(
             Effect.forEach(
-              deliveryIds,
+              skipped,
               (deliveryId) => sql`
                 UPDATE orchestration_v2_event_deliveries
                 SET status = 'suppressed',
@@ -575,11 +587,12 @@ const make = Effect.gen(function* () {
                 WHERE delivery_id = ${deliveryId} AND status = 'pending'
               `,
               { discard: true },
-            ).pipe(Effect.andThen(finishWaitWakes(deliveryIds, "skipped", nowIso))),
+            ).pipe(Effect.andThen(finishWaitWakes(skipped, "skipped", nowIso))),
           );
-          return;
         }
 
+        if (pendingRows.length === 0) return;
+        const deliveryIds = pendingRows.map((row) => row.delivery_id);
         const events = pendingRows.map((row) => decodeBusEventJson(row.payload_json));
         const digest = canonicalJsonDigest({ subscriberThreadId, deliveryIds });
         const batchCommandId = CommandId.make(`server:event-bus:${digest}`);
@@ -965,7 +978,8 @@ const make = Effect.gen(function* () {
             if (
               Option.isSome(parentOption) &&
               parentOption.value.archivedAt === null &&
-              parentOption.value.deletedAt === null
+              parentOption.value.deletedAt === null &&
+              (event.type !== "thread.settled" || parentOption.value.settledOverride !== "settled")
             ) {
               const handledByDelegateTask = yield* isAlreadyHandledByDelegateTask(
                 candidateParent,

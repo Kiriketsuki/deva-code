@@ -343,6 +343,76 @@ describe("OrchestrationEventBus", () => {
       ),
     );
   });
+  it.effect.each(["before planning", "before flush"])(
+    "skips only automatic settle notices when the parent settles %s",
+    (when) => {
+      const recorder = makeRecordingOrchestrator();
+      return Effect.gen(function* () {
+        yield* TestClock.setTime(DateTime.toEpochMillis(baseTime));
+        const sink = yield* EventSink.EventSinkV2;
+        const bus = yield* OrchestrationEventBus.OrchestrationEventBus;
+        const sql = yield* SqlClient.SqlClient;
+        yield* bus.start();
+        const parent = makeThread(ThreadId.make("owner"), baseTime);
+        const child = (id: string) =>
+          makeThread(ThreadId.make(id), baseTime, { hierarchyParentThreadId: parent.id });
+        const automatic = child("automatic");
+        const explicit = child("explicit");
+        yield* sink.write({
+          events: [parent, automatic, explicit].map((thread) =>
+            threadCreatedEvent(thread.id, thread),
+          ),
+        });
+        const settleParent = sink.write({
+          events: [settledEvent("parent-settle", parent, baseTime)],
+        });
+        if (when === "before planning") yield* settleParent;
+        yield* sink.write({ events: [settledEvent("auto-settle", automatic, baseTime)] });
+        yield* bus.drain;
+        const deliveries = sql`SELECT status FROM orchestration_v2_event_deliveries WHERE source_thread_id = ${automatic.id} AND event_type = 'thread.settled'`;
+        if (when === "before planning") {
+          assert.isEmpty(yield* deliveries);
+        } else {
+          assert.deepStrictEqual(yield* deliveries, [{ status: "pending" }]);
+          yield* settleParent;
+        }
+        yield* bus.subscribe({
+          subscriberThreadId: parent.id,
+          sourceThreadId: explicit.id,
+          eventTypes: ["thread.settled"],
+          oneShot: true,
+        });
+        yield* sink.write({ events: [settledEvent("explicit-settle", explicit, baseTime)] });
+        yield* bus.publish({
+          type: "thread.blocked",
+          sourceThreadId: automatic.id,
+          occurredAt: IsoDateTime.make(DateTime.formatIso(baseTime)),
+          busEventId: "blocked",
+          requestId: "question",
+          requestKind: "approval",
+        });
+        yield* bus.drain;
+        yield* TestClock.adjust("300 millis");
+        yield* bus.drain;
+        assert.lengthOf(recorder.dispatched, 1);
+        const text = recorder.dispatched[0]!.text;
+        assert.include(text, "thread.blocked");
+        assert.include(text, explicit.id);
+        assert.strictEqual(text.match(/\[thread\.settled\]/gu)?.length, 1);
+        if (when === "before flush")
+          assert.deepStrictEqual(yield* deliveries, [{ status: "suppressed" }]);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          OrchestrationEventBus.layer.pipe(
+            Layer.provideMerge(makeBaseInfra()),
+            Layer.provideMerge(recorder.layer),
+          ),
+        ),
+      );
+    },
+  );
+
   it.effect("coalesces 5 simultaneous child completions into exactly 1 parent wake turn", () => {
     const recorder = makeRecordingOrchestrator();
     return Effect.gen(function* () {

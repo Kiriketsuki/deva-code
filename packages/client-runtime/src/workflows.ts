@@ -132,7 +132,11 @@ export function workflowRunChildren(
   return [...children.values()];
 }
 
+export type WorkflowOpenSteps = ReadonlyMap<string, ReadonlySet<string>>;
+
 export interface WorkflowRunNode {
+  /** Queue items belong to the step thread. Only workflow questions can be answered here. */
+  readonly openItemSteps?: ReadonlySet<string> | undefined;
   readonly run: WorkflowRun;
   /** The runs it invoked, in the order they started. */
   readonly children: ReadonlyArray<WorkflowRunNode>;
@@ -160,8 +164,24 @@ export interface WorkflowRunGroups {
   readonly workflows: ReadonlyArray<WorkflowSection>;
 }
 
+const workflowHasOpenItem = (node: WorkflowRunNode): boolean =>
+  !!node.openItemSteps?.size || node.children.some(workflowHasOpenItem);
+
+export function workflowStepNeedsYou(node: WorkflowRunNode, beat: WorkflowBeat): boolean {
+  if (beat.kind === "agent") return node.openItemSteps?.has(beat.name) === true;
+  return (
+    beat.childRun !== null &&
+    node.children.some(
+      (child) => child.run.runId === beat.childRun?.runId && workflowHasOpenItem(child),
+    )
+  );
+}
+
 const needsPerson = (node: WorkflowRunNode): boolean =>
-  node.questions.length > 0 || node.run.status === "paused" || node.children.some(needsPerson);
+  !!node.openItemSteps?.size ||
+  node.questions.length > 0 ||
+  node.run.status === "paused" ||
+  node.children.some(needsPerson);
 
 /**
  * The list a person reads: what waits on them first, then each workflow with its runs. A run
@@ -186,6 +206,7 @@ export function groupWorkflowRuns(
   workflows: ReadonlyArray<WorkflowSummary>,
   runs: ReadonlyArray<WorkflowRun>,
   questions: ReadonlyArray<WorkflowQuestion>,
+  openSteps?: WorkflowOpenSteps,
 ): WorkflowRunGroups {
   const listed = new Set(runs.map((run) => run.runId));
   const childrenOf = new Map<string, WorkflowRun[]>();
@@ -201,6 +222,7 @@ export function groupWorkflowRuns(
   }
   const node = (run: WorkflowRun): WorkflowRunNode => ({
     run,
+    openItemSteps: openSteps?.get(run.runId),
     questions: questions.filter((question) => question.runId === run.runId),
     children: (childrenOf.get(run.runId) ?? [])
       .slice()
@@ -266,7 +288,8 @@ export function allWorkflowRunNodes(groups: WorkflowRunGroups): ReadonlyArray<Wo
 /** The run to show when none was picked: the first that waits on a person, else one under way. */
 export function defaultWorkflowRunId(groups: WorkflowRunGroups): string | null {
   const waiting = flattenWorkflowRunNodes(groups.needsYou).find(
-    (node) => node.questions.length > 0 || node.run.status === "paused",
+    (node) =>
+      !!node.openItemSteps?.size || node.questions.length > 0 || node.run.status === "paused",
   );
   const rest = groups.workflows;
   return (
@@ -354,8 +377,10 @@ function workflowRunAskingKind(
   kind: string,
 ): WorkflowRunNode | null {
   return (
-    flattenWorkflowRunNodes(nodes).find((node) =>
-      node.questions.some((question) => workflowListedKind(workflows, node, question) === kind),
+    flattenWorkflowRunNodes(nodes).find(
+      (node) =>
+        (kind === WORKFLOW_OTHER_KIND && !!node.openItemSteps?.size) ||
+        node.questions.some((question) => workflowListedKind(workflows, node, question) === kind),
     ) ?? null
   );
 }
@@ -376,6 +401,11 @@ export function workflowQuestionKinds(
   const labels = new Map<string, string>();
   for (const { workflows, nodes } of sources) {
     for (const node of flattenWorkflowRunNodes(nodes)) {
+      if (node.openItemSteps?.size)
+        counts.set(
+          WORKFLOW_OTHER_KIND,
+          (counts.get(WORKFLOW_OTHER_KIND) ?? 0) + node.openItemSteps.size,
+        );
       for (const question of node.questions) {
         const kind = workflowListedKind(workflows, node, question);
         counts.set(kind, (counts.get(kind) ?? 0) + 1);
@@ -466,7 +496,7 @@ export function workflowRunState(
     word: resolve(msg({ context: "workflow run status" })`Working`),
     tone: "working",
   } as const;
-  if (node.questions.length > 0) return input;
+  if (node.questions.length > 0 || workflowHasOpenItem(node)) return input;
   switch (run.status) {
     case "paused":
       return {

@@ -21,7 +21,7 @@ import {
   resolveEnvironmentTemplateById,
 } from "@deva/shared/environmentTemplates";
 import { clearProjectSettingsOverrides } from "@deva/shared/projectSettings";
-import { applyServerSettingsPatch } from "@deva/shared/serverSettings";
+import { applyServerSettingsPatch, mergeThreadCustomRoles } from "@deva/shared/serverSettings";
 import * as Equal from "effect/Equal";
 import * as Schema from "effect/Schema";
 import { msg, type M } from "gt-i18n";
@@ -160,10 +160,15 @@ export type RoleSaveResult =
   | { readonly patch: ServerSettingsPatch }
   | { readonly refused: "not-loaded" | "deleted" | "invalid" };
 
-/**
- * Writes both records of an own role in one patch. The patch replaces the whole list of custom
- * roles, so `settings` must be the settings of that server at this moment.
- */
+function rolePatch(settings: RoleSettings, id: string, role: RoleDefinition | null) {
+  const setThreadCustomRoles = { [id]: role };
+  return {
+    setThreadCustomRoles,
+    threadCustomRoles: mergeThreadCustomRoles(settings.threadCustomRoles, setThreadCustomRoles),
+  };
+}
+
+/** Writes both records together. Older servers still need the latest list from this client. */
 export function planRoleSave(
   settings: RoleSettings | null | undefined,
   input: {
@@ -189,9 +194,7 @@ export function planRoleSave(
   return {
     patch: {
       environmentTemplates: { [id]: { ...tools, id } },
-      threadCustomRoles: stored
-        ? roles.map((entry) => (entry.id === id ? role : entry))
-        : [...roles, role],
+      ...rolePatch(settings, id, role),
     },
   };
 }
@@ -267,9 +270,7 @@ export function planRoleDelete(
   if (!now?.tools !== !shown.tools || !now?.permissions !== !shown.permissions) {
     return { refused: "changed" };
   }
-  const roles = settings.threadCustomRoles.filter((role) => role.id !== id);
-  const withoutRole =
-    roles.length === settings.threadCustomRoles.length ? {} : { threadCustomRoles: roles };
+  const withoutRole = shown.permissions ? rolePatch(settings, id, null) : {};
   // Without own tools the same id can name a built-in role, so the defaults stay.
   if (!shown.tools) return { patch: withoutRole };
   const projects = Object.entries(settings.projectSettingsOverrides)

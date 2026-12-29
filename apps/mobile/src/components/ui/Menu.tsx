@@ -12,6 +12,7 @@ import { withUniwind } from "uniwind";
 import { useAppearancePreferences } from "../../features/settings/appearance/AppearancePreferencesProvider";
 import { withMenuActionIconColors } from "../../lib/menu-action-colors";
 import { perfProbe } from "../../features/development/perf-probe-hooks";
+import { isLongPress } from "./longPress";
 import type { MenuProps } from "./Menu.types";
 
 const ThemedMenuView = withUniwind(
@@ -67,6 +68,13 @@ export function Menu(props: MenuProps) {
         if (isTouch ? menuPress.current.suppressPress : menuPress.current.isOpen) {
           return;
         }
+        // A small movement can cancel UIKit's menu before display or during preparation.
+        if (
+          isTouch &&
+          isLongPress(event) &&
+          props.actions.some((action) => !action.attributes?.hidden)
+        )
+          return;
         if (isTouch && menuPress.current.isPreparing) {
           // A release can precede native display; let UIKit's display/cancel callback decide its outcome.
           event.persist();

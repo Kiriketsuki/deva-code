@@ -48,6 +48,7 @@ import {
   DialogFooter,
 } from "../ui/dialog";
 import { Input } from "../ui/input";
+import { CardLine, CardText } from "./CardText";
 import { ConstitutionProposalEntry } from "./ConstitutionProposalEntry";
 import { DecisionCard } from "./DecisionCard";
 import {
@@ -387,20 +388,24 @@ function StandardDigestRequest({ environmentId, item, openThread }: DigestReques
   const [state, setState] = useState<"open" | "pending" | "answered" | "dismissed">("open");
   return (
     <article className="space-y-2 rounded-lg border p-3">
-      <h4 className="font-medium">{item.title}</h4>
-      <p className="text-muted-foreground">{item.summary}</p>
+      <h4 className="font-medium">
+        <CardLine value={item.title} />
+      </h4>
+      <CardText value={item.summary} className="text-muted-foreground" />
       {state === "dismissed" ? null : state === "answered" ? (
         <p role="status">
           <T>Answered</T>
         </p>
       ) : (
         <div className="flex flex-wrap gap-2">
-          {item.questions?.length ? (
-            <QuestionForm
-              threadRef={{ environmentId, threadId: item.threadId }}
-              items={openThreadQuestions([item], item.threadId)}
-              onComplete={setState}
-            />
+          {item.questions?.length || item.options.some((option) => option.image) ? (
+            <div className="flex w-full min-w-0 flex-col gap-2">
+              <QuestionForm
+                threadRef={{ environmentId, threadId: item.threadId }}
+                items={openThreadQuestions([item], item.threadId)}
+                onComplete={setState}
+              />
+            </div>
           ) : (
             item.options.map((option) => (
               <Button
@@ -459,9 +464,11 @@ function DigestDecision({
   };
   return (
     <article className="space-y-1">
-      <h4 className="font-medium">{item.title}</h4>
+      <h4 className="font-medium">
+        <CardLine value={item.title} />
+      </h4>
       <p>{item.chosenOption}</p>
-      <p className="text-muted-foreground">{item.rationale}</p>
+      <CardText value={item.rationale} className="text-muted-foreground" />
       {saved ? (
         <p role="status">
           <T>Decision overridden and steered</T>

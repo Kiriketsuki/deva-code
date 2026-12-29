@@ -47,13 +47,17 @@ import {
   isCoordinatorQueueConflictError,
   NEEDS_YOU_CATEGORY_LABELS,
   type ScopedCoordinatorDecisionItem,
+  type ScopedCoordinatorNeedsYouItem,
 } from "./coordinatorQueues.logic";
+import { CardLine, CardText, useCardsToShow } from "./CardText";
 import { SteerStatusRow } from "./SteerStatusRow";
+import { QuestionHistory } from "./QuestionFields";
 import { useQueueItemSign } from "./useQueueItemSign";
 import { VisualArtifactPreview } from "./VisualArtifactPreview";
 
 function MadeDecisionCard(props: {
   readonly entry: ScopedCoordinatorDecisionItem;
+  readonly source: ScopedCoordinatorNeedsYouItem | undefined;
   readonly showThreadLink: boolean;
   readonly onOpenThread?: ((threadRef: ScopedThreadRef) => void) | undefined;
 }) {
@@ -182,7 +186,9 @@ function MadeDecisionCard(props: {
             </Button>
           ) : null}
         </div>
-        <h3 className="font-medium text-foreground text-sm leading-snug">{item.title}</h3>
+        <h3 className="font-medium text-foreground text-sm leading-snug">
+          <CardLine value={item.title} />
+        </h3>
       </div>
 
       <div className="flex flex-col gap-1.5 text-xs">
@@ -192,9 +198,11 @@ function MadeDecisionCard(props: {
           </T>
         </p>
         {item.rationale.trim().length > 0 ? (
-          <p className="whitespace-pre-wrap text-muted-foreground leading-relaxed">
-            {item.rationale}
-          </p>
+          <CardText
+            value={item.rationale}
+            className="whitespace-pre-wrap text-muted-foreground leading-relaxed"
+            panelThreadRef={showThreadLink ? undefined : threadRef}
+          />
         ) : null}
         {item.alternatives.length > 0 ? (
           <div className="flex flex-wrap items-center gap-1 pt-0.5">
@@ -223,6 +231,7 @@ function MadeDecisionCard(props: {
         </div>
       ) : null}
 
+      {props.source && <QuestionHistory environmentId={environmentId} item={props.source.item} />}
       {item.visualArtifact !== null ? (
         <VisualArtifactPreview
           environmentId={environmentId}
@@ -346,9 +355,11 @@ function MadeDecisionCard(props: {
 
 export function MadeDecisionsTab(props: {
   readonly items: ReadonlyArray<ScopedCoordinatorDecisionItem>;
+  readonly sources: ReadonlyArray<ScopedCoordinatorNeedsYouItem>;
   readonly showThreadLink?: boolean;
   readonly onOpenThread?: ((threadRef: ScopedThreadRef) => void) | undefined;
 }) {
+  const shown = useCardsToShow(props.items.length);
   if (props.items.length === 0) {
     return (
       <Empty size="compact">
@@ -367,12 +378,16 @@ export function MadeDecisionsTab(props: {
     );
   }
 
+  const sources = new Map(
+    props.sources.map((entry) => [JSON.stringify([entry.environmentId, entry.item.id]), entry]),
+  );
   return (
     <div className="flex flex-col gap-3">
-      {props.items.map((entry) => (
+      {props.items.slice(0, shown).map((entry) => (
         <MadeDecisionCard
           key={`${entry.environmentId}:${entry.item.id}`}
           entry={entry}
+          source={sources.get(JSON.stringify([entry.environmentId, entry.item.sourceNeedsYouId]))}
           showThreadLink={props.showThreadLink === true}
           onOpenThread={props.onOpenThread}
         />

@@ -1,8 +1,9 @@
+import { LongPressable } from "../../components/ui/LongPressable";
 import * as Dialog from "../../components/ui/Dialog";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { useGT } from "gt-react-native";
 import { memo, useState } from "react";
-import { Pressable, type ColorValue } from "react-native";
+import type { ColorValue } from "react-native";
 
 import { useDeadlinePassed } from "../../lib/clock";
 import { tryCopyTextWithHaptic } from "../../lib/copyTextWithHaptic";
@@ -31,7 +32,7 @@ export const CopyTextButton = memo(function CopyTextButton(props: {
   const copied = copiedAtMs !== null && !feedbackEnded;
 
   return (
-    <Pressable
+    <LongPressable
       accessibilityRole="button"
       accessibilityLabel={copied ? gt`Copied` : props.accessibilityLabel}
       disabled={props.text.length === 0}
@@ -74,6 +75,6 @@ export const CopyTextButton = memo(function CopyTextButton(props: {
         tintColorClassName={props.tintColor ? undefined : "accent-foreground"}
         type="monochrome"
       />
-    </Pressable>
+    </LongPressable>
   );
 });

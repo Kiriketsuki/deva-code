@@ -10,7 +10,7 @@
       "runsOn": "ubuntu-latest"
     },
     "release": {
-      "enabled": true,
+      "enabled": false,
       "scheme": "semver"
     },
     "branching": "legacy-action",

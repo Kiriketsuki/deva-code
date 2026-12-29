@@ -74,10 +74,10 @@ jobs:
               echo "- Version: \`${OLD_VERSION}\` -> \`${NEW_VERSION}\` (\`${BUMP_LEVEL}\`)"
               echo "- Reason: ${BUMP_REASON}"
               echo ""
-              echo "Tag manually when ready to release:"
+              echo "To publish from main, run this command."
               echo ""
               echo '```bash'
-              echo "git tag v${NEW_VERSION} && git push origin v${NEW_VERSION}"
+              echo "gh workflow run build-platforms.yml --ref main -f publish_release=true -f build_android=true"
               echo '```'
             else
               echo "- Skipped: \`${OLD_VERSION}\` unchanged (\`${BUMP_LEVEL}\`: ${BUMP_REASON})"

@@ -985,6 +985,12 @@ export function ThreadConstitutionDrawer({
                     value={draft.promptSnapshot}
                     onChange={(promptSnapshot) => editDraft({ promptSnapshot })}
                     promptRevision={cachedConstitution?.promptRevision ?? 0}
+                    previousDefaultPrompt={
+                      draft.threadRole === serverBase.threadRole &&
+                      draft.customRoleId === serverBase.customRoleId
+                        ? cachedConstitution?.previousDefaultPrompt
+                        : undefined
+                    }
                     currentDefault={currentDefault}
                     defaultChanged={defaultChanged}
                     canEdit={canWrite}

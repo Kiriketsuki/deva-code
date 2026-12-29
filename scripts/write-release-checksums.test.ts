@@ -98,5 +98,5 @@ it("runs in the publish job before the release exists", async () => {
   const run = job.indexOf("node scripts/write-release-checksums.mjs release-assets");
   expect(checkout).toBeGreaterThan(0);
   expect(run).toBeGreaterThan(checkout);
-  expect(job.indexOf("gh release create")).toBeGreaterThan(run);
+  expect(job.indexOf("node scripts/publish-release.mjs stage")).toBeGreaterThan(run);
 });

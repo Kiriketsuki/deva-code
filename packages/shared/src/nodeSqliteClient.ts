@@ -1,6 +1,7 @@
 import * as NodeSqlite from "node:sqlite";
 import * as NodeUtil from "node:util";
 import * as NodeWorkerThreads from "node:worker_threads";
+import * as NodeZlib from "node:zlib";
 
 import * as Cache from "effect/Cache";
 import * as Clock from "effect/Clock";
@@ -200,10 +201,30 @@ const NOT_WAL = "ERR_SQLITE_NOT_WAL";
 // Only drain small batches: zero and overflowing counts can vacuum the entire free list.
 const incrementalVacuum = /^\s*PRAGMA\s+incremental_vacuum\s*\(\s*[1-9]\d{0,3}\s*\)/i;
 
+// Every connection has these, so any query can read a text that another connection compressed.
+// Both work on bytes: CAST(... AS TEXT) in SQL is cheaper than a JavaScript string in between.
+// A damaged blob reads as NULL: an error would fail the query for every other row too.
+// The inline worker source below holds the same two functions.
+export const addCompression = (db: NodeSqlite.DatabaseSync): void => {
+  db.function("zstd", { deterministic: true }, (bytes) =>
+    NodeZlib.zstdCompressSync(bytes as Uint8Array, {
+      params: { [NodeZlib.constants.ZSTD_c_checksumFlag]: 1 },
+    }),
+  );
+  db.function("unzstd", { deterministic: true }, (blob) => {
+    try {
+      return NodeZlib.zstdDecompressSync(blob as Uint8Array);
+    } catch {
+      return null;
+    }
+  });
+};
+
 // Inline worker source also runs in bundles and single-executable builds without module files.
 const workerSource = `
 const { parentPort, workerData } = require("node:worker_threads");
 const { DatabaseSync } = require("node:sqlite");
+const { constants, zstdCompressSync, zstdDecompressSync } = require("node:zlib");
 const describe = (error) => ({
   message: String(error && error.message ? error.message : error),
   code: error && error.code,
@@ -216,6 +237,15 @@ try {
   const next = new DatabaseSync(workerData.filename, {
     readOnly: workerData.readOnly,
     allowExtension: workerData.allowExtension,
+  });
+  next.function("zstd", { deterministic: true }, (bytes) =>
+    zstdCompressSync(bytes, { params: { [constants.ZSTD_c_checksumFlag]: 1 } }));
+  next.function("unzstd", { deterministic: true }, (blob) => {
+    try {
+      return zstdDecompressSync(blob);
+    } catch {
+      return null;
+    }
   });
   next.exec("PRAGMA busy_timeout = 5000;");
   // Reads the header, so a file that is not a database fails here rather than on first use.
@@ -831,7 +861,9 @@ const check = (force) => {
   if (state.log >= 0 && state.log < lastAttempt) lastAttempt = 0;
   const added = state.log - Math.max(state.checkpointed, lastAttempt);
   const attempted = added >= workerData.frames || (force && state.log > state.checkpointed);
-  if (attempted) {
+  // A write during a run leaves a tail, and SQLite reuses the WAL only when none is left. Without
+  // the short extra runs, steady writes grow the WAL until the writer has to checkpoint it.
+  for (let run = 0; attempted && run < 3 && state.log > state.checkpointed; run++) {
     lastAttempt = state.log;
     passive.get();
     state = frames.get();
@@ -961,6 +993,7 @@ const make = Effect.fn("makeWithDatabase")(function* (
           }),
       }).pipe(Effect.orDie),
     );
+    addCompression(db);
     const statementReaderCache = new WeakMap<NodeSqlite.StatementSync, boolean>();
     const hasRows = (statement: NodeSqlite.StatementSync): boolean => {
       const cached = statementReaderCache.get(statement);

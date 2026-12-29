@@ -7,6 +7,7 @@ import {
   workflowResultLines,
   workflowRunNow,
   workflowStepTime,
+  workflowStepNeedsYou,
   type WorkflowBeat,
   type WorkflowFeedRow,
   type WorkflowRunNode,
@@ -311,7 +312,8 @@ export function WorkflowTimeline(props: {
   const locale = useFormattingLocale();
   const palette = usePalette();
   const asks = (beat: WorkflowBeat) =>
-    beat.status === "running" && (beat.kind === "ask" || props.question(beat) !== null);
+    workflowStepNeedsYou(node, beat) ||
+    (beat.status === "running" && (beat.kind === "ask" || props.question(beat) !== null));
 
   const toneOf = (beat: WorkflowBeat): StepTone =>
     beat.status === "failed"
@@ -324,6 +326,8 @@ export function WorkflowTimeline(props: {
             : "working"
           : "done";
   const verbOf = (beat: WorkflowBeat): string | null => {
+    if (workflowStepNeedsYou(node, beat))
+      return gt({ context: "workflow run status: it waits on a person" })`Needs you`;
     if (beat.status !== "running") return null;
     if (asks(beat))
       return props.question(beat) === null

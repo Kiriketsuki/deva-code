@@ -33,6 +33,7 @@ import * as ProviderTurnControlService from "./ProviderTurnControlService.ts";
 import * as ProviderTurnStartService from "./ProviderTurnStartService.ts";
 import * as RuntimeRequestService from "./RuntimeRequestService.ts";
 import * as ThreadTitleRegenerationService from "./ThreadTitleRegenerationService.ts";
+import { publishThreadConstitutionSummary } from "./ThreadConstitutionService.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { continueRestartedRun } from "./RestartContinuation.ts";
@@ -130,8 +131,20 @@ export const layerExecutor: Layer.Layer<
       runId: RunId,
       willRetry: boolean,
       launchSlot?: LaunchSlot,
-    ) =>
-      providerTurnStart.start({ threadId: effect.threadId, runId, willRetry, launchSlot }).pipe(
+    ) => {
+      const start = providerTurnStart.start({
+        threadId: effect.threadId,
+        runId,
+        willRetry,
+        launchSlot,
+        publishPromptRefresh: (constitution) =>
+          publishThreadConstitutionSummary({
+            dispatch: threads.dispatch,
+            commandId: CommandId.make(`command:effect:prompt-refresh:${runId}`),
+            constitution,
+          }),
+      });
+      return start.pipe(
         Effect.catchCauseIf(
           (cause) => !willRetry && !Cause.hasInterruptsOnly(cause),
           (cause) =>
@@ -163,6 +176,7 @@ export const layerExecutor: Layer.Layer<
             ),
         ),
       );
+    };
     return OrchestrationEffectExecutorV2.of({
       execute: Effect.fn("OrchestrationEffectExecutorV2.execute")(function (effect, options) {
         const willRetry = options?.willRetry ?? false;

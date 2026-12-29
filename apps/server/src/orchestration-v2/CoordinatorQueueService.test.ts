@@ -468,6 +468,25 @@ it.effect(
         "png",
         new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
       );
+      const image = { kind: "image" as const, attachmentId: ownPngId, mimeType: "image/png" };
+      const layout = {
+        title: "Layout",
+        summary: "Choose one.",
+        category: "ui" as const,
+        questions: [
+          {
+            id: "layout",
+            prompt: "Which layout?",
+            options: [{ id: "list", label: "List", image }],
+          },
+        ],
+      };
+      const foreign = yield* service
+        .addNeedsYou({ ...layout, threadId: otherThreadId })
+        .pipe(Effect.flip);
+      assert.strictEqual(foreign._tag, "CoordinatorQueueValidationError");
+      const illustrated = yield* service.addNeedsYou({ ...layout, threadId });
+      assert.deepEqual(illustrated.questions, layout.questions);
       const wrongExt = yield* service
         .addNeedsYou({
           threadId,
@@ -495,6 +514,36 @@ it.effect(
       if (created.visualArtifact?.kind === "html") {
         assert.strictEqual(created.visualArtifact.attachmentId, ownHtmlId);
       }
+      const { decisions } = yield* service.answerNeedsYouBatch({
+        maker: { kind: "user" },
+        threadId,
+        steerThread: false,
+        items: [
+          { id: illustrated.id, answers: [{ questionId: "layout", optionIds: ["list"] }] },
+          {
+            id: created.id,
+            answers: [{ questionId: created.id, optionIds: [], customText: "Compact" }],
+          },
+        ],
+      });
+      const pictured = { threadId, includeDecisionImages: true };
+      assert.isEmpty((yield* service.getSnapshot({ threadId })).needsYou);
+      assert.deepEqual(
+        (yield* service.getSnapshot(pictured)).needsYou.map((item) => item.id),
+        [illustrated.id],
+      );
+      assert.lengthOf(
+        (yield* service.getSnapshot({ threadId, includeResolved: true })).needsYou,
+        2,
+      );
+      yield* service.overrideDecision({
+        maker: { kind: "user" },
+        id: decisions[0]!.id,
+        expectedVersion: 1,
+        overrideChoice: "Cards",
+        steerThread: false,
+      });
+      assert.isEmpty((yield* service.getSnapshot(pictured)).needsYou);
     }).pipe(Effect.provide(makeHarnessLayer())),
 );
 

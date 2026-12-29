@@ -78,6 +78,7 @@ import {
   workflowPausedBeat,
   workflowResultLines,
   workflowRunNow,
+  workflowStepNeedsYou,
   workflowRunState,
   workflowWithdrawal,
   workflowSaidStart,
@@ -437,6 +438,7 @@ export function WorkflowRunFeed({
   const lastAgent = latest(
     beats.filter((beat) => beat.kind === "agent" && beat.status === "completed"),
   );
+  const waitingStep = beats.find((beat) => workflowStepNeedsYou(node, beat));
   const finishedFocus =
     run.status !== "completed" || resultSaysMore || lastAgent === undefined
       ? "end"
@@ -446,14 +448,16 @@ export function WorkflowRunFeed({
       ? picked
       : feed === null
         ? null
-        : ended
-          ? finishedFocus
-          : workflowFlowFocus({
-              rows: feed,
-              status: run.status,
-              ended,
-              questions: node.questions.map((question) => question.name),
-            });
+        : waitingStep && node.questions.length === 0
+          ? `step:${waitingStep.name}`
+          : ended
+            ? finishedFocus
+            : workflowFlowFocus({
+                rows: feed,
+                status: run.status,
+                ended,
+                questions: node.questions.map((question) => question.name),
+              });
   const pick = (key: string) => {
     const asks =
       key.startsWith("question:") ||
@@ -1042,6 +1046,7 @@ function WorkflowTimeline({
       environmentId={environmentId}
       beat={beat}
       child={node.children.find((child) => child.run.runId === beat.childRun?.runId) ?? null}
+      openItem={workflowStepNeedsYou(node, beat)}
       asks={node.questions.some((asked) => asked.name === beat.name)}
       nowMs={nowMs}
       selected={focus === `step:${beat.name}`}
@@ -1272,6 +1277,7 @@ function WorkflowBeatRow({
   environmentId,
   beat,
   child,
+  openItem,
   asks,
   nowMs,
   selected,
@@ -1284,6 +1290,7 @@ function WorkflowBeatRow({
   readonly beat: WorkflowBeat;
   readonly child: WorkflowRunNode | null;
   /** A person's answer is what it waits for. */
+  readonly openItem: boolean;
   readonly asks: boolean;
   readonly nowMs: number;
   readonly selected: boolean;
@@ -1334,9 +1341,10 @@ function WorkflowBeatRow({
       : null;
   // A question waits on a person until its step ends, answered or not; the list of open
   // questions drops it a moment before the step reports done.
-  const needsYou = (under && (asks || beat.kind === "ask")) || agentAsks !== null;
+  const needsYou = openItem || (under && (asks || beat.kind === "ask")) || agentAsks !== null;
   const model = modelSlug === null ? null : formatModelSlugName(modelSlug);
   const verb = (() => {
+    if (openItem) return gt({ context: "a workflow step waits on a person's answer" })`Asks you`;
     if (!under) return null;
     if (agentAsks !== null) return agentAsks;
     switch (beat.kind) {

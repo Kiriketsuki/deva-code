@@ -201,6 +201,12 @@ export interface PressureSample {
   readonly memoryAvailableShare: number | null;
   /** macOS `kern.memorystatus_vm_pressure_level`: 1 normal, 2 warning, 4 critical. */
   readonly darwinMemoryLevel: number | null;
+  /** Windows free memory, standby included, and how long it has been severely low without a break. */
+  readonly windowsMemory: {
+    readonly freeBytes: number;
+    readonly totalBytes: number;
+    readonly severeForMs: number;
+  } | null;
   /** Linux PSI avg60 percentages; a minute, so a build's burst is not an overload. */
   readonly cpuSome: number | null;
   readonly ioFull: number | null;
@@ -263,6 +269,30 @@ function whileCpusBusy(
   return level !== "none" && busy("elevated") ? "elevated" : "none";
 }
 
+const windowsSevereLimit = (total: number) => Math.min(4 * GiB, total * 0.1);
+const WINDOWS_SEVERE_HOLD_MS = 60_000;
+
+/**
+ * Windows reports no stalls, so its free memory decides. A build can take gigabytes for a few
+ * seconds, and `severe` warns the user, so it starts only after a minute and ends only a third
+ * above its limit.
+ */
+function windowsMemoryLevel(
+  previous: HostPressureLevel,
+  { freeBytes, totalBytes, severeForMs }: NonNullable<PressureSample["windowsMemory"]>,
+): HostPressureLevel {
+  const elevatedLimit = Math.min(8 * GiB, totalBytes * 0.15);
+  if (
+    previous === "severe"
+      ? freeBytes < (windowsSevereLimit(totalBytes) * 4) / 3
+      : severeForMs >= WINDOWS_SEVERE_HOLD_MS
+  )
+    return "severe";
+  return freeBytes < (previous === "none" ? elevatedLimit : (elevatedLimit * 4) / 3)
+    ? "elevated"
+    : "none";
+}
+
 function diskLevel(previous: HostPressureLevel, free: number, total: number): HostPressureLevel {
   const below = (level: HostPressureLevel, limit: number) =>
     free < (RANK[previous] >= RANK[level] ? limit * 1.25 : limit);
@@ -283,7 +313,8 @@ export function nextPressureLevels(
     sample.memorySome !== null ||
     sample.memoryFull !== null ||
     sample.agentsMemoryFull !== null ||
-    sample.darwinMemoryLevel !== null;
+    sample.darwinMemoryLevel !== null ||
+    sample.windowsMemory !== null;
   // No hysteresis: the memory level also follows the agents slice, so it cannot hold this gate open.
   const hostMemoryCounts =
     sample.agentsMemoryFull === null ||
@@ -303,6 +334,9 @@ export function nextPressureLevels(
             : sample.darwinMemoryLevel >= 2
               ? "elevated"
               : "none",
+        sample.windowsMemory === null
+          ? "none"
+          : windowsMemoryLevel(previous.memory, sample.windowsMemory),
       ])
     : previous.memory;
   const cpu =
@@ -698,6 +732,7 @@ const make = Effect.fn("makeHostResources")(function* () {
     null,
   );
   const lastSampledAt = yield* Ref.make<number | null>(null);
+  const windowsSevere = yield* Ref.make<{ since: number; lastSeen: number } | null>(null);
   const unreadSamples = yield* Ref.make({ memory: 0, cpu: 0, io: 0, disk: 0 });
   const lastHostCpu = yield* Ref.make<CpuReading | null>(null);
   const lastAgentCpu = yield* Ref.make<{
@@ -1040,6 +1075,22 @@ const make = Effect.fn("makeHostResources")(function* () {
     );
   });
 
+  const readWindowsMemory = Effect.gen(function* () {
+    const totalBytes = probes.totalmem();
+    if (totalBytes <= 0) return null;
+    const freeBytes = probes.freemem();
+    const now = yield* Clock.currentTimeMillis;
+    const severe = yield* Ref.updateAndGet(windowsSevere, (last) =>
+      freeBytes >= windowsSevereLimit(totalBytes)
+        ? null
+        : {
+            since: last !== null && now - last.lastSeen <= EPISODE_GAP_MS ? last.since : now,
+            lastSeen: now,
+          },
+    );
+    return { freeBytes, totalBytes, severeForMs: severe === null ? 0 : now - severe.since };
+  });
+
   // Untraced: it runs every few seconds while a client listens.
   const samplePressure = Effect.fnUntraced(function* () {
     const linux = platform === "linux";
@@ -1069,13 +1120,19 @@ const make = Effect.fn("makeHostResources")(function* () {
       platform === "darwin"
         ? yield* nativeTelemetry.memoryPressureLevel.pipe(Effect.orElseSucceed(() => null))
         : null;
+    const windowsMemory = platform === "win32" ? yield* readWindowsMemory : null;
     const cpuSome = psiAverage(cpuPsi, "some", "avg60");
     // Windows reports a zero load average, which would read as calm.
     const loadPerCpu =
       cpuSome === null && platform !== "win32"
         ? probes.loadavg()[0]! / Math.max(1, probes.availableParallelism())
         : null;
-    const previous = yield* Ref.get(levels);
+    const stored = yield* Ref.get(levels);
+    // A Windows level holds above its limit, so one from before a gap could bring back an old warning.
+    const resumes =
+      platform === "win32" &&
+      (yield* Clock.currentTimeMillis) - ((yield* Ref.get(lastSampledAt)) ?? 0) > EPISODE_GAP_MS;
+    const previous = resumes ? { ...stored, memory: "none" as const } : stored;
     // Host PSI also counts tasks a cgroup outside T3 holds back at its own cpu.max, so a level it
     // would raise is checked against the CPUs and the quotas the server itself has.
     const cgroup =
@@ -1115,6 +1172,7 @@ const make = Effect.fn("makeHostResources")(function* () {
           ? null
           : Number(memoryAvailable) / Number(memoryTotal),
       darwinMemoryLevel,
+      windowsMemory,
       cpuSome,
       ioFull: psiAverage(ioPsi, "full", "avg60"),
       loadPerCpu,
@@ -1127,7 +1185,8 @@ const make = Effect.fn("makeHostResources")(function* () {
         sample.memorySome === null &&
         sample.memoryFull === null &&
         sample.agentsMemoryFull === null &&
-        darwinMemoryLevel === null
+        darwinMemoryLevel === null &&
+        windowsMemory === null
           ? counts.memory + 1
           : 0,
       cpu: cpuSome === null && (loadPerCpu === null || cpuIdle === null) ? counts.cpu + 1 : 0,

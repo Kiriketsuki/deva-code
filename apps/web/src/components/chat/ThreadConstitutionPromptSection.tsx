@@ -22,6 +22,7 @@ export interface ThreadConstitutionPromptSectionProps {
   readonly value: string;
   readonly onChange: (next: string) => void;
   readonly promptRevision: number;
+  readonly previousDefaultPrompt?: string | undefined;
   readonly currentDefault: string;
   readonly defaultChanged: boolean;
   readonly canEdit: boolean;
@@ -37,6 +38,7 @@ export function ThreadConstitutionPromptSection({
   value,
   onChange,
   promptRevision,
+  previousDefaultPrompt,
   currentDefault,
   defaultChanged,
   canEdit,
@@ -84,6 +86,21 @@ export function ThreadConstitutionPromptSection({
               </Button>
             </div>
           </div>
+          {previousDefaultPrompt !== undefined ? (
+            <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+              <T>The app updated this role prompt automatically.</T>
+              {canEdit ? (
+                <Button
+                  size="xs"
+                  variant="outline"
+                  disabled={busy || syncBlocked}
+                  onClick={() => onChange(previousDefaultPrompt)}
+                >
+                  <T>Restore previous prompt</T>
+                </Button>
+              ) : null}
+            </div>
+          ) : null}
           <CollapsiblePanel>
             <div className="flex flex-col gap-2">
               <Textarea
@@ -97,8 +114,8 @@ export function ThreadConstitutionPromptSection({
               />
               <p className="text-xs text-muted-foreground">
                 <T>
-                  The thread keeps its own copy of the role prompt. A later change to the default
-                  reaches it only when you sync.
+                  The app can update an unchanged Owner or Orch prompt on the next turn. It keeps
+                  your edits.
                 </T>
               </p>
             </div>

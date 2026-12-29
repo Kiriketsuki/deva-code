@@ -85,7 +85,19 @@ describe("filterSettingsSections", () => {
     expect(visible(query)).toEqual(expected);
   });
 
-  it.each(["storage", "worktree", "folder", "drive", "disk"])("finds Storage with %s", (query) => {
-    expect(visible(query)).toContainEqual(["Code", ["Storage"]]);
+  it.each([
+    "storage",
+    "worktree",
+    "folder",
+    "drive",
+    "disk",
+    "clean up",
+    "cleanup",
+    "delete",
+    "logs",
+    "Delete settled worktrees",
+    "browser artifacts",
+  ])("finds Storage with %s", (query) => {
+    expect(visible(query)).toContainEqual(["Code", expect.arrayContaining(["Storage"])]);
   });
 });

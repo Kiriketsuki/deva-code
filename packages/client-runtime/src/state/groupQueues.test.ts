@@ -18,6 +18,7 @@ import {
 } from "./coordinatorQueues.ts";
 import {
   createGroupQueueAtoms,
+  createOpenItemTargets,
   groupQueueSnapshots,
   resolveThreadGroupIndex,
 } from "./groupQueues.ts";
@@ -169,6 +170,46 @@ describe("group queues", () => {
       queues({ needsYou: [question("task")] }, LAPTOP),
     ];
     expect(read(threads, snapshots, "parent")).toEqual([2, 1]);
+  });
+
+  it("routes items to their listed row or to the environment that owns the workflow", () => {
+    using registry = disposable(AtomRegistry.make());
+    const origin = { environmentId: LAPTOP, runId: "report", workflow: "report", step: "check" };
+    const parent = shell("owner", PARENT, { settledOverride: "settled" });
+    const child = shell("chat", null, {
+      lineage: {
+        parentThreadId: parent.id,
+        rootThreadId: parent.id,
+        relationshipToParent: "fork",
+        sideChat: true,
+      },
+    });
+    const step = shell("step", null, {
+      lineage: {
+        parentThreadId: null,
+        rootThreadId: ThreadId.make("step"),
+        relationshipToParent: null,
+        workflowStep: true,
+      },
+      workflowRun: origin,
+    });
+    const threads = [parent, child, step];
+    const keys = Atom.make<ReadonlySet<string>>(new Set(["desk:chat", "desk:step"]));
+    const targets = createOpenItemTargets(keys, (ref) =>
+      Atom.make(
+        threads.find((row) => row.id === ref.threadId && row.environmentId === ref.environmentId) ??
+          null,
+      ),
+    );
+    const rows = registry.value.get(targets.rows);
+    expect(rows).toEqual(new Set(["desk:owner"]));
+    expect(resolveThreadGroupIndex(threads, rows).rows).toEqual([parent]);
+    expect(registry.value.get(targets.steps)).toEqual(
+      new Map([[LAPTOP, new Map([["report", new Set(["check"])]])]]),
+    );
+    registry.value.set(keys, new Set());
+    expect(registry.value.get(targets.steps).size).toBe(0);
+    expect(resolveThreadGroupIndex(threads, registry.value.get(targets.rows)).rows).toEqual([]);
   });
 
   it("leaves out settled, archived and unknown threads and keeps snoozed ones", () => {

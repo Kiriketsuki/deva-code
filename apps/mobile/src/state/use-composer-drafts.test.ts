@@ -1411,6 +1411,39 @@ describe("mobile composer drafts", () => {
     expect(getComposerDraftSnapshot(second).text).toBe("second idea");
   });
 
+  it.each(["collision", "offline", "template only"])(
+    "keeps a machine-specific role on its computer (%s)",
+    (kind) => {
+      const key = createNewTaskDraft({
+        environmentId: EnvironmentId.make("one"),
+        projectId: ProjectId.make("a"),
+      });
+      setComposerDraftText(key, "Read this");
+      updateComposerDraftSettings(key, {
+        templateId: "sample-role",
+        ...(kind === "template only"
+          ? {}
+          : { constitution: { threadRole: "worker", customRoleId: "sample-role" } }),
+      });
+      const before = getComposerDraftSnapshot(key);
+      const result = retargetNewTaskDraft(key, {
+        environmentId: EnvironmentId.make("two"),
+        projectId: ProjectId.make("b"),
+        settings:
+          kind === "offline"
+            ? undefined
+            : {
+                ...DEFAULT_SERVER_SETTINGS,
+                threadCustomRoles: [
+                  { id: "sample-role", name: "Writer", baseRole: "worker", deny: [], prompt: "" },
+                ],
+              },
+      });
+      expect(getComposerDraftSnapshot(key)).toEqual(before);
+      expect(result).toBe("local-role");
+    },
+  );
+
   it.each([
     ["built-in", "owner", "owner", null, true, "owner", null],
     ["missing template", "missing", "reviewer", null, true, "default", null],
@@ -1419,7 +1452,7 @@ describe("mobile composer drafts", () => {
     ["unknown base", "missing", undefined, "custom", true, "default", "custom"],
     ["potentially restricted worker", "missing", "worker", "custom", true, "default", "custom"],
   ] as const)(
-    "keeps text and limits on a move with %s",
+    "keeps text and limits on a project change with %s",
     (_, templateId, threadRole, customRoleId, loaded, expectedTemplate, expectedCustom) => {
       const key = createNewTaskDraft({
         environmentId: EnvironmentId.make("one"),
@@ -1436,7 +1469,7 @@ describe("mobile composer drafts", () => {
         },
       });
       retargetNewTaskDraft(key, {
-        environmentId: EnvironmentId.make("two"),
+        environmentId: EnvironmentId.make(templateId === "owner" ? "two" : "one"),
         projectId: ProjectId.make("b"),
         settings: loaded ? DEFAULT_SERVER_SETTINGS : undefined,
       });

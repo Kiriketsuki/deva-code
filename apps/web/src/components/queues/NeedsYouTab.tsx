@@ -25,6 +25,7 @@ import {
 } from "~/components/ui/empty";
 
 import type { ScopedCoordinatorNeedsYouItem } from "./coordinatorQueues.logic";
+import { useCardsToShow } from "./CardText";
 import { DecisionCard } from "./DecisionCard";
 import {
   MergeApprovalNeedsYouCard,
@@ -101,6 +102,7 @@ export function NeedsYouTab(props: {
     nextMergeEntries,
     props.showResolved,
   );
+  const shown = useCardsToShow(others.length);
   const mergeKeysSignature = merges.map((entry) => entry.key).join("\n");
 
   // oxlint-disable-next-line deva/no-unreasoned-state-sync -- Updates the imperative tap-guard timer when the rendered merge card list changes.
@@ -167,7 +169,7 @@ export function NeedsYouTab(props: {
               {gt`Questions (${{ count: String(others.length) }})`}
             </h2>
           ) : null}
-          {others.map((entry) => (
+          {others.slice(0, shown).map((entry) => (
             <DecisionCard
               key={`${entry.environmentId}:${entry.item.id}`}
               environmentId={entry.environmentId}

@@ -107,7 +107,10 @@ describe("the two records of an own role", () => {
           permissions: { baseRole: "owner", deny: ["spawn"], prompt: "Release." },
         }),
       );
-    const saved = applyServerSettingsPatch(helper, plan(helper));
+    const patch = plan(helper);
+    const saved = applyServerSettingsPatch(helper, patch);
+    expect(patch.threadCustomRoles).toEqual(saved.threadCustomRoles);
+    expect(patch.setThreadCustomRoles).toEqual({ "helper-2": saved.threadCustomRoles.at(-1) });
     // A retry after a lost reply makes no second role.
     expect(applyServerSettingsPatch(saved, plan(saved))).toEqual(saved);
     expect(saved.environmentTemplates["helper-2"]).toMatchObject({ id: "helper-2" });
@@ -206,7 +209,10 @@ describe("the two records of an own role", () => {
       threadCustomRoles: [permissions("research")],
       defaultEnvironmentTemplateId: "research",
     });
-    expect(deleted(current, "research")).toEqual({ threadCustomRoles: [] });
+    expect(deleted(current, "research")).toEqual({
+      threadCustomRoles: [],
+      setThreadCustomRoles: { research: null },
+    });
   });
 
   it("deletes nothing when the role is not the one that the question described", () => {

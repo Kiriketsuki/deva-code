@@ -617,7 +617,13 @@ describe("ThreadTitleRegenerationService", () => {
         const projection = yield* threads.getThreadProjection(threadId);
         assert.equal(projection.thread.title, expected);
       }
-    }).pipe(Effect.provide(makeHarness().layer)),
+    }).pipe(
+      Effect.provide(
+        makeHarness({
+          generateTitle: () => Effect.succeed({ title: "Generated\r\n  title" }),
+        }).layer,
+      ),
+    ),
   );
 
   it.effect("retries an initial title after a transient failure", () =>

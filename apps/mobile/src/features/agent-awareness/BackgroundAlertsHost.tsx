@@ -1,6 +1,10 @@
 import { AVAILABLE_CONNECTION_STATE } from "@deva/client-runtime/connection";
 import { managedRelaySessionAtom } from "@deva/client-runtime/relay";
-import { runAtomCommand } from "@deva/client-runtime/state/runtime";
+import {
+  reportAtomCommandResult,
+  runAtomCommand,
+  settleAsyncResult,
+} from "@deva/client-runtime/state/runtime";
 import { useAtomSet, useAtomValue } from "@effect/atom-react";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { useGT } from "gt-react-native";
@@ -12,6 +16,7 @@ import {
 } from "../../connection/background-reconnect";
 import { environmentCatalog } from "../../connection/catalog";
 import { isAppActive, useAppActive } from "../../lib/appState";
+import { runtime } from "../../lib/runtime";
 import { appAtomRegistry } from "../../state/atom-registry";
 import {
   mobilePreferencesAtom,
@@ -27,11 +32,16 @@ import {
   subscribeAndroidBackgroundReconnectAlarm,
   syncAndroidBackgroundReconnectAlarm,
 } from "./androidNotifications";
-import { type BackgroundAlertsStatus, useBackgroundAlerts } from "./backgroundAlerts";
+import {
+  type BackgroundAlertsStatus,
+  useBackgroundAlerts,
+  useFirstAlertOffer,
+} from "./backgroundAlerts";
 import {
   attachBackgroundLossHistoryBridge,
   attachBackgroundReconnectBridge,
 } from "./backgroundReconnectBridge";
+import { offerAgentNotificationPermission } from "./notificationPermissions";
 import { agentAlertChannelAtom, notificationStatusAtom } from "./notificationStatus";
 
 export const backgroundAlertsStatusAtom = Atom.make<BackgroundAlertsStatus>("starting").pipe(
@@ -63,6 +73,22 @@ const backgroundServerSnapshotsAtom = Atom.make<ReadonlyArray<BackgroundServerSn
   (get) => get(backgroundLossCatalogAtom).servers,
 ).pipe(Atom.withLabel("mobile:background-reconnect-servers"));
 
+const hasConnectedMachineAtom = Atom.make((get) =>
+  get(backgroundServerSnapshotsAtom).some(
+    (s) => s.enabled && s.supported && s.state.phase === "connected",
+  ),
+);
+
+async function offerAlerts() {
+  const result = await settleAsyncResult(() =>
+    runtime.runPromiseExit(offerAgentNotificationPermission),
+  );
+  reportAtomCommandResult(result, { label: "first notification offer" });
+  if (AsyncResult.isSuccess(result) && result.value.type === "granted") {
+    appAtomRegistry.set(notificationStatusAtom, "enabled");
+  }
+}
+
 export function BackgroundAlertsHost() {
   const gt = useGT();
   const channel = gt`Background alerts`;
@@ -84,18 +110,27 @@ export function BackgroundAlertsHost() {
     : undefined;
 
   const service = useMemo(() => androidBackgroundAlerts(channel, title), [channel, title]);
-  useBackgroundAlerts(
+  const conditions = {
+    android: Platform.OS === "android",
+    active,
+    enabled,
+    ready,
+    hasMachine,
+    channel: alerts === "checking" ? null : alerts,
+    granted: permission === "enabled",
+  };
+  useBackgroundAlerts(conditions, service, setStatus);
+  const connected = useAtomValue(hasConnectedMachineAtom);
+  const loadFailed = useAtomValue(mobilePreferencesLoadFailedAtom);
+  useFirstAlertOffer(
     {
-      android: Platform.OS === "android",
-      active,
-      enabled,
-      ready,
-      hasMachine,
-      channel: alerts === "checking" ? null : alerts,
-      granted: permission === "enabled",
+      ...conditions,
+      android: conditions.android && Number(Platform.Version) >= 33,
+      catalogReady: !isLoadingSavedConnection,
+      ready: ready && !loadFailed,
+      connected,
     },
-    service,
-    setStatus,
+    offerAlerts,
   );
 
   // oxlint-disable-next-line deva/no-unreasoned-state-sync -- Bridge native Android reconnect alarms and supervisor state outside React renders so background drops update immediately.

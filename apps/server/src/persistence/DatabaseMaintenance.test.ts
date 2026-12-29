@@ -270,6 +270,11 @@ it.layer(DatabaseMaintenance.layer.pipe(Layer.provideMerge(NodeServices.layer)))
           yield* sql`VACUUM`;
           yield* sql`CREATE TABLE retained_data (value TEXT)`;
           yield* sql`INSERT INTO retained_data VALUES ('keep')`;
+          yield* sql`
+            INSERT INTO orchestration_v2_projection_metadata (
+              projection_name, schema_version, last_sequence, updated_at
+            ) VALUES ('turn-items-compressed-through', 2, 9000, '2026-12-28')
+          `;
           yield* sql`CREATE TABLE discarded_data (value BLOB)`;
           yield* sql`INSERT INTO discarded_data VALUES (zeroblob(4194304))`;
           yield* sql`DROP TABLE discarded_data`;
@@ -334,6 +339,14 @@ it.layer(DatabaseMaintenance.layer.pipe(Layer.provideMerge(NodeServices.layer)))
           assert.deepEqual(yield* sql`PRAGMA auto_vacuum`, [{ auto_vacuum: 2 }]);
           assert.deepEqual(yield* sql`PRAGMA freelist_count`, [{ freelist_count: 0 }]);
           assert.deepEqual(yield* sql`SELECT value FROM retained_data`, [{ value: "keep" }]);
+          // VACUUM renumbers rows, so a kept position would skip items for ever.
+          assert.deepEqual(
+            yield* sql`
+              SELECT last_sequence FROM orchestration_v2_projection_metadata
+              WHERE projection_name = 'turn-items-compressed-through'
+            `,
+            [],
+          );
           assert.deepEqual(
             yield* sql`
               SELECT messages.message_id AS "messageId"
