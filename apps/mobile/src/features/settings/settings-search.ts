@@ -178,6 +178,10 @@ const SETTINGS_SEARCH_TERMS = {
     msg({ context: "settings search keyword" })`last project`,
   ],
   SettingsThreads: [
+    msg({ context: "settings search keyword" })`suggest next prompt`,
+    msg({ context: "settings search keyword" })`thread title instructions`,
+    msg({ context: "settings search keyword" })`keep threads with a PR`,
+    msg({ context: "settings search keyword" })`compact idle threads`,
     msg("Money Manager"),
     msg({ context: "settings search keyword" })`budget`,
     msg({ context: "settings search keyword" })`spend`,
@@ -297,6 +301,8 @@ const SETTINGS_SEARCH_TERMS = {
     msg({ context: "settings search keyword" })`external disk`,
   ],
   SettingsLabs: [
+    msg({ context: "settings search keyword" })`workflows`,
+    msg({ context: "settings search keyword" })`skipped runs kept`,
     msg({ context: "settings search keyword" })`beta`,
     msg({ context: "settings search keyword" })`boring sidebar`,
     msg({ context: "settings search keyword" })`group by project`,

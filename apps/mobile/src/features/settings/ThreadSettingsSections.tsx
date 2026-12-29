@@ -1,3 +1,4 @@
+import { WorkflowSettings } from "./ThreadComputerSettings";
 import { MoneyManagerSection } from "./MoneyManagerSection";
 import {
   backgroundCompactionDescription,
@@ -105,11 +106,13 @@ export function SettingsLabsRouteScreen() {
     <SettingsScreen title={gt`Labs`}>
       <ScrollView
         contentInsetAdjustmentBehavior="automatic"
+        keyboardShouldPersistTaps="handled"
         showsVerticalScrollIndicator={false}
         className="flex-1"
         contentContainerClassName="gap-6 px-5 pt-4"
         contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 18) + 18 }}
       >
+        <WorkflowSettings />
         <View className="gap-3">
           <SettingsSection title={gt`Sidebar`}>
             <SettingsSwitchRow

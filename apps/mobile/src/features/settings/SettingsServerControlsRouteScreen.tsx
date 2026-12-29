@@ -52,6 +52,7 @@ import {
   type ScopedMobileSettingsTarget,
 } from "./settings-scoped-server";
 import { PullRequestGlyph } from "../pull-requests/pullRequestGlyphs";
+import { ThreadComputerSettings } from "./ThreadComputerSettings";
 import { AutoSettleSettingsRows, ThreadGroupsSettingsSection } from "./ThreadSettingsSections";
 import {
   T3_TOOLS_TITLE,
@@ -338,11 +339,13 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
     <SettingsScreen title={m(PAGE_TITLES[props.page])} menus={[environmentMenu]}>
       <ScrollView
         contentInsetAdjustmentBehavior="automatic"
+        keyboardShouldPersistTaps="handled"
         showsVerticalScrollIndicator={false}
         className="flex-1"
         contentContainerClassName="gap-6 px-5 pt-4"
         contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 18) + 18 }}
       >
+        {props.page === "threads" && !projectSelected ? <ThreadComputerSettings /> : null}
         {!hasConnectedSelection || reference === null ? (
           <Text className="px-2 text-base text-foreground-muted">
             {projectSelected
