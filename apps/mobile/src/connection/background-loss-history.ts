@@ -191,10 +191,27 @@ export function reconcileBackgroundLossHistory(
     }
   }
 
-  const open = [...openById.values()];
+  // Android can keep the process alive after a swipe. Its sockets then report the same gap,
+  // sometimes before the stop reaches us and sometimes again after we acknowledge it.
+  const swipes = kept.filter(
+    (entry): entry is AppStoppedHistoryEntry =>
+      entry.kind === "app-stopped" && entry.cause === "user",
+  );
+  const afterSwipe = (entry: ServerLossHistoryEntry): ServerLossHistoryEntry | null => {
+    const swipe = swipes.find(
+      (gap) => entry.startedAt >= gap.startedAt && entry.startedAt < gap.endedAt,
+    );
+    if (!swipe) return entry;
+    // A server can stay offline after the app returns. Count only that part of its loss.
+    if (entry.endedAt !== null && entry.endedAt - swipe.endedAt < MIN_BACKGROUND_LOSS_MS)
+      return null;
+    return { ...entry, startedAt: swipe.endedAt };
+  };
+
+  const open = [...openById.values()].map(afterSwipe).filter((e) => e !== null);
   const provisional = open.filter((e) => input.nowMs - e.startedAt < MIN_BACKGROUND_LOSS_MS);
   const qualifying = [
-    ...kept,
+    ...kept.map((e) => (e.kind === "server-loss" ? afterSwipe(e) : e)).filter((e) => e !== null),
     ...open.filter((e) => input.nowMs - e.startedAt >= MIN_BACKGROUND_LOSS_MS),
   ]
     .sort(compareNewestFirst)
@@ -248,7 +265,7 @@ export function createBackgroundLossTracker() {
         if (e.kind === "server-loss" && e.endedAt === null) {
           stillOpen.add(e.environmentId);
           if (
-            !hadOpen.has(e.environmentId) &&
+            hadOpen.get(e.environmentId) !== e.startedAt &&
             retries.get(e.environmentId)?.startedAt !== e.startedAt
           ) {
             retries.set(e.environmentId, { startedAt: e.startedAt, count: 0 });

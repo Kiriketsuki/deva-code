@@ -86,6 +86,7 @@ import { threadListEnvironmentsAtom } from "../../state/presentation";
 import { threadRowPermissionsAtom } from "../../state/thread-row-permissions-atom";
 import { DEFAULT_THREAD_ROW_PERMISSIONS } from "../../state/thread-row-permissions";
 import type { PendingNewTask } from "../../state/use-pending-new-tasks";
+import { openItemTargets } from "../../state/coordinatorQueues";
 import { useQueuedThreadKeys } from "../../state/use-thread-outbox";
 import { showMoreOlderSettled } from "../../state/olderSettledShelf";
 import { useThreadRowLayout, useThreadSwipes } from "../threads/thread-row-layout";
@@ -330,6 +331,7 @@ export function HomeScreen(props: HomeScreenProps) {
   const openThreadKey = activeNewTask ? null : (primaryColumn?.selectedThreadKey ?? null);
   const fullSwipeWidth = primaryColumn && columnMetrics ? columnMetrics.width - 20 : undefined;
   const queuedThreadKeys = useQueuedThreadKeys();
+  const openItemRows = useAtomValue(openItemTargets.rows);
   const openSwipeableRef = useRef<SwipeableMethods | null>(null);
   const homeScrollGesture = useNativeGesture();
   const insets = useSafeAreaInsets();
@@ -587,6 +589,7 @@ export function HomeScreen(props: HomeScreenProps) {
     olderSettledShelf,
     olderSettledFailed,
   } = useThreadList({
+    openItemRows,
     delegatedTasks: {
       tasksByParentKey: delegatedTasksByParentKey,
       expandedKeys: expandedDelegatedTaskKeys,

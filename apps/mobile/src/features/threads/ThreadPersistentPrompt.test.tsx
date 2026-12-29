@@ -923,6 +923,28 @@ describe("ThreadConstitutionSheet", () => {
     expect(commands.tools.mock.lastCall?.[1].input.toolOverrides).toEqual({ templateId: "owner" });
   });
 
+  it("shows the late project role for a queued thread without an explicit role", async () => {
+    using screen = setup(null, true, {
+      ...DEFAULT_SERVER_SETTINGS,
+      defaultEnvironmentTemplateId: "review",
+    });
+    await screen.render(
+      <ThreadPersistentPromptCard
+        {...params}
+        queued={{}}
+        template={BUILTIN_ENVIRONMENT_TEMPLATES.review}
+        summary={undefined}
+      />,
+    );
+    await screen.tap("View Constitution, Review");
+    await screen.render(
+      <ThreadConstitutionSheet route={{ params: commands.navigate.mock.lastCall![1] }} />,
+    );
+    expect(screen.container.textContent).not.toContain("Tools and skills from Review");
+    expect(screen.named("Write, not allowed")).toBeDefined();
+    expect(commands.update).not.toHaveBeenCalled();
+  });
+
   it("reads the queued message on the card and page without touching draft settings", async () => {
     using screen = setup(null);
     const queued = {
@@ -1169,7 +1191,7 @@ describe("ThreadConstitutionSheet", () => {
     "checks a missing custom role only with settings loaded (%s)",
     async (loaded) => {
       using screen = setup(null, true, loaded ? DEFAULT_SERVER_SETTINGS : null);
-      commands.local.mockReturnValue({ constitution: { customRoleId: "unavailable" } });
+      commands.local.mockReturnValue({ constitution: { customRoleId: "unavailable-1234" } });
       await screen.render(
         <ThreadPersistentPromptCard
           {...params}
@@ -1178,7 +1200,8 @@ describe("ThreadConstitutionSheet", () => {
           summary={undefined}
         />,
       );
-      expect(screen.container.textContent?.includes("Role unavailable")).toBe(loaded);
+      expect(screen.container.textContent).toContain(loaded ? "Deleted role" : "Role unavailable");
+      expect(screen.container.textContent).not.toContain("unavailable-1234");
     },
   );
 

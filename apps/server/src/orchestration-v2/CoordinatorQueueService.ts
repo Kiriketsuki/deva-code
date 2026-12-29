@@ -1097,7 +1097,19 @@ const make = Effect.gen(function* () {
           SELECT ${sql.unsafe(NEEDS_YOU_SELECT_COLUMNS)}
           FROM coordinator_needs_you_items
           WHERE (${threadId} IS NULL OR thread_id = ${threadId})
-            AND (${includeResolved ? 1 : 0} = 1 OR status = 'open')
+            AND (${includeResolved ? 1 : 0} = 1 OR status = 'open' OR (
+              ${input.includeDecisionImages ? 1 : 0} = 1 AND status = 'resolved'
+              AND EXISTS (
+                SELECT 1 FROM coordinator_decisions AS decision
+                WHERE decision.source_needs_you_id = coordinator_needs_you_items.item_id
+                  AND decision.thread_id = coordinator_needs_you_items.thread_id
+                  AND decision.status = 'active'
+              )
+              AND (
+                EXISTS (SELECT 1 FROM json_tree(options_json) WHERE key = 'image' AND type = 'object')
+                OR EXISTS (SELECT 1 FROM json_tree(questions_json) WHERE key = 'image' AND type = 'object')
+              )
+            ))
           ORDER BY
             CASE WHEN status = 'open' THEN 0 ELSE 1 END ASC,
             CASE priority
@@ -1367,19 +1379,8 @@ const make = Effect.gen(function* () {
       });
     }
     const visualArtifact = input.visualArtifact ?? null;
-    if (
-      input.category === "ui" &&
-      (visualArtifact === null ||
-        (visualArtifact.kind !== "html" && visualArtifact.kind !== "image"))
-    ) {
-      return yield* new CoordinatorQueueValidationError({
-        field: "visualArtifact",
-        reason:
-          'Needs-you items with category "ui" require a visualArtifact of kind "html" or "image".',
-      });
-    }
     yield* validateVisualArtifact(input.threadId, visualArtifact);
-
+    let hasVisual = visualArtifact?.kind === "html" || visualArtifact?.kind === "image";
     const options = input.options ?? [];
     if (input.questions && (input.questions.length === 0 || input.questions.length > 10)) {
       return yield* invalid("questions", "Provide between one and ten questions.");
@@ -1389,6 +1390,12 @@ const make = Effect.gen(function* () {
         ? { ...question, allowCustomAnswer: input.allowCustomAnswer }
         : question,
     );
+    if (questions && options.some((option) => option.image)) {
+      return yield* invalid(
+        "options",
+        "Put option images inside questions when you supply questions.",
+      );
+    }
     const seenQuestions = new Set<string>();
     for (const question of questions ?? []) {
       if (!question.id.trim() || seenQuestions.has(question.id) || !question.prompt.trim()) {
@@ -1398,6 +1405,10 @@ const make = Effect.gen(function* () {
         );
       }
       seenQuestions.add(question.id);
+      if (question.image) {
+        yield* validateVisualArtifact(input.threadId, question.image);
+        hasVisual = true;
+      }
       if (!question.options.length && question.allowCustomAnswer === false) {
         return yield* invalid("questions", "Offer options or allow a custom answer.");
       }
@@ -1406,6 +1417,14 @@ const make = Effect.gen(function* () {
       if (new Set(choices.map((option) => option.id)).size !== choices.length) {
         return yield* invalid("options", "Option ids must be unique within each question.");
       }
+      for (const option of choices) {
+        if (!option.image) continue;
+        yield* validateVisualArtifact(input.threadId, option.image);
+        hasVisual = true;
+      }
+    }
+    if (input.category === "ui" && !hasVisual) {
+      return yield* invalid("visualArtifact", "UI questions need an image or HTML preview.");
     }
     // An explicit item id is the caller's own identity, so it also keys the card.
     const dedupeKey =

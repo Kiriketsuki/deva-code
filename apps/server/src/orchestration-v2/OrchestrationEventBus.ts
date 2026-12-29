@@ -175,6 +175,7 @@ interface DeliveryRow {
   readonly payload_json: string;
   readonly status: string;
   readonly batch_command_id: string | null;
+  readonly result_rejections: number;
   readonly suppression_reason: string | null;
   readonly chain_depth: number;
   readonly available_at: string;
@@ -548,28 +549,40 @@ const make = Effect.gen(function* () {
     yield* dispatchLocks.run(
       subscriberThreadId,
       Effect.gen(function* () {
-        const pendingRows = yield* sql<DeliveryRow>`
+        const rows = yield* sql<DeliveryRow>`
           SELECT *
           FROM orchestration_v2_event_deliveries
           WHERE subscriber_thread_id = ${subscriberThreadId}
             AND status = 'pending'
           ORDER BY created_at ASC, delivery_id ASC
         `;
-        if (pendingRows.length === 0) return;
+        if (rows.length === 0) return;
 
         const nowMs = yield* Clock.currentTimeMillis;
         const nowIso = isoFromMillis(nowMs);
-        const deliveryIds = pendingRows.map((row) => row.delivery_id);
-
         const targetThread = yield* projections.getThread(subscriberThreadId).pipe(Effect.option);
-        if (
+        const unavailable =
           Option.isNone(targetThread) ||
           targetThread.value.archivedAt !== null ||
-          targetThread.value.deletedAt !== null
-        ) {
+          targetThread.value.deletedAt !== null;
+        const pendingRows: DeliveryRow[] = [];
+        const skipped: string[] = [];
+        for (const row of rows) {
+          if (
+            unavailable ||
+            (targetThread.value.settledOverride === "settled" &&
+              row.event_type === "thread.settled" &&
+              row.subscription_id === null)
+          ) {
+            skipped.push(row.delivery_id);
+          } else {
+            pendingRows.push(row);
+          }
+        }
+        if (skipped.length > 0) {
           yield* sql.withTransaction(
             Effect.forEach(
-              deliveryIds,
+              skipped,
               (deliveryId) => sql`
                 UPDATE orchestration_v2_event_deliveries
                 SET status = 'suppressed',
@@ -577,19 +590,30 @@ const make = Effect.gen(function* () {
                 WHERE delivery_id = ${deliveryId} AND status = 'pending'
               `,
               { discard: true },
-            ).pipe(Effect.andThen(finishWaitWakes(deliveryIds, "skipped", nowIso))),
+            ).pipe(Effect.andThen(finishWaitWakes(skipped, "skipped", nowIso))),
           );
-          return;
         }
 
+        if (pendingRows.length === 0) return;
+        const deliveryIds = pendingRows.map((row) => row.delivery_id);
         const events = pendingRows.map((row) => decodeBusEventJson(row.payload_json));
-        const digest = canonicalJsonDigest({ subscriberThreadId, deliveryIds });
+        // A stored rejection is final for that command ID. An uncertain outcome must replay
+        // the same command, including across a restart.
+        const rejections = pendingRows.reduce(
+          (max, row) => Math.max(max, row.result_rejections),
+          0,
+        );
+        const digest = canonicalJsonDigest({
+          subscriberThreadId,
+          deliveryIds,
+          ...(rejections ? { rejections } : {}),
+        });
         const batchCommandId = CommandId.make(`server:event-bus:${digest}`);
         const batchMessageId = ParentRunNotice.busWakeMessageId(batchCommandId);
         const results = yield* Effect.forEach(events, (event, index) =>
           pendingRows[index]?.dedupe_key.startsWith("child-result:") &&
           (event.type === "thread.run_completed" || event.type === "thread.failed")
-            ? parentRunNotice.resultText(event.sourceThreadId, event.runId)
+            ? parentRunNotice.resultText(event)
             : Effect.undefined,
         );
         const text = results.some(Boolean)
@@ -597,6 +621,7 @@ const make = Effect.gen(function* () {
               .map((event, index) => {
                 const result = results[index];
                 if (!result) return summarizeSingleEvent(event);
+                if (!result.answer) return result.heading;
                 // Keep unfinished Markdown in one answer from swallowing the next child's link.
                 const answer =
                   events.length > 1 ? result.answer.replace(/^/gmu, "> ") : result.answer;
@@ -630,12 +655,22 @@ const make = Effect.gen(function* () {
             deliveryCount: deliveryIds.length,
             cause: dispatchResult.failure,
           });
+          const rejected = yield* sql`SELECT 1 FROM orchestration_command_receipts
+            WHERE command_id = ${batchCommandId} AND status = 'rejected'`;
+          // After three rejections an undeliverable result no longer holds the next parent
+          // in the hierarchy. Keep retrying it at most once per half hour when idle.
+          const increment = rejected.length ? 1 : 0;
+          const retryAt = isoFromMillis(
+            nowMs + Math.min(30, 2 ** Math.min(5, rejections + 1)) * 60_000,
+          );
           yield* sql.withTransaction(
             Effect.forEach(
               deliveryIds,
               (deliveryId) => sql`
                 UPDATE orchestration_v2_event_deliveries
                 SET status = CASE WHEN dedupe_key LIKE 'child-result:%' THEN 'pending' ELSE 'failed' END,
+                    result_rejections = result_rejections + ${increment},
+                    available_at = ${retryAt},
                     batch_command_id = ${batchCommandId}
                 WHERE delivery_id = ${deliveryId} AND status = 'pending'
               `,
@@ -1017,7 +1052,8 @@ const make = Effect.gen(function* () {
             if (
               Option.isSome(parentOption) &&
               parentOption.value.archivedAt === null &&
-              parentOption.value.deletedAt === null
+              parentOption.value.deletedAt === null &&
+              (event.type !== "thread.settled" || parentOption.value.settledOverride !== "settled")
             ) {
               const handledByDelegateTask = yield* isAlreadyHandledByDelegateTask(
                 candidateParent,
@@ -1239,39 +1275,52 @@ const make = Effect.gen(function* () {
             );
           }
         };
-        for (const { parent, event, silent, reported } of results) {
-          const child = event.sourceThreadId;
+        for (const { parent, event: result, silent, reported, interim, progress } of results) {
+          const child = result.sourceThreadId;
           // Claim and reserve together. A new run or a worker wake wins over an earlier drain read.
-          const [claimed] = yield* sql<{ through: string; acknowledged: number }>`
-            UPDATE orchestration_v2_child_results SET pending = 0
-            WHERE child_id = ${child} AND parent_id = ${parent} AND run_id = ${event.runId}
-              AND pending = 1 AND ended_at = ${event.occurredAt}
+          const [claimed] = yield* sql<{
+            through: string;
+            acknowledged: number;
+            progress: string | null;
+          }>`
+            UPDATE orchestration_v2_child_results SET pending = ${interim ? 1 : 0},
+              progress_run_id = CASE WHEN ${progress ? 1 : 0} THEN run_id ELSE progress_run_id END
+            WHERE child_id = ${child} AND parent_id = ${parent} AND run_id = ${result.runId}
+              AND pending = 1 AND ended_at = ${result.occurredAt}
               AND NOT ${ParentRunNotice.targetHasRunWork(sql, child)}
               AND NOT EXISTS (SELECT 1 FROM orchestration_v2_event_deliveries
-                WHERE subscriber_thread_id = ${child} AND status = 'pending')
-            RETURNING COALESCE(wait_through, ended_at) AS through, acknowledged
+                WHERE subscriber_thread_id = ${child} AND status = 'pending' AND result_rejections < 3)
+            RETURNING COALESCE(wait_through, ended_at) AS through, acknowledged, progress_run_id AS progress
           `;
           if (!claimed) continue;
-          const resolved = yield* sql<{ wake: number }>`
+          const prior = yield* sql<{ id: string }>`
+            SELECT bus_event_id AS id FROM orchestration_v2_event_deliveries
+            WHERE source_thread_id = ${child} AND subscriber_thread_id = ${parent}
+              AND event_type IN ('thread.run_completed','thread.failed')
+              AND (bus_event_id NOT LIKE 'quota:%' OR bus_event_id = ${result.busEventId})
+              AND status IN ('pending','dispatched') AND json_extract(payload_json,'$.runId') = ${result.runId}
+          `;
+          // What the parent heard during work covers only progress. A silent turn
+          // cannot pay off the final notice, but a new answer can.
+          const replyId = `reply:${result.runId}`;
+          const idle =
+            !interim && claimed.progress !== null && (claimed.progress === result.runId || silent);
+          const event = idle ? { ...result, busEventId: `rest:${result.runId}` } : result;
+          const resolved = interim
+            ? []
+            : yield* sql<{ wake: number }>`
             UPDATE coordinator_wait_items SET status = 'resolved', wake_status = 'skipped',
               resolved_by_event_id = ${event.busEventId}, updated_at = ${nowIso}, resolved_at = ${nowIso}
             WHERE thread_id = ${parent} AND kind = 'thread' AND status = 'open'
-              AND COALESCE(target_thread_id, target_key) = ${child} AND created_at <= ${claimed.through}
+              AND COALESCE(target_thread_id, target_key) = ${child} AND created_at <= ${idle ? nowIso : claimed.through}
             RETURNING wake_on_resolve AS wake
           `;
           waitsResolved ||= resolved.length > 0;
           // An explicit wait overrides a quiet send. A direct report already woke the parent.
           const requested = resolved.some((wait) => wait.wake === 1);
-          if (claimed.acknowledged || reported || (silent && !requested)) continue;
-          const prior = yield* sql`
-            SELECT 1 FROM orchestration_v2_event_deliveries
-            WHERE source_thread_id = ${child} AND subscriber_thread_id = ${parent}
-              AND event_type IN ('thread.run_completed','thread.failed')
-              AND status IN ('pending','dispatched') AND json_extract(payload_json,'$.runId') = ${event.runId}
-            LIMIT 1
-          `;
-          if (prior.length) continue;
-          const dedupeKey = `child-result:${parent}:${child}:${event.runId}`;
+          if (claimed.acknowledged || (!idle && (reported || (silent && !requested)))) continue;
+          if (prior.some((row) => interim || row.id !== replyId)) continue;
+          const dedupeKey = `child-result:${parent}:${child}:${event.busEventId}`;
           planned.push({
             deliveryId: `dlv_${canonicalJsonDigest({ dedupeKey })}`,
             dedupeKey,
@@ -2030,7 +2079,7 @@ const make = Effect.gen(function* () {
           if (results.length) yield* enqueueEventDeliveries([], null, [], results);
         }).pipe(
           Effect.catchCause((cause) => Effect.logWarning("Child result check failed", { cause })),
-          Effect.repeat(Schedule.spaced("2 minutes")),
+          Effect.repeat(Schedule.spaced(ParentRunNotice.RESULT_QUIET_PERIOD)),
           Effect.asVoid,
         ),
       );

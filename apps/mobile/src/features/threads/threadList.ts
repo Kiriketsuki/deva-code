@@ -309,6 +309,7 @@ export function getThreadListOrderedSection(input: {
   readonly pendingOrder?: PendingThreadOrder | null;
   readonly now: string;
   readonly delegatedUnderParent?: ReadonlySet<string>;
+  readonly openItemRows?: ReadonlySet<string> | undefined;
   readonly queuedThreadKeys?: ReadonlySet<string>;
 }): EnvironmentThreadShell[] {
   const queuedThreadKeys = input.queuedThreadKeys?.size ? input.queuedThreadKeys : undefined;
@@ -319,6 +320,7 @@ export function getThreadListOrderedSection(input: {
     const snoozed = effectiveSnoozed(thread, { now: input.now });
     const settled =
       thread.settledOverride === "settled" &&
+      input.openItemRows?.has(`${thread.environmentId}:${thread.id}`) !== true &&
       queuedThreadKeys?.has(`${thread.environmentId}:${thread.id}`) !== true;
     return (
       resolveThreadListSection({ snoozed, settled, pinned: thread.pinnedAt != null }) ===
@@ -882,6 +884,7 @@ export function buildThreadListItems(input: {
   readonly unloadedSettledCount?: number;
   /** Groups toggled away from how their section starts (see threadGroupCollapseKey). */
   readonly toggledGroupKeys?: ReadonlySet<string>;
+  readonly openItemRows?: ReadonlySet<string> | undefined;
 }): ThreadListLayout {
   const now = input.now;
   const pending =
@@ -907,6 +910,7 @@ export function buildThreadListItems(input: {
     environmentId: input.environmentId,
     scopedProjectKeys,
     delegatedUnderParent: input.delegatedUnderParent,
+    openItemRows: input.openItemRows,
     queuedThreadKeys: input.queuedThreadKeys?.size ? input.queuedThreadKeys : undefined,
     workingShelfEnabled,
     sortActiveBySend: projectFolders !== null,

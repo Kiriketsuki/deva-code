@@ -3,6 +3,8 @@ import { errorDisplayMessage } from "@deva/client-runtime/errors";
 import {
   answerConstitutionProposal,
   compareConstitutionProposal,
+  constitutionDeliveryAtom,
+  constitutionProposalDraft,
   constitutionProposalHeading,
   constitutionProposalResult,
   constitutionProposalVersion,
@@ -10,7 +12,8 @@ import {
   currentConstitutionProposal,
   PROPOSAL_FOLDED_LINES,
   PROPOSAL_LINE_STEP,
-  unsentConstitutionWords,
+  latestConstitutionProposal,
+  retryConstitutionDelivery,
   type ConstitutionChangeLine,
   type ConstitutionProposalChoice,
   type ConstitutionProposalItem,
@@ -141,6 +144,8 @@ function ProposalCard({
   const { environmentId, threadId } = threadRef;
   const connectedSince = useAtomValue(global.connectedSinceAtom(environmentId));
   const canAnswer = useAtomValue(queues.answerNeedsYouBatch.permissionAtom(environmentId));
+  const canRetry = useAtomValue(queues.retrySteer.permissionAtom(environmentId));
+  const retry = useAtomCommand(queues.retrySteer, { reportFailure: false });
   const send = useAtomCommand(queues.answerNeedsYouBatch, { reportFailure: false });
   const follow = useAtomCommand(queues.followThreadQueue, { reportFailure: false });
   const [work, setWork] = useAtom(constitutionProposalWorkAtom(scopedThreadKey(threadRef)));
@@ -148,7 +153,11 @@ function ProposalCard({
   const locked = useAtomValue(inFlightAtom, (held) => held.has(lockKey));
 
   // The reply of a decision can arrive before the list.
-  const item = listed.status === "open" && work.closed?.id === listed.id ? work.closed : listed;
+  const delivery = useAtomValue(constitutionDeliveryAtom(lockKey));
+  const item = latestConstitutionProposal(listed, work.closed, delivery.item);
+  const snapshot = AsyncResult.getOrElse(result, () => null);
+  const { draft, canSend } = constitutionProposalDraft(item, work, snapshot?.needsYou ?? []);
+  const failed = item.chosenOptionId === "change" && item.steerStatus === "failed";
   const open = item.status === "open";
   const offline = isQueueResultStale(result, connectedSince);
   const { targetThreadId, targetTitle: title } = item.constitutionProposal;
@@ -199,6 +208,16 @@ function ProposalCard({
         errorDisplayMessage(error, messages) ?? gt`Could not save your decision.`,
     });
   };
+  const retryDelivery = () => {
+    if (!canRetry || offline || locked || !failed) return;
+    void retryConstitutionDelivery(registry, {
+      environmentId,
+      item,
+      retry: (input) => retry({ environmentId, input }),
+      follow: (until) => follow({ environmentId, threadId, until }),
+      formatError: (error) => errorDisplayMessage(error, messages) ?? gt`Please try again.`,
+    });
+  };
   const update = (next: Partial<typeof work>) => setWork((latest) => ({ ...latest, ...next }));
   const [focusEditor, setFocusEditor] = useState(false);
   const edit = (editing: boolean) => {
@@ -241,7 +260,12 @@ function ProposalCard({
             <Badge variant={item.chosenOptionId === "apply" ? "success" : "secondary"}>
               {messages(closed.result)}
             </Badge>
-            <p>{messages(closed.reason)}</p>
+            <p>
+              {failed && locked ? gt`Sending your words to the helper.` : messages(closed.reason)}
+            </p>
+            {failed && !locked && (delivery.error || item.steerError) ? (
+              <p className="text-destructive-foreground">{delivery.error || item.steerError}</p>
+            ) : null}
             <p className="whitespace-pre-wrap text-muted-foreground">{item.humanNote}</p>
           </>
         ) : (
@@ -262,12 +286,22 @@ function ProposalCard({
       ) : null}
       {closed ? (
         <>
-          {unsentConstitutionWords(item, work, true) ? (
+          {failed ? (
+            <Button
+              className="self-start"
+              size="sm"
+              disabled={!canRetry || offline || locked}
+              onClick={retryDelivery}
+            >
+              <T>Send again</T>
+            </Button>
+          ) : null}
+          {draft.trim() ? (
             <div className="whitespace-pre-wrap wrap-anywhere">
               <p className="font-medium">
                 <T>The helper did not get your words:</T>
               </p>
-              {work.words.trim()}
+              {draft.trim()}
             </div>
           ) : null}
           {closed.continues ? null : (
@@ -314,15 +348,11 @@ function ProposalCard({
                 placeholder={gt`What must the helper change?`}
                 autoFocus={focusEditor}
                 disabled={locked}
-                value={work.words}
+                value={draft}
                 onChange={({ target }) => update({ words: target.value, wordsCard: item.id })}
               />
               <div className="flex flex-wrap items-center gap-2">
-                <Button
-                  size="sm-touch"
-                  disabled={off || !work.words.trim()}
-                  onClick={() => decide("change")}
-                >
+                <Button size="sm-touch" disabled={off || !canSend} onClick={() => decide("change")}>
                   {running === "change" ? <Spinner /> : null}
                   <T>Send to the helper</T>
                 </Button>

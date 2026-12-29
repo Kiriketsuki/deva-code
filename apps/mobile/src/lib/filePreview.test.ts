@@ -604,6 +604,7 @@ describe("ThreadFeed previews", () => {
             environmentId: EnvironmentId.make("environment-1"),
             threadId,
             detailRef: null,
+            contentLive: true,
             threadTitle: "preview",
             workspaceRoot: "/repo",
             feed: [

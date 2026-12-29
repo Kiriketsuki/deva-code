@@ -17,7 +17,10 @@ import {
   createCoordinatorQueuesEnvironmentAtoms,
   createCoordinatorQueuesGlobalAtoms,
 } from "@deva/client-runtime/state/coordinator-queues";
-import { createGroupQueueAtoms } from "@deva/client-runtime/state/group-queues";
+import {
+  createGroupQueueAtoms,
+  createOpenItemTargets,
+} from "@deva/client-runtime/state/group-queues";
 import type { EnvironmentThreadShell } from "@deva/client-runtime/state/models";
 import {
   AuthOrchestrationOperateScope,
@@ -33,6 +36,7 @@ import {
   type AuthEnvironmentScope,
   type AuthSessionState,
   type CoordinatorQueueSnapshot,
+  type CoordinatorQueuesQueryInput,
 } from "@deva/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -40,6 +44,8 @@ import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
+import { assetEnvironment } from "~/state/assets";
+import { environmentSession } from "~/state/session";
 import type { CoordinatorQueuesRuntimeValue } from "~/state/coordinatorQueues";
 
 export const TARGET_THREAD_ID = ThreadId.make("thread-child-2");
@@ -186,6 +192,7 @@ export function createPanelTestHarness(options: {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
   readonly canOperate?: boolean;
+  readonly pictures?: ReadonlyArray<readonly [attachmentId: string, label: string]>;
   readonly deferResolveNeedsYou?: boolean;
   readonly conflictOnce?: boolean;
   readonly failDelivery?: boolean;
@@ -199,7 +206,7 @@ export function createPanelTestHarness(options: {
   >;
   /** The host's queues, which `publish` replaces while the subscription stays open. */
   readonly snapshot?: CoordinatorQueueSnapshot;
-  /** Optional separate snapshot stream for `includeResolved: true` subscriptions. */
+  /** Optional separate stream for subscriptions that include answered cards. */
   readonly resolvedSnapshot?: CoordinatorQueueSnapshot;
   /** The client lists the host, so the global queues and the group counts read it. */
   readonly listed?: boolean;
@@ -278,8 +285,9 @@ export function createPanelTestHarness(options: {
         ackCalls.push(payload);
         return Effect.succeed({});
       },
-      [WS_METHODS.coordinatorQueuesSubscribe]: (payload?: { readonly includeResolved?: boolean }) =>
-        payload?.includeResolved === true && liveResolvedSnapshot !== null
+      [WS_METHODS.coordinatorQueuesSubscribe]: (payload?: CoordinatorQueuesQueryInput) =>
+        (payload?.includeResolved || payload?.includeDecisionImages) &&
+        liveResolvedSnapshot !== null
           ? SubscriptionRef.changes(liveResolvedSnapshot)
           : liveSnapshot === null
             ? Stream.make(snapshot)
@@ -389,12 +397,65 @@ export function createPanelTestHarness(options: {
   const threadShellsAtom = Atom.make<ReadonlyArray<EnvironmentThreadShell>>(
     options.threadShells ?? [],
   );
+  const targets = createOpenItemTargets(global.openNeedsYouThreadKeysAtom, (ref) =>
+    Atom.make(
+      (get) =>
+        get(threadShellsAtom).find(
+          (thread) => thread.id === ref.threadId && thread.environmentId === ref.environmentId,
+        ) ?? null,
+    ),
+  );
   const groups = createGroupQueueAtoms({
+    openItemRowsAtom: targets.rows,
     threadShellsAtom,
     snapshotsAtom: global.globalSnapshotsAtom,
   });
   const runtimeValue: CoordinatorQueuesRuntimeValue = { environment, global, groups };
-  const registry = AtomRegistry.make({ initialValues: options.initialValues });
+  const seed = <A>(atom: Atom.Atom<A>, value: A) =>
+    Atom.initialValue(atom, value, { skipInitialRun: true });
+  const pictures = options.pictures?.map(([attachmentId, fileName]) =>
+    assetEnvironment.createUrl({
+      environmentId,
+      input: {
+        resource: {
+          _tag: "attachment",
+          attachmentId,
+          fileName,
+          mimeType: "image/png",
+          disposition: "inline",
+        },
+      },
+    }),
+  );
+  const registry = AtomRegistry.make({
+    initialValues: pictures
+      ? [
+          ...(options.initialValues ?? []),
+          seed(
+            environmentSession.sessionStateAtom(environmentId),
+            AsyncResult.success(authSession),
+          ),
+          seed(
+            environmentSession.preparedConnectionAtom(environmentId),
+            AsyncResult.success(Option.some(prepared)),
+          ),
+          ...pictures.map((atom) =>
+            seed(
+              atom,
+              AsyncResult.success({
+                relativeUrl:
+                  "data:image/svg+xml," +
+                  encodeURIComponent(
+                    '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>',
+                  ),
+                expiresAt: Number.POSITIVE_INFINITY,
+              }),
+            ),
+          ),
+        ]
+      : options.initialValues,
+  });
+  for (const atom of pictures ?? []) registry.mount(atom);
 
   return {
     registry,

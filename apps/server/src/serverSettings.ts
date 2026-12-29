@@ -1525,17 +1525,28 @@ const makeWith = Effect.fn("serverSettings.makeWith")(function* (
             cause: parseFailure.value,
           });
         }
+        // A policy can supply a role that is absent on disk. Vet the edit against the visible list.
+        const base =
+          patch.setThreadCustomRoles && managed.lockedPaths.includes("threadCustomRoles")
+            ? { ...current, threadCustomRoles: managed.applyLocks(current).threadCustomRoles }
+            : current;
         // An older client echoes a reference as the redacted marker; restore it before vetting so
         // a removed provider's reference is cleared below rather than restored by persistence.
         const updated = withoutRedirectedSecrets(
           current,
           withEchoedObservabilityUrls(
             current,
-            withEchoedSecretReferences(current, yield* update(current)),
+            withEchoedSecretReferences(current, yield* update(base)),
           ),
         );
         // Vet before secrets: a variable the policy hides from clients is not one they removed.
-        const vetted = managed.vetWrite(current, yield* normalizeServerSettings(updated), patch);
+        const vetted = managed.vetWrite(
+          current,
+          yield* normalizeServerSettings(updated),
+          patch.setThreadCustomRoles
+            ? { ...patch, threadCustomRoles: updated.threadCustomRoles }
+            : patch,
+        );
         if (vetted._tag === "Locked") {
           return yield* new ServerSettingsError({
             settingsPath,

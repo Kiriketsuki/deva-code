@@ -133,6 +133,7 @@ export function QuestionForm({
             <div key={item.id} className="flex flex-col gap-3">
               {item.questions.map((question, i) => (
                 <QuestionFields
+                  environmentId={environmentId}
                   key={question.id}
                   question={question}
                   actions={

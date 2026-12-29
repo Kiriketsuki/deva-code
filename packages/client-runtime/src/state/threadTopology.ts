@@ -802,16 +802,11 @@ export function resolveThreadHierarchy<T extends HierarchyThreadLike>(
     }
   }
 
-  // Deterministic cycle breaking across parent chains.
-  const sortedKeysForCycleBreak = [...orderedKeys].sort((a, b) =>
-    compareThreadTieBreak(
-      { createdAt: threadByKey.get(a)!.createdAt, key: a },
-      { createdAt: threadByKey.get(b)!.createdAt, key: b },
-    ),
-  );
+  // Each cycle chooses its own earliest member below, independent of traversal order.
+  // A root cannot start a cycle, so it needs no path or visited map.
   const visitState = new Map<string, 1 | 2>();
-  for (const startKey of sortedKeysForCycleBreak) {
-    if (visitState.get(startKey) === 2) continue;
+  for (const startKey of orderedKeys) {
+    if (parentByKey.get(startKey) === null || visitState.get(startKey) === 2) continue;
     const path: string[] = [];
     const pathIndex = new Map<string, number>();
     let current: string | null = startKey;

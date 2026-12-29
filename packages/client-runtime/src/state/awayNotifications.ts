@@ -5,11 +5,15 @@ import {
   type AwayDigest,
   type EnvironmentId,
 } from "@deva/contracts";
+import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import { AsyncResult, Atom } from "effect/reactivity";
+import { subscribeDynamicWithSession } from "../rpc/client.ts";
+import { queueSession } from "./queueSession.ts";
 import type { EnvironmentRegistry } from "../connection/registry.ts";
 import {
+  createEnvironmentSubscriptionAtomFamily,
   createEnvironmentRpcCommand,
   createEnvironmentRpcSubscriptionAtomFamily,
 } from "./runtime.ts";
@@ -24,9 +28,15 @@ export function createAwayNotificationsEnvironmentAtoms<R, E>(
     transform: (stream) => Stream.rechunk(stream, 1),
     idleTtlMs: 0,
   });
-  const digest = createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+  const digest = createEnvironmentSubscriptionAtomFamily(runtime, {
     label: "environment-data:away-digest",
-    tag: WS_METHODS.awayDigestSubscribe,
+    subscribe: () =>
+      subscribeDynamicWithSession(WS_METHODS.awayDigestSubscribe, () => Effect.succeed({})).pipe(
+        Stream.map(([session, result]) => {
+          queueSession(session).add(result);
+          return result;
+        }),
+      ),
     idleTtlMs: 0,
   });
   return {

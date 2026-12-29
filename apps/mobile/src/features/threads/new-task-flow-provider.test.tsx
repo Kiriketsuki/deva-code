@@ -446,6 +446,19 @@ it("keeps the first line's indentation in a multiline first message", async () =
   expect(message?.text).toBe('    if ready:\n        print("go")');
 });
 
+it("keeps the current project when a role prevents moving the draft", async () => {
+  using screen = setup();
+  await screen.render(true);
+  await act(async () => screen.current.setProject(screen.projects[1]!));
+  act(() => screen.current.setPrompt("Read this"));
+  mocks.retargetDraft.mockReturnValue("local-role");
+  await act(async () => {
+    expect(await screen.current.switchEnvironment(EnvironmentId.make("two"))).toBe(false);
+  });
+  expect(screen.current.selectedProject).toEqual(screen.projects[1]);
+  expect(screen.current.prompt).toBe("Read this");
+});
+
 it("owns a status stream only while the draft is active, retaining draft choices on reopen", async () => {
   using screen = setup();
   await screen.render(false);

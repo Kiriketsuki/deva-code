@@ -2,6 +2,7 @@ package expo.modules.t3agentnotifications
 
 import android.app.Activity
 import android.app.Application
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -12,6 +13,7 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import androidx.annotation.VisibleForTesting
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -45,7 +47,9 @@ class BackgroundAlertsService : Service() {
       stopSelf(startId)
       return START_NOT_STICKY
     }
-    val started = NotificationManagerCompat.from(this).areNotificationsEnabled() && promote(intent)
+    val started = if (!NotificationManagerCompat.from(this).areNotificationsEnabled()) {
+      denied("Notifications are disabled")
+    } else promote()
     if (!started) {
       stopSelf(startId)
       BackgroundStopTracker.recordNotStarted(this)
@@ -54,13 +58,13 @@ class BackgroundAlertsService : Service() {
     return START_NOT_STICKY
   }
 
-  private fun promote(intent: Intent): Boolean {
-    val launch = packageManager.getLaunchIntentForPackage(packageName) ?: return false
-    val channel = intent.getStringExtra("channel").orEmpty()
-    val title = intent.getStringExtra("title").orEmpty()
+  private var displayed: BackgroundAlertsText? = null
+
+  private fun notification(text: BackgroundAlertsText): Notification? {
+    val launch = packageManager.getLaunchIntentForPackage(packageName) ?: return null
     if (Build.VERSION.SDK_INT >= 26) {
       val manager = getSystemService(NotificationManager::class.java)
-      val connection = NotificationChannel(CHANNEL, channel, NotificationManager.IMPORTANCE_LOW)
+      val connection = NotificationChannel(CHANNEL, text.channel, NotificationManager.IMPORTANCE_LOW)
       connection.setSound(null, null)
       manager.createNotificationChannel(connection)
     }
@@ -70,28 +74,45 @@ class BackgroundAlertsService : Service() {
       launch,
       PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
     )
-    val notice = NotificationCompat.Builder(this, CHANNEL)
+    return NotificationCompat.Builder(this, CHANNEL)
       .setSmallIcon(R.drawable.agent_activity_mark)
-      .setContentTitle(title)
+      .setContentTitle(text.title)
       .setContentIntent(open)
       .setPriority(NotificationCompat.PRIORITY_LOW)
       .setGroup(CHANNEL)
       .setSilent(true)
       .setOngoing(true)
       .build()
+  }
+
+  private fun refresh(text: BackgroundAlertsText) {
+    if (displayed == text) return
+    try {
+      val notice = notification(text) ?: return
+      getSystemService(NotificationManager::class.java).notify(NOTIFICATION, notice)
+      displayed = text
+    } catch (error: SecurityException) {
+      Log.w(TAG, "Cannot update the background alert notification.", error)
+    }
+  }
+
+  private fun promote(): Boolean {
+    val text = requestedText ?: return denied("Missing notification text")
     val type =
       if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0
     return try {
+      val notice = notification(text) ?: return denied("Missing launch activity")
       ServiceCompat.startForeground(this, NOTIFICATION, notice, type)
+      displayed = text
       if (task == null && waiting == null) attachTask()
       instance = this
       settle()
       if (!settled) handler.postDelayed(giveUp, CONFIRM_LIMIT_MS)
       true
-    } catch (_: IllegalStateException) {
-      false
-    } catch (_: SecurityException) {
-      false
+    } catch (error: IllegalStateException) {
+      denied("Foreground promotion or task start failed", error)
+    } catch (error: SecurityException) {
+      denied("Foreground promotion denied", error)
     }
   }
 
@@ -149,6 +170,7 @@ class BackgroundAlertsService : Service() {
 
   /** Ends a service that JavaScript never confirmed. Its notification must not promise alerts. */
   private fun abandon() {
+    denied("React task or confirmation missing")
     stop()
     BackgroundStopTracker.recordNotStarted(this)
   }
@@ -172,6 +194,14 @@ class BackgroundAlertsService : Service() {
   }
 
   companion object {
+    private const val TAG = "BackgroundAlertsService"
+    private var requestedText: BackgroundAlertsText? = null
+
+    private fun denied(reason: String, error: Exception? = null): Boolean {
+      Log.w(TAG, "Background alerts did not start. $reason", error)
+      return false
+    }
+
     private const val NOTIFICATION = 281
     private const val CHANNEL = "background-alerts"
     private const val AGENT_ALERTS = "agent-alerts"
@@ -238,7 +268,10 @@ class BackgroundAlertsService : Service() {
     fun recordLeave(activity: Activity) {
       val app = activity.application
       // A request in flight still starts, or it records its own failure.
-      if (owner == null && !decided && allowed(app)) BackgroundStopTracker.recordNotStarted(app)
+      if (owner == null && !decided && allowed(app)) {
+        denied("Activity paused before a request")
+        BackgroundStopTracker.recordNotStarted(app)
+      }
     }
 
     private fun allowed(context: Context): Boolean {
@@ -263,13 +296,21 @@ class BackgroundAlertsService : Service() {
     fun start(context: Context?, channel: String, title: String, promise: Promise) {
       decided = true
       val text = BackgroundAlertsText(channel, title)
-      context?.let { BackgroundAlertsMark.write(it, text) }
+      context?.let {
+        BackgroundStopTracker.prepare(it)
+        BackgroundAlertsMark.write(it, text)
+      }
+      if (owner != null) requestedText = text
+      instance?.refresh(text)
       val react = (context as? ReactContext)?.takeIf { it.lifecycleState == LifecycleState.RESUMED }
       val app = react?.applicationContext as? Application
       val host = (app as? ReactApplication)?.reactHost?.takeIf { it.currentReactContext === react }
       if (running || app == null || host == null) {
         // The person switched the alerts on and left at once. Android allows no start from here.
-        if (context != null && owner == null && allowed(context)) BackgroundStopTracker.recordNotStarted(context)
+        if (context != null && owner == null && allowed(context)) {
+          denied("No resumed React activity")
+          BackgroundStopTracker.recordNotStarted(context)
+        }
         return confirm(promise)
       }
       pending.add(promise)
@@ -286,17 +327,17 @@ class BackgroundAlertsService : Service() {
       // Both reload and shutdown invoke this listener on the UI thread before ReactContext.destroy.
       owner = app as ReactApplication
       host.addBeforeDestroyListener(beforeDestroy)
-      val intent = Intent(app, BackgroundAlertsService::class.java)
-        .putExtra("request", ++request)
-        .putExtra("channel", text.channel)
-        .putExtra("title", text.title)
+      requestedText = text
+      val intent = Intent(app, BackgroundAlertsService::class.java).putExtra("request", ++request)
       return try {
         // A visible start can be cancelled before promotion without a foreground-service timeout.
-        app.startService(intent) != null
-      } catch (_: IllegalStateException) {
-        false
-      } catch (_: SecurityException) {
-        false
+        if (app.startService(intent) == null) return denied("Android found no service")
+        BackgroundStopTracker.recordStarting(app)
+        true
+      } catch (error: IllegalStateException) {
+        denied("Service request failed", error)
+      } catch (error: SecurityException) {
+        denied("Service request denied", error)
       }
     }
 
@@ -304,6 +345,7 @@ class BackgroundAlertsService : Service() {
     fun forget(context: Context?) {
       decided = true
       context?.let {
+        BackgroundStopTracker.prepare(it)
         BackgroundAlertsMark.clear(it)
         BackgroundStopTracker.dropNotStarted(it)
       }
@@ -324,6 +366,7 @@ class BackgroundAlertsService : Service() {
     private fun detach() {
       owner?.reactHost?.removeBeforeDestroyListener(beforeDestroy)
       owner = null
+      requestedText = null
     }
 
     private fun complete(started: Boolean) {

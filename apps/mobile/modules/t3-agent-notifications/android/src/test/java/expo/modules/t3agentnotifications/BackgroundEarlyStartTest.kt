@@ -45,6 +45,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.android.controller.ServiceController
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowLog
 
 /** A ready React context. It has no JavaScript, so it counts the tasks that it gets. */
 class ReadyReactContext(app: Application) : ReactApplicationContext(app) {
@@ -270,6 +271,83 @@ class BackgroundEarlyStartTest {
   }
 
   @Test
+  fun reopeningDuringARequestKeepsTheAnswerAndUsesTheLatestLanguage() {
+    val first = requested()!!
+    val answer = confirm()
+    val second = requested()!!
+    assertTrue(shadowOf(deliver(first).get()).isStoppedBySelf)
+    assertNull(answer.value)
+    val react = reactGetsReady()
+    val translated = Answer()
+    BackgroundAlertsService.start(react, "Kanal", "Titel", translated)
+    val service = deliver(second)
+    finishHistory()
+    assertEquals("Titel", shadowOf(service.get()).lastForegroundNotification.extras.getString(NotificationCompat.EXTRA_TITLE))
+    assertEquals(true, answer.value)
+    assertEquals(true, translated.value)
+    assertEquals(1, react.tasks)
+    assertEquals(true, startFromJavaScript(react).value)
+    val notice = shadowOf(app.getSystemService(NotificationManager::class.java)).getNotification(281)
+    assertEquals(text.title, notice.extras.getString(NotificationCompat.EXTRA_TITLE))
+    assertEquals(1, react.tasks)
+  }
+
+  @Test
+  fun unmountBeforeReactIsReadyCancelsTheAnswerAndTheTimeout() {
+    deliver(requested()!!)
+    val answer = confirm()
+    BackgroundAlertsService.stop()
+    assertEquals(false, answer.value)
+    assertEquals(0, reactGetsReady().tasks)
+    pass(BackgroundAlertsService.CONFIRM_LIMIT_MS * 2)
+    BackgroundStopTracker.resetMemoryForTesting()
+    assertNull(gapAfterNextStart())
+    assertEquals(text, BackgroundAlertsMark.read(app))
+  }
+
+  @Test
+  fun reloadWhileRunningReleasesTheTaskAndLeavesNoGap() {
+    deliver(requested()!!)
+    reactGetsReady()
+    val answer = confirm()
+    finishHistory()
+    assertEquals(true, answer.value)
+    app.destroyListeners.single().invoke()
+    assertFalse(BackgroundAlertsService.running)
+    assertTrue(app.destroyListeners.isEmpty())
+    assertNull(BackgroundStopTracker.readMarkForTesting(app))
+    assertEquals(text, BackgroundAlertsMark.read(app))
+    BackgroundStopTracker.resetMemoryForTesting()
+    assertNull(gapAfterNextStart())
+  }
+
+  @Test
+  fun anInterruptedRequestSurvivesAnotherStartAndNeverLooksLikeRunningAlerts() {
+    requested()!!
+    val start = System.currentTimeMillis()
+    BackgroundStopTracker.resetMemoryForTesting()
+    requested()!!
+    assertNull(BackgroundStopTracker.readMarkForTesting(app))
+    val gap = gapAfterNextStart()!!
+    assertTrue(gap.startedAtMs <= start)
+    assertEquals(BackgroundStopCause.NOT_STARTED, gap.cause)
+    BackgroundStopTracker.clearPendingStop(app, gap.startedAtMs)
+    BackgroundStopTracker.resetMemoryForTesting()
+    assertNull(gapAfterNextStart())
+  }
+
+  @Test
+  fun aRestoredPhoneCannotInheritAnOpenGap() {
+    BackgroundStopTracker.recordNotStarted(app, 1000L)
+    BackgroundStopTracker.resetMemoryForTesting()
+    BackgroundAlertsMark.clear(app)
+    java.io.File(app.noBackupFilesDir, "t3_background_alerts_stop").delete()
+    val react = ReadyReactContext(app)
+    startFromJavaScript(react)
+    assertNull(gapAfterNextStart(5000L))
+  }
+
+  @Test
   fun aProcessThatDiesBeforeReactLeavesNoStoppedLine() {
     deliver(requested()!!)
     writeHistory()
@@ -383,6 +461,9 @@ class BackgroundEarlyStartTest {
     service.startCommand(0, 1)
     assertEquals(false, answer.value)
     assertFalse(BackgroundAlertsService.running)
+    assertTrue(ShadowLog.getLogsForTag("BackgroundAlertsService").any {
+      it.throwable?.message == "Android denied the start"
+    })
     assertEquals(BackgroundStopCause.NOT_STARTED, gapAfterNextStart()?.cause)
   }
 
@@ -480,6 +561,9 @@ class BackgroundEarlyStartTest {
     app.react = react
     app.refusesStarts = true
     assertEquals(false, startFromJavaScript(react).value)
+    assertTrue(ShadowLog.getLogsForTag("BackgroundAlertsService").any {
+      it.throwable?.message == "The app is in the background"
+    })
     BackgroundAlertsService.recordLeave(activity)
     assertEquals(BackgroundStopCause.NOT_STARTED, gapAfterNextStart()?.cause)
   }

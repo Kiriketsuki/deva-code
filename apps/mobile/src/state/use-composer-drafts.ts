@@ -5,6 +5,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { getMessages, msg } from "gt-react-native";
 
 import {
+  isBuiltInEnvironmentTemplateId,
   EnvironmentId as EnvironmentIdSchema,
   EnvironmentTemplateId as EnvironmentTemplateIdSchema,
   ModelSelection as ModelSelectionSchema,
@@ -2201,7 +2202,17 @@ export function retargetNewTaskDraft(
   draftKey: string,
   project: DraftDestination,
   options?: { readonly keepPullRequestWorkspace?: boolean; readonly keepWorktreeBase?: boolean },
-): void {
+): "local-role" | undefined {
+  const draft = appAtomRegistry.get(composerDraftsAtom)[draftKey];
+  // Both custom role and template IDs are local to a computer. Even a missing ID
+  // could resolve to a more permissive role when the destination next connects.
+  if (
+    draft?.project?.environmentId !== project.environmentId &&
+    (draft?.constitution?.customRoleId ||
+      (draft?.templateId && !isBuiltInEnvironmentTemplateId(draft.templateId)))
+  ) {
+    return "local-role";
+  }
   updateComposerDrafts((current) => {
     const existing = current[draftKey];
     const stamp = existing?.project;
@@ -2261,12 +2272,11 @@ export async function retargetSavedNewTaskDraft(
   draftKey: string,
   project: DraftDestination,
   signal?: AbortSignal,
-): Promise<boolean> {
+): Promise<boolean | "local-role"> {
   await waitForComposerDraftsLoaded();
   if (signal?.aborted || appAtomRegistry.get(composerDraftsAtom)[draftKey] === undefined)
     return false;
-  retargetNewTaskDraft(draftKey, project);
-  return true;
+  return retargetNewTaskDraft(draftKey, project) ?? true;
 }
 
 export function findNewTaskDraftKeys(

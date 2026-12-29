@@ -1,16 +1,9 @@
 import * as Haptics from "expo-haptics";
 import { cloneElement, isValidElement, type ReactElement } from "react";
-import type { GestureResponderEvent, PressableProps } from "react-native";
+import type { PressableProps } from "react-native";
 import { AndroidAnchoredMenu } from "./AndroidAnchoredMenu.android";
+import { longPressHandlers } from "./longPress";
 import type { MenuProps } from "./Menu.types";
-
-const LONG_PRESS_MS = 500;
-
-/** The time between finger down and finger up on the native side. NaN for a click without a touch. */
-function touchDuration(event: GestureResponderEvent): number {
-  const touch = event.touchHistory?.touchBank[Number(event.nativeEvent.identifier)];
-  return touch ? touch.currentTimeStamp - touch.startTimeStamp : Number.NaN;
-}
 
 export function Menu(props: MenuProps) {
   if (props.shouldOpenOnLongPress && isValidElement(props.children)) {
@@ -34,14 +27,7 @@ export function Menu(props: MenuProps) {
             open();
           };
           return cloneElement(child, {
-            delayLongPress: LONG_PRESS_MS,
-            onLongPress: openMenu,
-            // React Native calls this after a long press too, if its JS timer is late or a small
-            // move of the finger stopped the timer. The native times still show the long press.
-            onPress: (event) => {
-              if (touchDuration(event) >= LONG_PRESS_MS) openMenu();
-              else onPress?.(event);
-            },
+            ...longPressHandlers(onPress, openMenu),
             ...(onPress == null ? { android_disableSound: true } : {}),
           });
         }}

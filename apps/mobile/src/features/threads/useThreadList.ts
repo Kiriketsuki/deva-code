@@ -176,6 +176,7 @@ export function useThreadList(input: {
   readonly snoozeEnvironmentIds: ReadonlySet<EnvironmentId>;
   readonly pinReorderEnvironmentIds: ReadonlySet<EnvironmentId>;
   readonly activeReorderEnvironmentIds: ReadonlySet<EnvironmentId>;
+  readonly openItemRows?: ReadonlySet<string>;
   readonly queuedThreadKeys: ReadonlySet<string>;
   readonly settledLimit: number;
   readonly now: string;
@@ -223,6 +224,7 @@ export function useThreadList(input: {
         section: "pinned",
         pendingOrder: input.pendingOrder,
         now: layoutTime,
+        openItemRows: input.openItemRows,
         queuedThreadKeys: input.queuedThreadKeys,
       }),
       active: activeReorderDisabled
@@ -232,10 +234,18 @@ export function useThreadList(input: {
             section: "active",
             pendingOrder: input.pendingOrder,
             now: layoutTime,
+            openItemRows: input.openItemRows,
             queuedThreadKeys: input.queuedThreadKeys,
           }),
     }),
-    [threads, input.pendingOrder, layoutTime, input.queuedThreadKeys, activeReorderDisabled],
+    [
+      threads,
+      input.pendingOrder,
+      layoutTime,
+      input.queuedThreadKeys,
+      input.openItemRows,
+      activeReorderDisabled,
+    ],
   );
   const pinnedReorderMask =
     input.pendingOrder != null
@@ -309,6 +319,7 @@ export function useThreadList(input: {
         ...(input.environmentLabelById === undefined
           ? {}
           : { environmentLabelById: input.environmentLabelById }),
+        openItemRows: input.openItemRows,
         queuedThreadKeys: input.queuedThreadKeys,
         settledLimit: input.settledLimit,
         now: layoutTime,
@@ -344,6 +355,7 @@ export function useThreadList(input: {
       input.projectTitleByKey,
       input.environmentLabelById,
       input.queuedThreadKeys,
+      input.openItemRows,
       input.settledLimit,
       layoutTime,
       workingShelfEnabled,

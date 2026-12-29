@@ -27,6 +27,7 @@ import { scopedThreadKey } from "../../lib/scopedEntities";
 
 const mocks = vi.hoisted(() => ({
   answer: vi.fn(),
+  retry: vi.fn(),
   follow: vi.fn(),
   announce: vi.fn(),
   openTarget: vi.fn(),
@@ -123,6 +124,8 @@ import {
 
 const ENV = EnvironmentId.make("env-1");
 const HELPER = ThreadId.make("helper");
+const NEWER = "Show the newer proposal";
+const RETRY = "Send again";
 const APPLY = "Apply the new text to Owner: Shop";
 const numbered = (count: number) => Array.from({ length: count }, (_, i) => `Rule ${i + 1}`);
 
@@ -187,7 +190,7 @@ async function setup(
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   let now = 1_000;
   const restoreClock = setMergeGuardClockForTesting(() => now);
-  for (const mock of [mocks.answer, mocks.follow, mocks.announce, mocks.openTarget]) {
+  for (const mock of [mocks.answer, mocks.retry, mocks.follow, mocks.announce, mocks.openTarget]) {
     mock.mockReset();
   }
   mocks.follow.mockReturnValue(Effect.never);
@@ -217,6 +220,7 @@ async function setup(
   const queues = {
     threadSnapshotAtom: () => snapshots,
     answerNeedsYouBatch: { run: mocks.answer, permissionAtom: () => permission },
+    retrySteer: { run: mocks.retry, permissionAtom: () => permission },
     followThreadQueue: { run: mocks.follow },
   } as unknown as ConstitutionProposalCardProps["queues"];
   const container = document.createElement("div");
@@ -386,9 +390,12 @@ describe("ConstitutionProposalCard", () => {
     await card.publish(proposalItem({ revision: 2 as never }, long(50)));
     expect(card.text()).toContain("The helper sent a newer proposal.");
     expect(card.button(APPLY).disabled).toBe(true);
+    expect(card.labels()).toHaveLength(38);
+    await card.tap(NEWER);
     expect(card.labels()).toHaveLength(30);
 
     await card.publish(proposalItem({ revision: 3 as never }));
+    await card.tap(NEWER);
     mocks.answer.mockReturnValue(saves(closedAs("apply")));
     card.wait(MERGE_ACTION_SETTLE_MS - 1);
     await card.tap(APPLY);
@@ -503,6 +510,218 @@ describe("ConstitutionProposalCard", () => {
     expect(card.text()).toContain("The helper did not get your words:Shorter, please.");
   });
 
+  it("keeps the first lines and blocks every decision until the person asks for the latest revision", async () => {
+    using card = await setup();
+    const replacement = (revision: number) =>
+      proposalItem(
+        { revision: revision as never },
+        { threadDoc: { before: "", after: `New ${revision}` } },
+      );
+    // The list leads the snapshot.
+    await card.show(replacement(2));
+    expect(card.text()).toContain("Merge when it is clean.");
+    expect(card.text()).not.toContain("New 2");
+    for (const label of [APPLY, "Change it", "Discard"]) {
+      expect(card.button(label).disabled).toBe(true);
+      await card.release(label);
+    }
+    expect(card.sent()).toEqual([]);
+    expect(card.container.querySelector("textarea")).toBeNull();
+    await card.publish(replacement(3));
+    await card.tap(NEWER);
+    expect(card.text()).toContain("New 3");
+    expect(card.text()).not.toContain("Merge when it is clean.");
+    await card.publish(replacement(4));
+    await card.publish(closedAs("discard"));
+    expect(card.text()).toContain("Discarded");
+    expect(card.text()).not.toContain(NEWER);
+  });
+
+  it("keeps a draft while the new revision waits, without sending it", async () => {
+    using card = await setup(proposalItem(), {}, { words: "Keep this." });
+    await card.publish(proposalItem({ revision: 2 as never }));
+    expect(card.button("Send to the helper").disabled).toBe(true);
+    await card.release("Send to the helper");
+    expect(card.sent()).toEqual([]);
+    await card.tap(NEWER);
+    expect(card.container.querySelector("textarea")!.value).toBe("Keep this.");
+    expect(card.button("Send to the helper").disabled).toBe(false);
+  });
+
+  it("checks the current height when Apply ends, even before a render", async () => {
+    using card = await setup(proposalItem(), { maxHeight: 400 });
+    await card.measure(250, 240);
+    expect(card.button(APPLY).disabled).toBe(false);
+    await card.press(APPLY);
+    await act(async () => {
+      mocks.scroll.onLayout!({ nativeEvent: { layout: { height: 160 } } });
+      mocks.buttons.get(APPLY)!.onPress();
+    });
+    expect(card.sent()).toEqual([]);
+    expect(card.button(APPLY).disabled).toBe(true);
+  });
+
+  it("waits for the new viewport even if the lines report their height first", async () => {
+    using card = await setup(proposalItem(), { maxHeight: 400 });
+    await card.measure(250, 200);
+    await card.publish(proposalItem({ revision: 2 as never }));
+    await card.tap(NEWER);
+    await act(async () => mocks.marker!({ nativeEvent: { layout: { y: 200, height: 0 } } }));
+    expect(card.button(APPLY).disabled).toBe(true);
+    await card.measure(160, 200);
+    expect(card.button(APPLY).disabled).toBe(true);
+    await card.measure(250, 200);
+    expect(card.button(APPLY).disabled).toBe(false);
+  });
+
+  it("never puts a new draft on the preceding card while the snapshot lags", async () => {
+    const old = closedAs("outdated");
+    using card = await setup(old);
+    const next = proposalItem({ id: "card-2" as never });
+    await card.show(next);
+    await card.tap("Change it");
+    await card.type("Keep this.");
+    await card.show(old);
+    expect(card.text()).not.toContain("Keep this.");
+    await card.show(next);
+    expect(card.container.querySelector("textarea")!.value).toBe("Keep this.");
+  });
+
+  it("does not send the same words from the next list card while their receipt is missing", async () => {
+    using card = await setup(proposalItem(), {}, { words: "Keep this." });
+    const reply = Promise.withResolvers<unknown>();
+    mocks.answer.mockReturnValue(Effect.promise(() => reply.promise));
+    await card.tap("Send to the helper");
+    const next = proposalItem({ id: "card-2" as never });
+    await card.show(next);
+    expect(card.button("Send to the helper").disabled).toBe(true);
+    await card.release("Send to the helper");
+    expect(card.sent()).toHaveLength(1);
+    const saved = closedAs("change", "Keep this.");
+    await card.publish(saved, next);
+    expect(card.container.querySelector("textarea")!.value).toBe("");
+    await card.type("Keep this.");
+    await act(async () => reply.resolve({ items: [saved] }));
+    expect(card.container.querySelector("textarea")!.value).toBe("Keep this.");
+    expect(card.button("Send to the helper").disabled).toBe(false);
+  });
+
+  it("does not offer saved words again after a lost reply, but keeps an identical new draft", async () => {
+    using card = await setup(proposalItem(), {}, { words: "Keep this." });
+    const saved = { ...closedAs("change", "Keep this."), steerStatus: "sent" as const };
+    const next = proposalItem({
+      id: "card-2" as never,
+      createdAt: "2026-12-29T01:00:00.000Z" as never,
+    });
+    const discarded = { ...next, status: "dismissed" as const, chosenOptionId: "discard" };
+    await card.publish(saved, discarded);
+    await card.show(discarded);
+    expect(card.text()).not.toContain("The helper did not get your words");
+    await card.publish(saved, next);
+    await card.show(next);
+    expect(card.button("Send to the helper").disabled).toBe(true);
+    await card.type("Keep this.");
+    await card.publish(saved, discarded);
+    expect(card.text()).toContain("The helper did not get your words:Keep this.");
+  });
+
+  const failed = {
+    ...closedAs("change", "Shorter."),
+    steerStatus: "failed" as const,
+    steerError: "Helper stopped.",
+  };
+  it("retries only the recorded delivery once and keeps a separate draft", async () => {
+    using card = await setup(failed, {}, { words: "Another draft." });
+    expect(card.text()).toContain("The helper did not get your words.");
+    expect(card.text()).toContain("Shorter.");
+    expect(card.text()).toContain("Helper stopped.");
+    expect(card.text()).not.toContain("makes a new proposal");
+    const reply = Promise.withResolvers<unknown>();
+    mocks.retry.mockReturnValue(Effect.promise(() => reply.promise));
+    await card.tap(RETRY);
+    await card.release(RETRY);
+    expect(mocks.retry).toHaveBeenCalledOnce();
+    expect(mocks.retry.mock.calls[0]![1]).toEqual({
+      environmentId: ENV,
+      input: { targetKind: "needs_you", id: failed.id },
+    });
+    await act(async () =>
+      reply.resolve({
+        targetKind: "needs_you",
+        item: { ...failed, steerStatus: "sent", steerError: null },
+      }),
+    );
+    expect(card.sent()).toEqual([]);
+    expect(card.text()).toContain("The helper makes a new proposal.");
+    expect(card.text()).not.toContain(RETRY);
+    expect(card.work().words).toBe("Another draft.");
+  });
+
+  it("keeps the saved words after another failed delivery and a refused retry", async () => {
+    using card = await setup(failed);
+    mocks.retry.mockReturnValueOnce(
+      Effect.succeed({
+        targetKind: "needs_you",
+        item: { ...failed, updatedAt: "2026-12-29T01:00:00.000Z", steerError: "Helper busy." },
+      }),
+    );
+    await card.tap(RETRY);
+    expect(card.text()).toContain("Helper busy.");
+    expect(card.text()).toContain("Shorter.");
+    expect(card.button(RETRY).disabled).toBe(false);
+    mocks.retry.mockReturnValueOnce(
+      Effect.fail(new CoordinatorQueueValidationError({ field: "id", reason: "Try later." })),
+    );
+    await card.tap(RETRY);
+    expect(card.text()).toContain("Try later.");
+    expect(card.text()).toContain("Shorter.");
+    expect(card.button(RETRY).disabled).toBe(false);
+    expect(card.sent()).toEqual([]);
+    await card.publish({ ...failed, steerStatus: "sent", steerError: null });
+    expect(card.text()).not.toContain("Try later.");
+    expect(card.text()).not.toContain(RETRY);
+  });
+
+  it("checks a lost retry without repeating it", async () => {
+    using card = await setup(failed);
+    mocks.retry.mockReturnValue(LOST);
+    mocks.follow.mockImplementation(
+      (_registry: unknown, { until }: { until: (snapshot: CoordinatorQueueSnapshot) => boolean }) =>
+        Effect.sync(
+          () => void until(card.snapshotOf({ ...failed, steerStatus: "sent", steerError: null })),
+        ),
+    );
+    await card.tap(RETRY);
+    expect(mocks.retry).toHaveBeenCalledOnce();
+    expect(card.text()).not.toContain(RETRY);
+    expect(card.text()).toContain("Shorter.");
+  });
+
+  it("shows a failed reply ahead of the pending snapshot and gates retry by connection and permission", async () => {
+    using card = await setup(proposalItem(), {}, { words: "Shorter." });
+    mocks.answer.mockReturnValue(saves(failed));
+    await card.tap("Send to the helper");
+    await card.publish({ ...failed, steerStatus: "pending", steerError: null });
+    expect(card.button(RETRY).disabled).toBe(false);
+    await card.connect(null);
+    expect(card.button(RETRY).disabled).toBe(true);
+    await card.release(RETRY);
+    expect(mocks.retry).not.toHaveBeenCalled();
+  });
+
+  it("disables delivery on a read-only connection", async () => {
+    using card = await setup(failed, {}, { canAnswer: false });
+    expect(card.button(RETRY).disabled).toBe(true);
+    expect(card.text()).toContain("Shorter.");
+  });
+
+  it("does not promise a new proposal before delivery", async () => {
+    using card = await setup({ ...failed, steerStatus: "pending", steerError: null });
+    expect(card.text()).toContain("Sending your words to the helper.");
+    expect(card.text()).not.toContain("makes a new proposal");
+    expect(card.text()).not.toContain(RETRY);
+  });
+
   it("discards at once", async () => {
     using card = await setup();
     mocks.answer.mockReturnValue(saves(closedAs("discard")));
@@ -606,6 +825,7 @@ describe("ConstitutionProposalCard", () => {
       using card = await readFirst();
       card.scrollTo.mockClear();
       await card.publish(second());
+      await card.tap(NEWER);
       expect(card.scrollTo).toHaveBeenCalledExactlyOnceWith({ y: 0, animated: false });
       expect(card.button(APPLY).disabled).toBe(true);
     });
@@ -614,6 +834,7 @@ describe("ConstitutionProposalCard", () => {
       using card = await readFirst();
       const oldMarker = mocks.marker!;
       await card.publish(second());
+      await card.tap(NEWER);
       await card.scroll(650, 900);
       await act(async () => oldMarker({ nativeEvent: { layout: { y: 200, height: 0 } } }));
       expect(card.button(APPLY).disabled).toBe(true);
@@ -645,6 +866,7 @@ describe("ConstitutionProposalCard", () => {
       using card = await setup(proposalItem(), { maxHeight: 400 });
       await card.measure(250, 900);
       await card.publish(second());
+      await card.tap(NEWER);
       await card.scroll(650, 900);
       await card.measure(250, 900);
       expect(card.button(APPLY).disabled).toBe(true);
@@ -654,6 +876,7 @@ describe("ConstitutionProposalCard", () => {
       using card = await readFirst();
       await card.scroll(640, 900, "onScrollBeginDrag");
       await card.publish(second());
+      await card.tap(NEWER);
       await card.measure(250, 900);
       // The card goes to its start, and the finger pulls it back to the end.
       await card.scroll(0, 900);
@@ -670,6 +893,7 @@ describe("ConstitutionProposalCard", () => {
       using card = await readFirst();
       await card.press(APPLY);
       await card.publish(second());
+      await card.tap(NEWER);
       await card.measure(250, 200);
       card.wait(MERGE_ACTION_SETTLE_MS * 4);
       await card.press("Discard");
@@ -682,6 +906,7 @@ describe("ConstitutionProposalCard", () => {
       // The finger slides off the button, so no release comes.
       await card.press(APPLY);
       await card.publish(second());
+      await card.tap(NEWER);
       card.wait(MERGE_ACTION_SETTLE_MS * 4);
       mocks.answer.mockReturnValue(saves(closedAs("discard")));
       await card.release("Discard");
@@ -691,6 +916,7 @@ describe("ConstitutionProposalCard", () => {
     it("needs no scroll when all lines fit", async () => {
       using card = await readFirst();
       await card.publish(second());
+      await card.tap(NEWER);
       await card.measure(250, 200);
       expect(card.button(APPLY).disabled).toBe(false);
     });
@@ -703,6 +929,7 @@ describe("ConstitutionProposalCard", () => {
       mocks.answer.mockReturnValue(saves(closedAs("apply")));
       await card.press(label);
       await card.publish(second());
+      await card.tap(NEWER);
       // Everything else allows the tap: the lines fit, and the pause after a change is over.
       await card.measure(250, 200);
       card.wait(MERGE_ACTION_SETTLE_MS * 4);
@@ -718,6 +945,7 @@ describe("ConstitutionProposalCard", () => {
       using card = await setup(proposalItem(), {}, { words: "Shorter, please." });
       await card.press("Send to the helper");
       await card.publish(second());
+      await card.tap(NEWER);
       card.wait(MERGE_ACTION_SETTLE_MS * 4);
       await card.release("Send to the helper");
       expect(card.sent()).toEqual([]);
@@ -760,6 +988,7 @@ describe("ConstitutionProposalCard", () => {
       expect(card.labels()).toEqual(before);
       expect(card.text()).not.toContain("too long to compare");
       await card.publish(proposalItem({ revision: 2 as never }));
+      await card.tap(NEWER);
       expect(card.text()).toContain("too long to compare");
     } finally {
       clock.mockRestore();

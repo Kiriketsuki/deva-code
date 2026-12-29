@@ -161,16 +161,18 @@ const make = Effect.gen(function* () {
   // so restarting does not trigger another scan before the six-hour interval.
   // Versioned: a stamp from before passes purged deleted threads must not delay the first purge.
   const compactedAtPath = path.join(path.dirname(config.dbPath), "compacted-at-v2");
-  const compact = Effect.gen(function* () {
+  const makePacer = Effect.gen(function* () {
     let sliceStarted = yield* Clock.monotonicTimeNanos;
-    const betweenPages = Effect.gen(function* () {
+    return Effect.gen(function* () {
       const elapsed = (yield* Clock.monotonicTimeNanos) - sliceStarted;
       if (elapsed < 25_000_000n) return;
       // Keep background maintenance at 10% duty, including pages that exceed the budget.
       yield* Effect.sleep((Number(elapsed) / 1_000_000) * 9);
       sliceStarted = yield* Clock.monotonicTimeNanos;
     });
-    const result = yield* maintenance.pruneEventStore(betweenPages);
+  });
+  const compact = Effect.gen(function* () {
+    const result = yield* maintenance.pruneEventStore(yield* makePacer);
     const completedAt = yield* Clock.currentTimeMillis;
     yield* fs.writeFileString(compactedAtPath, String(completedAt)).pipe(Effect.ignore);
     if (
@@ -202,6 +204,23 @@ const make = Effect.gen(function* () {
       Effect.andThen(
         compact.pipe(
           Effect.andThen(publishStatus),
+          Effect.repeat(Schedule.spaced(COMPACTION_INTERVAL)),
+        ),
+      ),
+    ),
+  );
+  // Starts soon after every start: the first pass over a large database outlasts many of them, and
+  // its saved position makes a repeated pass short.
+  yield* forkParked(
+    Effect.sleep("1 minute").pipe(
+      Effect.andThen(
+        Effect.flatMap(makePacer, maintenance.compressTurnItems).pipe(
+          Effect.flatMap((items) =>
+            items > 0 ? Effect.logInfo("Compressed old tool items", { items }) : Effect.void,
+          ),
+          Effect.catch((cause) =>
+            Effect.logWarning("Compression of old tool items failed", { cause }),
+          ),
           Effect.repeat(Schedule.spaced(COMPACTION_INTERVAL)),
         ),
       ),

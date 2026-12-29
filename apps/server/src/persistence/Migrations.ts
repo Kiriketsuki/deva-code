@@ -497,7 +497,8 @@ const migrationEntries = [
     () => import("./Migrations/175_GovernanceMergeApprovalDetails.ts"),
   ],
   [176, "ConstitutionProposals", () => import("./Migrations/176_ConstitutionProposals.ts")],
-  [177, "ChildResults", () => import("./Migrations/177_ChildResults.ts")],
+  [177, "CompressedTurnItems", () => import("./Migrations/177_CompressedTurnItems.ts")],
+  [178, "ChildResults", () => import("./Migrations/178_ChildResults.ts")],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);

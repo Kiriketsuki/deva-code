@@ -12,6 +12,7 @@ import { subscribeAppActive } from "../../lib/appState";
 import { useNowMinuteMs } from "../../lib/clock";
 import type { MessageResolver } from "../../i18n/messages";
 import * as Dialog from "../../components/ui/Dialog";
+import { showLocalRoleWarning } from "./draft-role-warning";
 import React, { useEffect, useEffectEvent, useRef, useState } from "react";
 
 import type {
@@ -642,26 +643,33 @@ export function NewTaskFlowProvider(
   const carryDraftContentTo = (
     project: EnvironmentProject,
     options?: Parameters<typeof retargetNewTaskDraft>[2],
-  ): string => {
+  ): string | null => {
     const target = { environmentId: project.environmentId, projectId: project.id };
     const current = readFlow().draftKey;
     if (current !== null && isNewTaskDraftKey(current)) {
-      retargetNewTaskDraft(
+      const result = retargetNewTaskDraft(
         current,
         { ...target, settings: serverConfigs.get(project.environmentId)?.settings },
         options,
       );
+      if (result === "local-role") {
+        showLocalRoleWarning(messages);
+        return null;
+      }
       return current;
     }
     return createNewTaskDraft(target);
   };
 
   const setProject = (project: EnvironmentProject) => {
+    const draftKey = carryDraftContentTo(project);
+    if (draftKey === null) return false;
     updateFlow({
-      draftKey: carryDraftContentTo(project),
+      draftKey,
       environmentId: project.environmentId,
       projectKey: scopedProjectKey(project.environmentId, project.id),
     });
+    return true;
   };
 
   const selectEnvironment = (environmentId: EnvironmentId) => {
@@ -676,6 +684,7 @@ export function NewTaskFlowProvider(
           keepWorktreeBase: true,
         })
       : readFlow().draftKey;
+    if (match && draftKey === null) return false;
     updateFlow({
       draftKey,
       environmentId,
@@ -685,7 +694,7 @@ export function NewTaskFlowProvider(
       match && draftKey !== null
         ? newWorktreeBase(getComposerDraftSnapshot(draftKey).workspaceSelection)
         : null;
-    if (!match || draftKey === null || base === null || match.workspaceRoot === "") return;
+    if (!match || draftKey === null || base === null || match.workspaceRoot === "") return true;
     // A base the destination lacks falls back to its default branch.
     void readRefExists(appAtomRegistry, vcsEnvironment.readRefs, {
       environmentId: match.environmentId,
@@ -705,6 +714,7 @@ export function NewTaskFlowProvider(
         workspaceSelection: { ...workspaceSelection, branch: null },
       });
     });
+    return true;
   };
 
   const openScratch = useAtomCommand(projectEnvironment.openScratch, { reportFailure: false });
@@ -718,10 +728,7 @@ export function NewTaskFlowProvider(
       setSwitchingToEnvironmentId(null);
       return true;
     }
-    if (!isScratchDraft) {
-      selectEnvironment(environmentId);
-      return true;
-    }
+    if (!isScratchDraft) return selectEnvironment(environmentId);
     const request = {};
     latestSwitchRef.current = request;
     setSwitchingToEnvironmentId(environmentId);
@@ -732,10 +739,7 @@ export function NewTaskFlowProvider(
     setSwitchingToEnvironmentId(null);
     // A project picked while this waited stands.
     if (readFlow().projectKey !== projectKey) return false;
-    if (result._tag === "Success") {
-      setProject(result.value);
-      return true;
-    }
+    if (result._tag === "Success") return setProject(result.value);
     if (!isAtomCommandInterrupted(result)) {
       const error = squashAtomCommandFailure(result);
       Dialog.alert(

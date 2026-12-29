@@ -412,9 +412,11 @@ export const make = Effect.gen(function* () {
 
   const hasChangedFiles = Effect.fn("ThreadSettlementServiceV2.hasChangedFiles")(function* (
     cwd: string,
+    requireRepository = false,
   ) {
     yield* git.invalidateStatus(cwd);
-    return (yield* git.localStatus({ cwd }, { includeBranchChanges: false })).hasWorkingTreeChanges;
+    const status = yield* git.localStatus({ cwd }, { includeBranchChanges: false });
+    return status.hasWorkingTreeChanges || (requireRepository && !status.isRepo);
   });
 
   /** True when a settle script could remove changed files, also after the last thread left. */
@@ -1030,19 +1032,19 @@ export const make = Effect.gen(function* () {
       if (heldIn !== undefined && heldIn !== worktreePath) return yield* dequeue;
       // A move drops the queued row in its own write; a waiting run still finds it in memory.
       if (!(yield* pendingSettleScripts.isPersisted(threadId))) return yield* dequeue;
+      const project = Option.getOrUndefined(yield* projectStore.getShell(queued.projectId));
+      if (
+        project === undefined ||
+        !settleProjectScript(resolveProjectScripts(yield* settingsService.getSettings, project))
+      ) {
+        return yield* dequeue;
+      }
       if (!(yield* fileSystem.exists(worktreePath))) {
         yield* dequeue;
-        // A settle script that tears something down would otherwise be skipped with no trace.
-        const project = Option.getOrUndefined(yield* projectStore.getShell(queued.projectId));
-        if (
-          project !== undefined &&
-          settleProjectScript(resolveProjectScripts(yield* settingsService.getSettings, project))
-        ) {
-          yield* Effect.logWarning(
-            "settle script skipped: the thread's worktree no longer exists",
-            { threadId, worktreePath },
-          );
-        }
+        yield* Effect.logWarning("settle script skipped: the thread's worktree no longer exists", {
+          threadId,
+          worktreePath,
+        });
         return;
       }
       // Recheck after worktree I/O; only live, settled threads may run scripts.
@@ -1070,11 +1072,28 @@ export const make = Effect.gen(function* () {
         heldSettleScripts.set(threadId, { worktreePath, settledAt: queuedAt });
         return;
       }
+      // A shell startup prompt can delay the write long after the terminal opens.
+      const canWriteCommand = Effect.gen(function* () {
+        if (!(yield* hasChangedFiles(worktreePath, true).pipe(Effect.orElseSucceed(() => true)))) {
+          return true;
+        }
+        yield* dequeue;
+        yield* Effect.logWarning(
+          "Skipped settle script because Git could not confirm a clean worktree",
+          {
+            threadId,
+            worktreePath,
+          },
+        );
+        return false;
+      });
+      if (!(yield* canWriteCommand)) return;
       const run = yield* projectScripts.runForThread({
         threadId,
         projectId: thread.projectId,
         worktreePath,
         trigger: "settle",
+        canWriteCommand,
         observeCompletion: {},
       });
       settleActionRunAt.set(threadId, settledAtMs);

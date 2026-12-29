@@ -233,6 +233,9 @@ describe("coordinatorQueues client-runtime state", () => {
         Effect.sync(() => reg.dispose()),
       );
 
+      const current = queues.currentSessionAtom(ENV_PRIMARY);
+      const stop = atoms.mount(current);
+      yield* Effect.addFinalizer(() => Effect.sync(stop));
       const globalResults = yield* Queue.unbounded<CoordinatorQueueSnapshot>();
       const globalAtom = queues.globalSnapshotAtom(ENV_PRIMARY);
       const unsubGlobal = atoms.subscribe(
@@ -311,6 +314,25 @@ describe("coordinatorQueues client-runtime state", () => {
       const restarted = yield* Queue.take(globalResults);
       expect(restarted.sequence).toBe(0);
       expect(restarted.counts.activeDecisions).toBe(2);
+      expect(atoms.get(current)?.has(restarted)).toBe(true);
+      expect(atoms.get(current)?.has(nextGlobal)).toBe(false);
+
+      // No server change or clock advance between reconnects.
+      const changes = yield* Queue.unbounded<Pick<WeakSet<object>, "has"> | null>();
+      const stopChanges = atoms.subscribe(current, (value) => Queue.offerUnsafe(changes, value));
+      yield* Effect.addFinalizer(() => Effect.sync(stopChanges));
+      for (let i = 0; i < 3; i++) {
+        yield* SubscriptionRef.set(sessionRef, Option.none());
+        expect(yield* Queue.take(changes)).toBeNull();
+        const cached = atoms.get(globalAtom);
+        yield* SubscriptionRef.set(sessionRef, Option.some(makeSession()));
+        const next = yield* Queue.take(changes);
+        if (!AsyncResult.isSuccess(cached)) throw new Error("Missing saved list");
+        expect(next?.has(cached.value)).toBe(false);
+        yield* PubSub.publish(globalPubSub, { ...restarted });
+        const fresh = yield* Queue.take(globalResults);
+        expect(atoms.get(current)?.has(fresh)).toBe(true);
+      }
     }),
   );
 

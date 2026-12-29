@@ -19,7 +19,6 @@ export function makeRawThreadShell(
   return {
     id,
     projectId: ProjectId.make("project-test"),
-    title: "Thread",
     providerInstanceId,
     modelSelection: { instanceId: providerInstanceId, model: "gpt-5.4" },
     runtimeMode: "full-access",
@@ -47,6 +46,7 @@ export function makeRawThreadShell(
     settledAt: null,
     deletedAt: null,
     ...input,
+    title: input.title ?? "Thread",
   };
 }
 

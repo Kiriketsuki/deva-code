@@ -987,20 +987,18 @@ function stableMessageId(input: {
 /**
  * The route the event bus arms for this send. A task owns its run. Otherwise only the
  * target's resolved parent gets a notice, which the bus reads from the stored message.
- * The bus leaves a thread's first run to the launch's `notifyOnCompletion`.
+ * A local hierarchy child reports even its first run when a send starts the thread.
  */
 function sendCompletionNotice(
   sender: { readonly id: ThreadId } | undefined,
   target: Parameters<typeof resolveParentThreadId>[0] &
     Parameters<typeof isProviderNativeSubagentThread>[0],
-  run: Pick<OrchestrationV2Run, "delegatedTaskId" | "ordinal" | "userMessageId">,
-  messageId: MessageId,
+  run: Pick<OrchestrationV2Run, "delegatedTaskId">,
   notifyOnCompletion: boolean | undefined,
 ): NonNullable<OrchestratorMcpThreadSendResult["completionNotice"]> {
   if (run.delegatedTaskId !== undefined) return "task";
   if (notifyOnCompletion === false) return "none";
   return sender !== undefined &&
-    !(run.ordinal === 1 && run.userMessageId === messageId) &&
     !isProviderNativeSubagentThread(target) &&
     resolveParentThreadId(target) === sender.id
     ? "event"
@@ -4562,7 +4560,6 @@ const make = Effect.gen(function* () {
           parent?.thread,
           target.thread,
           result.run,
-          messageId,
           input.notifyOnCompletion,
         ),
       } satisfies OrchestratorMcpThreadSendResult;

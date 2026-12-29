@@ -20,6 +20,7 @@ import type {
   RunId,
   ThreadId,
 } from "@deva/contracts";
+import { singleLineThreadTitle } from "@deva/shared/environmentTemplates";
 import * as DateTime from "effect/DateTime";
 import { mSource, msg, type Msg } from "gt-i18n";
 import type { M } from "gt-i18n";
@@ -342,6 +343,7 @@ export function presentThreadShell(
   thread: OrchestrationV2ThreadShell,
   pendingSubagentRequest: PendingSubagentRequest | null = null,
 ): EnvironmentThreadShell {
+  const title = singleLineThreadTitle(thread.title);
   const updatedAt = iso(thread.updatedAt);
   const latestRun =
     thread.latestRunId === null
@@ -382,8 +384,8 @@ export function presentThreadShell(
     projectId: thread.projectId,
     title:
       thread.lineage.relationshipToParent === "subagent"
-        ? formatSubagentDisplayTitle(thread.title)
-        : thread.title,
+        ? formatSubagentDisplayTitle(title)
+        : title,
     providerInstanceId: thread.providerInstanceId,
     modelSelection: thread.modelSelection,
     runtimeMode: thread.runtimeMode,

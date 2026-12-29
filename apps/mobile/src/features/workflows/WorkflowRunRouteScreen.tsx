@@ -29,6 +29,7 @@ import { ScreenScrollView } from "../../components/ui/ScreenScrollView";
 import { cn } from "../../lib/cn";
 import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
 import { useEnvironmentQuery } from "../../state/query";
+import { openItemTargets } from "../../state/coordinatorQueues";
 import { serverEnvironment } from "../../state/server";
 import { useEnvironmentSessionId } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -425,10 +426,16 @@ export function WorkflowRunRouteScreen({ route }: StaticScreenProps<WorkflowRunP
       : withWorkflowRun(live.data, unlisted.data);
   const gt = useGT();
   const navigation = useNavigation();
+  const steps = useAtomValue(openItemTargets.steps);
   const groups =
     snapshot === null
       ? null
-      : groupWorkflowRuns(snapshot.workflows, snapshot.runs, snapshot.questions);
+      : groupWorkflowRuns(
+          snapshot.workflows,
+          snapshot.runs,
+          snapshot.questions,
+          steps.get(environmentId),
+        );
   const node =
     groups === null
       ? undefined

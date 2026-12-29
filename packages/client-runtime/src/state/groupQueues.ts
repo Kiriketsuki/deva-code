@@ -1,10 +1,15 @@
-import { isListedThreadLineage, type ScopedThreadRef, type ThreadId } from "@deva/contracts";
+import {
+  isListedThreadLineage,
+  type EnvironmentId,
+  type ScopedThreadRef,
+  type ThreadId,
+} from "@deva/contracts";
 import { copySorted } from "@deva/shared/Array";
 import { DateTime } from "effect";
 import { Atom } from "effect/reactivity";
 
 import { deadlineStore } from "../clock.ts";
-import { scopeThreadRef } from "../environment/scoped.ts";
+import { parseScopedThreadKey, scopedThreadKey, scopeThreadRef } from "../environment/scoped.ts";
 import {
   aggregateCoordinatorQueueCounts,
   type CoordinatorQueuesAggregateCounts,
@@ -41,14 +46,55 @@ export interface ThreadGroupIndex {
 const keyOf = (thread: Pick<EnvironmentThreadShell, "environmentId" | "id">) =>
   threadKey(scopeThreadRef(thread.environmentId, thread.id));
 
-// A snoozed thread counts. Its shelf can be closed, and no other heading shows its question.
-const isCounted = (thread: EnvironmentThreadShell) =>
-  thread.archivedAt === null && thread.settledOverride !== "settled";
+/** Follow only open items. A side chat has a listed ancestor, a workflow step has a run. */
+export function createOpenItemTargets(
+  openKeys: Atom.Atom<ReadonlySet<string>>,
+  shell: (ref: ScopedThreadRef) => Atom.Atom<EnvironmentThreadShell | null>,
+) {
+  const targets = Atom.make((get) => {
+    const rows = new Set<string>();
+    const steps = new Map<EnvironmentId, Map<string, Set<string>>>();
+    const lookup = (ref: ScopedThreadRef) => get(shell(ref)) ?? undefined;
+    for (const key of get(openKeys)) {
+      const ref = parseScopedThreadKey(key);
+      if (!ref) continue;
+      const owner = resolveListedAncestorThreadRef(ref, lookup);
+      const thread = lookup(owner);
+      if (!thread || thread.archivedAt !== null) continue;
+      const origin = thread.workflowRun;
+      if (thread.lineage.workflowStep && origin) {
+        const runs = steps.get(origin.environmentId) ?? new Map<string, Set<string>>();
+        const names = runs.get(origin.runId) ?? new Set<string>();
+        names.add(origin.step);
+        runs.set(origin.runId, names);
+        steps.set(origin.environmentId, runs);
+      } else if (isListedThreadLineage(thread.lineage)) {
+        rows.add(scopedThreadKey(owner));
+      }
+    }
+    return { rows, steps };
+  });
+  return {
+    rows: Atom.make((get): ReadonlySet<string> => get(targets).rows).pipe(
+      Atom.withEquality<ReadonlySet<string>>(
+        (a, b) => a.size === b.size && [...a].every((key) => b.has(key)),
+      ),
+    ),
+    steps: Atom.make((get) => get(targets).steps),
+  };
+}
 
 /** The rows of the list outside Settled, in list order. Equal inputs in any order give one order. */
-function listOrder(rows: ReadonlyArray<EnvironmentThreadShell>) {
+function listOrder(
+  rows: ReadonlyArray<EnvironmentThreadShell>,
+  openItemRows?: ReadonlySet<string>,
+) {
   const sorted = copySorted(rows, (left, right) => keyOf(left).localeCompare(keyOf(right)));
-  return partitionThreadList({ threads: sorted, now: DateTime.formatIso(DateTime.nowUnsafe()) });
+  return partitionThreadList({
+    threads: sorted,
+    openItemRows,
+    now: DateTime.formatIso(DateTime.nowUnsafe()),
+  });
 }
 
 type ParentLinks = ReadonlyMap<string, string | null | undefined>;
@@ -69,7 +115,13 @@ function parentLinks(threads: ReadonlyArray<EnvironmentThreadShell>): ParentLink
  */
 export function resolveThreadGroupIndex(
   threads: ReadonlyArray<EnvironmentThreadShell>,
+  openItemRows?: ReadonlySet<string>,
 ): ThreadGroupIndex {
+  // A snoozed thread counts even when its shelf is closed.
+  const isCounted = (thread: EnvironmentThreadShell) =>
+    thread.archivedAt === null &&
+    (thread.settledOverride !== "settled" ||
+      openItemRows?.has(scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id))) === true);
   const threadByKey = new Map(threads.map((thread) => [keyOf(thread), thread] as const));
   const findThread = (ref: ScopedThreadRef) => threadByKey.get(threadKey(ref));
   const listedAncestorKey = (thread: EnvironmentThreadShell) =>
@@ -98,6 +150,7 @@ export function resolveThreadGroupIndex(
 
   const list = listOrder(
     listed.filter((thread) => isCounted(thread) && !movedCopies.has(keyOf(thread))),
+    openItemRows,
   );
   const rows = [...list.pinnedThreads, ...list.activeThreads, ...list.snoozedThreads];
   // A settled or archived thread can hold an old parent. It speaks only for a group with no row.
@@ -183,13 +236,15 @@ function membershipsEqual(left: ThreadGroupMembership, right: ThreadGroupMembers
 
 /** `snapshotsAtom` is the list that Home counts, so a host that Home leaves out is left out here. */
 export function createGroupQueueAtoms(input: {
+  readonly openItemRowsAtom?: Atom.Atom<ReadonlySet<string>>;
   readonly threadShellsAtom: Atom.Atom<ReadonlyArray<EnvironmentThreadShell>>;
   readonly snapshotsAtom: Atom.Atom<ReadonlyArray<CoordinatorQueuesEnvironmentSnapshot>>;
 }) {
   // Equal memberships keep their identity, so a thread update that moves no thread stops here.
   const indexAtom = Atom.make((get) => {
     const threads = get(input.threadShellsAtom);
-    let index = resolveThreadGroupIndex(threads);
+    const openItemRows = input.openItemRowsAtom && get(input.openItemRowsAtom);
+    let index = resolveThreadGroupIndex(threads, openItemRows);
     // Share the list's wake timer even when no shell changes at the deadline.
     while (index.nextSnoozeWakeAt !== null) {
       const deadline = index.nextSnoozeWakeAt;
@@ -197,7 +252,7 @@ export function createGroupQueueAtoms(input: {
       get.addFinalizer(wake.subscribe(() => get.refreshSelf()));
       if (!wake.getSnapshot()) break;
       // The deadline passed while we built the tree. Find the next one.
-      index = resolveThreadGroupIndex(threads);
+      index = resolveThreadGroupIndex(threads, openItemRows);
       if (index.nextSnoozeWakeAt === deadline) {
         // A clock rollback can leave another subscriber holding a passed deadline.
         // Retry at wall time so this wake and later ones still update the tree.
@@ -242,5 +297,10 @@ export function createGroupQueueAtoms(input: {
     ),
   );
 
-  return { membershipAtom, countsAtom, groupNameAtom };
+  return {
+    membershipAtom,
+    countsAtom,
+    groupNameAtom,
+    openItemRowsAtom: input.openItemRowsAtom ?? Atom.make((): ReadonlySet<string> => new Set()),
+  };
 }

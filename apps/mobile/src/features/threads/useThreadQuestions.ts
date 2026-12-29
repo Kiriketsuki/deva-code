@@ -1,3 +1,4 @@
+import { EnvironmentRpcUnavailableError } from "@deva/client-runtime/rpc";
 import { openThreadQuestions } from "@deva/client-runtime/state/coordinator-queues";
 import { isCoordinatorQueueConflictError } from "@deva/client-runtime/state/coordinator-queue-items";
 import { openNormalThreadQuestions } from "@deva/client-runtime/state/merge-approval-card";
@@ -20,12 +21,14 @@ import type {
   ScopedThreadRef,
 } from "@deva/contracts";
 import { useAtom, useAtomValue } from "@effect/atom-react";
+import * as Schema from "effect/Schema";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { useMessages } from "gt-react-native";
 import { useEffect, useState } from "react";
 
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import { coordinatorQueuesEnvironment as queues } from "../../state/coordinatorQueues";
+import { isFreshResult, type QueueSession } from "../../state/queueView";
 import { queueItemKey } from "@deva/client-runtime/state/queue-items-in-flight";
 import { useAtomCommand } from "../../state/use-atom-command";
 import {
@@ -43,6 +46,7 @@ import {
   type QuestionDrafts,
 } from "./threadQuestions";
 
+const isUnavailable = Schema.is(EnvironmentRpcUnavailableError);
 type ItemId = CoordinatorNeedsYouItem["id"];
 type Receipt = Pick<CoordinatorNeedsYouItem, "id" | "steerStatus" | "steerDelivery"> & {
   readonly at: number;
@@ -67,6 +71,7 @@ interface Notice {
   readonly itemIds: readonly ItemId[];
   /** The list also shows it in a toast, and the toast speaks. */
   readonly toasted: boolean;
+  readonly failedConnection?: QueueSession;
 }
 // The result can arrive while no card is mounted.
 const noticeByThread = Atom.family((_key: string) =>
@@ -83,11 +88,13 @@ export function useThreadQuestions({
   threadId,
   requestId: request,
   item: given,
+  offline: sourceOffline,
   onAnswered,
   onClosed,
 }: ScopedThreadRef & {
   requestId?: CoordinatorNeedsYouItem["id"];
   item?: CoordinatorNeedsYouItem;
+  offline?: boolean;
   onAnswered?: (item: CoordinatorNeedsYouItem) => void;
   onClosed?: (message: string, tone?: "danger") => void;
 }) {
@@ -96,6 +103,9 @@ export function useThreadQuestions({
   const threadKey = scopedThreadKey(environmentId, threadId);
   const key = requestId ? JSON.stringify([threadKey, requestId]) : threadKey;
   const snapshot = useAtomValue(given ? NO_QUERY : queues.globalSnapshotAtom(environmentId));
+  const session = useAtomValue(queues.currentSessionAtom(environmentId));
+  const offline =
+    sourceOffline === true || (given ? session === null : !isFreshResult(snapshot, session));
   const needsYou = given
     ? [given]
     : AsyncResult.isSuccess(snapshot)
@@ -167,7 +177,12 @@ export function useThreadQuestions({
   const retry = useAtomCommand(queues.retrySteer);
 
   const run = useRunQueueItemCommand(environmentId, threadId);
-  const [notice, setNotice] = useAtom(noticeByThread(key));
+  const [storedNotice, setNotice] = useAtom(noticeByThread(key));
+  const notice =
+    storedNotice?.failedConnection !== undefined &&
+    (offline || storedNotice.failedConnection !== session)
+      ? null
+      : storedNotice;
   const noticeOnPage = notice?.itemIds.some((id) => pages.some(({ item }) => item.id === id));
   // oxlint-disable-next-line deva/no-unreasoned-state-sync -- expires on a timer the result of an item that left the card
   useEffect(() => {
@@ -186,17 +201,31 @@ export function useThreadQuestions({
     itemIds: readonly ItemId[],
     /** The item can leave the list, so the list must say it too. */
     closed: boolean,
+    failedConnection?: QueueSession,
   ) => {
     const toasted = closed && onClosed !== undefined;
-    setNotice({ at: Date.now(), text, tone, itemIds, toasted });
+    setNotice({
+      at: Date.now(),
+      text,
+      tone,
+      itemIds,
+      toasted,
+      ...(failedConnection !== undefined && { failedConnection }),
+    });
     if (toasted) onClosed(text, ...(tone === "danger" ? [tone] : []));
   };
   const fail = (
     result: Extract<AtomCommandResult<unknown, unknown>, { _tag: "Failure" }>,
     itemIds: readonly ItemId[],
   ) => {
-    const closed = isCoordinatorQueueConflictError(squashAtomCommandFailure(result));
-    tell(atomCommandFailureMessage(result, m), "danger", itemIds, closed);
+    const error = squashAtomCommandFailure(result);
+    tell(
+      atomCommandFailureMessage(result, m),
+      "danger",
+      itemIds,
+      isCoordinatorQueueConflictError(error),
+      isUnavailable(error) ? session : undefined,
+    );
   };
   /** Shows the delivery to the agent. A newer state of an item takes the place of the old one. */
   const showDelivery = (item: CoordinatorNeedsYouItem) => {
@@ -248,6 +277,7 @@ export function useThreadQuestions({
   };
 
   const submit = async (action: QueueItemAction) => {
+    if (offline) return;
     if (action === "dismiss" && page && canDismiss) {
       const { id } = page.item;
       const answered = await perform(
@@ -297,9 +327,10 @@ export function useThreadQuestions({
     /** The command runs for the question on screen, so its own button shows it. */
     signOnPage: page !== undefined && command !== null && command === pageCommand,
     receipt,
+    offline,
     editable: canSend && !locked,
-    canSend: canSend && !locked && !sendLocked && ready.length > 0 && items !== null,
-    canDismiss: canDismiss && !locked,
-    canRetry: canRetry && !locked && !retryLocked,
+    canSend: !offline && canSend && !locked && !sendLocked && ready.length > 0 && items !== null,
+    canDismiss: !offline && canDismiss && !locked,
+    canRetry: !offline && canRetry && !locked && !retryLocked,
   };
 }

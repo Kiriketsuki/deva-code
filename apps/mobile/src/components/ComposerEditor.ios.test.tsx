@@ -31,6 +31,7 @@ const native = vi.hoisted(() => ({
   resetGeneration: 0,
   pasteEventCount: 0,
   mounts: 0,
+  read: vi.fn<() => Promise<void>>(),
   props: null as NativeProps | null,
   deliver: null as ((event: NativeEvent) => void) | null,
 }));
@@ -41,15 +42,23 @@ function NativeView({ ref, ...props }: NativeProps) {
     Object.assign(native, { text: "", eventCount: 0, resetGeneration: 0, pasteEventCount: 0 });
     native.mounts += 1;
   }, []);
-  useImperativeHandle(ref, () => ({
-    readState: async () => ({
-      value: native.text,
-      selection: { start: native.text.length, end: native.text.length },
-      eventCount: native.eventCount,
-      resetGeneration: native.resetGeneration,
-      pasteEventCount: native.pasteEventCount,
+  // A native view keeps its identity when a change event re-renders the composer.
+  useImperativeHandle(
+    ref,
+    () => ({
+      readState: async () => {
+        await native.read();
+        return {
+          value: native.text,
+          selection: { start: native.text.length, end: native.text.length },
+          eventCount: native.eventCount,
+          resetGeneration: native.resetGeneration,
+          pasteEventCount: native.pasteEventCount,
+        };
+      },
     }),
-  }));
+    [],
+  );
   useLayoutEffect(() => {
     propsRef.current = props;
     native.props = props;
@@ -109,7 +118,9 @@ vi.mock("expo-file-system", () => ({
   },
   File: class {
     exists = false;
+    create() {}
     write() {}
+    moveSync() {}
   },
   Paths: { document: { uri: "file:///documents" } },
 }));
@@ -243,6 +254,7 @@ it("keeps a pending event from the previous native editor out of the selected dr
 
 async function renderFlushableComposer() {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  native.read.mockReset();
   const editor = createRef<ComposerEditorHandle>();
   const root = createRoot(document.createElement("div"));
   await act(async () =>
@@ -273,12 +285,103 @@ it("sends the autocorrection the Send tap accepted, and its late event cannot re
   expect(getComposerDraftSnapshot(DRAFT_KEY).text).toBe("");
 });
 
+it("accepts an autocorrection that reaches the draft during the first Send read", async () => {
+  await using screen = await renderFlushableComposer();
+  await act(async () => emit("Hello wrold"));
+  const text = getComposerDraftSnapshot(DRAFT_KEY).text;
+  const check = {
+    text,
+    isCurrent: () => getComposerDraftSnapshot(DRAFT_KEY).text === text,
+    onFailure: vi.fn(),
+  };
+  native.read.mockImplementationOnce(async () => {
+    native.deliver!(pend("Hello world"));
+  });
+  await act(async () => {
+    expect(await screen.editor.current!.flushPendingInput(check)).toBe(true);
+  });
+  expect(native.read).toHaveBeenCalledTimes(1);
+  expect(check.onFailure).not.toHaveBeenCalled();
+  expect(getComposerDraftSnapshot(DRAFT_KEY).text).toBe("Hello world");
+});
+
+it("retries one failed read of the same draft before allowing submission", async () => {
+  await using screen = await renderFlushableComposer();
+  await act(async () => emit("draft"));
+  const check = { text: "draft", isCurrent: () => true, onFailure: vi.fn() };
+  native.read.mockRejectedValueOnce(new Error("unavailable"));
+  await act(async () => {
+    expect(await screen.editor.current!.flushPendingInput(check)).toBe(true);
+  });
+  expect(native.read).toHaveBeenCalledTimes(2);
+  expect(check.onFailure).not.toHaveBeenCalled();
+  expect(getComposerDraftSnapshot(DRAFT_KEY).text).toBe("draft");
+});
+
+it("does not retry in a different draft", async () => {
+  await using screen = await renderFlushableComposer();
+  await act(async () => emit("draft"));
+  const check = { text: "draft", isCurrent: () => false, onFailure: vi.fn() };
+  native.read.mockRejectedValueOnce(new Error("unavailable"));
+  expect(await screen.editor.current!.flushPendingInput(check)).toBe(false);
+  expect(native.read).toHaveBeenCalledTimes(1);
+  expect(check.onFailure).toHaveBeenCalledWith("draft-changed");
+});
+
+it("reports a persistent read failure and keeps the text for a manual send", async () => {
+  await using screen = await renderFlushableComposer();
+  await act(async () => emit("draft"));
+  const check = { text: "draft", isCurrent: () => true, onFailure: vi.fn() };
+  native.read.mockRejectedValue(new Error("unavailable"));
+  expect(await screen.editor.current!.flushPendingInput(check)).toBe(false);
+  expect(native.read).toHaveBeenCalledTimes(2);
+  expect(check.onFailure).toHaveBeenCalledWith("read-failed");
+  expect(getComposerDraftSnapshot(DRAFT_KEY).text).toBe("draft");
+  native.read.mockReset();
+  expect(await screen.editor.current!.flushPendingInput(check)).toBe(true);
+});
+
+it("does not submit a new edit that arrives during the retry", async () => {
+  await using screen = await renderFlushableComposer();
+  await act(async () => emit("draft"));
+  const check = { text: "draft", isCurrent: () => true, onFailure: vi.fn() };
+  native.read.mockRejectedValueOnce(new Error("unavailable")).mockImplementationOnce(async () => {
+    pend("draft plus more");
+  });
+  expect(await screen.editor.current!.flushPendingInput(check)).toBe(false);
+  expect(check.onFailure).toHaveBeenCalledWith("draft-changed");
+  expect(native.text).toBe("draft plus more");
+  await act(async () => screen.editor.current!.flushPendingInput());
+  expect(getComposerDraftSnapshot(DRAFT_KEY).text).toBe("draft plus more");
+});
+
+it("ignores a late read after a timeout and leaves the next draft intact", async () => {
+  await using screen = await renderFlushableComposer();
+  await act(async () => emit("draft"));
+  const check = { text: "draft", isCurrent: () => true, onFailure: vi.fn() };
+  const late = Promise.withResolvers<void>();
+  native.read.mockReturnValueOnce(late.promise);
+  vi.useFakeTimers();
+  using _clock = { [Symbol.dispose]: () => vi.useRealTimers() };
+  const result = screen.editor.current!.flushPendingInput(check);
+  await vi.runAllTimersAsync();
+  expect(check.onFailure).toHaveBeenCalledWith("timeout");
+  expect(await result).toBe(false);
+  expect(native.read).toHaveBeenCalledTimes(1);
+  await act(async () => emit("next draft"));
+  await act(async () => late.resolve());
+  expect(getComposerDraftSnapshot(DRAFT_KEY).text).toBe("next draft");
+});
+
 it("holds submission when a native paste has not reached the draft", async () => {
   await using screen = await renderFlushableComposer();
   await act(async () => emit("draft"));
   native.pasteEventCount = pend("draft").eventCount;
   await act(async () => {
-    expect(await screen.editor.current!.flushPendingInput()).toBe(false);
+    const check = { text: "draft", isCurrent: () => true, onFailure: vi.fn() };
+    expect(await screen.editor.current!.flushPendingInput(check)).toBe(false);
+    expect(check.onFailure).toHaveBeenCalledWith("paste-pending");
+    expect(native.read).toHaveBeenCalledTimes(1);
   });
   await act(async () => emit("draft with context"));
   await act(async () => {

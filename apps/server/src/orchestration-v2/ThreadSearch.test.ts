@@ -162,6 +162,7 @@ const message = (
   text: string,
   options: {
     readonly minute?: number;
+    readonly creationSource?: "server" | "web";
     readonly streaming?: boolean;
     readonly createdBy?: "user" | "agent";
     readonly runId?: RunId;
@@ -175,7 +176,7 @@ const message = (
   occurredAt: at(options.minute ?? 1),
   payload: {
     createdBy: options.createdBy ?? (role === "user" ? "user" : "agent"),
-    creationSource: role === "user" ? "web" : "provider",
+    creationSource: options.creationSource ?? (role === "user" ? "web" : "provider"),
     ...(options.scheduledTaskId === undefined
       ? {}
       : { scheduledTaskId: ScheduledTaskId.make(options.scheduledTaskId) }),
@@ -655,6 +656,46 @@ it.layer(layerTest)("ThreadSearch filters before it ranks", (it) => {
         "double-hidden",
       ]) {
         assert.deepEqual((yield* search.search({ query: hidden })).matches, [], hidden);
+      }
+    }),
+  );
+});
+
+it.layer(layerTest)("ThreadSearch on card answers", (it) => {
+  it.effect("matches the visible answer and keeps marks a person typed", () =>
+    Effect.gen(function* () {
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const search = yield* ThreadSearch.ThreadSearch;
+      const sql = yield* SqlClient.SqlClient;
+      const project = ProjectId.make("sample");
+      const id = ThreadId.make("card");
+      const typed = ThreadId.make("typed");
+      yield* createProject(project);
+      yield* Effect.forEach(
+        [
+          thread(id, project),
+          thread(typed, project),
+          message(
+            id,
+            "coord:needs-you:answer",
+            "user",
+            "[needs-you:hiddenkey r1] Hello\n[quota:limit r2] Choose chart",
+            { creationSource: "server" },
+          ),
+          message(typed, "coord:needs-you:typed", "user", "[needs-you:a r1] chart"),
+        ],
+        projections.apply,
+        { discard: true },
+      );
+      for (const scan of [false, true]) {
+        if (scan) yield* sql`DROP TABLE orchestration_v2_message_search`;
+        const { matches } = yield* search.search({ query: "chart", limit: 10 });
+        assert.equal(matches.find((hit) => hit.threadId === id)?.snippet, "Hello Choose chart");
+        assert.equal(
+          matches.find((hit) => hit.threadId === typed)?.snippet,
+          "[needs-you:a r1] chart",
+        );
+        assert.deepEqual((yield* search.search({ query: "hiddenkey", limit: 10 })).matches, []);
       }
     }),
   );

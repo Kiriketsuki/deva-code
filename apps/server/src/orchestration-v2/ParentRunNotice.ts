@@ -33,12 +33,17 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import { ServerSettingsService } from "../serverSettings.ts";
+import { fallbackChain } from "./QuotaRerouteService.ts";
+import { limitRecoveryCommand } from "./usageLimitRecovery.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { promptRefusalItemId } from "./PromptRefusal.ts";
 
 // A restart or a limit continuation runs the same request again under a new run ID.
 const MAX_CONTINUATION_HOPS = 16;
+
+export const RESULT_QUIET_PERIOD = Duration.minutes(3);
 
 // A child can say "starting now" and then work on. An old report must not hide the end of its run.
 const REPORT_COVERS_RUN_END_FOR = Duration.minutes(5);
@@ -136,6 +141,7 @@ export const make = Effect.gen(function* () {
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const orchestrator = yield* Orchestrator.OrchestratorV2;
 
+  const settings = yield* Effect.serviceOption(ServerSettingsService);
   const identity = yield* Effect.serviceOption(ServerEnvironmentIdentity);
   const environmentId = Option.isSome(identity) ? yield* identity.value.getEnvironmentId : null;
   const getRun = (threadId: ThreadId, runId: RunId) =>
@@ -208,7 +214,7 @@ export const make = Effect.gen(function* () {
       if (carrier?.startedAt === null && carrier.completedAt !== null) continue;
       last = { message, at: sent.at };
     }
-    return last?.message;
+    return last;
   });
 
   /** The run and the runs that it continues, newest first, with their user messages. */
@@ -363,7 +369,7 @@ export const make = Effect.gen(function* () {
         WHERE source_thread_id = ${childId}
           AND subscriber_thread_id = ${parentId}
           AND event_type IN ('thread.run_completed', 'thread.failed')
-          AND status = 'dispatched'
+          AND status = 'dispatched' AND bus_event_id NOT LIKE 'quota:%' AND bus_event_id NOT LIKE 'reply:%'
           AND json_extract(payload_json, '$.runId') = ${run.id}
       `;
       const wakes = yield* projections.getMessagesById(
@@ -384,22 +390,26 @@ export const make = Effect.gen(function* () {
           .reduce((a, b) => DateTime.max(a, b), runs.at(-1)?.startedAt ?? run.startedAt),
         endedAt: run.completedAt,
       });
-      return report !== undefined && (yield* messageUsed(report, sentAfter));
+      return report !== undefined && (yield* messageUsed(report.message, sentAfter));
     },
     // One snapshot for all reads. The server can move an unread message between two of them.
     (effect) => sql.withTransaction(effect).pipe(NodeSqliteClient.readOnly),
   );
 
   /** The children of this parent that can still settle. */
-  const openChildren = Effect.fn("ParentRunNotice.openChildren")(function* (parentId: ThreadId) {
+  const openChildren = Effect.fn("ParentRunNotice.openChildren")(function* (
+    parentId: ThreadId,
+    since?: string,
+  ) {
     // The parent expression matches the index of migration 168.
     const parent = sql`(CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.hierarchyParentThreadId') END)`;
     const rows = yield* sql<{ readonly threadId: ThreadId }>`
       SELECT thread_id AS "threadId"
       FROM orchestration_v2_projection_threads
-      WHERE deleted_at IS NULL AND archived_at IS NULL
+      WHERE deleted_at IS NULL
         AND ${parent} IS NOT NULL AND ${parent} = ${parentId}
-        AND json_extract(payload_json, '$.settledOverride') IS NOT 'settled'
+        AND ((archived_at IS NULL AND json_extract(payload_json, '$.settledOverride') IS NOT 'settled')
+          OR archived_at >= ${since ?? null} OR json_extract(payload_json, '$.settledAt') >= ${since ?? null})
     `;
     return rows.map((row) => row.threadId);
   });
@@ -555,26 +565,66 @@ export const make = Effect.gen(function* () {
     return row;
   });
 
-  // A descendant can be idle between its own workers. Its pending result will start another
-  // turn here, as will a delivery that the bus has reserved but has not yet dispatched.
+  const quotaPending = Effect.fn("ParentRunNotice.quotaPending")(function* (
+    id: ThreadId,
+    now: DateTime.Utc,
+  ) {
+    const prefs = Option.isSome(settings) ? yield* settings.value.getSettings : undefined;
+    const autoResume = prefs?.autoResumeLimitedThreads ?? false;
+    const [candidate] = yield* projections.getLimitRecoveryCandidates({
+      threadId: id,
+      now,
+      includeFallbacks: true,
+      includePendingResumes: true,
+      autoResume,
+      snooze: prefs?.snoozeLimitedThreads ?? false,
+    });
+    if (!candidate || candidate.priority === "hold") return false;
+    if (limitRecoveryCommand(candidate, autoResume, DateTime.toEpochMillis(now)) !== null)
+      return true;
+    // Give the recovery worker one quiet period to choose a fallback, even without a reset time.
+    const chain = prefs && candidate.thread && fallbackChain(prefs, candidate.thread);
+    return (
+      !!chain &&
+      chain.mode !== "off" &&
+      !candidate.fallbackHandled &&
+      DateTime.isGreaterThan(
+        candidate.latestRunCompletedAt ?? candidate.updatedAt,
+        DateTime.subtractDuration(now, RESULT_QUIET_PERIOD),
+      )
+    );
+  });
+
+  // A read result cannot wake its parent. Still visit the worker itself and its descendants
+  // in case work continues, and count deliveries that the bus has already reserved.
   const hasWork = Effect.fn("ParentRunNotice.hasWork")(function* (
     root: ThreadId,
     now: DateTime.Utc,
+    since?: string,
   ) {
     const remaining = [root];
     const seen = new Set<ThreadId>();
     for (const id of remaining) {
       if (seen.has(id)) continue;
       seen.add(id);
+      // A worker can finish between a direct send and the child's own run end.
+      if (since && id !== root) {
+        const ended = yield* sql`
+          SELECT 1 FROM orchestration_v2_projection_runs
+          WHERE thread_id = ${id} AND completed_at >= ${since} LIMIT 1
+        `;
+        if (ended.length) return true;
+      }
       const busy = yield* sql`
         SELECT 1 WHERE ${targetHasRunWork(sql, id)} OR EXISTS (
           SELECT 1 FROM orchestration_v2_projection_subagents WHERE thread_id = ${id}
             AND completion_delivery_state IN ('claimed','pending')
         ) OR EXISTS (
           SELECT 1 FROM orchestration_v2_event_deliveries
-          WHERE subscriber_thread_id = ${id} AND status = 'pending'
+          WHERE subscriber_thread_id = ${id} AND status = 'pending' AND result_rejections < 3
         ) OR EXISTS (
-          SELECT 1 FROM orchestration_v2_child_results WHERE parent_id = ${id} AND pending = 1
+          SELECT 1 FROM orchestration_v2_child_results
+          WHERE parent_id = ${id} AND pending = 1 AND acknowledged = 0
         )
       `;
       if (busy.length > 0) return true;
@@ -586,17 +636,14 @@ export const make = Effect.gen(function* () {
         backgroundWorkHoldsCompletion(shell.pendingBackgroundTasks ?? []) ||
         (shell.runningSubagentCount ?? 0) > 0 ||
         (shell.limitRecovery?.autoResume && shell.limitRecovery.runId === shell.latestRunId) ||
-        (shell.lastErrorClass === "usage_limit" &&
-          shell.limitRecovery?.runId !== shell.latestRunId &&
-          shell.usageLimitResetAt &&
-          shell.usageLimitResetAt > DateTime.formatIso(now))
+        (shell.lastErrorClass === "usage_limit" && (yield* quotaPending(id, now)))
       )
         return true;
       if (shell.latestRunId !== null) {
         const latest = yield* projections.getRun(id, shell.latestRunId);
         if (latest && (yield* continuationPending(latest))) return true;
       }
-      remaining.push(...(yield* openChildren(id)));
+      remaining.push(...(yield* openChildren(id, since)));
     }
     return false;
   });
@@ -640,14 +687,17 @@ export const make = Effect.gen(function* () {
       WHERE pending = 1 AND ${
         immediate
           ? sql`child_id = ${immediate.child} AND run_id = ${immediate.runId}`
-          : sql`ended_at <= ${DateTime.formatIso(DateTime.subtractDuration(now, Duration.minutes(2)))}`
+          : sql`ended_at <= ${DateTime.formatIso(DateTime.subtractDuration(now, RESULT_QUIET_PERIOD))}`
       }
         AND NOT EXISTS (
           SELECT 1 FROM orchestration_v2_projection_runs WHERE thread_id = result.child_id
             AND status IN ('preparing','starting','running','waiting')
         )
-        AND NOT EXISTS (
-          SELECT 1 FROM orchestration_v2_child_results WHERE parent_id = result.child_id AND pending = 1
+        AND (${immediate ? 1 : 0} OR EXISTS (
+          SELECT 1 FROM orchestration_v2_projection_runs WHERE run_id = result.run_id AND status = 'failed'
+        ) OR (NOT EXISTS (
+          SELECT 1 FROM orchestration_v2_child_results
+          WHERE parent_id = result.child_id AND pending = 1 AND acknowledged = 0
         )
         AND NOT EXISTS (
           SELECT 1 FROM orchestration_v2_projection_threads AS worker
@@ -658,7 +708,7 @@ export const make = Effect.gen(function* () {
               SELECT 1 FROM orchestration_v2_projection_runs WHERE thread_id = worker.thread_id
                 AND status IN ('preparing','starting','running','waiting')
             )
-        )
+        )))
       ORDER BY ended_at
     `;
     const ready: Array<{
@@ -666,6 +716,8 @@ export const make = Effect.gen(function* () {
       event: Extract<OrchestrationBusEvent, { type: "thread.run_completed" | "thread.failed" }>;
       silent: boolean;
       reported: boolean;
+      progress: boolean;
+      interim: boolean;
     }> = [];
     const inspect = Effect.fn("ParentRunNotice.inspect")(function* ({
       child,
@@ -692,13 +744,31 @@ export const make = Effect.gen(function* () {
         yield* sql`DELETE FROM orchestration_v2_child_results WHERE child_id = ${child} AND run_id = ${runId}`;
         return;
       }
-      if (yield* hasWork(child, now)) return;
+      const recovery = source.limitRecovery;
+      // A short pause can clear before a person could help. Give reroutes the first quiet period.
+      const pauseUntil =
+        !immediate &&
+        run.status === "failed" &&
+        recovery?.autoResume &&
+        recovery.runId === runId &&
+        !recovery.quotaReturnedAt &&
+        Date.parse(recovery.resetAt) - Date.parse(ended) >= 10 * 60_000 &&
+        Date.parse(recovery.resetAt) >
+          DateTime.toEpochMillis(now) + Duration.toMillis(RESULT_QUIET_PERIOD)
+          ? recovery.resetAt
+          : undefined;
+      const interim = yield* hasWork(child, now);
+      if (interim && !pauseUntil) {
+        if (!immediate || run.status !== "completed" || (yield* continuationPending(run))) return;
+      }
       const { runs, messages, askedAt } = yield* requestOf(run);
-      const openings = messages.filter((message) =>
-        runs.some((entry) => entry.userMessageId === message.id),
-      );
-      const person = openings.some(
-        (message) => message.createdBy === "user" && !message.scheduledTaskId,
+      // Only the original opener can silence a result. A steer can ask for an answer.
+      const opener = messages.find((message) => message.id === runs.at(-1)?.userMessageId);
+      const personSteered = messages.some(
+        (message) =>
+          message.createdBy === "user" &&
+          !message.scheduledTaskId &&
+          !runs.some((entry) => entry.userMessageId === message.id),
       );
       const sends = messages.filter((message) => directMessageSender(message) === parent);
       const requests = sends.filter(
@@ -706,61 +776,53 @@ export const make = Effect.gen(function* () {
           message.envelope?.origin === "inter_thread" &&
           message.envelope.notifyOnCompletion !== false,
       );
-      if (immediate && (!requests.length || (yield* pauses(child, source, now)).length)) return;
       const since = requests
         .map(askedAt)
         .reduce((a, b) => DateTime.max(a, b), runs.at(-1)?.startedAt ?? run.requestedAt);
-      let silent = openings.some(
-        (message) =>
-          idleCompactionOf(message) !== undefined ||
-          (message.envelope?.origin === "inter_thread" &&
-            message.envelope.relation === "parent_broadcast"),
-      );
-
-      const reported =
-        run.status === "completed" &&
-        (yield* lastReportTo({
-          childId: child,
-          parentId: parent,
-          askedAt: since,
-          endedAt: run.completedAt,
-        })) !== undefined;
-      silent ||= run.status === "completed" && sends.length > 0 && requests.length === 0;
-      // A task in reply to an earlier result is new work, however many rounds it takes.
-      if (
-        run.status === "completed" &&
-        !person &&
-        sends.length > 0 &&
-        sends.every((sent) =>
-          /^(?:thank you|thanks|acknowledged|ack|ok|got it)[. !]*$/iu.test(sent.text.trim()),
-        )
-      ) {
-        const sent = sends.at(-1)!;
-        const sentAt = DateTime.formatIso(sent.createdAt);
-        const [reply] = yield* sql`
-          SELECT 1 FROM orchestration_v2_event_deliveries d
-          JOIN orchestration_v2_projection_messages m
-            ON m.message_id = 'message:' || substr(d.batch_command_id, 8)
-          JOIN orchestration_v2_projection_runs r ON r.run_id = m.run_id
-          WHERE d.source_thread_id = ${child} AND d.subscriber_thread_id = ${parent}
-            AND r.thread_id = ${parent} AND r.requested_at <= ${sentAt}
-            AND (r.completed_at IS NULL OR r.completed_at >= ${sentAt})
-          ORDER BY d.dispatched_at DESC LIMIT 1
-        `;
-        if (reply) silent = true;
+      const report =
+        run.status === "completed"
+          ? yield* lastReportTo({
+              childId: child,
+              parentId: parent,
+              askedAt: since,
+              endedAt: run.completedAt,
+            })
+          : undefined;
+      if (immediate && !report) {
+        if (!requests.length) return;
+        // An initial launch can hand work to builders. A later question still deserves an
+        // immediate answer while those builders run, without resolving the final wait.
+        const followUp = requests.some(
+          (request) =>
+            !runs.some((entry) => entry.ordinal === 1 && entry.userMessageId === request.id),
+        );
+        if (!followUp && (interim || (yield* pauses(child, source, now)).length)) return;
       }
+      const steered = personSteered || requests.some((request) => request !== opener);
+      const silent =
+        !steered &&
+        opener !== undefined &&
+        (idleCompactionOf(opener) !== undefined ||
+          (opener.envelope?.origin === "inter_thread" &&
+            (opener.envelope.relation === "parent_broadcast" ||
+              (run.status === "completed" &&
+                opener.envelope.notifyOnCompletion === false &&
+                directMessageSender(opener) === parent))));
       const base = {
         sourceThreadId: child,
         runId,
         occurredAt: IsoDateTime.make(ended),
-        busEventId: `result:${runId}`,
+        busEventId: `${pauseUntil ? "quota" : interim ? "reply" : "result"}:${runId}`,
         projectId: source.projectId,
       };
       const event: OrchestrationBusEvent =
         run.status === "failed"
-          ? { ...base, type: "thread.failed" }
+          ? { ...base, type: "thread.failed", ...(pauseUntil ? { reason: pauseUntil } : {}) }
           : { ...base, type: "thread.run_completed", status: run.status };
-      ready.push({ parent, event, silent, reported });
+      const progress = report
+        ? interim || (yield* hasWork(child, now, report.at))
+        : interim && !silent && !pauseUntil;
+      ready.push({ parent, event, silent, reported: report !== undefined, interim, progress });
     });
     for (const candidate of candidates) {
       yield* inspect(candidate).pipe(
@@ -819,8 +881,12 @@ export const make = Effect.gen(function* () {
         )
       )
         return;
-      yield* sql`UPDATE orchestration_v2_child_results SET acknowledged = 1
-      WHERE child_id = ${child} AND parent_id = ${parent} AND run_id = ${run.id} AND pending = 1`;
+      const progress = yield* hasWork(child, yield* DateTime.now);
+      yield* sql`UPDATE orchestration_v2_child_results
+        SET progress_run_id = CASE WHEN ${progress ? 1 : 0} THEN run_id ELSE progress_run_id END,
+            acknowledged = CASE WHEN ${progress ? 1 : 0} OR progress_run_id = run_id THEN 0 ELSE 1 END
+      WHERE child_id = ${child} AND parent_id = ${parent} AND run_id = ${run.id} AND pending = 1
+        AND acknowledged = 0`;
     },
     Effect.catchCause((cause) =>
       Effect.logWarning("Could not acknowledge child result", { cause }),
@@ -828,21 +894,43 @@ export const make = Effect.gen(function* () {
   );
 
   const resultText = Effect.fn("ParentRunNotice.resultText")(function* (
-    child: ThreadId,
-    runId: RunId,
+    event: Extract<OrchestrationBusEvent, { type: "thread.run_completed" | "thread.failed" }>,
   ) {
+    const { sourceThreadId: child, runId } = event;
     const run = yield* projections.getRun(child, runId);
     const thread = yield* projections.findThread(child);
     if (!run || !thread) return;
+    const link = formatThreadLink({ environmentId, threadId: child }, thread.title);
+    if (event.busEventId.startsWith("rest:")) {
+      return {
+        summary: `${thread.title} is now idle.`,
+        heading: `${link} is now idle.`,
+        answer: "",
+      };
+    }
+    if (event.type === "thread.failed" && event.busEventId.startsWith("quota:") && event.reason) {
+      return {
+        summary: `${thread.title} paused for quota.`,
+        heading: `${link} paused for quota.`,
+        answer: `Automatic resume is on. Quota resets at ${event.reason}.`,
+      };
+    }
     const records = yield* resultRecords(child, runId);
     const answer =
       records.messages.length || records.turnItems.length
         ? subagentResultForRun({ ...records, providerTurns: [] }, run).text.trim()
         : "No final answer.";
-    const status =
-      run.status === "interrupted" || run.status === "cancelled" ? "stopped" : run.status;
-    const link = formatThreadLink({ environmentId, threadId: child }, thread.title);
+    const status = event.busEventId.startsWith("reply:")
+      ? "replied"
+      : run.status === "interrupted" || run.status === "cancelled"
+        ? "stopped"
+        : run.status;
     const reasons = yield* pauses(child, thread, yield* DateTime.now);
+    if (run.status === "failed") {
+      const shell = yield* projections.getThreadShell(child);
+      if (shell?.lastErrorClass === "usage_limit" && shell.usageLimitResetAt)
+        reasons.push(`Quota resets at ${shell.usageLimitResetAt}`);
+    }
     const preview =
       answer.length <= 1600
         ? answer

@@ -2,15 +2,17 @@ import { errorDisplayMessage } from "@deva/client-runtime/errors";
 import {
   answerConstitutionProposal,
   compareConstitutionProposal,
+  constitutionDeliveryAtom,
+  constitutionProposalDraft,
   constitutionProposalHeading,
   constitutionProposalResult,
   constitutionProposalVersion,
   constitutionProposalWorkAtom,
   currentConstitutionProposal,
-  hasConstitutionProposal,
+  latestConstitutionProposal,
   PROPOSAL_FOLDED_LINES,
   PROPOSAL_LINE_STEP,
-  unsentConstitutionWords,
+  retryConstitutionDelivery,
   type ConstitutionChange,
   type ConstitutionChangeLine,
   type ConstitutionProposalChoice,
@@ -147,6 +149,10 @@ function ChangeBlock(props: {
 function ClosedProposal(props: {
   readonly item: ConstitutionProposalItem;
   readonly unsent: string;
+  readonly retry: () => void;
+  readonly disabled: boolean;
+  readonly retrying: boolean;
+  readonly error: string | undefined;
   readonly onOpenTarget?: (() => void) | undefined;
 }) {
   const gt = useGT();
@@ -155,7 +161,8 @@ function ClosedProposal(props: {
   const title = constitutionProposal.targetTitle;
   const copy = constitutionProposalResult(props.item);
   const result = m(copy.result);
-  const reason = m(copy.reason);
+  const failed = chosenOptionId === "change" && props.item.steerStatus === "failed";
+  const reason = failed && props.retrying ? gt`Sending your words to the helper.` : m(copy.reason);
   useSpokenOnce(`${props.item.id}:closed`, [result, reason].join(". "));
   return (
     <>
@@ -181,11 +188,28 @@ function ClosedProposal(props: {
         </Text>
         <Text textRole="footnote">{reason}</Text>
         {humanNote ? (
-          <Text textRole="footnote" className="text-foreground-secondary">
+          <Text selectable textRole="footnote" className="text-foreground-secondary">
             {humanNote}
           </Text>
         ) : null}
       </View>
+      {failed ? (
+        <>
+          {!props.retrying && (props.error || props.item.steerError) ? (
+            <Text accessibilityRole="alert" textRole="footnote" className="text-danger-foreground">
+              {props.error || props.item.steerError}
+            </Text>
+          ) : null}
+          <Button
+            size="large"
+            tone="primary"
+            label={gt`Send again`}
+            disabled={props.disabled}
+            loading={props.retrying}
+            onPress={props.retry}
+          />
+        </>
+      ) : null}
       {props.unsent ? (
         <View className="gap-0.5">
           <Text
@@ -247,38 +271,40 @@ function ProposalCard({
   );
   const connectedSince = useAtomValue(queueConnectedSinceAtom(environmentId));
   const canAnswer = useAtomValue(queues.answerNeedsYouBatch.permissionAtom(environmentId));
+  const canRetry = useAtomValue(queues.retrySteer.permissionAtom(environmentId));
+  const retry = useAtomCommand(queues.retrySteer, { reportFailure: false });
   const send = useAtomCommand(queues.answerNeedsYouBatch, { reportFailure: false });
   const follow = useAtomCommand(queues.followThreadQueue, { reportFailure: false });
   const [work, setWork] = useAtom(
     constitutionProposalWorkAtom(scopedThreadKey(environmentId, threadId)),
   );
-  const locked = useQueueItemsLocked([
-    queueItemKey(environmentId, { targetKind: "needs_you", id: listed.id }),
-  ]);
-
+  const key = queueItemKey(environmentId, { targetKind: "needs_you", id: listed.id });
+  const locked = useQueueItemsLocked([key]);
+  const delivery = useAtomValue(constitutionDeliveryAtom(key));
   const snapshot = AsyncResult.getOrElse(result, () => null);
-  const live = snapshot?.needsYou.find((entry) => entry.id === listed.id) ?? listed;
-  const isLast =
-    snapshot !== null && currentConstitutionProposal(snapshot.needsYou, threadId)?.id === listed.id;
-  const current = hasConstitutionProposal(live) ? live : listed;
-  const item = current.status === "open" && work.closed?.id === current.id ? work.closed : current;
-  const version = constitutionProposalVersion(item);
+  const items = snapshot?.needsYou ?? [];
+  const live = items.find((entry) => entry.id === listed.id);
+  const item = latestConstitutionProposal(listed, live, work.closed, delivery.item);
   const open = item.status === "open";
   const offline = isQueueResultStale(result, connectedSince);
-  const proposal = item.constitutionProposal;
+  const { draft, canSend } = constitutionProposalDraft(item, work, items);
+  // An older list card cannot be last until the snapshot includes the card of the draft.
+  const ownsDraft = work.wordsCard === item.id;
+  const isLast =
+    !open &&
+    items.some((entry) => entry.id === work.wordsCard) &&
+    currentConstitutionProposal(items, threadId)?.id === item.id;
 
-  const [kept, setKept] = useState(() => compareConstitutionProposal(item));
-  const compared = kept.version === version ? kept : compareConstitutionProposal(item);
-  if (compared !== kept) setKept(compared);
-  const { prompt: promptChange, doc: docChange } = compared;
+  const [asked, setAsked] = useState(() => ({ item, ...compareConstitutionProposal(item) }));
+  const { version, prompt: promptChange, doc: docChange } = asked;
+  const newer = open && version !== constitutionProposalVersion(item);
+  const proposal = asked.item.constitutionProposal;
   const promptLines = promptChange?.lines.length ?? 0;
   const total = promptLines + (docChange?.lines.length ?? 0);
 
-  const [firstVersion] = useState(version);
   const [opened, setOpened] = useState({ version, lines: PROPOSAL_FOLDED_LINES });
   const shown = Math.min(total, opened.version === version ? opened.lines : PROPOSAL_FOLDED_LINES);
   const left = total - shown;
-  const newer = open && version !== firstVersion;
 
   const [guard] = useState(() => createMergeActionTapGuard());
   const layoutRef = useRef<{ readonly height: number; readonly y: number } | null>(null);
@@ -297,24 +323,25 @@ function ProposalCard({
   // oxlint-disable-next-line deva/no-unreasoned-state-sync -- starts the imperative timer of the tap guard and shows the start of a newer proposal
   useLayoutEffect(() => {
     guard.syncKeys(version);
-    placeRef.current = { ...placeRef.current, fresh: placeRef.current.y <= END_TOLERANCE };
+    placeRef.current = { ...placeRef.current, view: 0, fresh: placeRef.current.y <= END_TOLERANCE };
     scrollRef.current?.scrollTo({ y: 0, animated: false });
   }, [guard, version]);
   // The buttons stay under the scrolling change, so the end of the change can be out of sight.
-  const pinned = maxHeight !== undefined && !work.editing && fontScale <= PINNED_MAX_FONT_SCALE;
+  const pinned =
+    maxHeight !== undefined && !newer && !work.editing && fontScale <= PINNED_MAX_FONT_SCALE;
   const linesKey = `${version}:${shown}`;
-  const [viewHeight, setViewHeight] = useState(0);
-  const [measured, setMeasured] = useState({ linesKey: "", height: 0 });
+  const [fit, setFit] = useState<string | null>(null);
   const [endSeen, setEndSeen] = useState<string | null>(null);
-  /** The height of the lines on the screen now, or null while only an older height is there. */
-  const linesHeight = measured.linesKey === linesKey ? measured.height : null;
   /** Also runs for a new height: a short last step of lines can end where the person is already. */
   const moveTo = (change: Partial<typeof placeRef.current>) => {
     const place = { ...placeRef.current, ...change };
     placeRef.current = place;
     const { y, view, fresh, lines } = place;
-    const end = y + view >= lines.height - END_TOLERANCE;
-    // At the start, `fits` decides, because it follows each later height.
+    if (change.view !== undefined || change.lines !== undefined) {
+      setFit(view > 0 && lines.height <= view ? lines.key : null);
+    }
+    const end = view > 0 && y + view >= lines.height - END_TOLERANCE;
+    // At the start, `fit` decides, because it follows each later height.
     if (pinned && fresh && y > END_TOLERANCE && lines.key === linesKey && end) setEndSeen(linesKey);
   };
   const scrolled = (
@@ -335,8 +362,7 @@ function ProposalCard({
         (fresh && lines.version === version),
     });
   };
-  const fits = linesHeight !== null && linesHeight <= viewHeight + END_TOLERANCE;
-  const unread = left > 0 || (pinned && !fits && endSeen !== linesKey);
+  const unread = left > 0 || (pinned && fit !== linesKey && endSeen !== linesKey);
   const focused = useRef(false);
 
   const { command } = work;
@@ -351,18 +377,35 @@ function ProposalCard({
           ? gt`The server did not save your last tap yet. You can tap again.`
           : null;
   const refusal = open && work.refusal?.card === version ? work.refusal.text : null;
-  const newerText = gt`The helper sent a newer proposal. Read it again before you apply it.`;
+  const newerText = gt`The helper sent a newer proposal.`;
   useSpokenOnce(newer ? version : null, newerText);
   useSpokenOnce(status === null ? null : `${version}:${command?.phase ?? "offline"}`, status);
   useSpokenOnce(refusal === null ? null : version, refusal);
 
-  const off = !canAnswer || offline || locked || snapshot === null;
-  const decide = (choice: ConstitutionProposalChoice) => {
-    // A press that began earlier gets here also when its button is off now.
-    if (off || (choice === "apply" && unread)) return;
-    void answerConstitutionProposal(registry, {
+  const unavailable = offline || locked || snapshot === null;
+  const off = !canAnswer || unavailable || newer || !open;
+  const retryDelivery = () => {
+    if (!canRetry || unavailable) return;
+    void retryConstitutionDelivery(registry, {
       environmentId,
       item,
+      retry: (input) => retry({ environmentId, input }),
+      follow: (until) => follow({ environmentId, threadId, until }),
+      formatError: (error) => errorDisplayMessage(error, m) ?? gt`Please try again.`,
+    });
+  };
+  const decide = (choice: ConstitutionProposalChoice) => {
+    // A press that began earlier gets here also when its button is off now.
+    if (off || (choice === "change" && !canSend)) return;
+    if (choice === "apply") {
+      // A layout event can precede the render that disables the button.
+      const { view, lines } = placeRef.current;
+      const fitsNow = view > 0 && lines.key === linesKey && lines.height <= view;
+      if (unread || (pinned && endSeen !== linesKey && !fitsNow)) return;
+    }
+    void answerConstitutionProposal(registry, {
+      environmentId,
+      item: asked.item,
       choice,
       send: (input) => send({ environmentId, input }),
       follow: (until) => follow({ environmentId, threadId, until }),
@@ -372,7 +415,7 @@ function ProposalCard({
   const applyPress = usePressOn(version);
   const discardPress = usePressOn(version);
   const sendPress = usePressOn(version);
-  const guarded = (choice: "apply" | "discard", press: ReturnType<typeof usePressOn>) => ({
+  const guarded = (choice: ConstitutionProposalChoice, press: ReturnType<typeof usePressOn>) => ({
     onPressIn: () => {
       press.start();
       guard.beginPress(undefined, layoutGuard?.isBlocked());
@@ -400,17 +443,10 @@ function ProposalCard({
 
   const title = proposal.targetTitle;
   const both = promptChange !== null && docChange !== null;
-  const heading = m(constitutionProposalHeading(item));
+  const heading = m(constitutionProposalHeading(open ? asked.item : item));
   const step = Math.min(left, PROPOSAL_LINE_STEP);
   const body = (
     <>
-      {newer ? (
-        <View className="rounded-xl border border-warning-border bg-warning px-3 py-2">
-          <Text textRole="footnote" className="font-t3-medium text-warning-foreground">
-            {newerText}
-          </Text>
-        </View>
-      ) : null}
       {promptChange ? (
         <ChangeBlock
           heading={both ? gt`Role prompt` : null}
@@ -449,7 +485,7 @@ function ProposalCard({
         textAlignVertical="top"
         className="min-h-20"
         editable={!locked}
-        value={work.words}
+        value={draft}
         onChangeText={(words) => setWork((latest) => ({ ...latest, words, wordsCard: item.id }))}
         onFocus={() => setFocused(true)}
         onBlur={() => setFocused(false)}
@@ -460,12 +496,8 @@ function ProposalCard({
           tone="primary"
           label={gt`Send to the helper`}
           loading={running && command.choice === "change"}
-          disabled={off || !work.words.trim()}
-          onPressIn={sendPress.start}
-          onPressCancel={sendPress.cancel}
-          onPress={() => {
-            if (sendPress.endsOnSame()) decide("change");
-          }}
+          disabled={off || !canSend}
+          {...guarded("change", sendPress)}
         />
         <Button
           size="large"
@@ -501,7 +533,7 @@ function ProposalCard({
         editor
       ) : (
         <>
-          {unread ? (
+          {unread && !newer ? (
             <Text textRole="footnote" className="text-foreground-secondary">
               {gt`Read to the last line. Then you can apply it.`}
             </Text>
@@ -520,8 +552,11 @@ function ProposalCard({
               size="large"
               tone="text"
               label={gt`Change it`}
-              disabled={!canAnswer || locked}
-              onPress={() => setWork((latest) => ({ ...latest, editing: true }))}
+              disabled={newer || !canAnswer || locked}
+              onPress={() => {
+                if (!newer && canAnswer && !locked)
+                  setWork((latest) => ({ ...latest, editing: true }));
+              }}
             />
             <Button
               size="large"
@@ -539,13 +574,24 @@ function ProposalCard({
       )}
     </View>
   );
+  const closed = (
+    <ClosedProposal
+      item={item}
+      unsent={ownsDraft || isLast ? draft.trim() : ""}
+      retry={retryDelivery}
+      disabled={!canRetry || unavailable}
+      retrying={locked && command?.choice !== "change"}
+      error={delivery.error}
+      onOpenTarget={onOpenTarget}
+    />
+  );
   return (
     <View
       className={cn(
         "gap-2 rounded-[20px] border border-border bg-card px-3 py-3",
         maxHeight === undefined ? "mb-3" : "mx-3 mb-1",
       )}
-      style={open && maxHeight !== undefined ? { maxHeight } : undefined}
+      style={maxHeight !== undefined ? { maxHeight } : undefined}
       onLayout={({ nativeEvent: { layout } }) => {
         const before = layoutRef.current;
         layoutRef.current = { height: layout.height, y: layout.y };
@@ -563,12 +609,30 @@ function ProposalCard({
       <Text accessibilityRole="header" className="font-t3-semibold">
         {heading}
       </Text>
+      {newer ? (
+        <View className="gap-1 rounded-xl border border-warning-border bg-warning px-3 py-2">
+          <Text textRole="footnote" className="font-t3-medium text-warning-foreground">
+            {newerText}
+          </Text>
+          <Button
+            size="large"
+            tone="secondary"
+            label={gt`Show the newer proposal`}
+            onPress={() => {
+              setFocused(false);
+              setAsked({ item, ...compareConstitutionProposal(item) });
+            }}
+          />
+        </View>
+      ) : null}
       {!open ? (
-        <ClosedProposal
-          item={item}
-          unsent={unsentConstitutionWords(item, work, isLast)}
-          onOpenTarget={onOpenTarget}
-        />
+        maxHeight === undefined ? (
+          closed
+        ) : (
+          <ScrollView className="min-h-0 shrink" contentContainerClassName="gap-2">
+            {closed}
+          </ScrollView>
+        )
       ) : maxHeight === undefined ? (
         <>
           {body}
@@ -577,6 +641,7 @@ function ProposalCard({
       ) : (
         <>
           <ScrollView
+            key={version}
             ref={scrollRef}
             className="min-h-0 shrink"
             contentContainerClassName="gap-2"
@@ -585,7 +650,6 @@ function ProposalCard({
             // From 17 ms on, Android drops events, and the end of the scroll can be one of them.
             scrollEventThrottle={16}
             onLayout={({ nativeEvent: { layout } }) => {
-              setViewHeight(layout.height);
               moveTo({ view: layout.height });
               // The keyboard takes room after the focus.
               revealEditor();
@@ -603,7 +667,6 @@ function ProposalCard({
                 className="absolute bottom-0"
                 onLayout={({ nativeEvent: { layout } }) => {
                   const height = layout.y + layout.height;
-                  setMeasured({ linesKey, height });
                   moveTo({ lines: { key: linesKey, version, height } });
                 }}
               />

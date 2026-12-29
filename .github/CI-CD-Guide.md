@@ -2,7 +2,7 @@
 
 ## Overview
 
-kTemplate uses trunk-based development. Every PR merges into `main` with a squash merge. A person releases with a version tag on `main`. A new repo uses a semver tag `vX.Y.Z`. A repo that already had calendar versions keeps them with a calver tag `vYY.MAJOR.MINOR.PATCH` (see [Version scheme](#version-scheme)). No merge changes a version, and no file holds the version. The tag is the only version record.
+Merge each PR into `main` with a squash merge. The version bump workflow updates the package versions. Only [Build Platforms](#release) publishes releases in this repository.
 
 CI comes in modules. Each module is one thin caller in `.github/workflows/`. The caller calls a reusable workflow (`workflow_call`) in kTemplate. A module that is off has no file, so it starts no run and spends no runner minutes.
 
@@ -10,22 +10,22 @@ CI comes in modules. Each module is one thin caller in `.github/workflows/`. The
 
 ## Modules
 
-| Module                 | Caller trigger                                                                          | Reusable workflow               | Default |
-| ---------------------- | --------------------------------------------------------------------------------------- | ------------------------------- | ------- |
-| `ci`                   | PR to `main`, push to `main`                                                            | `reusable-checks.yml`           | on      |
-| `release`              | Push of a tag `vX.Y.Z` or `vX.Y.Z-pre`, or a calver tag `vYY.MAJOR.MINOR.PATCH[suffix]` | `reusable-release.yml`          | on      |
-| `ste-lint`             | PR opened, edited or updated                                                            | `reusable-ste-lint.yml`         | off     |
-| `docker`               | Push of a release tag                                                                   | `reusable-docker.yml`           | off     |
-| `npm`                  | Push of a release tag                                                                   | `reusable-npm.yml`              | off     |
-| `visual-explainer`     | Push to `main` that changes `docs/visual-explainer/**`, or a manual run                 | `reusable-visual-explainer.yml` | off     |
-| `issue-branch-handler` | The `start` label on an issue (legacy)                                                  | none, a full workflow           | off     |
+| Module                 | Caller trigger                                                          | Reusable workflow               | Default |
+| ---------------------- | ----------------------------------------------------------------------- | ------------------------------- | ------- |
+| `ci`                   | PR to `main`, push to `main`                                            | `reusable-checks.yml`           | on      |
+| `release`              | Disabled here. Use [Build Platforms](#release).                         | none                            | off     |
+| `ste-lint`             | PR opened, edited or updated                                            | `reusable-ste-lint.yml`         | off     |
+| `docker`               | Push of a release tag                                                   | `reusable-docker.yml`           | off     |
+| `npm`                  | Push of a release tag                                                   | `reusable-npm.yml`              | off     |
+| `visual-explainer`     | Push to `main` that changes `docs/visual-explainer/**`, or a manual run | `reusable-visual-explainer.yml` | off     |
+| `issue-branch-handler` | The `start` label on an issue (legacy)                                  | none, a full workflow           | off     |
 
-kTemplate itself runs `ci`, `release` and `ste-lint`.
+This repository uses `ci`, `ste-lint` and the issue branch handler.
 
 ### What each module does
 
 - `ci` runs one job. It checks the PR title against the Conventional Commits types. It checks the PR branch name, in warn mode by default. It runs `actionlint` on `.github/workflows/`. Then it runs the repo check command. The default command is `bash scripts/checks.sh all` when that file exists.
-- `release` checks the tag form of the scheme and that `main` holds the tag commit. It writes the notes with `git-cliff` from `cliff.toml` and makes the GitHub Release. A semver tag with a `-pre` part makes a prerelease. A calver hotfix suffix makes a full release.
+- Keep `modules.release.enabled` false in `ktemplate.json`. The template release workflow omits the update files.
 - `ste-lint` lints the PR title, the PR body, each commit message and each changed Markdown file with kilint. The caller pins kilint to a full commit SHA of `Kiriketsuki/agenKic-hub` (see [Move the kilint pin](#move-the-kilint-pin)). Each error prints as its own `::error` annotation with the file or the PR part, the rule id and the text. The last log line counts the errors.
 - `docker` builds the image and pushes the tags `X.Y.Z`, `X.Y` and `latest` to `ghcr.io`. A prerelease gets only its own tag. A calver image gets `YY.MAJOR.MINOR.PATCH[suffix]`, `YY.MAJOR.MINOR` and `latest`.
 - `npm` sets the package version from the tag at publish time and publishes to GitHub Packages. A prerelease goes to the `next` dist-tag. npm takes semver only, so a calver tag `vYY.MAJOR.MINOR.PATCH[suffix]` publishes as `MAJOR.MINOR.PATCH-20YY[.suffix]` on the `latest` dist-tag.
@@ -50,7 +50,7 @@ The caller templates live in `.github/ci-templates/`. After you edit a template,
 A new repo copies all of kTemplate, which includes the reusable library. Run `init` once. It removes every caller and the library copy, then installs the modules you name.
 
 ```bash
-scripts/ci-modules.sh init ci release --ref v1
+scripts/ci-modules.sh init ci --ref v1
 ```
 
 Each caller then calls `Kiriketsuki/kTemplate/.github/workflows/reusable-*.yml@v1`. Without `--ref`, the callers pin `main`. Pin a release tag when kTemplate has one, so a kTemplate change cannot break your CI.
@@ -68,10 +68,6 @@ To move the pin:
 3. Replace the SHA in both places. Copy the new caller to `.github/workflows/ste-lint.yml` with `scripts/ci-modules.sh enable ste-lint`.
 4. Run `bash scripts/checks.sh all`, open a PR and let `ste-lint` run on it.
 5. After the release, each repo takes the new pin when its `templateRef` moves to the new tag and `ktemplate sync` runs.
-
-### Version the library
-
-kTemplate releases the library with the same tag flow. Set the repo variable `MOVE_MAJOR_TAG` to `true` on kTemplate. Then each release moves the major tag, for example `v1`, to the new release. Callers that pin `@v1` get each compatible release. A breaking change to a reusable workflow input needs a new major version.
 
 ## Branches
 
@@ -126,65 +122,14 @@ Without `--title` and `--type`, the command reads the issue with `gh`. It maps t
 
 ## Release
 
-1. Merge the PRs for the release into `main`.
-2. Check out `main` and pull.
-3. Run `scripts/release-tag.sh v1.4.0 --push`.
-4. Wait for the `Release` run. It makes the GitHub Release.
+Wait for the version bump on `main`. Check the version in `apps/server/package.json`. Use this command to publish.
 
-`scripts/release-tag.sh --auto --push` asks `git-cliff` for the next version from the Conventional Commits. The script needs `git-cliff` on PATH for `--auto`. It runs `git-cliff --offline`, so it makes no GitHub API call.
-
-The script refuses a tag in these cases:
-
-- The tag is not strict semver, such as `v1.2` or the old `v26.0.1.4`.
-- The work tree has changes, or HEAD is not on `main`.
-- HEAD differs from `origin/main`.
-- The tag exists, or it is not greater than the latest semver tag.
-
-The first semver tag of kTemplate is `v0.1.0`. A person or an `Owner:` thread pushes the tag. A tag that the workflow token pushes starts no other workflow. The `docker` and `npm` modules need that tag push.
-
-### Milestones
-
-When an open milestone title starts with the tag, for example `v0.3.0 Codex parity`, the release takes that title. The `release` run then closes the milestone. A prerelease leaves the milestone open.
-
-### Version scheme
-
-`release.scheme` in `ktemplate.json` sets the tag form. The rendered callers, the reusable workflows and the seeded `cliff.toml` follow it.
-
-| Scheme             | Tag                                                                          | For                                                                       |
-| :----------------- | :--------------------------------------------------------------------------- | :------------------------------------------------------------------------ |
-| `semver` (default) | `vX.Y.Z[-pre]`                                                               | Every new repo                                                            |
-| `calver`           | `vYY.MAJOR.MINOR.PATCH[suffix]`, for example `v26.0.15.13` or `v26.0.15.13a` | A repo that already had calendar versions from the old `version-bump.yml` |
-
-A calver repo keeps its version line. A new repo never gets calver. Both schemes drop the old version workflows:
-
-- `version-bump.yml`, `version-validation.yml` and `manual-version-bump.yml`
-- the `release` branch flow
-- `scripts/version-package.mjs` and the `VERSION` file
-
-`ktemplate release --dry-run` prints the next version for the scheme and the tag command. It pushes nothing.
-
-```bash
-npx --yes github:Kiriketsuki/kTemplate#<tag> release --dry-run
+```sh
+gh workflow run build-platforms.yml --ref main -f publish_release=true -f build_android=true
 ```
 
-The command computes the version from the Conventional Commits since the baseline:
-
-| Commit                                                    | semver                     | calver                             |
-| :-------------------------------------------------------- | :------------------------- | :--------------------------------- |
-| `epic:`, `saga:`, `type!:` or a `BREAKING CHANGE:` footer | major (minor before 1.0.0) | `YY.MAJOR+1.0.0`                   |
-| `feat:`                                                   | minor                      | `YY.MAJOR.MINOR+1.0`               |
-| `hotfix:`                                                 | patch                      | a suffix: `a`, `b`, ..., `z`, `aa` |
-| any other type                                            | patch                      | `YY.MAJOR.MINOR.PATCH+1`           |
-
-The highest bump of the range wins. In a new year, calver starts again at `YY.0.0.0`, as the old workflow did.
-
-The baseline is the higher of two values: the latest tag of the scheme, and the last `VERSION` file that git holds. Most old repos have no tag, so the `VERSION` file in history carries the real version. The retrofit deletes `VERSION`, and git keeps the old value. When the `VERSION` value has no tag and no commit follows it, the next tag is that value.
-
-`scripts/release-tag.sh` takes semver tags only. In a calver repo, push the tag that `release --dry-run` prints.
-
-A calver repo needs `templateRef` `v0.1.0` or later, because older kTemplate refs have no `scheme` input.
-
-Run the kTemplate tests with `bash scripts/checks.sh all`. For the node tests alone, run `node --test test/small/*.test.mjs test/medium/*.test.mjs`. Do not pass the bare `test/` folder, because Node 24 reads it as a module path.
+The workflow creates the tag.
+For a build without publication, set `publish_release=false`. Other refs can build, but only `main` can publish.
 
 ## Migrate an older repo
 
@@ -203,7 +148,7 @@ On 2026-12-02 the user decided to retrofit all 15 repos on the old CI now. The p
    - A job that needs only the runner image goes into `ci.run`. The `checks` job runs the list in one runner and joins the items with `&&`.
    - Some jobs stay a repo workflow. These need a `services:` block, a matrix, `sudo apt-get`, a `uses:` setup step or `continue-on-error`. kTemplate now owns `ci.yml`, so rename the old file to `ci-<stack>.yml`, for example `ci-go.yml`. Keep the job ids, so the check names stay the same.
 2. Delete the legacy files that the repo row lists. The full set is `VERSION`, `version-bump.yml`, `manual-version-bump.yml`, `version-validation.yml`, `release.yml`, `ste-lint.yml`, `docker-publish.yml`, `publish-npm.yml`, `deploy-docs.yml`, `scripts/version-package.mjs` and `cliff.toml`. Also delete the old `issue-branch-handler.yml` and `.github/actions/sanitize-branch-name/`. `init` writes the kTemplate copies of both, and a new `cliff.toml` with the `tag_pattern` of the scheme.
-3. Commit the deletions. `release --dry-run` reads the old `VERSION` value from git history, so the version line survives.
+3. Commit the deletions.
 4. Run `init` with `--dry-run` first. `--template-ref` is optional. Without it, `init` uses the tag `v<version>` of the package that runs. So `npx ...#<tag>` pins the manifest to `<tag>`. Pass `--template-ref` only to pin another tag. A calver repo passes `--set release.scheme=calver`. Every retrofit passes `--set steLint=ci` (spec P2) and `--set branching=legacy-action` (spec P7).
 
    ```bash
@@ -218,19 +163,18 @@ On 2026-12-02 the user decided to retrofit all 15 repos on the old CI now. The p
 
    ```bash
    npx --yes github:Kiriketsuki/kTemplate#<tag> check --remote
-   npx --yes github:Kiriketsuki/kTemplate#<tag> release --dry-run
    actionlint
    ```
 
    Plain `check` stays offline, so it prints `V9 templateRef not verified`. `check --remote` asks GitHub for the tag and clears that warning. Each `npx` call costs about 7 seconds, because `npx` fetches the package each time. Run each command once. Do not loop them.
 
-   `release --dry-run` must name the old `VERSION` value as the baseline. Run `actionlint` with `shellcheck` on PATH, as the `checks` job does. Without it, `actionlint` skips the `run:` blocks and misses the findings that fail CI.
+   Run `actionlint` with `shellcheck` on PATH, as the `checks` job does. Without it, `actionlint` skips the `run:` blocks and misses the findings that fail CI.
 
 8. Change the required checks before the PR merges. A ruleset that requires a removed job, for example `validate-version`, blocks every PR. Require `checks / checks` instead. If the repo required its old STE check, require `ste-lint / ste-lint` too.
 9. Open the PR. Its title must pass the new title check. The new `checks` and `ste-lint` jobs run on the PR itself. List the old outside state in the PR body: each old `release` branch, and the usaki `BUMP_TOKEN` secret. The retrofit keeps them, and nobody deletes them (spec P9).
    - Sometimes GitHub does not start Actions jobs in a private repo, because of billing. Then run `ktemplate check` and the test commands of the repo on a kifune boat sandbox. Put the output in the PR body. The owner merges on that evidence plus an independent review (spec P8).
    - Write the attribution line of the PR body without an emoji. `ste-lint` rejects an emoji, so a robot emoji in the line fails the check.
-10. After the merge, run `release --dry-run` on `main`. The owner pushes the tag that it prints. Check that the `Release` run is green.
+10. For this repository, follow the [release procedure](#release) after the merge.
 
 ### What init does with each old workflow
 

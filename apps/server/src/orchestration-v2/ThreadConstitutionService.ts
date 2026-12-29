@@ -3,6 +3,7 @@ import {
   computePromptSourceHash,
   type GovernanceActor,
   type GovernanceAuthority,
+  type ServerSettingsError,
   resolveConstitutionAuthority,
   NonNegativeInt,
   hasActiveThreadConstitution,
@@ -37,9 +38,12 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as ServerSettings from "../serverSettings.ts";
 import { GovernanceEventSink } from "./GovernanceEventSink.ts";
 import { findOpenTune, TUNE_HELPER_PROMPT, TUNE_LIFETIME } from "./constitutionTune.ts";
+import { decideConstitutionChange } from "./constitutionChangeDecision.ts";
 import { assertConstitutionChangeAllowed } from "./ThreadGovernanceEscalationGuard.ts";
 import {
   applyConstitutionInput,
+  canRefreshCoordinatorPrompt,
+  storedPromptSource,
   decodeConstitutionRow,
   defaultConstitution,
   encodeGrantJson,
@@ -67,6 +71,8 @@ const stampActor = (actor: GovernanceActor) =>
   actor.kind === "user" ? "user" : `agent:${actor.threadId ?? "unknown"}`;
 
 type Operation = ThreadConstitutionOperationError["operation"];
+
+export type PublishPromptRefresh = (constitution: ThreadConstitution) => Effect.Effect<void>;
 
 export interface ThreadConstitutionReseedData {
   readonly constitution: ThreadConstitution;
@@ -109,6 +115,7 @@ export class ThreadConstitutionService extends Context.Service<
     readonly forProvider: (
       threadId: ThreadId,
       cwd?: string | null,
+      publishRefresh?: PublishPromptRefresh | undefined,
     ) => Effect.Effect<ProviderThreadConstitutionInput | undefined>;
     readonly getForReseed: (
       threadId: ThreadId,
@@ -243,17 +250,22 @@ const make = Effect.gen(function* () {
           stakeholders: next.stakeholders,
         });
 
-  const promptSources: Effect.Effect<ThreadRolePromptSources> = Option.match(settings, {
-    onNone: () => Effect.succeed({}),
-    onSome: (service) =>
-      service.getSettings.pipe(
-        Effect.map((current) => ({
-          defaultPrompts: current.threadRoleDefaultPrompts,
-          customRoles: current.threadCustomRoles,
-        })),
-        Effect.orElseSucceed(() => ({})),
-      ),
-  });
+  const loadSources: Effect.Effect<ThreadRolePromptSources, ServerSettingsError> = Option.match(
+    settings,
+    {
+      onNone: () => Effect.succeed({}),
+      onSome: (service) =>
+        service.getSettings.pipe(
+          Effect.map((current) => ({
+            defaultPrompts: current.threadRoleDefaultPrompts,
+            customRoles: current.threadCustomRoles,
+          })),
+        ),
+    },
+  );
+  const promptSources: Effect.Effect<ThreadRolePromptSources> = loadSources.pipe(
+    Effect.orElseSucceed(() => ({})),
+  );
 
   const fail = (threadId: ThreadId, operation: Operation) => (cause: unknown) =>
     new ThreadConstitutionOperationError({ threadId, operation, cause });
@@ -332,7 +344,7 @@ const make = Effect.gen(function* () {
       ${next.standingAuthority ?? "ask-first"},
       ${next.promptSnapshot},
       ${next.promptRevision},
-      ${next.promptSourceHash},
+      ${storedPromptSource(next)},
       ${next.threadDoc},
       ${next.revision},
       ${next.updatedAt}
@@ -540,15 +552,59 @@ const make = Effect.gen(function* () {
   const readForProvider = (threadId: ThreadId) =>
     readConstitution(threadId).pipe(NodeSqliteClient.readOnly);
 
+  const refreshPrompt = Effect.fn("ThreadConstitutionService.refreshPrompt")(function* (
+    saved: ThreadConstitution,
+    publish?: PublishPromptRefresh,
+  ) {
+    if (!canRefreshCoordinatorPrompt(saved)) return saved;
+    const { threadId } = saved;
+    const sources = yield* loadSources;
+    if (sources.defaultPrompts?.[saved.threadRole] !== undefined) return saved;
+    const now = DateTime.formatIso(yield* DateTime.now);
+    const decision = decideConstitutionChange(
+      { kind: "thread", constitution: saved, canSpawn: false, targetDescends: false },
+      threadId,
+      now,
+    );
+    if (!("allow" in decision) || decision.allow !== "write") return saved;
+    const actor = { kind: "agent", threadId } as const;
+    const next = {
+      ...syncConstitutionDefaultPrompt(saved, sources, {
+        updatedAt: now,
+        updatedBy: "system",
+      }),
+      previousDefaultPrompt: saved.promptSnapshot,
+    };
+    yield* assertConstitutionChangeAllowed(actor, saved, next, sources);
+    // A concurrent edit wins. Update only the prompt columns, never grants or rules.
+    const changed = yield* sql`UPDATE thread_constitutions SET
+        prompt_snapshot = ${next.promptSnapshot}, prompt_source_hash = ${storedPromptSource(next)},
+        prompt_revision = ${next.promptRevision}, revision = ${next.revision}, updated_at = ${next.updatedAt}
+      WHERE thread_id = ${threadId} AND revision = ${saved.revision}
+      RETURNING revision`;
+    if (changed.length === 0) return yield* readForProvider(threadId);
+    if (publish) yield* publish(next);
+    return next;
+  });
+
   const forProvider: ThreadConstitutionService["Service"]["forProvider"] = Effect.fn(
     "ThreadConstitutionService.forProvider",
-  )(function* (threadId, cwd) {
-    const constitution = yield* readForProvider(threadId).pipe(
+  )(function* (threadId, cwd, publishRefresh) {
+    const saved = yield* readForProvider(threadId).pipe(
       Effect.catch((cause) =>
         Effect.logWarning("Failed to read thread constitution for provider turn.", {
           threadId,
           cause,
         }).pipe(Effect.as(undefined)),
+      ),
+    );
+    if (saved === undefined) return undefined;
+    const constitution = yield* refreshPrompt(saved, publishRefresh).pipe(
+      Effect.catch((cause) =>
+        Effect.logWarning("Could not refresh the role prompt for this turn.", {
+          threadId,
+          cause,
+        }).pipe(Effect.as(saved)),
       ),
     );
     if (constitution === undefined) return undefined;

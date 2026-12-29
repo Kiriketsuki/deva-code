@@ -19,12 +19,26 @@ export type ComposerTextPaste = {
   readonly selection: ComposerEditorSelection;
 };
 
+export type ComposerInputFailure =
+  | "no-view"
+  | "view-changed"
+  | "draft-changed"
+  | "read-failed"
+  | "timeout"
+  | "paste-pending";
+
+export interface ComposerInputCheck {
+  readonly text: string;
+  readonly isCurrent: () => boolean;
+  readonly onFailure: (reason: ComposerInputFailure) => void;
+}
+
 export interface ComposerEditorHandle {
   focus: () => void;
   blur: () => void;
   setSelection: (selection: ComposerEditorSelection) => void;
-  /** False when a native paste still needs to deliver its payload before the draft can be read. */
-  flushPendingInput: () => Promise<boolean>;
+  /** Only a checked send can retry a failed read of the same draft. */
+  flushPendingInput: (check?: ComposerInputCheck) => Promise<boolean>;
 }
 
 export interface ComposerEditorProps {
