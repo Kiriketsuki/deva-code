@@ -86,6 +86,7 @@ vi.mock("../queues/VisualArtifactPreview", async () => {
 vi.mock("../../state/coordinatorQueues", () => ({
   queueConnectedAtom: () => connected,
   coordinatorQueuesEnvironment: {
+    currentSessionAtom: () => session,
     followThreadQueue: { run: commands.follow },
     globalSnapshotAtom: () => snapshot,
     answerNeedsYouBatch: { run: commands.send, permissionAtom: () => permission },
@@ -99,6 +100,9 @@ import { ThreadQuestionsCard } from "./ThreadQuestionsCard";
 
 const permission = Atom.make(true);
 const connected = Atom.make(true).pipe(Atom.keepAlive);
+const session = Atom.make<Pick<WeakSet<object>, "has"> | null>({ has: () => true }).pipe(
+  Atom.keepAlive,
+);
 const threadId = ThreadId.make("thread");
 const environmentId = EnvironmentId.make("env");
 const legacy = {
@@ -843,4 +847,31 @@ describe("the sign of a running command", () => {
     await screen.reply(refused);
     expect(screen.button("Send answers")?.disabled).toBe(false);
   });
+});
+
+it("retires the connection error on fresh data and keeps the answer", async () => {
+  using screen = setup(legacy.id);
+  commands.send.mockReturnValue(
+    Effect.fail(
+      new EnvironmentRpcUnavailableError({ environmentId, message: "Office is not connected." }),
+    ),
+  );
+  await screen.render();
+  await screen.press("Red");
+  await screen.press("Send answers");
+  expect(screen.container.textContent).toContain("Office is not connected.");
+  const old = screen.registry.get(snapshot);
+  await act(async () => screen.registry.set(session, null));
+  expect(screen.button("Dismiss")?.disabled).toBe(true);
+  expect(screen.button("Send answers")?.disabled).toBe(true);
+  expect(screen.button("Red")?.disabled).toBe(false);
+  const fresh = { ...old.value };
+  await act(async () => screen.registry.set(session, new WeakSet([fresh])));
+  expect(screen.button("Send answers")?.disabled).toBe(true);
+  await act(async () =>
+    screen.registry.set(snapshot, AsyncResult.success(fresh, { timestamp: old.timestamp - 1000 })),
+  );
+  expect(screen.container.textContent).not.toContain("not connected");
+  expect(screen.button("Send answers")?.disabled).toBe(false);
+  expect(commands.send).toHaveBeenCalledOnce();
 });

@@ -137,15 +137,17 @@ vi.mock("../../components/ui/ScreenContent", () => ({
 }));
 vi.mock("../../components/ui/SheetHeader", () => ({
   SheetHeader: (props: {
+    title: string;
     subtitle?: string;
     onClose: () => void;
     actions: { accessibilityLabel: string; onPress: () => void }[];
   }) => (
     <>
+      <header>{props.title}</header>
       {props.subtitle ? <h1>{props.subtitle}</h1> : null}
       <button type="button" aria-label="Back" onClick={props.onClose} />
       {props.actions.map((action) => (
-        <button key="action" type="button" onClick={action.onPress}>
+        <button key={action.accessibilityLabel} type="button" onClick={action.onPress}>
           {action.accessibilityLabel}
         </button>
       ))}
@@ -257,13 +259,16 @@ vi.mock("../../state/coordinatorQueues", async () => {
     queueConnectedSinceAtom: coordinatorQueuesGlobal.connectedSinceAtom,
     threadGroupNameAtom: groupQueues.groupNameAtom,
     queueViewAtom: createQueueViewAtom({
+      catalogValueAtom: Atom.make((get) => get(catalog)),
       listedEnvironmentIdsAtom: coordinatorQueuesGlobal.listedEnvironmentIdsAtom,
+      currentSessionAtom: (id: EnvironmentId) => currentSessionAtom(id),
       connectedSinceAtom: coordinatorQueuesGlobal.connectedSinceAtom,
       groupMembershipAtom: groupQueues.membershipAtom,
       globalSnapshotAtom,
       threadSnapshotAtom,
     }),
     coordinatorQueuesEnvironment: {
+      currentSessionAtom: (id: EnvironmentId) => currentSessionAtom(id),
       globalSnapshotAtom,
       threadSnapshotAtom,
       followThreadQueue: { run: mocks.follow },
@@ -296,6 +301,12 @@ const catalog = Atom.make(
 );
 const phase = Atom.family((_id: EnvironmentId) =>
   Atom.make<"connected" | "reconnecting">("connected").pipe(Atom.keepAlive),
+);
+const received = Atom.family((_id: EnvironmentId) =>
+  Atom.make<Pick<WeakSet<object>, "has">>({ has: () => true }).pipe(Atom.keepAlive),
+);
+const currentSessionAtom = Atom.family((id: EnvironmentId) =>
+  Atom.make((get) => (get(phase(id)) === "connected" ? get(received(id)) : null)),
 );
 const connectedSince = Atom.make(0).pipe(Atom.keepAlive);
 const connection = Atom.family((id: EnvironmentId) =>
@@ -875,7 +886,7 @@ it("keeps the open cards and their text until the resolved items arrive", async 
   expect(screen.text()).toContain("Could not load every item from Desk.");
 });
 
-it("drops the waits of a disconnected host from the pill, the thread and the global list", async () => {
+it("drops the wait count from the pill but keeps visible waits while the host reconnects", async () => {
   using screen = setup({ waits: [wait] });
   const thread = { environmentId, threadId };
   const surfaces = (
@@ -890,8 +901,109 @@ it("drops the waits of a disconnected host from the pill, the thread and the glo
   expect(screen.text().split("CI on the branch")).toHaveLength(3);
   await act(async () => screen.registry.set(phase(environmentId), "reconnecting"));
   expect(screen.button("Waiting For, 1 wait")).toBeUndefined();
-  expect(screen.text()).not.toContain("CI on the branch");
-  expect(screen.text().split("Not connected")).toHaveLength(3);
+  expect(screen.text().split("CI on the branch")).toHaveLength(3);
+  for (const card of screen.container.querySelectorAll("section")) {
+    expect(card.textContent).toContain("Not connected");
+  }
+  expect(screen.button("Resolve")?.disabled).toBe(true);
+  expect(screen.button("Open target thread")?.disabled).toBe(false);
+});
+
+it.each([true, false])(
+  "keeps both cards and their drafts through a short loss (always on %s)",
+  async (always) => {
+    const items = { needsYou: [{ ...question, allowCustomAnswer: true }] };
+    using screen = setup(items);
+    screen.registry.set(alwaysOn, always);
+    screen.registry.set(hosts, [environmentId, otherEnvironmentId]);
+    screen.publish({ needsYou: [{ ...question, title: "Size?" }] }, otherEnvironmentId);
+    await screen.render(screenFor("needs-you"));
+    const cards = [...screen.container.querySelectorAll("section")];
+    const card = cards.find((node) => node.textContent?.includes("Colour?"))!;
+    const other = cards.find((node) => node !== card)!;
+    const action = (node: Element, label: string) =>
+      [...node.querySelectorAll("button")].find(
+        (b) => (b.getAttribute("aria-label") ?? b.textContent) === label,
+      )!;
+    const old = screen.registry.get(query(environmentId, "open"));
+    if (!AsyncResult.isSuccess(old)) throw new Error("Missing open queue");
+    await act(async () => screen.registry.set(phase(environmentId), "reconnecting"));
+    expect(screen.container.querySelector("header")?.textContent).toBe("Not connected to Desk");
+    expect(screen.container.querySelector("p")).toBeNull();
+    expect(card.textContent).toContain("Not connected");
+    expect(action(card, "Dismiss").disabled).toBe(true);
+    expect(action(other, "Dismiss").disabled).toBe(false);
+    await typeInto(screen, "Other", "Green");
+    expect(action(card, "Send answers").disabled).toBe(true);
+    const fresh = snapshot(items);
+    await act(async () => {
+      screen.registry.set(received(environmentId), new WeakSet([fresh]));
+      screen.registry.set(connectedSince, old.timestamp + 1);
+      screen.registry.set(phase(environmentId), "connected");
+    });
+    expect(action(card, "Send answers").disabled).toBe(true);
+    expect(action(card, "Dismiss").disabled).toBe(true);
+    await act(async () =>
+      screen.registry.set(
+        query(environmentId, "open"),
+        AsyncResult.success(fresh, { timestamp: old.timestamp - 1000 }),
+      ),
+    );
+    expect(field(screen, "Other")).toBe("Green");
+    expect(action(card, "Send answers").disabled).toBe(false);
+    expect(action(card, "Dismiss").disabled).toBe(false);
+    expect(card.textContent).not.toContain("Not connected");
+    expect(screen.container.querySelector("header")?.textContent).toBe("Coordinator queues");
+    expect([...screen.container.querySelectorAll("section")]).toEqual(cards);
+  },
+);
+
+it("waits for the thread query before it enables a wait or its retry", async () => {
+  using screen = setup({ waits: [{ ...wait, wakeStatus: "failed" }] });
+  await screen.render(screenFor("waiting-for", { environmentId, threadId }));
+  const old = screen.registry.get(query(environmentId, "thread-open"));
+  if (!AsyncResult.isSuccess(old)) throw new Error("Missing thread queue");
+  expect(screen.text()).not.toContain("Connected");
+  await act(async () => screen.registry.set(phase(environmentId), "reconnecting"));
+  expect(screen.button("Retry steer")?.disabled).toBe(true);
+  const fresh = { ...old.value };
+  await act(async () => {
+    screen.registry.set(received(environmentId), new WeakSet([fresh]));
+    screen.registry.set(connectedSince, old.timestamp + 1);
+    screen.registry.set(phase(environmentId), "connected");
+    screen.registry.set(
+      query(environmentId, "open"),
+      AsyncResult.success(old.value, { timestamp: old.timestamp + 2 }),
+    );
+  });
+  expect(screen.button("Retry steer")?.disabled).toBe(true);
+  expect(screen.button("Resolve")?.disabled).toBe(true);
+  await act(async () =>
+    screen.registry.set(
+      query(environmentId, "thread-open"),
+      AsyncResult.success(fresh, { timestamp: old.timestamp - 1000 }),
+    ),
+  );
+  expect(screen.button("Retry steer")?.disabled).toBe(false);
+  expect(screen.button("Resolve")?.disabled).toBe(false);
+});
+
+it("does not confirm an override after a disconnect and keeps the draft editable", async () => {
+  using screen = setup({ decisions: [decision] });
+  await screen.render(screenFor("made-decisions"));
+  await screen.press("Override & steer");
+  await screen.press("Apply override & steer");
+  await act(async () => screen.registry.set(phase(environmentId), "reconnecting"));
+  await act(async () => mocks.confirm.mock.calls[0]![0].onConfirm());
+  expect(mocks.override).not.toHaveBeenCalled();
+  expect(screen.button("Apply override & steer")?.disabled).toBe(true);
+  await typeInto(screen, "Optional override note", "Keep this");
+  await act(async () => {
+    screen.registry.set(phase(environmentId), "connected");
+    screen.publish({ decisions: [decision] });
+  });
+  expect(field(screen, "Optional override note")).toBe("Keep this");
+  expect(screen.button("Apply override & steer")?.disabled).toBe(false);
 });
 
 it("reads a thread from its own query", async () => {
@@ -1066,7 +1178,9 @@ it.each(["offline", "removed", "gone"])(
       if (state === "removed") screen.registry.set(hosts, []);
       if (state === "gone") screen.publish({ decisions: [] });
     });
-    expect(field(screen, "Optional override note")).toBeUndefined();
+    expect(field(screen, "Optional override note")).toBe(
+      state === "offline" ? "Because" : undefined,
+    );
     await screen.press("Hide resolved");
     await act(async () => {
       screen.registry.set(hosts, [environmentId]);

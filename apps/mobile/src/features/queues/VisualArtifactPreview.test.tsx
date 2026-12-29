@@ -169,7 +169,11 @@ vi.mock("../../components/ui/AppText", () => ({
   ),
 }));
 vi.mock("../../components/ui/Button", () => ({
-  Button: (props: { label: string }) => <button type="button">{props.label}</button>,
+  Button: (props: { label: string; disabled?: boolean }) => (
+    <button type="button" disabled={props.disabled}>
+      {props.label}
+    </button>
+  ),
 }));
 vi.mock("../../components/ui/Dialog", () => ({ alert: vi.fn() }));
 vi.mock("../../components/ui/Sheet", () => ({
@@ -225,6 +229,7 @@ vi.mock("../../state/coordinatorQueues", () => {
   return {
     queueConnectedAtom: () => permission,
     coordinatorQueuesEnvironment: {
+      currentSessionAtom: () => session,
       followThreadQueue: command,
       globalSnapshotAtom: () => snapshot,
       threadSnapshotAtom: () => snapshot,
@@ -259,6 +264,9 @@ import { VisualArtifactPreview } from "./VisualArtifactPreview";
 
 const registry = AtomRegistry.make();
 const permission = Atom.make(true);
+const session = Atom.make<Pick<WeakSet<object>, "has"> | null>({ has: () => true }).pipe(
+  Atom.keepAlive,
+);
 const noIds = Atom.make<ReadonlyArray<EnvironmentId>>([]);
 const selectedDigest = Atom.make<string | null>(null).pipe(Atom.keepAlive);
 const pendingDigests = Atom.make<ReadonlyArray<object>>([]).pipe(Atom.keepAlive);
@@ -314,6 +322,7 @@ function setup() {
   }));
   registry.set(assetUrl, "https://host/first");
   registry.set(selectedDigest, null);
+  registry.set(session, { has: () => true });
   // The server signs a new URL for each request.
   harness.refresh.mockImplementation(async () => {
     registry.set(assetUrl, "https://host/fresh");
@@ -874,11 +883,12 @@ it.each([picture, mock, diff])(
   },
 );
 
-function selectDigest(needsYou: CoordinatorNeedsYouItem[]) {
+function selectDigest(needsYou: CoordinatorNeedsYouItem[], offline = false) {
   registry.set(selectedDigest, "digest");
   registry.set(pendingDigests, [
     {
       key: "digest",
+      offline,
       environmentId,
       digest: {
         digestId: "digest",
@@ -900,6 +910,37 @@ function selectDigest(needsYou: CoordinatorNeedsYouItem[]) {
     },
   ]);
 }
+
+it("guards a direct alert answer and digest actions until their own data returns", async () => {
+  using screen = setup();
+  const item = {
+    ...awayItem(picture),
+    questions: [],
+    options: [{ id: "yes", label: "Yes" }],
+  } as unknown as CoordinatorNeedsYouItem;
+  registry.set(snapshot, AsyncResult.success({ needsYou: [item] }, { timestamp: 1 }));
+  openAwayCard({ environmentId, threadId, needsYouId: "card" });
+  await screen.render(<AwayNotificationsHost navigate={() => {}} />);
+  expect(screen.button("Yes")?.disabled).toBe(false);
+  await act(async () => registry.set(session, null));
+  expect(screen.button("Yes")?.disabled).toBe(true);
+  expect(screen.text()).toContain("Not connected");
+  const fresh = { needsYou: [item] };
+  await act(async () => registry.set(session, new WeakSet([fresh])));
+  expect(screen.button("Yes")?.disabled).toBe(true);
+  await act(async () => registry.set(snapshot, AsyncResult.success(fresh)));
+  expect(screen.button("Yes")?.disabled).toBe(false);
+  await screen.press("Close sheet");
+  await act(async () => selectDigest([item], true));
+  expect(screen.button("Yes")?.disabled).toBe(true);
+  expect(screen.button("Mark all reviewed")?.disabled).toBe(true);
+  expect(screen.button("Later")?.disabled).toBe(false);
+  await act(async () => selectDigest([item]));
+  expect(screen.button("Yes")?.disabled).toBe(false);
+  expect(screen.button("Mark all reviewed")?.disabled).toBe(false);
+  expect(screen.text()).not.toContain("Connected");
+  expect(screen.text()).not.toContain("Not connected");
+});
 
 it.each(["New context", ""])(
   "uses the live summary %j until the question leaves the digest snapshot",

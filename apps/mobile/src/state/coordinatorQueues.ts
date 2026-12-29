@@ -64,8 +64,10 @@ export const groupQueueCountsAtom = groupQueues.countsAtom;
 export const threadGroupNameAtom = groupQueues.groupNameAtom;
 
 export const queueViewAtom = createQueueViewAtom({
+  catalogValueAtom: environmentCatalog.catalogValueAtom,
   groupMembershipAtom: groupQueues.membershipAtom,
   listedEnvironmentIdsAtom: coordinatorQueuesGlobal.listedEnvironmentIdsAtom,
+  currentSessionAtom: coordinatorQueuesEnvironment.currentSessionAtom,
   connectedSinceAtom: queueConnectedSinceAtom,
   globalSnapshotAtom: coordinatorQueuesEnvironment.globalSnapshotAtom,
   threadSnapshotAtom: coordinatorQueuesEnvironment.threadSnapshotAtom,

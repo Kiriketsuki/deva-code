@@ -1,4 +1,8 @@
 import {
+  enabledEnvironmentIds,
+  type EnvironmentCatalogState,
+} from "@deva/client-runtime/state/connections";
+import {
   isQueueResultStale,
   type CoordinatorQueuesEnvironmentSnapshot,
 } from "@deva/client-runtime/state/coordinator-queues";
@@ -12,7 +16,17 @@ import type {
   ScopedThreadRef,
   ThreadId,
 } from "@deva/contracts";
+import * as Option from "effect/Option";
 import { AsyncResult, Atom } from "effect/reactivity";
+
+export type QueueSession = Pick<WeakSet<object>, "has"> | null;
+
+export function isFreshResult(
+  result: AsyncResult.AsyncResult<object, unknown>,
+  session: QueueSession,
+) {
+  return session !== null && AsyncResult.isSuccess(result) && session.has(result.value);
+}
 
 export interface QueueView {
   readonly snapshots: ReadonlyArray<CoordinatorQueuesEnvironmentSnapshot>;
@@ -20,7 +34,9 @@ export interface QueueView {
   readonly unfilteredSnapshots: ReadonlyArray<CoordinatorQueuesEnvironmentSnapshot>;
   /** The hosts whose items this view may show. */
   readonly listed: ReadonlyArray<EnvironmentId>;
-  /** Environments that answered the query on screen. */
+  /** The current session supplied the exact snapshot on screen, including a fallback. */
+  readonly fresh: ReadonlySet<EnvironmentId>;
+  /** Environments that answered the requested query. */
   readonly loaded: ReadonlySet<EnvironmentId>;
   /** Environments whose query on screen failed. */
   readonly failed: ReadonlySet<EnvironmentId>;
@@ -31,7 +47,9 @@ type SnapshotOptions = { readonly includeResolved?: boolean };
 
 /** The queues of every listed host, of one thread or of one group, for one setting of Show resolved. */
 export function createQueueViewAtom(input: {
+  readonly catalogValueAtom: Atom.Atom<EnvironmentCatalogState>;
   readonly listedEnvironmentIdsAtom: Atom.Atom<ReadonlyArray<EnvironmentId>>;
+  readonly currentSessionAtom: (environmentId: EnvironmentId) => Atom.Atom<QueueSession>;
   readonly connectedSinceAtom: (environmentId: EnvironmentId) => Atom.Atom<number | null>;
   readonly groupMembershipAtom: Atom.Atom<ThreadGroupMembership>;
   readonly globalSnapshotAtom: (
@@ -58,10 +76,16 @@ export function createQueueViewAtom(input: {
     };
     return Atom.make((get): QueueView => {
       const snapshots: CoordinatorQueuesEnvironmentSnapshot[] = [];
+      const fresh = new Set<EnvironmentId>();
       const loaded = new Set<EnvironmentId>();
       const failed = new Set<EnvironmentId>();
-      const listed = get(input.listedEnvironmentIdsAtom).filter(
-        (environmentId) => thread === null || environmentId === thread.environmentId,
+      // Keep a sleeping computer only in a view that already showed its cards.
+      const previous = Option.getOrUndefined(get.self<QueueView>());
+      const visible = new Set(get(input.listedEnvironmentIdsAtom));
+      for (const { environmentId } of previous?.unfilteredSnapshots ?? [])
+        visible.add(environmentId);
+      const listed = Array.from(enabledEnvironmentIds(get(input.catalogValueAtom))).filter(
+        (id) => visible.has(id) && (thread === null || id === thread.environmentId),
       );
       for (const environmentId of listed) {
         let result = get(query(environmentId, includeResolved));
@@ -75,6 +99,8 @@ export function createQueueViewAtom(input: {
         }
         if (snapshot !== null) {
           const stale = isQueueResultStale(result, get(input.connectedSinceAtom(environmentId)));
+          if (isFreshResult(result, get(input.currentSessionAtom(environmentId))))
+            fresh.add(environmentId);
           snapshots.push({ environmentId, snapshot, stale });
         }
       }
@@ -85,6 +111,7 @@ export function createQueueViewAtom(input: {
             : groupQueueSnapshots(snapshots, get(input.groupMembershipAtom), groupId),
         unfilteredSnapshots: snapshots,
         listed,
+        fresh,
         loaded,
         failed,
       };
