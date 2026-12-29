@@ -137,6 +137,7 @@ import {
   delegatedTaskRuns,
   runOutcome,
 } from "../orchestration-v2/RestartBackgroundNote.ts";
+import { OrchestrationEventBus } from "../orchestration-v2/OrchestrationEventBus.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import { placeholderThreadTitle } from "../orchestration-v2/placeholderThreadTitle.ts";
 import { firstLineTitle } from "./firstLineTitle.ts";
@@ -986,20 +987,18 @@ function stableMessageId(input: {
 /**
  * The route the event bus arms for this send. A task owns its run. Otherwise only the
  * target's resolved parent gets a notice, which the bus reads from the stored message.
- * The bus leaves a thread's first run to the launch's `notifyOnCompletion`.
+ * A local hierarchy child reports even its first run when a send starts the thread.
  */
 function sendCompletionNotice(
   sender: { readonly id: ThreadId } | undefined,
   target: Parameters<typeof resolveParentThreadId>[0] &
     Parameters<typeof isProviderNativeSubagentThread>[0],
-  run: Pick<OrchestrationV2Run, "delegatedTaskId" | "ordinal" | "userMessageId">,
-  messageId: MessageId,
+  run: Pick<OrchestrationV2Run, "delegatedTaskId">,
   notifyOnCompletion: boolean | undefined,
 ): NonNullable<OrchestratorMcpThreadSendResult["completionNotice"]> {
   if (run.delegatedTaskId !== undefined) return "task";
   if (notifyOnCompletion === false) return "none";
   return sender !== undefined &&
-    !(run.ordinal === 1 && run.userMessageId === messageId) &&
     !isProviderNativeSubagentThread(target) &&
     resolveParentThreadId(target) === sender.id
     ? "event"
@@ -1681,6 +1680,7 @@ const make = Effect.gen(function* () {
   const digest = yield* Digest.Digest;
   const threadManagement = yield* ThreadManagementService.ThreadManagementService;
   const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
+  const bus = yield* Effect.serviceOption(OrchestrationEventBus);
   const quotaHealth = yield* Effect.serviceOption(QuotaHealthService.QuotaHealthService);
   const providerAdapters = yield* ProviderAdapterRegistry.ProviderAdapterRegistryV2;
   const scheduledTasks = yield* ScheduledTaskService.ScheduledTaskService;
@@ -4464,6 +4464,14 @@ const make = Effect.gen(function* () {
           }
         }
       }
+      if (
+        parent &&
+        parent.thread.id === target.thread.hierarchyParentThreadId &&
+        !input.textOffset &&
+        Option.isSome(bus)
+      ) {
+        yield* bus.value.acknowledgeChildRead(parent.thread.id, target.thread.id, items);
+      }
       const earlierPosition =
         timeline.hasEarlier || start > 0 ? (items[0]?.position ?? null) : null;
       if (!readPastEnd) observe?.(view === "messages" ? "agentMessages" : "agentActivity", page);
@@ -4552,7 +4560,6 @@ const make = Effect.gen(function* () {
           parent?.thread,
           target.thread,
           result.run,
-          messageId,
           input.notifyOnCompletion,
         ),
       } satisfies OrchestratorMcpThreadSendResult;

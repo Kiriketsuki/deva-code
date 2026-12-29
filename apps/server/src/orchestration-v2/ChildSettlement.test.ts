@@ -378,7 +378,7 @@ const makeHarness = (outside: Outside) =>
       senderThreadId: parentId,
       envelope: { origin: "inter_thread", relation: "parent", senderThreadId: parentId },
     } as const;
-    /** Launches a child of the parent. Its notice arrives only when the launch asks for one. */
+    /** The launch subscription is optional. The hierarchy still delivers the final result. */
     const launch = Effect.fnUntraced(function* (
       threadId: ThreadId,
       options: {
@@ -1449,7 +1449,7 @@ describe("the settle of a launched child", () => {
     ),
   );
 
-  it.effect("takes no proof from a report that is too old for the end of the run", () =>
+  it.effect("requires the parent to use the final result after a report aged out", () =>
     withServer((harness) =>
       Effect.gen(function* () {
         yield* harness.launch(childId, { notify: false });
@@ -1458,15 +1458,15 @@ describe("the settle of a launched child", () => {
         yield* TestClock.adjust("6 minutes");
         yield* harness.endRun(childId);
         yield* harness.deliverNotices;
-        assert.lengthOf(yield* harness.wakes, 0);
+        const wakes = yield* harness.wakes;
+        assert.lengthOf(wakes, 1);
+        assert.include(wakes[0]!, "completed.");
         yield* harness.sweep;
         assert.isFalse(yield* harness.isSettled(childId));
-        yield* harness.send(parentId, childId, "parent");
-        yield* harness.endRun(childId);
-        yield* harness.deliverNotices;
         yield* harness.endRun(parentId);
         yield* harness.sweep;
         assert.isTrue(yield* harness.isSettled(childId));
+        assert.deepEqual(yield* harness.wakes, wakes);
       }),
     ),
   );
@@ -1594,22 +1594,53 @@ describe("the settle of a launched child", () => {
     );
   });
 
-  it.effect("settles ten children one quiet hour after their end while the parent works", () =>
-    withServer((harness) =>
-      Effect.gen(function* () {
-        const children = Array.from({ length: 10 }, (_, index) => ThreadId.make(`child:${index}`));
-        yield* harness.startRun(parentId, {});
-        for (const child of children) yield* harness.launch(child, { notify: false });
-        for (const child of children) yield* harness.endRun(child);
-        yield* harness.pass("58 minutes");
-        for (const child of children) assert.isFalse(yield* harness.isSettled(child));
-        yield* harness.pass("2 minutes");
-        for (const child of children) assert.isTrue(yield* harness.isSettled(child));
-        yield* harness.deliverNotices;
-        assert.lengthOf(yield* harness.wakes, 0);
-        assert.lengthOf(yield* harness.runs(parentId), 1);
-      }),
-    ),
+  it.effect(
+    "queues one result batch and settles ten children after an hour while the parent works",
+    () =>
+      withServer((harness) =>
+        Effect.gen(function* () {
+          const children = Array.from({ length: 10 }, (_, index) =>
+            ThreadId.make(`child:${index}`),
+          );
+          // Queuing the batch needs the provider thread that a real parent dispatch creates.
+          yield* harness.orchestrator.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make(harness.nextId("parent")),
+            threadId: parentId,
+            messageId: MessageId.make(harness.nextId("parent")),
+            text: "Start work",
+            attachments: [],
+            dispatchMode: { type: "start_immediately" },
+            createdBy: "user",
+            creationSource: "web",
+            envelope: { origin: "human", channel: "web" },
+          });
+          const active = (yield* harness.runs(parentId))[0]!;
+          yield* harness.write(
+            runEvent(harness.nextId("parent-running"), "run.updated", {
+              ...active,
+              status: "running",
+              startedAt: yield* DateTime.now,
+            }),
+          );
+          for (const child of children) yield* harness.launch(child, { notify: false });
+          for (const child of children) yield* harness.endRun(child);
+          yield* harness.deliverNotices;
+          assert.isEmpty(yield* harness.wakes);
+          yield* harness.pass("58 minutes");
+          for (const child of children) assert.isFalse(yield* harness.isSettled(child));
+          yield* harness.pass("2 minutes");
+          for (const child of children) assert.isTrue(yield* harness.isSettled(child));
+          yield* harness.deliverNotices;
+          const wakes = yield* harness.wakes;
+          assert.lengthOf(wakes, 1);
+          for (const child of children) assert.include(wakes[0]!, `/${child}) completed.`);
+          assert.notInclude(wakes[0]!, "[thread.settled]");
+          const runs = yield* harness.runs(parentId);
+          assert.lengthOf(runs, 2);
+          assert.equal(runs[1]?.status, "queued");
+        }),
+      ),
   );
 
   it.effect.each(["failed", "cancelled", "interrupted"] as const)(
@@ -1970,30 +2001,36 @@ describe("the settle of a launched child", () => {
     ),
   );
 
-  it.effect("sends no wake to a parent that the child got right after its settle", () =>
-    withServer((harness) =>
-      Effect.gen(function* () {
-        const laterId = ThreadId.make("thread:later-parent");
-        yield* harness.createThread(laterId);
-        const runId = yield* harness.launch(childId, { notify: false });
-        yield* harness.endRun(childId);
-        yield* harness.deliverNotices;
-        yield* harness.stopServer;
-        yield* harness.orchestrator.dispatch({
-          type: "thread.auto-settle",
-          commandId: CommandId.make(harness.nextId("auto-settle")),
-          threadId: childId,
-          snapshotAt: yield* DateTime.now,
-          expectedLatestRunId: runId,
-        });
-        yield* harness.patchThread(childId, { hierarchyParentThreadId: laterId });
-        yield* harness.startServer;
-        yield* harness.deliverNotices;
-        assert.isTrue(yield* harness.isSettled(childId));
-        assert.lengthOf(yield* harness.wakes, 0);
-        assert.lengthOf(yield* harness.runs(laterId), 0);
-      }),
-    ),
+  it.effect(
+    "delivers the result to the original parent only across settlement and reparenting",
+    () =>
+      withServer((harness) =>
+        Effect.gen(function* () {
+          const laterId = ThreadId.make("thread:later-parent");
+          yield* harness.createThread(laterId);
+          const runId = yield* harness.launch(childId, { notify: false });
+          yield* harness.endRun(childId);
+          yield* harness.deliverNotices;
+          const original = yield* harness.wakes;
+          assert.lengthOf(original, 1);
+          assert.include(original[0]!, "completed.");
+          yield* harness.stopServer;
+          yield* harness.orchestrator.dispatch({
+            type: "thread.auto-settle",
+            commandId: CommandId.make(harness.nextId("auto-settle")),
+            threadId: childId,
+            snapshotAt: yield* DateTime.now,
+            expectedLatestRunId: runId,
+          });
+          yield* harness.patchThread(childId, { hierarchyParentThreadId: laterId });
+          yield* harness.startServer;
+          yield* harness.pass("6 minutes");
+          yield* harness.deliverNotices;
+          assert.isTrue(yield* harness.isSettled(childId));
+          assert.deepEqual(yield* harness.wakes, original);
+          assert.lengthOf(yield* harness.runs(laterId), 0);
+        }),
+      ),
   );
 
   it.effect("sends no wake to a parent that the child got after the sweep read it", () =>

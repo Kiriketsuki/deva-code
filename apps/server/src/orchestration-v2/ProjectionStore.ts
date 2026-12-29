@@ -3268,6 +3268,14 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               const settledAt = nullableStringField(payload, "settledAt");
               if (
                 event.type === "thread.settled" &&
+                event.settledByThreadId !== undefined &&
+                event.payload.settledOverride === "settled"
+              ) {
+                writes.push(sql`UPDATE orchestration_v2_child_results SET acknowledged = 1
+                  WHERE child_id = ${event.threadId} AND parent_id = ${event.settledByThreadId} AND pending = 1`);
+              }
+              if (
+                event.type === "thread.settled" &&
                 event.payload.settledOverride === "settled" &&
                 event.payload.worktreePath !== null &&
                 settledAt !== null
