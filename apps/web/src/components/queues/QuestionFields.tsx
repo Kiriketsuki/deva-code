@@ -8,6 +8,7 @@ import { Checkbox } from "~/components/ui/checkbox";
 import { Radio, RadioGroup } from "~/components/ui/radio-group";
 import { Textarea } from "~/components/ui/textarea";
 import { cn } from "~/lib/utils";
+import { CardLine } from "./CardText";
 import { selectOption } from "./ThreadQuestionsDock.logic";
 
 export function QuestionFields({
@@ -62,7 +63,9 @@ export function QuestionFields({
                 </span>
               )}
               {option.description && (
-                <span className="block text-muted-foreground">{option.description}</span>
+                <span className="block text-muted-foreground">
+                  <CardLine value={option.description} />
+                </span>
               )}
             </span>
           </label>
@@ -75,7 +78,7 @@ export function QuestionFields({
     <div className="flex min-w-0 flex-col gap-1.5">
       <div className={hidePrompt ? "sr-only" : "flex flex-wrap items-baseline gap-2 text-sm"}>
         <span id={promptId} className="font-medium wrap-anywhere">
-          {question.prompt}
+          <CardLine value={question.prompt} />
         </span>
         {question.multiSelect && (
           <span className="text-muted-foreground text-xs">

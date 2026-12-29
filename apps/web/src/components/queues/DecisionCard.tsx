@@ -8,6 +8,7 @@ import { AlertTriangleIcon, ArrowUpRightIcon, CheckIcon, XIcon } from "lucide-re
 
 import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
+import { CardLine, CardText } from "./CardText";
 import { ConstitutionProposalEntry } from "./ConstitutionProposalEntry";
 import { MergeApprovalNeedsYouCard } from "./MergeApprovalNeedsYouCard";
 import { QuestionForm } from "./QuestionForm";
@@ -48,7 +49,7 @@ export function DecisionCard(props: DecisionCardProps) {
 }
 
 function StandardDecisionCard(props: DecisionCardProps) {
-  const { environmentId, item, showThreadLink = false, onOpenThread } = props;
+  const { environmentId, item, showThreadLink = false, onOpenThread, onNavigateAway } = props;
   const messages = useMessages();
   const threadRef = scopeThreadRef(environmentId, item.threadId);
   const chosenOptionLabel =
@@ -94,11 +95,15 @@ function StandardDecisionCard(props: DecisionCardProps) {
             </Button>
           ) : null}
         </div>
-        <h3 className="font-medium text-foreground text-sm leading-snug">{item.title}</h3>
+        <h3 className="font-medium text-foreground text-sm leading-snug">
+          <CardLine value={item.title} />
+        </h3>
         {item.summary.trim().length > 0 ? (
-          <p className="whitespace-pre-wrap text-muted-foreground text-xs leading-relaxed">
-            {item.summary}
-          </p>
+          <CardText
+            value={item.summary}
+            className="whitespace-pre-wrap text-muted-foreground text-xs leading-relaxed"
+            panelThreadRef={showThreadLink || onNavigateAway ? undefined : threadRef}
+          />
         ) : null}
       </div>
 
@@ -107,7 +112,7 @@ function StandardDecisionCard(props: DecisionCardProps) {
           <AlertTriangleIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
           <span>
             <T>
-              Default already taken: <Var>{item.defaultTaken}</Var>
+              Default already taken: <Var>{<CardLine value={item.defaultTaken} />}</Var>
             </T>
           </span>
         </div>
@@ -130,7 +135,9 @@ function StandardDecisionCard(props: DecisionCardProps) {
             if (!answer) return null;
             return (
               <div key={question.id}>
-                <p className="font-medium">{question.prompt}</p>
+                <p className="font-medium">
+                  <CardLine value={question.prompt} />
+                </p>
                 {answer.optionIds.map((id) => (
                   <p key={id}>{question.options.find((option) => option.id === id)?.label ?? id}</p>
                 ))}
