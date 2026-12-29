@@ -952,6 +952,43 @@ describe("Thread constitution UI", () => {
     await expect.poll(() => (text ? hasHorizontalOverflow(text) : true)).toBe(false);
   });
 
+  it("stages the previous parent prompt and saves it against the refreshed revision", async () => {
+    const previousDefaultPrompt = "Earlier role prompt.";
+    const updates: ThreadConstitutionUpdateInput[] = [];
+    const initial = makeConstitution({
+      threadRole: "orch",
+      promptSnapshot: GOVERNANCE_ROLE_DEFAULT_PROMPTS.orch,
+      previousDefaultPrompt,
+      revision: NonNegativeInt.make(2),
+    });
+    using env = await createConstitutionHarness({
+      canEdit: true,
+      initial,
+      onUpdate: (input) =>
+        Effect.sync(() => {
+          updates.push(input);
+          return {
+            constitution: makeConstitution({
+              threadRole: "orch",
+              promptSnapshot: previousDefaultPrompt,
+              revision: NonNegativeInt.make(3),
+            }),
+          };
+        }),
+    });
+    await using _screen = await renderDrawer(env);
+    const restore = page.getByRole("button", { name: "Restore previous prompt" });
+    await restore.click();
+    await expect.element(restore).toBeDisabled();
+    expect(updates).toHaveLength(0);
+    await page.getByRole("button", { name: "Save", exact: true }).click();
+    await expect.element(page.getByText("rev 3", { exact: true })).toBeVisible();
+    expect(updates).toEqual([
+      { threadId: THREAD_ID, expectedRevision: 2, promptSnapshot: previousDefaultPrompt },
+    ]);
+    await expect.element(restore).not.toBeInTheDocument();
+  });
+
   it("flags a changed default and syncs it after a diff preview", async () => {
     const oldPrompt = "Old worker prompt.";
     const syncCalls: Array<unknown> = [];

@@ -19,6 +19,7 @@ import {
   MainMergeGrant,
   formatTurnMessageWithEnvelope,
   computePromptSourceHash,
+  coordinatorPromptHistory,
   hasActiveThreadConstitution,
   normalizeGovernanceRoleId,
   renderEffectiveAuthorityHeader,
@@ -53,6 +54,33 @@ function content(overrides: Partial<ThreadConstitutionContent> = {}): ThreadCons
 }
 
 describe("governance roles", () => {
+  it("preserves shipped parent prompts for automatic updates and undo", () => {
+    // Append new digests. Replacing one strands threads with that version.
+    const history = {
+      owner: [
+        "71cfa88d4958b827",
+        "ea9314ca8b1f6173",
+        "d2f04ca92980d033",
+        "7c6c9fb30e62e219",
+        "adad427c55ccb666",
+        "73d68dd43c538e04",
+      ],
+      orch: [
+        "309cf0bdc0da6624",
+        "443ada45dfec4590",
+        "f42aadc7b1b64560",
+        "0b2bcced5c95e9ba",
+        "9a22b4d1313f808d",
+        "e98b98e5e0c2d297",
+      ],
+    };
+    for (const role of ["owner", "orch"] as const) {
+      const prompts = coordinatorPromptHistory(role);
+      expect(prompts.map(computePromptSourceHash)).toEqual(history[role]);
+      expect(prompts.at(-1)).toBe(GOVERNANCE_ROLE_DEFAULT_PROMPTS[role]);
+    }
+  });
+
   it("defines 6 governance roles with the exact default prompts", () => {
     expect(GOVERNANCE_ROLE_IDS).toEqual([
       "none",

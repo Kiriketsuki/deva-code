@@ -739,6 +739,25 @@ function ConstitutionEditor({
                   disabled={!editable || !!choice}
                   open={() => setPage("prompt")}
                 />
+                {original.previousDefaultPrompt !== undefined &&
+                !choice &&
+                draft.threadRole === original.threadRole &&
+                draft.customRoleId === original.customRoleId ? (
+                  <View className="gap-2">
+                    <Text className="text-sm text-foreground-muted">
+                      {gt`The app updated this role prompt automatically.`}
+                    </Text>
+                    {canEdit ? (
+                      <Button
+                        size="compact"
+                        tone="text"
+                        label={gt`Restore previous prompt`}
+                        disabled={!editable || draft.promptSnapshot !== original.promptSnapshot}
+                        onPress={() => change({ promptSnapshot: original.previousDefaultPrompt })}
+                      />
+                    ) : null}
+                  </View>
+                ) : null}
                 <TextCard
                   title={gt`Rules for this thread`}
                   value={draft.threadDoc}

@@ -54,6 +54,8 @@ export const ThreadConstitution = Schema.Struct({
   promptRevision: NonNegativeInt,
   /** Digest of the default prompt the snapshot came from, to detect a newer default. */
   promptSourceHash: Schema.String,
+  /** The shipped text before an automatic refresh. A manual prompt edit clears it. */
+  previousDefaultPrompt: Schema.optional(Schema.String),
   threadDoc: Schema.String,
   revision: NonNegativeInt,
   updatedAt: IsoDateTime,
