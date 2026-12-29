@@ -14,6 +14,10 @@ import {
   type ThreadConstitution,
 } from "@deva/contracts";
 import type { OwnerMergeRuleThreadCandidate } from "@deva/client-runtime/state/merge-rules";
+import { applyServerSettingsPatch } from "@deva/shared/serverSettings";
+import * as Duration from "effect/Duration";
+import * as Cause from "effect/Cause";
+import { RpcClientError } from "effect/rpc";
 import { AsyncResult } from "effect/reactivity";
 import type { ReactNode } from "react";
 import { act } from "react";
@@ -23,6 +27,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 const { Children, mocks } = vi.hoisted(() => {
   const permissionAtom = { permission: "set kill switch" };
   const mocks = {
+    first: null as unknown,
+    settingsPermission: true,
     branchNaming: { onChange: (_patch: ServerSettingsPatch) => {} },
     updateSettings: vi.fn(),
     setKillSwitch: vi.fn(),
@@ -81,6 +87,8 @@ vi.mock("react-native", () => ({
 }));
 vi.mock("@effect/atom-react", () => ({
   useAtomValue: (atom: unknown) => {
+    if (atom === "first") return mocks.first;
+    if (atom === "settings") return mocks.settingsPermission;
     if (atom === mocks.permissionAtom) return mocks.canSetKillSwitch;
     if (typeof atom === "object" && atom !== null && "cachedThreadKey" in atom) {
       return (
@@ -104,6 +112,7 @@ vi.mock("@react-navigation/native", () => ({
   useNavigation: () => ({ navigate: mocks.navigate }),
 }));
 vi.mock("../../state/session", () => ({
+  environmentSession: { initialConfigValueAtom: () => "first" },
   readEnvironmentScope: () => true,
   useEnvironmentsWithScope: () =>
     new Set(
@@ -113,7 +122,10 @@ vi.mock("../../state/session", () => ({
     ),
 }));
 vi.mock("../../state/server", () => ({
-  serverEnvironment: { updateSettings: {}, setHumanPresence: mocks.presenceCommand },
+  serverEnvironment: {
+    updateSettings: { permissionAtom: () => "settings" },
+    setHumanPresence: mocks.presenceCommand,
+  },
 }));
 vi.mock("../../state/shell", () => ({
   useEnvironmentShellHasSnapshot: () => mocks.shellHasSnapshot,
@@ -185,7 +197,7 @@ vi.mock("../../components/ui/Button", () => ({
     onPress: () => void;
   }) => (
     <button
-      aria-label={accessibilityLabel}
+      aria-label={accessibilityLabel ?? label}
       data-full-width={fullWidth ? "true" : undefined}
       disabled={disabled}
       onClick={onPress}
@@ -341,6 +353,7 @@ vi.mock("./settings-environment-filter", () => ({
   }),
 }));
 
+import { BackgroundActivitySection } from "./BackgroundActivitySection";
 import { SettingsGovernanceRouteScreen } from "./SettingsGovernanceRouteScreen";
 import {
   SettingsEnvironmentMaintenanceRouteScreen,
@@ -369,6 +382,7 @@ function environment(
       },
       ...(options?.managedPolicy === undefined ? {} : { managedPolicy: options.managedPolicy }),
       environment: {
+        serverVersion: "0.54.9",
         databaseMigration:
           options !== undefined && "databaseMigration" in options ? options.databaseMigration : 175,
         capabilities: { projectSettingsOverrides: true, threadAutoSettlement: true },
@@ -395,6 +409,8 @@ beforeEach(() => {
   root = createRoot(container);
   mocks.targets = [environment("local", "Local")];
   mocks.allEnvironments = [];
+  mocks.first = null;
+  mocks.settingsPermission = true;
   mocks.selectedIds = null;
   mocks.selectEnvironment.mockReset();
   mocks.shellHasSnapshot = true;
@@ -1155,5 +1171,305 @@ describe("SettingsServerControlsRouteScreen", () => {
     ])("finds the Threads page for %s", (query) => {
       expect(searchResults(query)).toEqual(["Threads"]);
     });
+  });
+});
+
+describe("Background activity", () => {
+  const render = () => {
+    mocks.targets = mocks.targets.map((target) => ({
+      ...target,
+      serverConfig: { ...target.serverConfig, settings: { ...target.serverConfig.settings } },
+    }));
+    const writable = new Set(
+      mocks.targets.map((target) => target.environmentId).filter((id) => !mocks.readOnly.has(id)),
+    );
+    act(() => root.render(<BackgroundActivitySection writable={writable} />));
+  };
+  const button = (label: string) =>
+    container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!;
+  const click = async (label: string) => act(async () => button(label).click());
+  const field = () =>
+    container.querySelector<HTMLInputElement>('input[aria-label="Git fetch interval in seconds"]')!;
+  const type = (value: string, input = field()) =>
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  const open = async () => {
+    render();
+    await click("Background activity on Office");
+  };
+  beforeEach(() => {
+    mocks.targets = [environment("desk", "Office"), environment("other", "Studio")];
+  });
+
+  it("sends one computer a preset and its matching legacy values, then waits for settings", async () => {
+    await open();
+    await click("Battery saver");
+    expect(mocks.updateSettings).not.toHaveBeenCalled();
+    await click("Save");
+    const patch = {
+      backgroundActivity: { schemaVersion: 1, profile: "battery-saver", overrides: {} },
+      backgroundActivityProfile: "battery-saver",
+      automaticGitFetchInterval: Duration.zero,
+      providerHealthRefreshInterval: Duration.minutes(15),
+    } as const;
+    expect(mocks.updateSettings).toHaveBeenCalledExactlyOnceWith({
+      environmentId: "desk",
+      input: { patch },
+    });
+    expect(container.textContent).not.toContain("Saved");
+    const config = mocks.targets[0]!.serverConfig;
+    Object.assign(config.settings, applyServerSettingsPatch(config.settings, patch));
+    render();
+    expect(container.textContent).toContain("Saved");
+  });
+
+  it("migrates old intervals and preserves other overrides through a policy change", async () => {
+    const config = mocks.targets[0]!.serverConfig;
+    config.settings.providerHealthRefreshInterval = Duration.seconds(71);
+    await open();
+    await click("Advanced");
+    await click("Performance");
+    type("0");
+    const toggle = [...container.querySelectorAll<HTMLButtonElement>('[role="switch"]')].find(
+      (x) => x.textContent === "Pause on battery",
+    )!;
+    act(() => toggle.click());
+    await click("Save");
+    const patch = mocks.updateSettings.mock.calls[0]![0].input.patch;
+    const result = applyServerSettingsPatch(config.settings, patch);
+    expect(result.backgroundActivity).toEqual({
+      schemaVersion: 1,
+      profile: "custom",
+      baseProfile: "performance",
+      overrides: {
+        automaticGitFetchInterval: Duration.zero,
+        providerHealthRefreshInterval: Duration.seconds(71),
+        pauseWhenOnBattery: true,
+      },
+    });
+    expect(result.automaticGitFetchInterval).toEqual(Duration.zero);
+    expect(result.providerHealthRefreshInterval).toEqual(Duration.seconds(71));
+    expect(result.backgroundActivityProfile).toBe("performance");
+  });
+
+  it("blocks invalid intervals and stale drafts, and allows cancellation", async () => {
+    await open();
+    await click("Advanced");
+    for (const invalid of ["", "2.4", "-1", "1e9", "9007199254740991"]) {
+      type(invalid);
+      expect(button("Save").disabled).toBe(true);
+    }
+    type("86");
+    mocks.targets[0]!.serverConfig.settings.automaticGitFetchInterval = Duration.seconds(40);
+    render();
+    expect(field().value).toBe("86");
+    expect(button("Save").disabled).toBe(true);
+    await click("Cancel");
+    expect(mocks.updateSettings).not.toHaveBeenCalled();
+  });
+
+  it("retains a draft after losing the selected connection and after refusal", async () => {
+    await open();
+    await click("Advanced");
+    type("86");
+    const targets = mocks.targets;
+    mocks.allEnvironments = [{ ...targets[0]!, connection: { phase: "disconnected" } }];
+    mocks.targets = [];
+    render();
+    expect(field().value).toBe("86");
+    expect(button("Save").disabled).toBe(true);
+    mocks.allEnvironments = [];
+    mocks.targets = targets;
+    mocks.first = targets[0]!.serverConfig;
+    render();
+    mocks.updateSettings.mockResolvedValue(AsyncResult.failure(Cause.fail(new Error("Refused"))));
+    await click("Save");
+    expect(mocks.updateSettings).toHaveBeenCalledOnce();
+    expect(field().value).toBe("86");
+    expect(container.textContent).not.toContain("Saved");
+  });
+
+  it.each([
+    "backgroundActivity.overrides.pauseWhenOnBattery",
+    "automaticGitFetchInterval",
+    "providerHealthRefreshInterval",
+    "backgroundActivityProfile",
+  ])("respects a lock on %s", async (key) => {
+    mocks.targets = [
+      environment("desk", "Office", {
+        managedPolicy: {
+          organization: TrimmedNonEmptyString.make("Sample"),
+          lockedSettings: [key],
+        },
+      }),
+    ];
+    await open();
+    expect(button("Performance").disabled).toBe(true);
+    expect(container.textContent).toContain("Managed by Sample");
+  });
+
+  it("resets overrides and waits for both the reply and consistent legacy values", async () => {
+    const { settings } = mocks.targets[0]!.serverConfig;
+    Object.assign(
+      settings,
+      applyServerSettingsPatch(settings, {
+        backgroundActivity: {
+          profile: "custom",
+          baseProfile: "performance",
+          overrides: { pauseWhenOnBattery: true },
+        },
+      }),
+    );
+    const reply = Promise.withResolvers<AsyncResult.Success<void>>();
+    mocks.updateSettings.mockReturnValueOnce(reply.promise);
+    await open();
+    await click("Reset all");
+    await click("Save");
+    const patch = mocks.updateSettings.mock.calls[0]![0].input.patch;
+    expect(patch).toEqual({
+      backgroundActivity: DEFAULT_SERVER_SETTINGS.backgroundActivity,
+      automaticGitFetchInterval: DEFAULT_SERVER_SETTINGS.automaticGitFetchInterval,
+      providerHealthRefreshInterval: DEFAULT_SERVER_SETTINGS.providerHealthRefreshInterval,
+      backgroundActivityProfile: "balanced",
+    });
+    Object.assign(mocks.targets[0]!.serverConfig.settings, patch);
+    render();
+    expect(container.textContent).not.toContain("Saved");
+    mocks.targets[0]!.serverConfig.settings.providerHealthRefreshInterval = Duration.seconds(12);
+    render();
+    await act(async () => reply.resolve(AsyncResult.success(undefined)));
+    expect(container.textContent).not.toContain("Saved");
+    Object.assign(mocks.targets[0]!.serverConfig.settings, patch);
+    render();
+    expect(container.textContent).toContain("Saved");
+  });
+
+  it("requires five seconds for both power monitors and accepts zero for provider checks", async () => {
+    await open();
+    await click("Advanced");
+    const inputs = container.querySelectorAll<HTMLInputElement>("input");
+    type("0", inputs[1]!);
+    for (const index of [2, 3]) {
+      type("4", inputs[index]!);
+      expect(button("Save").disabled).toBe(true);
+      type("5", inputs[index]!);
+      expect(button("Save").disabled).toBe(false);
+    }
+    await click("Save");
+    expect(mocks.updateSettings.mock.calls[0]![0].input.patch.backgroundActivity.overrides).toEqual(
+      {
+        providerHealthRefreshInterval: Duration.zero,
+        hostPowerMonitorActiveInterval: Duration.seconds(5),
+        hostPowerMonitorIdleInterval: Duration.seconds(5),
+      },
+    );
+  });
+
+  it("filters the Maintenance rows to selected computers", () => {
+    mocks.selectedIds = new Set(["other"]);
+    act(() => root.render(<SettingsEnvironmentMaintenanceRouteScreen />));
+    expect(button("Background activity on Office")).toBeNull();
+    expect(button("Background activity on Studio")).not.toBeNull();
+  });
+
+  it.each(["background activity", "battery saver", "provider health", "Git fetch", "low power"])(
+    "finds Maintenance with %s",
+    (query) => {
+      expect(
+        filterSettingsSections(
+          [{ rows: [{ id: "SettingsEnvironmentMaintenance", label: "Maintenance" }] }],
+          query,
+        ),
+      ).toHaveLength(1);
+    },
+  );
+
+  it.each([true, false])(
+    "reports matching settings after a lost reply (settings first %s)",
+    async (settingsFirst) => {
+      const reply = Promise.withResolvers<ReturnType<typeof AsyncResult.failure>>();
+      mocks.updateSettings.mockReturnValueOnce(reply.promise);
+      await open();
+      await click("Battery saver");
+      await click("Save");
+      const apply = () => {
+        Object.assign(
+          mocks.targets[0]!.serverConfig.settings,
+          mocks.updateSettings.mock.calls[0]![0].input.patch,
+        );
+        render();
+      };
+      if (settingsFirst) apply();
+      await act(async () =>
+        reply.resolve(
+          AsyncResult.failure(
+            Cause.fail(
+              new RpcClientError.RpcClientError({
+                reason: new RpcClientError.RpcClientDefect({
+                  message: "socket closed",
+                  cause: "closed",
+                }),
+              }),
+            ),
+          ),
+        ),
+      );
+      if (!settingsFirst) {
+        expect(container.textContent).toContain("No answer");
+        expect(container.textContent).not.toContain("match your changes");
+        apply();
+      }
+      expect(container.textContent).toContain(
+        "No reply. The computer’s settings match your changes.",
+      );
+      expect(container.textContent).not.toContain("Cancel this edit");
+      expect(container.textContent).not.toContain("Saved");
+      expect(button("Performance").disabled).toBe(false);
+      expect(button("Save").disabled).toBe(true);
+      await click("Performance");
+      expect(container.textContent).not.toContain("match your changes");
+      expect(mocks.updateSettings).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("repairs a stale mirror even when the chosen preset already matches", async () => {
+    const { settings } = mocks.targets[0]!.serverConfig;
+    Object.assign(
+      settings,
+      applyServerSettingsPatch(settings, { backgroundActivity: { profile: "performance" } }),
+    );
+    settings.automaticGitFetchInterval = Duration.seconds(90);
+    await open();
+    await click("Performance");
+    await click("Save");
+    const patch = mocks.updateSettings.mock.calls[0]![0].input.patch;
+    expect(patch.automaticGitFetchInterval).toEqual(Duration.seconds(15));
+    expect(patch.providerHealthRefreshInterval).toEqual(Duration.seconds(60));
+    expect(patch.backgroundActivity.profile).toBe("performance");
+  });
+
+  it("denies writes when the command permission changes during an edit", async () => {
+    await open();
+    await click("Performance");
+    mocks.settingsPermission = false;
+    render();
+    expect(button("Save").disabled).toBe(true);
+    await click("Save");
+    expect(mocks.updateSettings).not.toHaveBeenCalled();
+  });
+
+  it("blocks old servers and read-only access and hides project controls", async () => {
+    mocks.targets[0]!.serverConfig.environment.serverVersion = "0.0.29";
+    await open();
+    expect(button("Performance").disabled).toBe(true);
+    mocks.targets[0]!.serverConfig.environment.serverVersion = "0.54.9";
+    mocks.readOnly.add("desk");
+    render();
+    expect(button("Performance").disabled).toBe(true);
+    mocks.projectSelected = true;
+    act(() => root.render(<SettingsEnvironmentMaintenanceRouteScreen />));
+    expect(button("Background activity on Office")).toBeNull();
   });
 });
