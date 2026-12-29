@@ -1,3 +1,4 @@
+import { LongPressable } from "../../components/ui/LongPressable";
 import { LegendList, type LegendListRef } from "@legendapp/list/react-native";
 import { T, useGT } from "gt-react-native";
 import { settlePromise } from "@deva/client-runtime/state/runtime";
@@ -5,14 +6,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { AsyncResult } from "effect/reactivity";
 import type { ComponentType } from "react";
 import { useLayoutEffect, useRef, useState } from "react";
-import {
-  Platform,
-  Pressable,
-  ScrollView,
-  Text as NativeText,
-  useWindowDimensions,
-  View,
-} from "react-native";
+import { Platform, ScrollView, Text as NativeText, useWindowDimensions, View } from "react-native";
 import { NativeScrollView } from "../../native/NativeScrollViewMarker";
 import { RefreshControl } from "../../components/ui/RefreshControl";
 import { WebView } from "react-native-webview";
@@ -142,7 +136,7 @@ const HighlightedSourceLine = function HighlightedSourceLine(props: {
   const onPress = props.onPress;
   const onLongPress = props.onLongPress;
   return onPress || onLongPress ? (
-    <Pressable
+    <LongPressable
       onPress={onPress}
       onLongPress={onLongPress}
       accessibilityActions={[
@@ -155,7 +149,7 @@ const HighlightedSourceLine = function HighlightedSourceLine(props: {
       }}
     >
       {row}
-    </Pressable>
+    </LongPressable>
   ) : (
     row
   );

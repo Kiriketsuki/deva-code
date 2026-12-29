@@ -1,3 +1,4 @@
+import { flushComposerInput } from "./flushComposerInput";
 import { PASTED_TEXT_ATTACHMENT_THRESHOLD_BYTES } from "@deva/client-runtime/text-paste";
 import { PROVIDER_SEND_TURN_MAX_INPUT_CHARS } from "@deva/contracts";
 import { collectComposerInlineTokens } from "@deva/shared/composerInlineTokens";
@@ -346,22 +347,14 @@ export function ComposerEditor({
       settleViewCommand(nativeRef.current?.setSelection(nextSelection.start, nextSelection.end)),
     // Tapping outside the editor makes iOS accept a pending autocorrection, and that edit's
     // event can reach JS after the tap's handler has already read the draft.
-    flushPendingInput: async () => {
-      const view = nativeRef.current;
-      if (!view) return false;
-      const state = await Promise.resolve()
-        .then(() => view.readState())
-        .catch(() => undefined);
-      // Acknowledging past a paste JS has not received yet would get the paste rejected.
-      if (
-        !state ||
-        view !== nativeRef.current ||
-        state.pasteEventCount > mostRecentEventCountRef.current
-      )
-        return false;
-      applyNativeChange(state);
-      return true;
-    },
+    flushPendingInput: (check) =>
+      flushComposerInput(
+        nativeRef.current,
+        () => nativeRef.current,
+        () => mostRecentEventCountRef.current,
+        applyNativeChange,
+        check,
+      ),
   }));
   const themeJson = JSON.stringify(createNativeComposerTheme(theme));
   const resolvedTextStyle = StyleSheet.flatten(textStyle) ?? {};

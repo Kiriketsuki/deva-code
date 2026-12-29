@@ -1,3 +1,4 @@
+import { LongPressable } from "../../components/ui/LongPressable";
 import { T, useGT, useMessages } from "gt-react-native";
 import { Button } from "../../components/ui/Button";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
@@ -348,7 +349,7 @@ function CloudEnvironmentRowShell(props: {
   const errorCanExpand = props.connectionError !== null && errorLineCount > 1;
   const isErrorExpanded = errorCanExpand && props.errorExpanded;
   const StatusContainer = errorCanExpand ? Pressable : View;
-  const ContentContainer = props.onOpen || props.onRemove ? Pressable : View;
+  const ContentContainer = props.onOpen || props.onRemove ? LongPressable : View;
   const onMeasuredErrorTextLayout = (event: TextLayoutEvent) => {
     if (!props.connectionError) {
       return;

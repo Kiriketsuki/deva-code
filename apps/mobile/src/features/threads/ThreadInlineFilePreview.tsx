@@ -1,3 +1,4 @@
+import { LongPressable } from "../../components/ui/LongPressable";
 import { RegistryContext, useAtomMount } from "@effect/atom-react";
 import { useIsFocused } from "@react-navigation/native";
 import { formatAttachmentSize } from "@deva/client-runtime/state/attachments";
@@ -41,7 +42,7 @@ function FileCardHeader(props: PreviewProps) {
   const messages = useMessages();
   const locale = useFormattingLocale();
   return (
-    <Pressable
+    <LongPressable
       accessibilityRole="button"
       accessibilityLabel={gt`Open ${{ name: props.source.name }}`}
       onPress={props.onOpen}
@@ -62,7 +63,7 @@ function FileCardHeader(props: PreviewProps) {
         </Text>
       </View>
       <SymbolView name="chevron.right" size={12} tintColorClassName="accent-foreground-muted" />
-    </Pressable>
+    </LongPressable>
   );
 }
 
@@ -104,7 +105,7 @@ function VoiceMessage(props: {
       className="h-12 flex-row items-center self-start rounded-full"
       style={{ backgroundColor: VOICE_BLUE }}
     >
-      <Pressable
+      <LongPressable
         accessibilityRole="button"
         accessibilityLabel={toggleLabel}
         accessibilityState={{ busy: props.busy }}
@@ -131,8 +132,8 @@ function VoiceMessage(props: {
             </View>
           ) : null}
         </View>
-      </Pressable>
-      <Pressable
+      </LongPressable>
+      <LongPressable
         accessibilityRole="button"
         accessibilityLabel={props.onOpen ? gt`Open ${{ name }}` : toggleLabel}
         accessibilityValue={{ text: timestamp(props.duration) }}
@@ -143,7 +144,7 @@ function VoiceMessage(props: {
         <Text className="font-t3-medium text-sm tabular-nums text-white" numberOfLines={1}>
           {timestamp(progress > 0 && progress < 1 ? (props.currentTime ?? 0) : props.duration)}
         </Text>
-      </Pressable>
+      </LongPressable>
     </View>
   );
 }

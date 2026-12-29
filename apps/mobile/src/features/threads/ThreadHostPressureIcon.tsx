@@ -1,3 +1,4 @@
+import { LongPressable } from "../../components/ui/LongPressable";
 import { useAtomValue } from "@effect/atom-react";
 import {
   type EnvironmentId,
@@ -6,7 +7,6 @@ import {
   hostPressureRanking,
 } from "@deva/contracts";
 import { useGT } from "gt-react-native";
-import { Pressable } from "react-native";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
 import * as Dialog from "../../components/ui/Dialog";
@@ -60,7 +60,7 @@ export function ThreadHostPressureIcon(props: {
   readonly tintColorClassName: string;
 }) {
   return (
-    <Pressable
+    <LongPressable
       accessibilityRole="button"
       accessibilityLabel={props.note.detail}
       hitSlop={8}
@@ -74,6 +74,6 @@ export function ThreadHostPressureIcon(props: {
         tintColorClassName={props.tintColorClassName}
         type="monochrome"
       />
-    </Pressable>
+    </LongPressable>
   );
 }
