@@ -4,6 +4,7 @@ import {
   constitutionChange,
   constitutionProposalVersion,
   constitutionProposalWorkAtom,
+  currentConstitutionProposal,
   hasConstitutionProposal,
   unsentConstitutionWords,
   type ConstitutionChange,
@@ -163,7 +164,7 @@ function ClosedProposal(props: {
     chosenOptionId === "apply"
       ? [gt`Applied`, gt`${{ title }} has the new text.`]
       : chosenOptionId === "change"
-        ? [gt`You asked for a change`, humanNote]
+        ? [gt`You asked for a change`, gt`Nothing was saved. The helper makes a new proposal.`]
         : chosenOptionId === "discard"
           ? [gt`Discarded`, gt`Nothing was saved.`]
           : chosenOptionId === "outdated"
@@ -177,7 +178,7 @@ function ClosedProposal(props: {
               ];
   // The helper still works, so the person stays here for its next proposal.
   const continues = chosenOptionId === "change" || chosenOptionId === "outdated";
-  useSpokenOnce(`${props.item.id}:closed`, [result, reason].filter(Boolean).join(". "));
+  useSpokenOnce(`${props.item.id}:closed`, [result, reason].join(". "));
   return (
     <>
       <View
@@ -200,7 +201,12 @@ function ClosedProposal(props: {
         >
           {result}
         </Text>
-        {reason ? <Text textRole="footnote">{reason}</Text> : null}
+        <Text textRole="footnote">{reason}</Text>
+        {humanNote ? (
+          <Text textRole="footnote" className="text-foreground-secondary">
+            {humanNote}
+          </Text>
+        ) : null}
       </View>
       {props.unsent ? (
         <View className="gap-0.5">
@@ -274,6 +280,8 @@ function ProposalCard({
 
   const snapshot = AsyncResult.getOrElse(result, () => null);
   const live = snapshot?.needsYou.find((entry) => entry.id === listed.id) ?? listed;
+  const isLast =
+    snapshot !== null && currentConstitutionProposal(snapshot.needsYou, threadId)?.id === listed.id;
   const current = hasConstitutionProposal(live) ? live : listed;
   const item = current.status === "open" && work.closed?.id === current.id ? work.closed : current;
   const version = constitutionProposalVersion(item);
@@ -470,7 +478,7 @@ function ProposalCard({
         className="min-h-20"
         editable={!locked}
         value={work.words}
-        onChangeText={(words) => setWork((latest) => ({ ...latest, words }))}
+        onChangeText={(words) => setWork((latest) => ({ ...latest, words, wordsCard: item.id }))}
         onFocus={() => setFocused(true)}
         onBlur={() => setFocused(false)}
       />
@@ -586,7 +594,7 @@ function ProposalCard({
       {!open ? (
         <ClosedProposal
           item={item}
-          unsent={unsentConstitutionWords(item, work.words)}
+          unsent={unsentConstitutionWords(item, work, isLast)}
           onOpenTarget={onOpenTarget}
         />
       ) : maxHeight === undefined ? (

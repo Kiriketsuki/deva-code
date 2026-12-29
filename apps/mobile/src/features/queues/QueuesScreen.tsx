@@ -9,6 +9,7 @@ import {
   type ScopedCoordinatorWaitItem,
 } from "@deva/client-runtime/state/coordinator-queue-items";
 import { hasConstitutionProposal } from "@deva/client-runtime/state/constitution-proposal";
+import type { CoordinatorQueuesEnvironmentSnapshot } from "@deva/client-runtime/state/coordinator-queues";
 import {
   createMergeActionTapGuard,
   MERGE_ACTION_SETTLE_MS,
@@ -161,16 +162,29 @@ function QueueRowVisuals(props: {
 const needsYouKey = ({ environmentId, item }: ScopedCoordinatorNeedsYouItem) =>
   queueItemKey(environmentId, { targetKind: "needs_you", id: item.id });
 
-/** Keeps an item that leaves the list while its command still runs, so its card gives the result. */
+/**
+ * Keeps an item that leaves the list while its command still runs, so its card gives the result.
+ * A proposal stays until the person leaves the list, because only its card says what was saved.
+ */
 function useWorkingItems(
   listed: ReadonlyArray<ScopedCoordinatorNeedsYouItem>,
+  unfiltered: ReadonlyArray<CoordinatorQueuesEnvironmentSnapshot>,
 ): ReadonlyArray<ScopedCoordinatorNeedsYouItem> {
   const commands = useAtomValue(queueItemCommandsAtom);
   const [seen, setSeen] = useState<ReadonlyArray<ScopedCoordinatorNeedsYouItem>>([]);
   const listedKeys = new Set(listed.map(needsYouKey));
+  // Its thread left the group of this list, and the item is still open.
+  const moved = ({ environmentId, item }: ScopedCoordinatorNeedsYouItem) =>
+    unfiltered.some(
+      (host) =>
+        host.environmentId === environmentId &&
+        host.snapshot.needsYou.some(({ id, status }) => id === item.id && status === "open"),
+    );
   const working = (entry: ScopedCoordinatorNeedsYouItem) => {
     const command = commands.get(needsYouKey(entry));
-    return command && !command.hidden;
+    if (command && !command.hidden) return true;
+    if (!hasConstitutionProposal(entry.item)) return false;
+    return listedKeys.has(needsYouKey(entry)) || !moved(entry);
   };
   const gone = seen.filter((entry) => !listedKeys.has(needsYouKey(entry)) && working(entry));
   const next = [...listed.filter(working), ...gone];
@@ -358,7 +372,7 @@ function Queues(props: {
     (environment) => thread === null || environment.environmentId === thread.environmentId,
   );
   const { counts, needsYou: listedNeedsYou, waits, decisions } = mergeScopedSnapshots(snapshots);
-  const needsYou = useWorkingItems(listedNeedsYou);
+  const needsYou = useWorkingItems(listedNeedsYou, unfilteredSnapshots);
   const nextMergeEntries =
     section === "needs-you"
       ? reconcileMergeCardList({
@@ -373,6 +387,13 @@ function Queues(props: {
     setMergeEntries(nextMergeEntries);
   }
   const splitNeedsYou = splitNeedsYouListItems(needsYou, nextMergeEntries, showResolved);
+  // A closed proposal that stays for its result counts no more.
+  const openKeys = new Set(
+    listedNeedsYou.filter(({ item }) => item.status === "open").map(needsYouKey),
+  );
+  const openQuestions = splitNeedsYou.others.filter((entry) =>
+    openKeys.has(needsYouKey(entry)),
+  ).length;
   // A question above a proposal moves its buttons too.
   const movable = splitNeedsYou.others.some(({ item }) => hasConstitutionProposal(item))
     ? splitNeedsYou.others.map(({ item }) => item.id)
@@ -492,7 +513,7 @@ function Queues(props: {
               ]
             : []),
           ...(splitNeedsYou.merges.length > 0 && splitNeedsYou.others.length > 0
-            ? [{ kind: "needs-you-heading" as const, count: splitNeedsYou.others.length }]
+            ? [{ kind: "needs-you-heading" as const, count: openQuestions }]
             : []),
           ...splitNeedsYou.others.map((entry) => ({ kind: "needs-you" as const, entry })),
         ]

@@ -46,6 +46,7 @@ type Children = { children?: ReactNode };
 vi.mock("react-native", () => ({
   AccessibilityInfo: { announceForAccessibilityWithOptions: mocks.speak },
   Platform: { OS: "android" },
+  useWindowDimensions: () => ({ width: 390, height: 844, fontScale: 1 }),
   View: ({ children }: Children) => <div>{children}</div>,
   ScrollView: (props: Children & { keyboardShouldPersistTaps?: string }) => (
     <div data-scroll-view data-persist-taps={props.keyboardShouldPersistTaps}>
@@ -1252,6 +1253,268 @@ it("keeps the card of an item that leaves the list before the reply", async () =
     "Answers sent. Agent kept working.Colour?",
   );
   expect(screen.text()).toContain("All clear");
+});
+
+const proposal = {
+  ...question,
+  id: "proposal",
+  title: "New rules for Owner: Shop",
+  options: [],
+  allowCustomAnswer: true,
+  revision: 1,
+  constitutionProposal: {
+    targetThreadId: "target",
+    targetTitle: "Owner: Shop",
+    baseRevision: 1,
+    threadDoc: { before: "Ask first.", after: "Ask first.\nShort messages." },
+  },
+} as unknown as CoordinatorNeedsYouItem;
+const closedProposal = (chosenOptionId: string, humanNote: string | null = null) =>
+  ({
+    ...proposal,
+    status: chosenOptionId === "apply" || chosenOptionId === "change" ? "resolved" : "dismissed",
+    chosenOptionId,
+    humanNote,
+  }) as CoordinatorNeedsYouItem;
+const nextProposal = {
+  ...proposal,
+  id: "next",
+  updatedAt: "2026-12-18T11:00:00.000Z",
+} as unknown as CoordinatorNeedsYouItem;
+const APPLY = "Apply the new text to Owner: Shop";
+const writeWords = (screen: ReturnType<typeof setup>, words: string) =>
+  act(async () => {
+    const input = screen.container.querySelector("input")!;
+    input.value = words;
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+/** The pause of a new card before it takes a decision. */
+async function proposalList() {
+  let now = 1_000;
+  const restore = setMergeGuardClockForTesting(() => now);
+  const screen = setup({ needsYou: [proposal] });
+  await screen.render(screenFor("needs-you"));
+  now += 10_000;
+  return Object.assign(screen, {
+    [Symbol.dispose]: ((dispose) => () => {
+      dispose();
+      restore();
+    })(screen[Symbol.dispose]),
+  });
+}
+
+it.each([
+  ["apply", APPLY, "Applied", "Owner: Shop has the new text."],
+  ["discard", "Discard", "Discarded", "Nothing was saved."],
+])(
+  "keeps the card of a proposal with its result after %s",
+  async (choice, button, result, saved) => {
+    using screen = await proposalList();
+    const reply = hold(mocks.send);
+    await screen.press(button);
+    // The server drops the item from the open list before its reply arrives.
+    await act(async () => screen.publish({ needsYou: [closedProposal(choice)] }));
+    await reply(Effect.succeed({ items: [closedProposal(choice)], decisions: [] }));
+    expect(screen.text()).toContain(result);
+    expect(screen.text()).toContain(saved);
+    expect(screen.text()).not.toContain("All clear");
+    expect(screen.button(APPLY)).toBeUndefined();
+  },
+);
+
+it("says that an outdated proposal saved nothing", async () => {
+  using screen = await proposalList();
+  const reply = hold(mocks.send);
+  await screen.press(APPLY);
+  await act(async () => screen.publish({ needsYou: [closedProposal("outdated")] }));
+  await reply(
+    Effect.fail(
+      new CoordinatorQueueConflictError({
+        entity: "needs_you",
+        id: "proposal",
+        reason: "Changed.",
+      }),
+    ),
+  );
+  expect(screen.text()).toContain("Not applied");
+  expect(screen.text()).toContain("nothing was saved");
+  expect(screen.text()).not.toContain("Applied");
+});
+
+it("keeps the words of a change, and shows the next proposal as its own card", async () => {
+  using screen = await proposalList();
+  await screen.press("Change it");
+  await writeWords(screen, "Less strict.");
+  const closed = closedProposal("change", "Less strict.");
+  mocks.send.mockReturnValue(Effect.succeed({ items: [closed], decisions: [] }));
+  await screen.press("Send to the helper");
+  await act(async () => screen.publish({ needsYou: [closed] }));
+  expect(screen.text()).toContain("You asked for a change");
+  expect(screen.text()).toContain(
+    "Nothing was saved. The helper makes a new proposal.Less strict.",
+  );
+  await act(async () => screen.publish({ needsYou: [closed, nextProposal] }));
+  const cards = [...screen.container.querySelectorAll("section")].map((card) => card.textContent);
+  expect(cards).toHaveLength(2);
+  expect(cards[0]).toContain("Apply");
+  expect(cards[1]).toContain("You asked for a change");
+  expect(cards[1]).not.toContain("Apply");
+
+  // The words of the new card are no unsent words of the closed one.
+  await screen.press("Change it");
+  await writeWords(screen, "More");
+  expect(screen.text()).not.toContain("The helper did not get your words");
+  hold(mocks.send);
+  await screen.press("Send to the helper");
+  expect(screen.text()).toContain("You asked for a change");
+  expect(screen.text()).not.toContain("The helper did not get your words");
+});
+
+it("keeps unsent words on their closed card until the person sends them with the next one", async () => {
+  using screen = await proposalList();
+  await screen.press("Change it");
+  await writeWords(screen, "Less strict.");
+  const closed = closedProposal("outdated");
+  await act(async () => screen.publish({ needsYou: [closed] }));
+  expect(screen.text()).toContain("The helper did not get your words:Less strict.");
+  await act(async () => screen.publish({ needsYou: [closed, nextProposal] }));
+  expect(screen.text()).toContain("The helper did not get your words:Less strict.");
+  expect(screen.container.querySelector("input")!.value).toBe("Less strict.");
+  hold(mocks.send);
+  await screen.press("Send to the helper");
+  expect(mocks.send.mock.calls[0]![1].input.items[0]).toMatchObject({
+    id: "next",
+    humanNote: "Less strict.",
+  });
+  expect(screen.text()).not.toContain("The helper did not get your words");
+});
+
+it("shows Applied after a lost reply only when the server confirms it", async () => {
+  using screen = await proposalList();
+  mocks.send.mockReturnValue(Effect.interrupt);
+  const read = Promise.withResolvers<void>();
+  let until: ((next: CoordinatorQueueSnapshot) => boolean) | undefined;
+  mocks.follow.mockImplementation((_registry: unknown, input: { until: typeof until }) => {
+    until = input.until;
+    return Effect.promise(() => read.promise);
+  });
+  await screen.press(APPLY);
+  expect(screen.text()).toContain("This card checks the result with the server.");
+  expect(screen.text()).not.toContain("Applied");
+  const applied = closedProposal("apply");
+  await act(async () => {
+    until!(snapshot({ needsYou: [applied] }));
+    read.resolve();
+  });
+  await act(async () => screen.publish({ needsYou: [applied] }));
+  expect(screen.text()).toContain("AppliedOwner: Shop has the new text.");
+});
+
+it("shows the result of a lost reply, and of a decision on another device", async () => {
+  using screen = await proposalList();
+  mocks.send.mockReturnValue(Effect.interrupt);
+  mocks.follow.mockReturnValue(Effect.never);
+  await screen.press(APPLY);
+  expect(screen.text()).toContain("This card checks the result with the server.");
+  expect(screen.text()).not.toContain("Applied");
+  await act(async () => screen.publish({ needsYou: [closedProposal("discard")] }));
+  expect(screen.text()).toContain("Discarded");
+});
+
+it("drops the closed card of a proposal with the list", async () => {
+  using screen = await proposalList();
+  await act(async () => screen.publish({ needsYou: [closedProposal("ended")] }));
+  await screen.press("Waiting For");
+  await screen.press("Needs You");
+  expect(screen.text()).toContain("Ended");
+  await screen.render(null);
+  await screen.render(screenFor("needs-you"));
+  expect(screen.text()).toContain("All clear");
+});
+
+it("shows a closed proposal one time with Show resolved, and no more after a new visit", async () => {
+  using screen = await proposalList();
+  await act(async () => screen.publish({ needsYou: [closedProposal("discard")] }));
+  await screen.press("Show resolved");
+  expect(screen.container.querySelectorAll("section")).toHaveLength(1);
+  expect(screen.text().split("Discarded")).toHaveLength(2);
+  await screen.render(null);
+  await screen.render(screenFor("needs-you"));
+  expect(screen.text()).toContain("All clear");
+});
+
+it("counts only open cards, and guards the next proposal when the closed card changes", async () => {
+  let now = 1_000;
+  const restore = setMergeGuardClockForTesting(() => now);
+  try {
+    using screen = setup({
+      needsYou: [mergeItem("m-1", 412, "2026-12-24T08:00:00.000Z"), proposal],
+    });
+    await screen.render(screenFor("needs-you"));
+    expect(screen.text()).toContain("Questions (1)");
+    const closed = closedProposal("change", "Shorter.");
+    await act(async () =>
+      screen.publish({ needsYou: [mergeItem("m-1", 412, "2026-12-24T08:00:00.000Z"), closed] }),
+    );
+    expect(screen.text()).toContain("You asked for a change");
+    expect(screen.text()).toContain("Questions (0)");
+    now += 10_000;
+    await act(async () =>
+      screen.publish({
+        needsYou: [mergeItem("m-1", 412, "2026-12-24T08:00:00.000Z"), closed, nextProposal],
+      }),
+    );
+    expect(screen.text()).toContain("Questions (1)");
+    mocks.send.mockReturnValue(Effect.never);
+    await screen.press(APPLY);
+    expect(mocks.send).not.toHaveBeenCalled();
+    now += 10_000;
+    await screen.press(APPLY);
+    expect(mocks.send).toHaveBeenCalledOnce();
+    expect(mocks.send.mock.calls[0]![1].input.items[0].id).toBe("next");
+  } finally {
+    restore();
+  }
+});
+
+it("ignores a tap when another card moves an open proposal", async () => {
+  let now = 1_000;
+  const restore = setMergeGuardClockForTesting(() => now);
+  try {
+    using screen = setup({ needsYou: [proposal] });
+    await screen.render(screenFor("needs-you"));
+    now += 10_000;
+    mocks.send.mockReturnValue(Effect.never);
+    await act(async () => screen.publish({ needsYou: [question, proposal] }));
+    await screen.press(APPLY);
+    expect(mocks.send).not.toHaveBeenCalled();
+    now += 10_000;
+    await screen.press(APPLY);
+    expect(mocks.send).toHaveBeenCalledOnce();
+  } finally {
+    restore();
+  }
+});
+
+it("hides a proposal that was closed before with the other resolved items", async () => {
+  using screen = setup({ needsYou: [closedProposal("discard")] });
+  await screen.render(screenFor("needs-you"));
+  await screen.press("Show resolved");
+  expect(screen.text()).toContain("Discarded");
+  await screen.press("Hide resolved");
+  expect(screen.text()).toContain("All clear");
+});
+
+it("does not keep an open proposal whose thread leaves the group", async () => {
+  using screen = setup({ needsYou: [proposal] });
+  const group = { id: "group", name: "Sample" };
+  screen.registry.set(groupThreads, [groupThread(threadId, group)]);
+  await screen.render(
+    <QueuesScreen route={{ params: { section: "needs-you", group } } as never} />,
+  );
+  expect(screen.button(APPLY)).toBeDefined();
+  await act(async () => screen.registry.set(groupThreads, [groupThread(threadId, null)]));
+  expect(screen.button(APPLY)).toBeUndefined();
 });
 
 it("hides a resolved question while its retry check continues without a sign", async () => {
