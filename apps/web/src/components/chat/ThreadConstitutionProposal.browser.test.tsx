@@ -229,6 +229,26 @@ describe("ThreadConstitutionProposal", () => {
     expect(card.sent()).toEqual([decision("apply")]);
   });
 
+  it("offers to send the saved note again only after a failed delivery", async () => {
+    const item = closedAs("change", "Keep this.");
+    await using card = await setup({ ...item, steerStatus: "pending" });
+    await expect.element(page.getByText("Sending your words to the helper.")).toBeVisible();
+    await expect.element(button("Send again")).not.toBeInTheDocument();
+    await card.publish({ ...item, steerStatus: "failed", steerError: "Helper stopped." });
+    await expect.element(page.getByText("The helper did not get your words.")).toBeVisible();
+    await expect.element(page.getByText("Keep this.")).toBeVisible();
+    await userEvent.dblClick(button("Send again"));
+    expect(card.harness.retryCalls).toEqual([{ targetKind: "needs_you", id: item.id }]);
+    await act(() =>
+      card.harness.reply(
+        Effect.succeed({ targetKind: "needs_you", item: { ...item, steerStatus: "sent" } }),
+      ),
+    );
+    await expect.element(button("Send again")).not.toBeInTheDocument();
+    await expect.element(page.getByText(/The helper makes a new proposal/)).toBeVisible();
+    expect(card.sent()).toEqual([]);
+  });
+
   it("keeps a new draft when the reply for the older proposal comes late", async () => {
     await using card = await setup(proposal(), { words: "Shorter." });
     await userEvent.click(button("Send to the helper"));
