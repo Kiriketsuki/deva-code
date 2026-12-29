@@ -98,6 +98,7 @@ import {
   scheduledResponseContext,
   withInlineContext,
 } from "./ContextHandoffDelivery.ts";
+import * as QuietChildren from "./QuietChildren.ts";
 import { isProviderCommand, outputInstructions } from "./runOutput.ts";
 import * as ProviderAdapter from "@deva/provider-core/server/ProviderAdapter";
 import * as IdAllocator from "@deva/provider-core/server/IdAllocator";
@@ -483,6 +484,7 @@ export const layer: Layer.Layer<
   | ProjectSetupScriptRunner.ProjectSetupScriptRunner
   | ProviderAuthService.ProviderAuthService
   | ProjectionStore.ProjectionStoreV2
+  | QuietChildren.QuietChildren
   | ProviderSessionManager.ProviderSessionManagerV2
   | RunExecutionService.RunExecutionServiceV2
   | RuntimePolicy.RuntimePolicyV2
@@ -521,6 +523,7 @@ export const layer: Layer.Layer<
     const turnItemPositions = yield* TurnItemPositionStore.TurnItemPositionStoreV2;
     const backgroundCompactions = yield* BackgroundCompactionService.BackgroundCompactions;
     const serverSettings = yield* ServerSettings.ServerSettingsService;
+    const quietChildren = yield* QuietChildren.QuietChildren;
     const hierarchyPolicy = yield* Effect.serviceOption(HierarchyPolicyService);
     const humanPresenceOption = yield* Effect.serviceOption(HumanPresenceService.HumanPresence);
 
@@ -2038,6 +2041,24 @@ export const layer: Layer.Layer<
         quotaHealth && !isProviderCommand(providerMessage)
           ? yield* quotaHealth.coordinatorHeaderForThread(projection.thread)
           : undefined;
+      const isOrdinaryTurn = (candidate: typeof run) =>
+        !commandMessageIds().has(candidate.userMessageId) &&
+        candidate.manualContinuationOfRunId === undefined &&
+        candidate.restartContinuationOfRunId === undefined;
+      const previousTurn = projection.runs.findLast(
+        (candidate) =>
+          candidate.ordinal < run.ordinal &&
+          deliveredRunIds().has(candidate.id) &&
+          isOrdinaryTurn(candidate),
+      );
+      const childrenNote = isOrdinaryTurn(run)
+        ? yield* quietChildren.note({
+            parentId: threadId,
+            runId: run.id,
+            previousTurnAt: previousTurn?.requestedAt ?? null,
+            deliveredRunIds: deliveredRunIds(),
+          })
+        : "";
       const turnContext = [
         starterPromptContext,
         availability ?? "",
@@ -2053,6 +2074,7 @@ export const layer: Layer.Layer<
           ? ""
           : stoppedPullRequestWatchesNote(stoppedPullRequestWatches),
         scheduledContext,
+        childrenNote,
       ]
         .filter((part) => part !== "")
         .join("\n\n");

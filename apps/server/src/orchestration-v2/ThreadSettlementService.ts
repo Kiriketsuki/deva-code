@@ -57,12 +57,12 @@ import * as Orchestrator from "./Orchestrator.ts";
 import * as ParentRunNotice from "./ParentRunNotice.ts";
 import * as PendingSettleScripts from "./PendingSettleScripts.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import * as QuietChildren from "./QuietChildren.ts";
 import { QUIET_AFTER_MS, QUIET_SYNC_INTERVAL_MS } from "./PullRequestSyncReactor.ts";
 
 type SettlementPullRequest = Pick<ThreadPullRequestSnapshot, "state" | "closedAt" | "mergedAt">;
 
 const DAY_MS = 24 * 60 * 60 * 1_000;
-const QUIET_SETTLE_AFTER_MS = 60 * 60 * 1_000;
 /** Git reads a whole work folder, so a held thread waits this long for its next check. */
 const QUIET_RECHECK_MS = 15 * 60 * 1_000;
 const SETTLE_SCRIPT_SLOT_TIMEOUT = "5 minutes";
@@ -396,7 +396,7 @@ export const make = Effect.gen(function* () {
   const terminals = yield* TerminalManager.TerminalManager;
   const parentRunNotice = yield* ParentRunNotice.make;
   // The last check of each quiet thread, so that git and the terminals are not asked each minute.
-  const quietChecks = new Map<ThreadId, { readonly runId: RunId; readonly atMs: number }>();
+  const { checks: quietChecks } = yield* QuietChildren.QuietChildren;
   const queues = yield* Effect.serviceOption(CoordinatorQueueService.CoordinatorQueueService);
   const closeEndedHelpers = (endedId?: ThreadId) =>
     Option.isNone(queues)
@@ -461,13 +461,13 @@ export const make = Effect.gen(function* () {
     return (
       thread.drivenByAgent === true &&
       thread.holdsUsedResult === false &&
-      nowMs - (thread.lastRunEndedAtMs ?? nowMs) >= QUIET_SETTLE_AFTER_MS &&
+      nowMs - (thread.lastRunEndedAtMs ?? nowMs) >= QuietChildren.QUIET_SETTLE_AFTER_MS &&
       thread.status !== "rolled_back" &&
       // A settle ends the provider session and with it each command and monitor that still runs.
       !thread.pendingBackgroundTasks?.length &&
       !isDelegatedAppThread(thread) &&
       !isSnoozed(thread, nowMs) &&
-      nowMs - quietSinceMs(thread, nowMs) >= QUIET_SETTLE_AFTER_MS &&
+      nowMs - quietSinceMs(thread, nowMs) >= QuietChildren.QUIET_SETTLE_AFTER_MS &&
       (last?.runId !== thread.latestRunId || nowMs - last.atMs >= QUIET_RECHECK_MS)
     );
   };
@@ -481,18 +481,27 @@ export const make = Effect.gen(function* () {
       const { id, latestRunId, worktreePath: folder } = thread;
       if (latestRunId === null) return [];
       // Stored first, so a failed check or a refused settle also waits for the next check.
-      quietChecks.set(id, { runId: latestRunId, atMs: nowMs });
+      const check = { runId: latestRunId, atMs: nowMs };
+      quietChecks.set(id, check);
       const isShared = folder === null ? null : parentRunNotice.sharesFolder(id, folder);
       const wasShared = isShared !== null && (yield* isShared);
       if (folder !== null && !wasShared && (yield* fileSystem.exists(folder))) {
-        if (yield* hasChangedFiles(folder)) return [];
+        if (yield* hasChangedFiles(folder)) {
+          quietChecks.set(id, { ...check, hold: "files" });
+          return [];
+        }
       }
-      if (yield* terminals.hasActiveSubprocess({ threadId: id })) return [];
+      if (yield* terminals.hasActiveSubprocess({ threadId: id })) {
+        quietChecks.set(id, { ...check, hold: "terminal" });
+        return [];
+      }
       // The other thread can leave the folder during the look at the terminal.
       if (wasShared && !(yield* isShared)) return [];
       yield* orchestrator.dispatch({
         type: "thread.auto-settle",
-        commandId: CommandId.make(`server:auto-settle:${id}:${yield* random.uuidV4()}`),
+        commandId: CommandId.make(
+          `${ProjectionStore.QUIET_SETTLE_COMMAND}${id}:${yield* random.uuidV4()}`,
+        ),
         threadId: id,
         snapshotAt: thread.updatedAt,
         expectedLatestRunId: latestRunId,

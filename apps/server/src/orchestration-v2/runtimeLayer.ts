@@ -62,6 +62,7 @@ import * as ProviderRuntimeRecoveryService from "./ProviderRuntimeRecoveryServic
 import * as ProviderSwitchService from "./ProviderSwitchService.ts";
 import * as ProviderTurnControlService from "./ProviderTurnControlService.ts";
 import * as ProviderTurnStartService from "./ProviderTurnStartService.ts";
+import * as QuietChildren from "./QuietChildren.ts";
 import { layerThreadWorktreeRestore } from "../workspace/restoreMissingWorktree.ts";
 import * as RunExecutionService from "./RunExecutionService.ts";
 import * as RunFinalizationService from "./RunFinalizationService.ts";
@@ -500,7 +501,7 @@ export const layerCore = Layer.mergeAll(
   layerLegacyV1ThreadImporterProvided,
   layerProviderContinuationWorkerProvided,
   layerThreadTitleRegenerationProvided,
-).pipe(Layer.provideMerge(HumanPresenceService.layer));
+).pipe(Layer.provideMerge(Layer.merge(HumanPresenceService.layer, QuietChildren.layer)));
 
 const layerLeaves = Layer.mergeAll(
   ProviderAdapterRegistry.layerFromProviderInstanceRegistry,

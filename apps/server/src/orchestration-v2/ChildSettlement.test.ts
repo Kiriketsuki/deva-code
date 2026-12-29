@@ -67,6 +67,7 @@ import * as PendingSettleScripts from "./PendingSettleScripts.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
+import * as QuietChildren from "./QuietChildren.ts";
 import * as ThreadSettlementService from "./ThreadSettlementService.ts";
 
 const projectId = ProjectId.make("project:child-settlement");
@@ -1613,6 +1614,42 @@ describe("the settle of a launched child", () => {
         yield* harness.endRun(childId);
         yield* harness.pass("61 minutes");
         assert.isTrue(yield* harness.isSettled(childId));
+      }),
+    ),
+  );
+
+  it.effect.each([
+    { hold: "files", line: "has files that are not in a commit. Save them." },
+    { hold: "terminal", line: "runs a program in its terminal. Stop it if done." },
+    { hold: "background", line: "runs background work. Stop it if it is done." },
+  ] as const)("tells the parent that $hold keep the child open", ({ hold, line }) =>
+    withServer((harness, outside) =>
+      Effect.gen(function* () {
+        const quietChildren = yield* QuietChildren.QuietChildren;
+        const note = quietChildren.note({
+          parentId,
+          runId: RunId.make("run:next"),
+          previousTurnAt: null,
+          deliveredRunIds: new Set(),
+        });
+        outside.changedFiles = hold === "files";
+        outside.terminalBusy = hold === "terminal";
+        yield* harness.startRun(parentId, {});
+        yield* harness.launch(childId, {
+          notify: false,
+          overrides: { worktreePath: process.cwd() },
+        });
+        yield* withdrawTurn(harness, childId);
+        yield* harness.endRunOf(childId, 1, "completed");
+        if (hold === "background") yield* holdOnlyTheHour(harness);
+        assert.strictEqual(yield* note, "");
+        yield* harness.pass("61 minutes");
+        assert.include(yield* note, line);
+        outside.changedFiles = false;
+        outside.terminalBusy = false;
+        yield* background(harness, []);
+        yield* harness.pass("16 minutes");
+        assert.include(yield* note, "is settled. Read its result");
       }),
     ),
   );
