@@ -1,5 +1,6 @@
 import { THREAD_SETTLE_POLICIES } from "@deva/contracts";
 import { priorityChoices, priorityLabel } from "@deva/client-runtime/state/priority-quota";
+import { DIRECT_DELIVERY_COPY } from "@deva/client-runtime/state/thread-workflows";
 import type {
   ContextMenuItem,
   KeybindingCommand,
@@ -33,6 +34,7 @@ export type ThreadActionMenuId =
   | "settle-policy"
   | `settle-policy:${ThreadSettlePolicy}`
   | "settle-policy:protections"
+  | "direct-delivery"
   | "template"
   | `template:${string}`
   | "snooze"
@@ -154,6 +156,8 @@ export interface ThreadActionMenuState {
   readonly settlePolicy: ThreadSettlePolicy;
   /** What `inherit` resolves to for this thread's role. */
   readonly roleSettlePolicy: ThreadSettlePolicyOverride;
+  /** Absent on a server without the choice, and where the thread is not open. */
+  readonly directDelivery?: { readonly on: boolean; readonly takesNextTurnOnly: boolean };
   readonly isSnoozed: boolean;
   readonly canSnoozeNow: boolean;
   readonly templates?: ReadonlyArray<{
@@ -197,6 +201,7 @@ export type SidebarThreadMenuState = Omit<
   | "canFind"
   | "settlePolicy"
   | "roleSettlePolicy"
+  | "directDelivery"
   | "groups"
   | "templates"
   | "activeTemplateId"
@@ -924,6 +929,18 @@ export function buildThreadActionMenuItems(
         ]
       : []),
     ...(state.supports.settlePolicy ? [settlePolicyMenuItem(state, resolve)] : []),
+    ...(state.directDelivery
+      ? [
+          {
+            id: "direct-delivery" as const,
+            label: resolve(DIRECT_DELIVERY_COPY.label),
+            checked: state.directDelivery.on,
+            ...(state.directDelivery.takesNextTurnOnly
+              ? { detail: resolve(DIRECT_DELIVERY_COPY.nextTurnOnly) }
+              : {}),
+          },
+        ]
+      : []),
     {
       id: "copy-thread",
       label: resolve(msg("Copy link")),

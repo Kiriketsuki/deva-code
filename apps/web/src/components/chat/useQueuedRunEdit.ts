@@ -56,6 +56,7 @@ import {
 } from "../../lib/attachmentUploadQueue";
 import { collectComposerPromptInlineTokens } from "@deva/client-runtime/composer-editor/mentions";
 import { buildMessageContext, isResponseContextRecord } from "../../lib/composerContextRecords";
+import { isQueuedEvent } from "@deva/client-runtime/queued-event-text";
 import {
   collectInlineContextIds,
   removeInlineContextReference,
@@ -466,14 +467,15 @@ export function useQueuedRunEdit(input: {
   const findMessage = (run: { readonly userMessageId: MessageId }) =>
     serverProjection?.messages.find((message) => message.id === run.userMessageId);
   // Only runs whose message is loaded: one that is not cannot reopen and must not hide one that can.
+  // An older version could edit an event, whose text holds IDs.
   const savedEditRun = useComposerDraftStore((store) =>
     storedEdit === null
-      ? serverProjection?.runs.find(
-          (run) =>
-            composerDraftHasUserContent(
-              store.draftsByThreadKey[queuedRunEditDraftId(routeThreadRef, run.id)],
-            ) && findMessage(run) !== undefined,
-        )
+      ? serverProjection?.runs.find((run) => {
+          const target = queuedRunEditDraftId(routeThreadRef, run.id);
+          if (!composerDraftHasUserContent(store.draftsByThreadKey[target])) return false;
+          const message = findMessage(run);
+          return message !== undefined && !isQueuedEvent(message);
+        })
       : undefined,
   );
   const savedEditMessage = savedEditRun && findMessage(savedEditRun);

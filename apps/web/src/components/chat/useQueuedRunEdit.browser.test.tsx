@@ -670,6 +670,22 @@ describe("useQueuedRunEdit", () => {
     },
   );
 
+  it("after a reload, a saved edit of an event stays closed, because its text holds IDs", async () => {
+    const { hook } = setup();
+    useComposerDraftStore.getState().setPrompt(queuedRunEditDraftId(THREAD_A, RUN), "run:1 ended");
+    const envelope = {
+      origin: "system_event",
+      eventType: "thread.run_completed",
+      sourceId: "thread-b",
+    };
+    const id = MessageId.make("message-1");
+    const message = { id, text: "run:1 ended", attachments: [], envelope };
+    await using _screen = await render(view(THREAD_A, "queued", hook, [message]));
+
+    expect(requireHook(hook).editingRunId).toBe(null);
+    expect(promptOf(THREAD_A)).toBe("");
+  });
+
   const RUN_2 = RunId.make("run-2");
   type MidSave = {
     readonly hook: { current: HookResult | null };
