@@ -323,6 +323,20 @@ export type ProjectionSettlementCandidate = Pick<
     readonly lastRunEndedAtMs?: number;
   };
 
+/** The first part of each command that settles a thread after its quiet hour. */
+export const QUIET_SETTLE_COMMAND = "server:quiet-settle:";
+
+/** A child of an agent without a run at work, with the stored hold that keeps it open. */
+export interface FinishedChild extends Pick<
+  OrchestrationV2ThreadShell,
+  "title" | "settlePolicy" | "hierarchyRole"
+> {
+  readonly threadId: ThreadId;
+  readonly runId: RunId;
+  readonly runStatus: string;
+  readonly state: "settled" | "question" | "child" | "wait" | "schedule" | "queue" | null;
+}
+
 const epochMillis = (value: DateTime.Utc | null | undefined) =>
   value == null ? null : DateTime.toEpochMillis(value);
 
@@ -980,6 +994,14 @@ export interface ProjectionStoreV2Shape {
   readonly getSettlementCandidates: (
     threadId?: ThreadId,
   ) => Effect.Effect<ReadonlyArray<ProjectionSettlementCandidate>, ProjectionStoreV2Error>;
+  /**
+   * The open children that ended before `endedBefore`, then the children that the hour settled
+   * at or after `settledAfter` and whose last result did not reach the parent. Newest end first.
+   */
+  readonly getFinishedChildren: (
+    parentId: ThreadId,
+    input: { readonly endedBefore: DateTime.Utc; readonly settledAfter: DateTime.Utc | null },
+  ) => Effect.Effect<ReadonlyArray<FinishedChild>, ProjectionStoreV2Error>;
   readonly getThreadsWithPullRequests: (
     threadId?: ThreadId,
     options?: { readonly includeArchived?: boolean },
@@ -12597,6 +12619,140 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       ), 0)
     )`;
 
+    const lastRunEndedAt = sql`(
+      SELECT MAX(ended.completed_at) FROM orchestration_v2_projection_runs ended
+      WHERE ended.thread_id = t.thread_id AND NOT ${isSilentShellRun("ended")}
+    )`;
+    const linkStillAsks = sql`EXISTS (
+      SELECT 1 FROM orchestration_v2_projection_turn_items link
+        INDEXED BY orchestration_v2_projection_turn_items_waiting_link_idx
+      WHERE link.thread_id = t.thread_id
+        AND link.type = 'link_request' AND link.status = 'waiting'
+        -- linkCardStillAsks: once the user writes or a later run completes after the
+        -- card, it stops asking.
+        AND NOT EXISTS (
+          SELECT 1 FROM orchestration_v2_projection_runs later
+          WHERE later.thread_id = t.thread_id AND later.status = 'completed'
+            AND later.requested_at > COALESCE(
+              json_extract(link.payload_json, '$.startedAt'), link.updated_at
+            )
+            AND NOT ${isSilentShellRun("later")}
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM orchestration_v2_projection_messages message
+          WHERE message.thread_id = t.thread_id AND message.role = 'user'
+            AND json_extract(message.payload_json, '$.createdBy') = 'user'
+            AND json_extract(message.payload_json, '$.scheduledTaskId') IS NULL
+            AND NOT ${isIdleCompactionMessage("message")}
+            AND message.updated_at > COALESCE(
+              json_extract(link.payload_json, '$.startedAt'), link.updated_at
+            )
+        )
+    )`;
+    // The expression matches the index of migration 168.
+    const parentOf = (alias: string) =>
+      sql.literal(
+        `(CASE WHEN json_valid(${alias}.payload_json) THEN json_extract(${alias}.payload_json, '$.hierarchyParentThreadId') END)`,
+      );
+    const openChildIds = sql`
+      SELECT child.thread_id FROM orchestration_v2_projection_threads child
+      WHERE child.deleted_at IS NULL AND child.archived_at IS NULL
+        AND ${parentOf("child")} IS NOT NULL AND ${parentOf("child")} = t.thread_id
+        AND json_extract(child.payload_json, '$.settledOverride') IS NOT 'settled'
+    `;
+
+    const getFinishedChildren: ProjectionStoreV2Shape["getFinishedChildren"] = (parentId, input) =>
+      sql<FinishedChild>`
+        SELECT t.thread_id AS "threadId", r.run_id AS "runId", r.status AS "runStatus",
+          json_extract(t.payload_json, '$.title') AS title,
+          json_extract(t.payload_json, '$.settlePolicy') AS "settlePolicy",
+          json_extract(t.payload_json, '$.hierarchyRole') AS "hierarchyRole",
+          CASE
+            WHEN ${indexedField("$.settledOverride")} = 'settled' THEN 'settled'
+            WHEN EXISTS (
+              SELECT 1 FROM orchestration_v2_projection_runtime_requests request
+              WHERE request.thread_id = t.thread_id AND request.status = 'pending'
+            ) OR EXISTS (
+              SELECT 1 FROM coordinator_needs_you_items card
+              WHERE card.thread_id = t.thread_id AND card.status = 'open'
+            ) OR EXISTS (
+              SELECT 1 FROM governance_merge_approvals approval
+              WHERE approval.thread_id = t.thread_id AND approval.status = 'pending'
+                AND json_array_length(approval.capping_owner_thread_ids_json) = 0
+            ) OR ${linkStillAsks} THEN 'question'
+            WHEN EXISTS (${openChildIds}) THEN 'child'
+            WHEN EXISTS (
+              SELECT 1 FROM coordinator_wait_items wait
+              WHERE wait.thread_id = t.thread_id AND wait.status = 'open'
+            ) THEN 'wait'
+            WHEN EXISTS (
+              SELECT 1 FROM scheduled_tasks task
+              WHERE task.thread_id = t.thread_id AND task.enabled = 1
+            ) THEN 'schedule'
+            WHEN EXISTS (
+              SELECT 1 FROM orchestration_v2_projection_runs queued
+              WHERE queued.thread_id = t.thread_id AND queued.status = 'queued'
+            ) THEN 'queue'
+          END AS state
+        FROM orchestration_v2_projection_threads t
+        JOIN orchestration_v2_projection_runs r ON r.run_id = (
+          SELECT latest.run_id FROM orchestration_v2_projection_runs latest
+          WHERE latest.thread_id = t.thread_id AND NOT ${isSilentShellRun("latest")}
+            AND (latest.status NOT IN ('queued', 'cancelled')
+              OR json_extract(latest.payload_json, '$.startedAt') IS NOT NULL)
+          ORDER BY latest.ordinal DESC
+          LIMIT 1
+        )
+        WHERE t.deleted_at IS NULL AND t.archived_at IS NULL
+          AND ${parentOf("t")} IS NOT NULL AND ${parentOf("t")} = ${parentId}
+          AND ${indexedField("$.lineage.relationshipToParent")} IS NOT 'subagent'
+          AND ${indexedField("$.limitRecovery.autoResume")} IS NOT 1
+          AND ${indexedField("$.pinnedAt")} IS NULL AND ${indexedField("$.groupPinnedAt")} IS NULL
+          AND ${indexedField("$.autoSettleDisabledAt")} IS NULL AND ${indexedField("$.delegatedFrom")} IS NULL
+          AND r.status <> 'rolled_back'
+          AND (
+            (
+              ${indexedField("$.settledOverride")} IS NULL
+              AND MAX(${lastRunEndedAt}, COALESCE(${indexedField("$.snoozedUntil")}, ''))
+                <= ${DateTime.formatIso(input.endedBefore)}
+              -- A child that works, or that waits for a working child, is not finished.
+              AND NOT EXISTS (
+                SELECT 1 FROM orchestration_v2_projection_runs active
+                WHERE active.status IN ('preparing', 'starting', 'running', 'waiting')
+                  AND (active.thread_id = t.thread_id OR active.thread_id IN (${openChildIds}))
+              )
+            ) OR (
+              ${indexedField("$.settledOverride")} = 'settled'
+              AND ${indexedField("$.settledAt")}
+                >= ${input.settledAfter === null ? "" : DateTime.formatIso(input.settledAfter)}
+              AND EXISTS (
+                SELECT 1 FROM orchestration_command_receipts receipt
+                WHERE receipt.aggregate_kind = 'thread' AND receipt.aggregate_id = t.thread_id
+                  AND receipt.status = 'accepted'
+                  AND receipt.accepted_at >= ${indexedField("$.settledAt")}
+                  AND receipt.command_id GLOB ${`${QUIET_SETTLE_COMMAND}*`}
+              )
+              AND NOT EXISTS (
+                SELECT 1 FROM orchestration_v2_event_deliveries notice
+                WHERE notice.source_thread_id = t.thread_id
+                  AND notice.subscriber_thread_id = ${parentId} AND notice.status = 'dispatched'
+                  AND notice.event_type IN ('thread.run_completed', 'thread.failed')
+                  AND json_extract(notice.payload_json, '$.runId') = r.run_id
+              )
+              -- A report shortly before the end covers it, as in the notice for the parent.
+              AND NOT EXISTS (
+                SELECT 1 FROM orchestration_v2_projection_messages report
+                WHERE report.thread_id = ${parentId} AND report.role = 'user'
+                  AND report.created_at
+                    > strftime('%Y-%m-%dT%H:%M:%fZ', r.completed_at, '-5 minutes')
+                  AND json_extract(report.payload_json, '$.senderThreadId') = t.thread_id
+              )
+            )
+          )
+          AND ${drivenByAgent}
+        ORDER BY state IS 'settled', ${lastRunEndedAt} DESC, t.thread_id
+      `.pipe(Effect.mapError((cause) => new ProjectionStoreSetupError({ cause })));
+
     const getSettlementCandidates: ProjectionStoreV2Shape["getSettlementCandidates"] = (threadId) =>
       sql
         .withTransaction(
@@ -12642,10 +12798,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 )
               ) AS has_later_work,
               ${drivenByAgent} AS driven_by_agent,
-              (
-                SELECT MAX(ended.completed_at) FROM orchestration_v2_projection_runs ended
-                WHERE ended.thread_id = t.thread_id AND NOT ${isSilentShellRun("ended")}
-              ) AS last_run_ended_at
+              ${lastRunEndedAt} AS last_run_ended_at
             FROM orchestration_v2_projection_threads t
             LEFT JOIN orchestration_v2_projection_runs r ON r.run_id = (
               SELECT latest.run_id FROM orchestration_v2_projection_runs latest
@@ -12739,32 +12892,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 SELECT 1 FROM orchestration_v2_projection_runtime_requests request
                 WHERE request.thread_id = t.thread_id AND request.status = 'pending'
               )
-              AND NOT EXISTS (
-                SELECT 1 FROM orchestration_v2_projection_turn_items link
-                  INDEXED BY orchestration_v2_projection_turn_items_waiting_link_idx
-                WHERE link.thread_id = t.thread_id
-                  AND link.type = 'link_request' AND link.status = 'waiting'
-                  -- linkCardStillAsks: once the user writes or a later run completes after the
-                  -- card, it stops asking.
-                  AND NOT EXISTS (
-                    SELECT 1 FROM orchestration_v2_projection_runs later
-                    WHERE later.thread_id = t.thread_id AND later.status = 'completed'
-                      AND later.requested_at > COALESCE(
-                        json_extract(link.payload_json, '$.startedAt'), link.updated_at
-                      )
-                      AND NOT ${isSilentShellRun("later")}
-                  )
-                  AND NOT EXISTS (
-                    SELECT 1 FROM orchestration_v2_projection_messages message
-                    WHERE message.thread_id = t.thread_id AND message.role = 'user'
-                      AND json_extract(message.payload_json, '$.createdBy') = 'user'
-                      AND json_extract(message.payload_json, '$.scheduledTaskId') IS NULL
-                      AND NOT ${isIdleCompactionMessage("message")}
-                      AND message.updated_at > COALESCE(
-                        json_extract(link.payload_json, '$.startedAt'), link.updated_at
-                      )
-                  )
-              )
+              AND NOT ${linkStillAsks}
             ORDER BY t.updated_at ASC, t.thread_id ASC
           `;
             if (rows.length === 0) return [];
@@ -13950,6 +14078,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       getThread: readOnReader(getThread),
       findThread: readOnReader(findThread),
       getSettlementCandidates: readOnReader(getSettlementCandidates),
+      getFinishedChildren: readOnReader(getFinishedChildren),
       getThreadsWithPullRequests: readOnReader(getThreadsWithPullRequests),
       getThreadTitles: readOnReader(getThreadTitles),
       getThreadLinkMetadata: readOnReader(getThreadLinkMetadata),
