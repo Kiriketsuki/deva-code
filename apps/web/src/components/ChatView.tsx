@@ -397,6 +397,7 @@ import { threadConstitutionEnvironment } from "../state/threadConstitution";
 import { usePendingThreadConstitutionOpen } from "./chat/usePendingThreadConstitutionOpen";
 import { DraftHeroHeadline } from "./chat/DraftHeroHeadline";
 import { ThreadConstitutionDrawer } from "./chat/ThreadConstitutionDrawer";
+import { ThreadConstitutionProposal } from "./chat/ThreadConstitutionProposal";
 import { ExpandedImageDialogHost, openExpandedImagePreview } from "./chat/ExpandedImageDialog";
 import { pendingDraftWork } from "./chat/pendingDraftWork";
 import {
@@ -3776,11 +3777,14 @@ export default function ChatView(props: ChatViewProps) {
     isServerThread &&
     (phase === "running" ||
       (activeThreadShell != null && !threadRuntimeCanArchive(activeThreadShell.runtime)));
+  const isTuneHelper = activeThreadShell?.constitutionSummary?.tunesThreadId !== undefined;
   const roleChangeDisabledReason = !canOperateThread
     ? gt`This connection cannot change threads.`
-    : isRoleChangeBlockedByRunningWork
-      ? gt`Stop the active turn before you change roles.`
-      : undefined;
+    : isTuneHelper
+      ? gt`A helper thread keeps its role.`
+      : isRoleChangeBlockedByRunningWork
+        ? gt`Stop the active turn before you change roles.`
+        : undefined;
   const jitSkillPinDisabledReason = !canOperateThread
     ? gt`This connection cannot change threads.`
     : isRoleChangeBlockedByRunningWork
@@ -4700,6 +4704,13 @@ export default function ChatView(props: ChatViewProps) {
                         openInbox={openQuestionsInbox}
                       />
                     )}
+                    {activeThreadRef && isTuneHelper && (
+                      <ThreadConstitutionProposal
+                        threadRef={activeThreadRef}
+                        compact={openQuestions.length > 0}
+                        onOpenThread={onOpenRelatedThreadStable}
+                      />
+                    )}
                     {questionsInboxOpen && (
                       <GlobalCoordinatorQueuesSheet open onOpenChange={setQuestionsInboxOpen} />
                     )}
@@ -5284,6 +5295,7 @@ export default function ChatView(props: ChatViewProps) {
           shellRevision={activeThreadShell?.constitutionSummary?.revision}
           focusSection={constitutionFocusSection}
           role={rolePicker}
+          onOpenThread={onOpenRelatedThreadStable}
         />
       ) : null}
       {constitutionDrawerOpen ? null : <RolePromptQuestion picker={rolePicker} />}

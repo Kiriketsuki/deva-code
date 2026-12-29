@@ -22,6 +22,7 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { Atom, type AtomRegistry } from "effect/reactivity";
 
+import { hasConstitutionProposal } from "./constitutionProposal.ts";
 import { isSafeExternalUrl, type ScopedCoordinatorNeedsYouItem } from "./coordinatorQueueItems.ts";
 import {
   openThreadQuestions,
@@ -899,13 +900,13 @@ export function splitNeedsYouListItems(
   return { merges: mergeEntries, openMergeCount, others };
 }
 
-/** Filters complete merge approvals out of thread question forms so "Send answers" never merges. */
+/** Leaves out complete merge approvals and proposals, so "Send answers" never merges or decides one. */
 export function openNormalThreadQuestions(
   items: readonly CoordinatorNeedsYouItem[],
   threadId: ThreadId,
 ) {
   return openThreadQuestions(
-    items.filter((item) => !hasCompleteMergeApproval(item)),
+    items.filter((item) => !hasCompleteMergeApproval(item) && !hasConstitutionProposal(item)),
     threadId,
   );
 }

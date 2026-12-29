@@ -555,11 +555,20 @@ describe("legacy approval adapter and question filtering", () => {
     ).toBe(false);
   });
 
-  it("removes complete merge approvals from openNormalThreadQuestions while keeping normal and incomplete items", () => {
+  it("removes merge approvals and proposals from openNormalThreadQuestions and keeps the other items", () => {
     const merge = makeMergeItem();
     const incomplete = makeMergeItem({ id: "merge-approval:incomplete", omitMergeApproval: true });
     const question = makeQuestionItem("q-1");
-    const open = openNormalThreadQuestions([merge, incomplete, question], THREAD_1);
+    const proposal: CoordinatorNeedsYouItem = {
+      ...makeQuestionItem("proposal"),
+      constitutionProposal: {
+        targetThreadId: ThreadId.make("target"),
+        targetTitle: "Owner: app",
+        baseRevision: NonNegativeInt.make(1),
+        threadDoc: { before: "", after: "Ask first." },
+      },
+    };
+    const open = openNormalThreadQuestions([merge, incomplete, proposal, question], THREAD_1);
     expect(open.map((item) => item.id)).toEqual(["merge-approval:incomplete", "q-1"]);
   });
 });

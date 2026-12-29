@@ -485,7 +485,8 @@ export default defineConfig(({ command, mode }) => {
     },
     resolve: {
       tsconfigPaths: true,
-      dedupe: ["react", "react-dom"],
+      // client-runtime pins an older `diff`, and the bundle needs only one.
+      dedupe: ["react", "react-dom", "diff"],
     },
     // Dev transforms default to esnext, so Safari gets `using` it cannot parse.
     // Mirror the build's baseline-widely-available list; Oxc lowers `using` for
