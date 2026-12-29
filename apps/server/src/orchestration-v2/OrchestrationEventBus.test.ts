@@ -2143,6 +2143,55 @@ describe("OrchestrationEventBus parent run notice (#208)", () => {
 
   // Enumerate the cross product of these event orders with CHILD_RESULT_ORDERS=all.
   // Each order gets a fresh database, clock and recording orchestrator.
+  it.effect.each(
+    (["busy", "free before sweep", "idle"] as const).flatMap((parent) =>
+      (["launch", "read", "question"] as const).map((action) => ({ parent, action })),
+    ),
+  )("checks result order with parent $parent and $action", ({ parent, action }) =>
+    withBus(
+      ({ bus, write, wakes, flush }) =>
+        Effect.gen(function* () {
+          const active = parentRun("working", 1);
+          const busy = parent !== "idle";
+          if (busy) yield* write(started(active));
+          yield* TestClock.adjust("1 minute");
+          if (action === "question")
+            yield* write(message("question", launchRun.id, 60, fromParent));
+          const answer = makeMessage(childId, MessageId.make("answer"), at(61), {
+            runId: launchRun.id,
+            text: "Build passed.",
+          });
+          yield* write(messageUpdatedEvent("answer", answer), ended(launchRun, 62));
+          yield* bus.drain;
+          yield* TestClock.adjust("3 seconds");
+          const immediate = !busy || action === "question";
+          assert.lengthOf(wakes(parentId), immediate ? 1 : 0);
+          if (action === "read")
+            yield* bus.acknowledgeChildRead(parentId, childId, [
+              {
+                sourceThreadId: childId,
+                runId: answer.runId,
+                messageId: answer.id,
+                itemId: TurnItemId.make("answer"),
+                type: "assistant_message",
+                text: answer.text,
+                textTruncated: false,
+              },
+            ]);
+          if (parent === "free before sweep") yield* write(ended(active, 64));
+          yield* bus.drain;
+          yield* TestClock.adjust("2 minutes");
+          const result = wakes(parentId);
+          assert.lengthOf(result, busy && action === "read" ? 0 : 1);
+          if (result.length) assert.include(result[0]!, "completed.\n\nBuild passed.");
+          yield* flush;
+          assert.deepEqual(wakes(parentId), result);
+        }),
+      new Set(),
+      false,
+    ),
+  );
+
   const resultOrders = function* () {
     for (const row of [
       { via: "direct report", idle: 1, busy: 1, drained: 2 },

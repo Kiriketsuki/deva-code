@@ -11,6 +11,7 @@ export default Effect.gen(function* () {
       ended_at TEXT NOT NULL,
       wait_through TEXT,
       progress_run_id TEXT,
+      next_sweep INTEGER NOT NULL DEFAULT 0,
       acknowledged INTEGER NOT NULL DEFAULT 0,
       pending INTEGER NOT NULL
     )
@@ -43,7 +44,8 @@ export default Effect.gen(function* () {
       ON CONFLICT(child_id) DO UPDATE SET parent_id = excluded.parent_id,
         progress_run_id = CASE WHEN pending = 1 AND acknowledged = 0 AND parent_id = excluded.parent_id
           THEN progress_run_id END,
-        run_id = excluded.run_id, ended_at = excluded.ended_at, wait_through = NULL, acknowledged = 0, pending = 1
+        run_id = excluded.run_id, ended_at = excluded.ended_at, wait_through = NULL,
+        next_sweep = 0, acknowledged = 0, pending = 1
       WHERE pending = 0 OR acknowledged = 1 OR parent_id <> excluded.parent_id OR NOT EXISTS (
         SELECT 1 FROM orchestration_v2_projection_messages m
         WHERE m.message_id = json_extract(NEW.payload_json, '$.userMessageId')

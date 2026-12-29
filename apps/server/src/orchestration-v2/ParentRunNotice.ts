@@ -687,7 +687,7 @@ export const make = Effect.gen(function* () {
       WHERE pending = 1 AND ${
         immediate
           ? sql`child_id = ${immediate.child} AND run_id = ${immediate.runId}`
-          : sql`ended_at <= ${DateTime.formatIso(DateTime.subtractDuration(now, RESULT_QUIET_PERIOD))}`
+          : sql`(next_sweep = 1 OR ended_at <= ${DateTime.formatIso(DateTime.subtractDuration(now, RESULT_QUIET_PERIOD))})`
       }
         AND NOT EXISTS (
           SELECT 1 FROM orchestration_v2_projection_runs WHERE thread_id = result.child_id
@@ -797,6 +797,17 @@ export const make = Effect.gen(function* () {
             !runs.some((entry) => entry.ordinal === 1 && entry.userMessageId === request.id),
         );
         if (!followUp && (interim || (yield* pauses(child, source, now)).length)) return;
+        if (!followUp && run.ordinal === 1) {
+          // Batch launches behind an active parent. Its turn may end before the
+          // next sweep, so remember the decision on the result itself.
+          const deferred = yield* sql`
+            UPDATE orchestration_v2_child_results SET next_sweep = 1
+            WHERE child_id = ${child} AND run_id = ${runId} AND parent_id = ${parent}
+              AND pending = 1 AND (next_sweep = 1 OR ${targetHasRunWork(sql, parent)})
+            RETURNING child_id
+          `;
+          if (deferred.length) return;
+        }
       }
       const steered = personSteered || requests.some((request) => request !== opener);
       const silent =
