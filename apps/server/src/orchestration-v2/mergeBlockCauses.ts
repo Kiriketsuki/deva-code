@@ -8,6 +8,7 @@ import {
   MergeBlockCauseCode,
   type MergeBlockCauseKind,
 } from "@deva/contracts";
+import { redactCredentialTokens } from "@deva/shared/credentials";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
@@ -152,9 +153,8 @@ const shortenText = (text: string, maxChars: number): string => {
 
 /** Removes control characters, tokens, quotes, semicolons, and em-dashes, and caps length. */
 const sanitizeName = (raw: string): string => {
-  const cleaned = raw
+  const cleaned = redactCredentialTokens(raw)
     .replace(/[\p{Cc}\p{Cf}\s]+/gu, " ")
-    .replace(/(?:github_pat_|gh[pousr]_)[\w.-]+/gi, "[redacted]")
     .replace(
       /\b(?:authorization\s*:\s*(?:(?:basic|bearer|token)\s+)?|bearer\s+|(?:gh_token|github_token|access_token|token)\s*[=:]\s*)\S+/gi,
       "[redacted]",
@@ -167,11 +167,10 @@ const sanitizeName = (raw: string): string => {
 
 /** Cleans text from GitHub or a process, removing tokens, URLs, and raw CLI lines. */
 const sanitizeExternalText = (raw: string, maxChars = MAX_EXTERNAL_QUOTE_CHARS): string => {
-  const cleaned = raw
+  const cleaned = redactCredentialTokens(raw)
     .replace(/[\p{Cc}\p{Cf}\s]+/gu, " ")
     .replace(/https?:\/\/\S+/gi, "[url]")
     .replace(/[?&][^\s=&#]+=[^\s&#]*/g, "[redacted]")
-    .replace(/(?:github_pat_|gh[pousr]_)[\w.-]+/gi, "[redacted]")
     .replace(
       /\b(?:authorization\s*:\s*(?:(?:basic|bearer|token)\s+)?|bearer\s+|(?:gh_token|github_token|access_token|token)\s*[=:]\s*)\S+/gi,
       "[redacted]",
