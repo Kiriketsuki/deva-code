@@ -58,7 +58,10 @@ export function SettingsStorageRouteScreen() {
             {shown.some(
               ({ serverConfig }) =>
                 serverConfig?.environment.capabilities.storageCleanup &&
-                serverConfig.environment.capabilities.projectWorktreeCleanup,
+                serverConfig.environment.capabilities.projectWorktreeCleanup &&
+                Object.values(serverConfig.settings.projectSettingsOverrides).some(
+                  (override) => override.worktreeCleanup != null,
+                ),
             )
               ? gt` Projects can have their own worktree cleanup rules on the web.`
               : null}

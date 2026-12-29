@@ -289,7 +289,6 @@ const SETTINGS_SEARCH_TERMS = {
   ],
   SettingsStorage: [
     msg("clean up"),
-    msg("Automatic worktree cleanup"),
     msg("Delete worktrees with deleted threads"),
     msg("Delete merged worktrees"),
     msg("Delete inactive worktrees"),
@@ -300,7 +299,7 @@ const SETTINGS_SEARCH_TERMS = {
       "any local files uncommitted changes edited tracked files ignored env build output cleanup",
     ),
     msg(
-      "disk storage automatic delete deleted archived threads old inactive merged settled unchanged worktrees retention days project inherit off custom",
+      "disk storage delete deleted archived threads old inactive merged settled unchanged worktrees retention days",
     ),
     msg("Artifacts and logs"),
     msg(

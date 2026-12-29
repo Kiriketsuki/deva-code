@@ -17,6 +17,7 @@ const { Children, mocks } = vi.hoisted(() => ({
     /** The first settings of the present session, when they differ from the ones on the page. */
     first: new Map<string, string>(),
     updateSettings: vi.fn(),
+    announce: vi.fn(),
     confirm: vi.fn<(request: ConfirmDialogRequest) => void>(),
   },
 }));
@@ -24,6 +25,7 @@ const { Children, mocks } = vi.hoisted(() => ({
 /* oxlint-disable deva/no-mock-soup-in-tests -- jsdom cannot load native views or the device connection. The page and the state of its fields stay real. */
 vi.mock("react-native", () => ({
   View: Children,
+  AccessibilityInfo: { announceForAccessibility: mocks.announce },
   Pressable: ({ children, onPress }: { children: ReactNode; onPress: () => void }) => (
     <button onClick={onPress}>{children}</button>
   ),
@@ -167,6 +169,7 @@ beforeEach(() => {
   mocks.readOnly = new Set();
   mocks.first.clear();
   mocks.confirm.mockClear();
+  mocks.announce.mockClear();
   mocks.updateSettings.mockReset();
   mocks.updateSettings.mockResolvedValue(AsyncResult.success(undefined));
   render();
@@ -186,6 +189,7 @@ function cleanup(
         capabilities: {
           worktreesDirectory: true,
           storageCleanup: true,
+          projectWorktreeCleanup: true,
           settledWorktreeCleanup: advanced,
           storageCleanupRun: advanced,
         },
@@ -213,6 +217,7 @@ describe("SettingsStorageRouteScreen", () => {
       type("desk", text, 1);
       expect(save().disabled).toBe(true);
     }
+    expect(mocks.announce).toHaveBeenCalledOnce();
     type("desk", "3650", 1);
     cleanup("desk", { logsAfterDays: 30, worktreeOnMerge: true });
     expect(field("desk", 1)!.value).toBe("3650");
@@ -258,6 +263,11 @@ describe("SettingsStorageRouteScreen", () => {
     await act(async () =>
       part("desk").querySelector<HTMLButtonElement>(`[aria-label="Save ${label}"]`)!.click(),
     );
+    expect(mocks.updateSettings).not.toHaveBeenCalled();
+    const question = mocks.confirm.mock.calls[0]![0];
+    expect(question.title).toContain(label);
+    expect(question.title).toContain("0 days");
+    await act(async () => question.onConfirm());
     expect(mocks.updateSettings.mock.calls).toEqual([
       [
         {
@@ -271,13 +281,98 @@ describe("SettingsStorageRouteScreen", () => {
     expect(part("desk").textContent).not.toContain("Saved");
   });
 
+  it("asks before activating a worktree age, but not when editing an active one", async () => {
+    cleanup("desk", { worktreeKeepWhen: "tracked-changes" });
+    await press("desk", "CleanupOff");
+    const label = "Delete inactive worktrees on sample-desk";
+    const save = () =>
+      act(async () =>
+        part("desk").querySelector<HTMLButtonElement>(`[aria-label="Save ${label}"]`)!.click(),
+      );
+    await press("desk", label);
+    type("desk", "1", 1);
+    await save();
+    expect(mocks.updateSettings).not.toHaveBeenCalled();
+    const question = mocks.confirm.mock.calls[0]![0];
+    expect(question.title).toContain("1 day");
+    expect(question.message).toContain("untracked and ignored files");
+    question.onCancel!();
+    expect(mocks.updateSettings).not.toHaveBeenCalled();
+    cleanup("desk", { worktreeAfterDays: 30 });
+    expect(field("desk", 1)!.value).toBe("1");
+    await save();
+    expect(mocks.confirm).toHaveBeenCalledOnce();
+    expect(mocks.updateSettings.mock.calls).toEqual([
+      [{ environmentId: "desk", input: { patch: { storageCleanup: { worktreeAfterDays: 1 } } } }],
+    ]);
+  });
+
+  it("drops the suggested age when another client starts cleanup", async () => {
+    cleanup("desk");
+    await press("desk", "CleanupOff");
+    await press("desk", "Delete inactive worktrees on sample-desk");
+    expect(field("desk", 1)!.value).toBe("8");
+    cleanup("desk", { worktreeAfterDays: 30 });
+    expect(field("desk", 1)!.value).toBe("30");
+    expect(mocks.updateSettings).not.toHaveBeenCalled();
+  });
+
+  it.each(["custom", "off"])("keeps computer overrides read only in %s mode", async (mode) => {
+    cleanup("desk");
+    change("desk", ({ serverConfig }) => ({
+      serverConfig: {
+        ...serverConfig,
+        settings: {
+          ...serverConfig.settings,
+          worktreeCleanup:
+            mode === "off"
+              ? { mode }
+              : {
+                  mode,
+                  rules: { ...DEFAULT_SERVER_SETTINGS.storageCleanup, worktreeAfterDays: 30 },
+                },
+        },
+      },
+    }));
+    await press("desk", mode === "off" ? "CleanupOff" : "Cleanup1 on");
+    await press("desk", "Advanced");
+    expect(button("desk", "Delete merged worktrees on sample-desk").disabled).toBe(true);
+    expect(button("desk", "Delete inactive worktrees on sample-desk").disabled).toBe(true);
+    expect(button("desk", "Edited tracked files").disabled).toBe(true);
+    expect(part("desk").textContent).toContain("Change them on the web.");
+    expect(button("desk", "Delete old rotated logs on sample-desk").disabled).toBe(false);
+    expect(field("desk", 1)).toBeUndefined();
+  });
+
+  it("shows the project note only for a visible computer with a project rule", () => {
+    cleanup("desk");
+    const note = "Projects can have their own worktree cleanup rules on the web.";
+    expect(container.textContent).not.toContain(note);
+    change("desk", ({ serverConfig }) => ({
+      serverConfig: {
+        ...serverConfig,
+        settings: {
+          ...serverConfig.settings,
+          projectSettingsOverrides: { sample: { worktreeCleanup: { mode: "off" } } },
+        },
+      },
+    }));
+    expect(container.textContent).toContain(note);
+    mocks.selectedIds = new Set(["laptop"]);
+    render();
+    expect(container.textContent).not.toContain(note);
+  });
+
   it("hides unsupported choices and saves file protection without enabling a cleanup", async () => {
     cleanup("desk", {}, [], false);
     await press("desk", "CleanupOff");
-    await press("desk", "Advanced");
+    expect(button("desk", "Advanced")).toBeUndefined();
+    expect(button("desk", "Delete merged worktrees on sample-desk")).toBeUndefined();
+    expect(part("desk").textContent).toContain("Update");
     expect(part("desk").textContent).not.toContain("Delete settled worktrees");
     expect(button("desk", "Any local files")).toBeUndefined();
     cleanup("desk");
+    await press("desk", "Advanced");
     await press("desk", "Any local files");
     expect(mocks.updateSettings.mock.calls).toEqual([
       [
@@ -360,6 +455,7 @@ describe("SettingsStorageRouteScreen", () => {
     await press("desk", title);
     cleanup("desk", { worktreeKeepWhen: "tracked-changes" });
     await act(async () => mocks.confirm.mock.calls[0]![0].onConfirm());
+    expect(part("desk").textContent).toContain("File protection changed");
     await press("desk", title);
     mocks.selectedIds = new Set(["laptop"]);
     render();
