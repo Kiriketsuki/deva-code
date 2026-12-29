@@ -76,6 +76,7 @@ import {
   TopStatusIcon,
   resolveThreadStatusPresentation,
 } from "./SidebarThreadRow";
+import { SidebarActionMenu } from "./SidebarActionMenu";
 import { Button } from "../ui/button";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { PullRequestGlyph } from "../pullRequest/pullRequestIcons";
@@ -84,11 +85,9 @@ import { summarizeGroupCoordination } from "./sidebarGroupCoordination";
 import type { CoordinatorQueuesTab } from "../queues/coordinatorQueues.logic";
 import { SidebarGroupQueueCounts, useGroupQueueCountLabels } from "./SidebarGroupQueueCounts";
 import {
-  Menu,
   MenuItem,
   MenuPopup,
   MenuSeparator,
-  MenuTrigger,
   MenuSub,
   MenuSubTrigger,
   MenuSubPopup,
@@ -181,7 +180,9 @@ function sidebarOutlines(
   const byOutlineId = new Map<string, Outline>();
   const byGroupId = new Map<string, Outline>();
   const sectionTrees = new Map<SidebarSection, ThreadGroupTree<Thread>>();
-  const settledTree = buildThreadGroupTree(settledThreads);
+  const settledTree = sections.some(([section, rows]) => section === "settled" && rows.length > 0)
+    ? buildThreadGroupTree(settledThreads)
+    : undefined;
   // A group's icon lives on its members; the first that has one shows in every section.
   const groupIcons = new Map<string, NonNullable<ThreadGroup["icon"]>>();
   for (const thread of loadedThreads) {
@@ -214,7 +215,7 @@ function sidebarOutlines(
         descendantGroupIds: node.descendantGroupIds,
         partial:
           section === "settled" &&
-          (settledTree.nodesById.get(groupId)?.totalMemberCount ?? 0) > node.totalMemberCount,
+          (settledTree?.nodesById.get(groupId)?.totalMemberCount ?? 0) > node.totalMemberCount,
         active: activeKey !== null && allKeys.includes(activeKey),
         collapsed: toggled.has(collapseKey(section, groupId)) !== startsCollapsed(section),
         sharedWakeAt:
@@ -777,7 +778,16 @@ export function SidebarThreadGroup(props: {
             </>
           ) : null}
         </button>
-        <Menu
+        {/* Sits over the count, which hides while the menu is open. */}
+        <SidebarActionMenu
+          wrapperClassName={cn(
+            indexEntry
+              ? "me-0.5 flex shrink-0 items-center"
+              : cn(
+                  "absolute inset-y-0 right-0.5 flex items-center opacity-0 group-any-hover/thread-group:opacity-100 has-[:focus-visible]:opacity-100 any-pointer-coarse:opacity-100 sm:right-1",
+                  menuOpen && "opacity-100",
+                ),
+          )}
           open={menuOpen}
           onOpenChange={(open) => {
             if (open) {
@@ -786,31 +796,17 @@ export function SidebarThreadGroup(props: {
             }
             setMenuOpen(open);
           }}
-        >
-          {/* Sits over the count, which hides while this shows. The open menu takes the hover. */}
-          <span
-            className={cn(
-              indexEntry
-                ? "me-0.5 flex shrink-0 items-center"
-                : cn(
-                    "absolute inset-y-0 right-0.5 flex items-center opacity-0 group-any-hover/thread-group:opacity-100 has-[:focus-visible]:opacity-100 any-pointer-coarse:opacity-100 sm:right-1",
-                    menuOpen && "opacity-100",
-                  ),
-            )}
-          >
-            <MenuTrigger
-              render={
-                <Button
-                  data-sidebar-action-for={id}
-                  size="icon-xs"
-                  variant="ghost-muted"
-                  aria-label={gt`Group actions for ${{ name: group.name }}`}
-                />
-              }
+          button={
+            <Button
+              data-sidebar-action-for={id}
+              size="icon-xs"
+              variant="ghost-muted"
+              aria-label={gt`Group actions for ${{ name: group.name }}`}
             >
               <EllipsisIcon />
-            </MenuTrigger>
-          </span>
+            </Button>
+          }
+        >
           <MenuPopup
             align={menuPoint ? "start" : "end"}
             {...(menuPoint
@@ -978,7 +974,7 @@ export function SidebarThreadGroup(props: {
               <T>Ungroup threads</T>
             </MenuItem>
           </MenuPopup>
-        </Menu>
+        </SidebarActionMenu>
       </div>
       {/* Outside the toggle and the menu's area, so the counts take the pointer while it shows. */}
       <SidebarGroupQueueCounts

@@ -173,7 +173,8 @@ import { shouldShowInstanceBadge, type ProviderInstanceEntry } from "../../provi
 import { useThreadRunningTerminalIds } from "../../state/terminalSessions";
 import { InlineButton } from "../ui/button";
 import { Kbd } from "../ui/kbd";
-import { Menu, MenuItem, MenuItemDetail, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu";
+import { SidebarActionMenu } from "./SidebarActionMenu";
+import { MenuItem, MenuItemDetail, MenuPopup, MenuSeparator } from "../ui/menu";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { PullRequestGlyph } from "../pullRequest/pullRequestIcons";
 import { DescendantActivityPopover } from "../topology/DescendantActivityPopover";
@@ -535,34 +536,29 @@ function SnoozeMenuButton(props: {
       resolveSnoozePresets(new Date(), timestampFormat, environmentId, messages)
     : [];
   return (
-    <Menu open={open} onOpenChange={onOpenChange}>
-      <SharedTooltipTrigger
-        render={
-          <MenuTrigger
-            render={
-              <button
-                type="button"
-                aria-label={onDismissWoke ? gt`Woke from snooze` : gt`Snooze thread`}
-                onClick={(event) => event.stopPropagation()}
-                onDoubleClick={(event) => event.stopPropagation()}
-                className={cn(
-                  "inline-flex h-full cursor-pointer items-center gap-0.5 rounded-md bg-transparent px-1.5 text-xs",
-                  onDismissWoke
-                    ? "text-info-foreground"
-                    : "text-muted-foreground hover:text-foreground",
-                )}
-              />
-            }
-          />
-        }
-        label={onDismissWoke ? gt`Woke from snooze` : <T>Snooze thread</T>}
-      >
-        {onDismissWoke ? (
-          <AlarmClockFilledIcon className="size-3" />
-        ) : (
-          <ClockIcon className="size-3" />
-        )}
-      </SharedTooltipTrigger>
+    <SidebarActionMenu
+      open={open}
+      onOpenChange={onOpenChange}
+      label={onDismissWoke ? gt`Woke from snooze` : <T>Snooze thread</T>}
+      button={
+        <button
+          type="button"
+          aria-label={onDismissWoke ? gt`Woke from snooze` : gt`Snooze thread`}
+          onClick={(event) => event.stopPropagation()}
+          onDoubleClick={(event) => event.stopPropagation()}
+          className={cn(
+            "inline-flex h-full cursor-pointer items-center gap-0.5 rounded-md bg-transparent px-1.5 text-xs",
+            onDismissWoke ? "text-info-foreground" : "text-muted-foreground hover:text-foreground",
+          )}
+        >
+          {onDismissWoke ? (
+            <AlarmClockFilledIcon className="size-3" />
+          ) : (
+            <ClockIcon className="size-3" />
+          )}
+        </button>
+      }
+    >
       <MenuPopup side="bottom" align="end">
         {onDismissWoke ? (
           <>
@@ -607,7 +603,7 @@ function SnoozeMenuButton(props: {
           <T>Custom…</T>
         </MenuItem>
       </MenuPopup>
-    </Menu>
+    </SidebarActionMenu>
   );
 }
 
