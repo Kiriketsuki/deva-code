@@ -697,8 +697,8 @@ export const make = Effect.gen(function* () {
           Effect.ignore,
         ),
       ),
-      Effect.tap(({ exitCode }) => {
-        if (exitCode !== 0) return Effect.void;
+      Effect.tap(({ exitCode, skipped }) => {
+        if (exitCode !== 0 && !(trigger === "settle" && skipped)) return Effect.void;
         // Nothing closes a settle shell later, so a prompt hook still running (a git prompt)
         // must not fail an idle check and leave it holding the settled worktree.
         if (trigger === "settle") {
