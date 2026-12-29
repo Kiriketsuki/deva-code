@@ -49,6 +49,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as Statement from "effect/sql/Statement";
 import { projectThreadAwarenessV2 } from "@deva/shared/agentAwareness";
 import { MCP_APP_OUTPUT_KEY } from "@deva/shared/mcpApp";
+import { addCompression } from "@deva/shared/nodeSqliteClient";
 
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
@@ -413,6 +414,7 @@ it.effect.each([
       );
       const path = `file:/side-chat-${name}-steps?vfs=memdb`;
       using copy = new NodeSqlite.DatabaseSync(path);
+      addCompression(copy);
       yield* sql`VACUUM INTO ${path}`;
       const steps = () =>
         statements.reduce((total, [query, params]) => {
@@ -485,7 +487,7 @@ it.effect("rejects side chat digest rows of excluded runs without reading the ta
           .filter((op) => op.opcode === "Column" && cursors.has(op.p1))
           .map((op) => columns.find((column) => column.cid === op.p2)?.name),
       );
-      assert.deepEqual([...tableReads], ["payload_json"]);
+      assert.deepEqual([...tableReads], ["payload_zstd", "payload_json"]);
     }
   }).pipe(Effect.provide(layerTest)),
 );
@@ -5604,7 +5606,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         Effect.provideService(Statement.CurrentTransformer, (statement) => {
           const [query, params] = statement.compile();
           if (
-            query.includes("SELECT item.thread_id, item.turn_item_id, item.payload_json") &&
+            query.includes("SELECT item.thread_id, item.turn_item_id, iif(item.payload_zstd") &&
             typeof params[0] === "string"
           ) {
             bytePageMaterializedRows += (JSON.parse(params[0]) as ReadonlyArray<unknown>).length;
@@ -5615,6 +5617,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       assert.isAbove(bytePage.items.length, 0);
       assert.isBelow(bytePage.items.length, 70);
       // Ordinary history pages bound payload_json decoding before hitting the byte cap.
+      assert.isAbove(bytePageMaterializedRows, 0);
       assert.isAtMost(bytePageMaterializedRows, bytePage.items.length + 2);
       assert.isAtMost(
         Buffer.byteLength(JSON.stringify(bytePage.items), "utf8"),
@@ -5947,6 +5950,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       {
         const pagePath = "file:/history-page-steps?vfs=memdb";
         using copy = new NodeSqlite.DatabaseSync(pagePath);
+        addCompression(copy);
         yield* sql`VACUUM INTO ${pagePath}`;
         // Only statements that count positions may grow with the history, and those read an
         // index alone. Every other statement costs the same when the rows below the page are gone.
@@ -6533,6 +6537,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       const copyPath = "file:/thread-window-steps?vfs=memdb";
       {
         using copy = new NodeSqlite.DatabaseSync(copyPath);
+        addCompression(copy);
         yield* sql`VACUUM INTO ${copyPath}`;
         assert.isNotEmpty(windowStatements);
         const windowSteps = () =>
@@ -6626,6 +6631,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       {
         const livePath = "file:/thread-window-live-steps?vfs=memdb";
         using copy = new NodeSqlite.DatabaseSync(livePath);
+        addCompression(copy);
         yield* sql`VACUUM INTO ${livePath}`;
         const liveSteps = (statements = liveStatements) =>
           statements.reduce((steps, [query, params]) => {
@@ -6738,6 +6744,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         assert.isDefined(candidateQuery);
         const turnFoldPath = "file:/thread-window-turn-fold-steps?vfs=memdb";
         using copy = new NodeSqlite.DatabaseSync(turnFoldPath);
+        addCompression(copy);
         yield* sql`VACUUM INTO ${turnFoldPath}`;
         if (userTurnLimit === 1) {
           // No ANALYZE: startup deletes sqlite_stat1, and only the stat-less plan walked every row.

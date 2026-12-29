@@ -145,6 +145,7 @@ import {
 } from "./deferredCommandMessage.ts";
 import { cjkSearchPairs, readableSearchText } from "./messageSearchIndex.ts";
 import { openItemThreadIdsSql } from "./openItemThreads.ts";
+import { fullTurnItemPayload, hasRenderMarker, turnItemPayloadBytes } from "./turnItemPayload.ts";
 import {
   isFoldableTurnItemCandidate,
   isFoldableWorkItem,
@@ -4041,6 +4042,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 status = excluded.status,
                 updated_at = excluded.updated_at,
                 payload_json = excluded.payload_json,
+                payload_zstd = NULL,
                 inline_work_output = excluded.inline_work_output
             `;
               if (isOrchestrationV2WorkActive(event.payload.status) && canRepeatPayload(payload)) {
@@ -4049,7 +4051,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   sql`${insert} VALUES (${row})
                   ON CONFLICT(turn_item_id) DO UPDATE SET
                     updated_at = excluded.updated_at,
-                    payload_json = excluded.payload_json
+                    payload_json = excluded.payload_json,
+                    payload_zstd = NULL
                   WHERE thread_id IS excluded.thread_id
                     AND run_id IS excluded.run_id
                     AND node_id IS excluded.node_id
@@ -5455,7 +5458,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 LIMIT 1
               `
                 : yield* sql<PayloadRow>`
-                SELECT payload_json
+                SELECT ${fullTurnItemPayload(sql)} AS payload_json
                 FROM orchestration_v2_projection_turn_items
                 ${
                   filter?.turnItemTypes === undefined &&
@@ -5476,7 +5479,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 -- CROSS JOIN keeps the sorted IDs as the outer loop, so SQLite
                 -- skips sorting again once the payloads are attached. Carry the
                 -- rowid through selection to avoid a second string-key index lookup.
-                SELECT item.payload_json, tail.turn_item_id AS work_last_id,
+                SELECT ${fullTurnItemPayload(sql, "item")} AS payload_json, tail.turn_item_id AS work_last_id,
                   deferred.last_ordinal AS work_last_ordinal, deferred.item_count AS work_item_count
                 FROM retained
                 CROSS JOIN orchestration_v2_projection_turn_items AS item
@@ -7442,7 +7445,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               SELECT rowid AS row_id, ${sql(table.id)} AS entity_id,
                 ${sql(table.name === "context_transfers" ? "source_thread_id" : "thread_id")} AS thread_id,
                 ${table.name === "context_transfers" ? sql`target_thread_id` : sql`NULL`} AS target_thread_id,
-                payload_json
+                ${table.name === "turn_items" ? fullTurnItemPayload(sql) : sql`payload_json`} AS payload_json
               FROM ${sql(`orchestration_v2_projection_${table.name}`)}
               WHERE rowid > ${afterRowId}
               ORDER BY rowid ASC LIMIT ${pageSize}
@@ -7579,7 +7582,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               ORDER BY rowid ASC
             `.pipe(Effect.flatMap(decodeRows(decodeContextTransferPayload, threadId)));
             const currentRunTurnItems = yield* sql<PayloadRow>`
-              SELECT payload_json FROM orchestration_v2_projection_turn_items
+              SELECT ${fullTurnItemPayload(sql)} AS payload_json FROM orchestration_v2_projection_turn_items
               -- Look up one run's items by key, not by walking the thread's whole history in ordinal order.
               INDEXED BY orchestration_v2_projection_turn_items_run_ordinal_idx
               WHERE thread_id = ${threadId} AND run_id = ${runId} ORDER BY ordinal ASC, turn_item_id ASC
@@ -7686,7 +7689,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           readonly bytes: number | null;
         }>`
           SELECT rowid, turn_item_id,
-            ${mode === "switch" ? sql`CASE WHEN ${eligible} THEN octet_length(payload_json) END` : sql`octet_length(payload_json)`} AS bytes
+            ${mode === "switch" ? sql`CASE WHEN ${eligible} THEN ${turnItemPayloadBytes(sql)} END` : turnItemPayloadBytes(sql)} AS bytes
           FROM orchestration_v2_projection_turn_items
             ${mode === "turn-start" && runIds !== undefined ? sql`INDEXED BY orchestration_v2_projection_turn_items_thread_run_idx` : sql``}
           WHERE thread_id = ${threadId}
@@ -7712,7 +7715,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             ids.length === 0
               ? []
               : yield* sql<PayloadRow & { readonly rowid: number }>`
-                  SELECT rowid, payload_json FROM orchestration_v2_projection_turn_items
+                  SELECT rowid, ${fullTurnItemPayload(sql)} AS payload_json FROM orchestration_v2_projection_turn_items
                   WHERE rowid IN (SELECT value FROM json_each(${encodeRowIdList(ids)}))
                 `;
           const payloads = new Map(rows.map((row) => [row.rowid, row.payload_json]));
@@ -7801,7 +7804,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         // rows are rejected without a table read. A list of matching rowids (the run index, or a
         // UNION for imported rows) would be built in full before the limit applies.
         const rows = yield* sql<PayloadRow>`
-          SELECT payload_json FROM orchestration_v2_projection_turn_items
+          SELECT ${fullTurnItemPayload(sql)} AS payload_json FROM orchestration_v2_projection_turn_items
             INDEXED BY orchestration_v2_projection_turn_items_window_ordinal_idx
           WHERE thread_id = ${threadId}
             AND inline_work_output >= 0
@@ -9180,7 +9183,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
     ) =>
       sql<{ bytes: number }>`
         WITH tool_rows AS (
-          SELECT payload_json FROM orchestration_v2_projection_turn_items
+          SELECT payload_json, payload_zstd FROM orchestration_v2_projection_turn_items
           WHERE thread_id = ${threadId}
             AND (
               type = 'dynamic_tool'
@@ -9192,13 +9195,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             ))
         )
         SELECT CASE
-          WHEN (SELECT COALESCE(SUM(octet_length(payload_json)), 0) FROM tool_rows) <= ${limit}
+          WHEN (SELECT COALESCE(SUM(${turnItemPayloadBytes(sql)}), 0) FROM tool_rows) <= ${limit}
             THEN 0
           ELSE (
             -- json_valid is false past SQLite's nesting limit, where json_tree would fail.
             SELECT COALESCE(SUM(CASE WHEN json_valid(payload_json) THEN (
               SELECT COALESCE(SUM(octet_length(leaf.value)), 0)
-              FROM json_tree(tool_rows.payload_json, '$.output') AS leaf
+              FROM json_tree(${fullTurnItemPayload(sql, "tool_rows")}, '$.output') AS leaf
               WHERE leaf.type = 'text'
             ) ELSE 0 END), 0)
             FROM tool_rows
@@ -9354,7 +9357,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       );
 
     const getTurnItem: ProjectionStoreV2Shape["getTurnItem"] = ({ threadId, itemId }) =>
-      sql<{ payload_json: string }>`SELECT payload_json
+      sql<{ payload_json: string }>`SELECT ${fullTurnItemPayload(sql)} AS payload_json
         FROM orchestration_v2_projection_turn_items
         WHERE turn_item_id = ${itemId} AND thread_id = ${threadId}`.pipe(
         Effect.flatMap((rows) =>
@@ -9370,12 +9373,12 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           if (prefix === undefined) return Effect.succeed(item);
           // The legacy notice has no command ID. A unique prefix within the same run is enough.
           return sql<{ command: string }>`
-            SELECT DISTINCT trim(json_extract(payload_json, '$.input'), ${JAVASCRIPT_TRIM_WHITESPACE}) AS command
+            SELECT DISTINCT trim(json_extract(${fullTurnItemPayload(sql)}, '$.input'), ${JAVASCRIPT_TRIM_WHITESPACE}) AS command
             FROM orchestration_v2_projection_turn_items
             WHERE thread_id = ${threadId} AND run_id = ${item.runId}
               AND ordinal < ${item.ordinal} AND type = 'command_execution'
               AND provider_thread_id IS ${item.providerThreadId}
-              AND substr(ltrim(json_extract(payload_json, '$.input'), ${JAVASCRIPT_TRIM_WHITESPACE}), 1, length(${prefix})) = ${prefix}
+              AND substr(ltrim(json_extract(${fullTurnItemPayload(sql)}, '$.input'), ${JAVASCRIPT_TRIM_WHITESPACE}), 1, length(${prefix})) = ${prefix}
             LIMIT 2
           `.pipe(
             Effect.map((commands) =>
@@ -9435,16 +9438,14 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       from: number,
       through: number,
     ) {
-      const hasRenderMarker = sql`(item.payload_json LIKE '%htmlRender%'
-        OR item.payload_json LIKE ${`%${MCP_APP_OUTPUT_KEY}%`}
-        OR item.payload_json LIKE '%preview_recording_stop%')`;
+      const isRender = hasRenderMarker(sql, "item");
       const itemInRuns = runOrdinalBetween("item.run_id", from, through);
       // A window that skips early runs is usually a few runs, so check the run first and
       // skip reading the other runs' large tool outputs. CASE keeps SQLite to that order.
       const isRenderInRuns =
         from <= -1
-          ? sql`${hasRenderMarker} AND ${itemInRuns}`
-          : sql`CASE WHEN ${itemInRuns} THEN ${hasRenderMarker} ELSE 0 END`;
+          ? sql`${isRender} AND ${itemInRuns}`
+          : sql`CASE WHEN ${itemInRuns} THEN ${isRender} ELSE 0 END`;
       const [messages, renders, answerFiles] = yield* Effect.all([
         sql<{ id: string }>`
       SELECT DISTINCT json_extract(attachment.value, '$.id') AS id
@@ -11038,7 +11039,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 turn_item_id: string;
                 payload_json: string;
               }>`
-          SELECT item.thread_id, item.turn_item_id, item.payload_json
+          SELECT item.thread_id, item.turn_item_id, ${fullTurnItemPayload(sql, "item")} AS payload_json
           FROM orchestration_v2_projection_turn_items item JOIN json_each(${sources}) wanted
           ON item.thread_id = json_extract(wanted.value, '$.threadId')
             AND item.turn_item_id = json_extract(wanted.value, '$.id')`;
@@ -11103,7 +11104,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   SELECT
                     item.thread_id,
                     item.turn_item_id,
-                    octet_length(item.payload_json) AS bytes,
+                    ${turnItemPayloadBytes(sql, "item")} AS bytes,
                     CASE
                       WHEN item.type = 'subagent' AND item.thread_id = ${threadId}
                         THEN json_extract(item.payload_json, '$.subagentId')
@@ -11674,7 +11675,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               turn_item_id: string;
               payload_json: string;
             }>`
-          SELECT item.thread_id, item.turn_item_id, item.payload_json
+          SELECT item.thread_id, item.turn_item_id, ${fullTurnItemPayload(sql, "item")} AS payload_json
           FROM orchestration_v2_projection_turn_items item JOIN json_each(${sources}) wanted
           ON item.thread_id = json_extract(wanted.value, '$.threadId')
             AND item.turn_item_id = json_extract(wanted.value, '$.id')`;

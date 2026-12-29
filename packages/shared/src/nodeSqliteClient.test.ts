@@ -27,6 +27,7 @@ const checkpointWorkers = vi.hoisted((): Array<NodeWorkerThreads.Worker> => []);
 const checkpointWorkerOverrides = vi.hoisted(() => ({
   frames: undefined as number | undefined,
   maxAgeMs: undefined as number | undefined,
+  prologue: "",
 }));
 
 vi.mock("node:worker_threads", async (importOriginal) => {
@@ -38,6 +39,7 @@ vi.mock("node:worker_threads", async (importOriginal) => {
       if (data?.frames !== undefined) {
         data.frames = checkpointWorkerOverrides.frames ?? data.frames;
         data.maxAgeMs = checkpointWorkerOverrides.maxAgeMs ?? 25;
+        args[0] = `${checkpointWorkerOverrides.prologue}${String(args[0])}`;
       }
       super(
         ...((silentWorkers.on
@@ -75,6 +77,36 @@ const withReaderClient = <A, E>(
       return yield* use(sql);
     }).pipe(Effect.provide(SqliteClient.layer({ filename, readerWorker: true })));
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer));
+
+it.effect.each([
+  { filename: ":memory:" },
+  { filename: "state.sqlite", readerWorker: true, writerWorker: true },
+])("a compressed text expands in a write query and in a read-only query ($filename)", (options) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const directory = yield* fs.makeTempDirectoryScoped({ prefix: "t3-sqlite-text-" });
+    const filename =
+      options.filename === ":memory:" ? ":memory:" : path.join(directory, options.filename);
+    const text = `{"größe":"語 🚀 ${"x".repeat(5_000)}"}`;
+    yield* Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`PRAGMA journal_mode = WAL`;
+      yield* sql`CREATE TABLE texts(id INTEGER PRIMARY KEY, blob BLOB)`;
+      yield* sql`
+        INSERT INTO texts VALUES (1, zstd(CAST(${text} AS BLOB))), (2, x'00010203'), (3, NULL)
+      `;
+      // Only the checksum at the end of the blob shows this damage.
+      const [row] = yield* sql<{ blob: Uint8Array }>`SELECT blob FROM texts WHERE id = 1`;
+      const damaged = row!.blob.map((byte, i, all) => (i === all.length - 1 ? byte ^ 1 : byte));
+      yield* sql`INSERT INTO texts VALUES (4, ${damaged})`;
+      const read = sql`SELECT CAST(unzstd(blob) AS TEXT) AS text FROM texts ORDER BY id`;
+      const expected = [{ text }, { text: null }, { text: null }, { text: null }];
+      assert.deepEqual(yield* read, expected);
+      assert.deepEqual(yield* read.pipe(SqliteClient.readOnly), expected);
+    }).pipe(Effect.provide(SqliteClient.layer({ ...options, filename })));
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
 
 const countEntries = (sql: SqlClient.SqlClient) =>
   Effect.map(
@@ -893,6 +925,67 @@ it.effect("checkpoints at the frame threshold without spinning after a pinned at
         Effect.sync(() => {
           checkpointWorkerOverrides.frames = undefined;
           checkpointWorkerOverrides.maxAgeMs = undefined;
+        }),
+    );
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+// Runs in the checkpoint worker: one write lands while the first checkpoint runs.
+const writeDuringFirstCheckpoint = `{
+  const { DatabaseSync } = require("node:sqlite");
+  const prepare = DatabaseSync.prototype.prepare;
+  let first = true;
+  DatabaseSync.prototype.prepare = function (sql) {
+    const statement = prepare.call(this, sql);
+    if (!sql.includes("PASSIVE")) return statement;
+    return {
+      get: () => {
+        if (!first) return statement.get();
+        first = false;
+        const reader = new DatabaseSync(require("node:worker_threads").workerData.filename);
+        reader.exec("BEGIN; SELECT * FROM counters");
+        this.exec("UPDATE counters SET value = 100");
+        statement.get();
+        reader.close();
+      },
+    };
+  };
+}
+`;
+
+it.effect("a write during a checkpoint does not keep the WAL from its reuse", () =>
+  Effect.gen(function* () {
+    const { filename, other } = yield* makeTempDatabase;
+    other.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+    yield* fakeCheckpointNotifications;
+    yield* Effect.acquireUseRelease(
+      Effect.sync(() => {
+        checkpointWorkerOverrides.frames = 1;
+        checkpointWorkerOverrides.maxAgeMs = 60_000;
+        checkpointWorkerOverrides.prologue = writeDuringFirstCheckpoint;
+      }),
+      () =>
+        Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          const worker = checkpointWorkers.at(-1)!;
+          const checked = yield* Queue.unbounded<{ log: number; checkpointed: number }>();
+          worker.on("message", (message: { type: string; log: number; checkpointed: number }) => {
+            if (message.type !== "checked") return;
+            Queue.offerUnsafe(checked, { log: message.log, checkpointed: message.checkpointed });
+          });
+          yield* sql`UPDATE counters SET value = 1`;
+          vi.advanceTimersByTime(50);
+          assert.deepEqual(yield* Queue.take(checked), { log: 2, checkpointed: 2 });
+          // The next write starts the WAL again from its first frame.
+          yield* sql`UPDATE counters SET value = 2`;
+          vi.advanceTimersByTime(50);
+          assert.deepEqual(yield* Queue.take(checked), { log: 1, checkpointed: 1 });
+        }).pipe(Effect.provide(SqliteClient.layer({ filename, writerWorker: true }))),
+      () =>
+        Effect.sync(() => {
+          checkpointWorkerOverrides.frames = undefined;
+          checkpointWorkerOverrides.maxAgeMs = undefined;
+          checkpointWorkerOverrides.prologue = "";
         }),
     );
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
