@@ -1,3 +1,4 @@
+import type { ConfirmDialogRequest } from "../../components/ui/Dialog.types";
 import { DEFAULT_SERVER_SETTINGS } from "@deva/contracts";
 import { ServerSettingsError } from "@deva/contracts/settings";
 import * as Cause from "effect/Cause";
@@ -16,27 +17,26 @@ const { Children, mocks } = vi.hoisted(() => ({
     /** The first settings of the present session, when they differ from the ones on the page. */
     first: new Map<string, string>(),
     updateSettings: vi.fn(),
+    confirm: vi.fn<(request: ConfirmDialogRequest) => void>(),
   },
 }));
 
 /* oxlint-disable deva/no-mock-soup-in-tests -- jsdom cannot load native views or the device connection. The page and the state of its fields stay real. */
 vi.mock("react-native", () => ({
   View: Children,
-  Pressable: (props: {
-    children: ReactNode;
-    accessibilityRole: string;
-    disabled?: boolean;
-    onPress: () => void;
-  }) =>
-    props.accessibilityRole === "radio" ? (
-      <label>
-        <input type="radio" disabled={props.disabled} onChange={props.onPress} />
-        {props.children}
-      </label>
-    ) : (
-      props.children
-    ),
+  Pressable: ({ children, onPress }: { children: ReactNode; onPress: () => void }) => (
+    <button onClick={onPress}>{children}</button>
+  ),
   Platform: { OS: "android" },
+}));
+vi.mock("../../components/ui/Dialog", () => ({ confirm: mocks.confirm }));
+vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
+vi.mock("../../components/ui/ListChoiceRow", () => ({
+  ListChoiceRow: (props: { label: string; disabled: boolean; onPress: () => void }) => (
+    <button disabled={props.disabled} onClick={props.onPress}>
+      {props.label}
+    </button>
+  ),
 }));
 vi.mock("react-native-keyboard-controller", () => ({ KeyboardAvoidingView: Children }));
 vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ bottom: 0 }) }));
@@ -166,6 +166,7 @@ beforeEach(() => {
   mocks.selectedIds = null;
   mocks.readOnly = new Set();
   mocks.first.clear();
+  mocks.confirm.mockClear();
   mocks.updateSettings.mockReset();
   mocks.updateSettings.mockResolvedValue(AsyncResult.success(undefined));
   render();
@@ -205,6 +206,7 @@ describe("SettingsStorageRouteScreen", () => {
       part("desk").querySelector<HTMLButtonElement>(`[aria-label="Save ${label}"]`)!;
     expect(button("desk", label)).toBeUndefined();
     cleanup("desk");
+    await press("desk", "CleanupOff");
     await press("desk", label);
     expect(field("desk", 1)!.value).toBe("8");
     for (const text of ["", "0", "-1", "3.5", "3651", "1e2"]) {
@@ -233,6 +235,8 @@ describe("SettingsStorageRouteScreen", () => {
 
   it("never confirms a lost reply and never sends an age from a cancelled draft", async () => {
     cleanup("desk");
+    await press("desk", "CleanupOff");
+    await press("desk", "Advanced");
     const label = "Delete settled worktrees on sample-desk";
     await press("desk", label);
     await press("desk", label);
@@ -269,13 +273,12 @@ describe("SettingsStorageRouteScreen", () => {
 
   it("hides unsupported choices and saves file protection without enabling a cleanup", async () => {
     cleanup("desk", {}, [], false);
+    await press("desk", "CleanupOff");
+    await press("desk", "Advanced");
     expect(part("desk").textContent).not.toContain("Delete settled worktrees");
-    expect(part("desk").querySelector('input[type="radio"]')).toBeNull();
+    expect(button("desk", "Any local files")).toBeUndefined();
     cleanup("desk");
-    const choice = [...part("desk").querySelectorAll<HTMLLabelElement>("label")].find((entry) =>
-      entry.textContent?.includes("Any local files"),
-    )!;
-    await act(async () => choice.click());
+    await press("desk", "Any local files");
     expect(mocks.updateSettings.mock.calls).toEqual([
       [
         {
@@ -286,20 +289,100 @@ describe("SettingsStorageRouteScreen", () => {
     ]);
   });
 
+  it.each([
+    ["Delete worktrees with deleted threads", "worktreeOnDelete"],
+    ["Delete merged worktrees", "worktreeOnMerge"],
+    ["Delete unchanged worktrees", "worktreeUnchanged"],
+  ])("requires one confirmation for %s, even after repeated taps", async (title, key) => {
+    cleanup("desk");
+    const label = title + " on sample-desk";
+    expect(button("desk", label)).toBeUndefined();
+    await press("desk", "CleanupOff");
+    await press("desk", "Advanced");
+    await press("desk", label);
+    await press("desk", label);
+    expect(mocks.confirm).toHaveBeenCalledOnce();
+    const first = mocks.confirm.mock.calls[0]![0];
+    expect(first).toMatchObject({ title: label, confirmText: "Turn on", destructive: true });
+    expect(first.message).toContain("ignored files, including .env");
+    first.onCancel!();
+    first.onConfirm();
+    expect(mocks.updateSettings).not.toHaveBeenCalled();
+    await press("desk", label);
+    const second = mocks.confirm.mock.calls[1]![0];
+    await act(async () => {
+      second.onConfirm();
+      second.onConfirm();
+    });
+    expect(mocks.updateSettings.mock.calls).toEqual([
+      [{ environmentId: "desk", input: { patch: { storageCleanup: { [key]: true } } } }],
+    ]);
+    cleanup("desk", { [key]: true });
+    await press("desk", label);
+    expect(mocks.confirm).toHaveBeenCalledTimes(2);
+    expect(mocks.updateSettings.mock.calls[1]).toEqual([
+      { environmentId: "desk", input: { patch: { storageCleanup: { [key]: false } } } },
+    ]);
+  });
+
+  it("asks only before weakening protection for active worktree rules", async () => {
+    cleanup("desk", { logsAfterDays: 10 });
+    await press("desk", "Cleanup1 on");
+    await press("desk", "Advanced");
+    await press("desk", "Edited tracked files");
+    expect(mocks.confirm).not.toHaveBeenCalled();
+    cleanup("desk", { worktreeSettledAfterDays: 0, worktreeKeepWhen: "tracked-changes" });
+    await press("desk", "Any local files");
+    expect(mocks.confirm).not.toHaveBeenCalled();
+    cleanup("desk", { worktreeKeepWhen: "any-local-files" });
+    await press("desk", "Uncommitted changes");
+    mocks.confirm.mock.calls[0]![0].onCancel!();
+    await press("desk", "Edited tracked files");
+    mocks.confirm.mock.calls[1]![0].onCancel!();
+    cleanup("desk", { worktreeKeepWhen: "uncommitted-changes" });
+    await press("desk", "Edited tracked files");
+    const question = mocks.confirm.mock.calls[2]![0];
+    expect(question.message).toContain("untracked and ignored files");
+    expect(mocks.updateSettings).toHaveBeenCalledTimes(2);
+    await act(async () => question.onConfirm());
+    expect(mocks.updateSettings.mock.calls[2]).toEqual([
+      {
+        environmentId: "desk",
+        input: { patch: { storageCleanup: { worktreeKeepWhen: "tracked-changes" } } },
+      },
+    ]);
+  });
+
+  it("drops an answer when the warning changes or the computer leaves the page", async () => {
+    cleanup("desk");
+    await press("desk", "CleanupOff");
+    const title = "Delete merged worktrees on sample-desk";
+    await press("desk", title);
+    cleanup("desk", { worktreeKeepWhen: "tracked-changes" });
+    await act(async () => mocks.confirm.mock.calls[0]![0].onConfirm());
+    await press("desk", title);
+    mocks.selectedIds = new Set(["laptop"]);
+    render();
+    await act(async () => mocks.confirm.mock.calls[1]![0].onConfirm());
+    expect(mocks.updateSettings).not.toHaveBeenCalled();
+  });
+
   it("respects policy, connection and access independently for each computer", async () => {
     const merge = "Delete merged worktrees on sample-desk";
     const logs = "Delete old rotated logs on sample-desk";
     cleanup("desk", {}, ["worktreeCleanup"]);
+    await press("desk", "CleanupOff");
     expect(button("desk", merge).disabled).toBe(true);
     expect(part("desk").textContent).toContain("Managed by Sample.");
     expect(button("desk", logs).disabled).toBe(false);
-    cleanup("desk", {}, ["storageCleanup.logsAfterDays"]);
+    cleanup("desk", { logsAfterDays: 30 }, ["storageCleanup.logsAfterDays"]);
+    expect(part("desk").textContent).toContain("30 days. Managed by Sample.");
+    expect(field("desk", 1)).toBeUndefined();
     expect(button("desk", logs).disabled).toBe(true);
     await press("desk", merge);
-    expect(mocks.updateSettings.mock.calls).toEqual([
-      [{ environmentId: "desk", input: { patch: { storageCleanup: { worktreeOnMerge: true } } } }],
-    ]);
     connection("desk", "offline");
+    await act(async () => mocks.confirm.mock.calls[0]![0].onConfirm());
+    expect(mocks.updateSettings).not.toHaveBeenCalled();
     expect(button("desk", merge).disabled).toBe(true);
     connection("desk", "connected");
     expect(button("desk", merge).disabled).toBe(true);

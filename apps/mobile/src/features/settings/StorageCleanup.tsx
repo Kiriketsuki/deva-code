@@ -1,12 +1,16 @@
 import type { StorageCleanupSettings, WorktreeKeepWhen } from "@deva/contracts";
 import { resolveWorktreeCleanup } from "@deva/shared/projectSettings";
 import { useGT, useMessages } from "gt-react-native";
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { Pressable, View } from "react-native";
 
 import { AppText as Text, AppTextInput } from "../../components/ui/AppText";
+import { SymbolView } from "../../components/ui/AppSymbol";
+import * as Dialog from "../../components/ui/Dialog";
+import { ListChoiceRow } from "../../components/ui/ListChoiceRow";
 import { Button } from "../../components/ui/Button";
 import { ThemedSwitch } from "../../components/ui/ThemedSwitch";
+import { useStableCallback } from "../../lib/useStableCallback";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import type { SettingsTarget } from "./settings-environment-filter";
@@ -21,21 +25,47 @@ export interface StorageFieldProps {
   readonly readOnly: boolean;
 }
 
+const protectionLevels = ["any-local-files", "uncommitted-changes", "tracked-changes"] as const;
+function protectionText(mode: WorktreeKeepWhen, gt: ReturnType<typeof useGT>) {
+  switch (mode) {
+    case "any-local-files":
+      return gt`Cleanup keeps worktrees with local files, including ignored files except node_modules.`;
+    case "uncommitted-changes":
+      return gt`Cleanup keeps worktrees with edits or untracked files. It can delete ignored files, including .env.`;
+    case "tracked-changes":
+      return gt`Cleanup keeps worktrees with tracked edits. It can delete untracked and ignored files, including .env.`;
+  }
+}
+
 export function StorageCleanup(props: StorageFieldProps) {
   const gt = useGT();
   const {
     settings,
     environment: { capabilities },
   } = props.target.serverConfig;
+  const [open, setOpen] = useState<boolean | null>(null);
   const [advanced, setAdvanced] = useState(false);
   const m = useMessages();
   const targets = resolveMobileSettingsTargets([props.target], null);
   const rules = { ...settings.storageCleanup, ...resolveWorktreeCleanup(settings, null) };
+  const worktrees = [
+    rules.worktreeOnDelete,
+    rules.worktreeOnMerge,
+    rules.worktreeUnchanged,
+    rules.worktreeAfterDays !== null,
+    capabilities.settledWorktreeCleanup && rules.worktreeSettledAfterDays !== null,
+  ].filter(Boolean).length;
+  const count =
+    worktrees +
+    Number(rules.browserArtifactsAfterDays !== null) +
+    Number(rules.logsAfterDays !== null);
   const row = (field: Field, title: string, help: string) => (
     <CleanupRow
       key={field}
       {...props}
       field={field}
+      keep={rules.worktreeKeepWhen}
+      active={worktrees > 0}
       value={rules[field]}
       title={title}
       help={help}
@@ -48,74 +78,91 @@ export function StorageCleanup(props: StorageFieldProps) {
       )}
     />
   );
-  const protection =
-    rules.worktreeKeepWhen === "any-local-files"
-      ? gt`Cleanup keeps worktrees with local files, including ignored files except node_modules.`
-      : rules.worktreeKeepWhen === "tracked-changes"
-        ? gt`Cleanup keeps tracked edits but deletes untracked and ignored files, including .env.`
-        : gt`Cleanup keeps edits and untracked files but deletes ignored files, including .env.`;
   return (
-    <View className="gap-1 border-t border-border pt-3">
-      <Text className="text-base font-t3-medium text-foreground">{gt`Cleanup`}</Text>
+    <View className="border-t border-border">
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ expanded: !!open }}
+        onPress={() => setOpen(!open)}
+        className="min-h-11 flex-row items-center gap-2 pt-2"
+      >
+        <Text className="flex-1 text-base font-t3-medium text-foreground">{gt`Cleanup`}</Text>
+        <Text className="text-sm text-foreground-muted">
+          {count ? gt`${{ count }} on` : gt`Off`}
+        </Text>
+        <SymbolView
+          name={open ? "chevron.down" : "chevron.right"}
+          size={14}
+          tintColorClassName="accent-chevron"
+        />
+      </Pressable>
       {!props.connected ? (
         <Text className="text-sm text-foreground-muted">{gt`Last known cleanup settings may be out of date.`}</Text>
       ) : null}
-      <Text className="text-sm text-foreground-muted">
-        {gt`Saving a rule can start cleanup immediately. The server keeps branches and thread history.`}{" "}
-        {protection}
-      </Text>
-      {row(
-        "worktreeOnDelete",
-        gt`Delete worktrees with deleted threads`,
-        gt`Remove unused worktrees when you delete active or archived threads. The rule for local changes still applies.`,
-      )}
-      {row(
-        "worktreeOnMerge",
-        gt`Delete merged worktrees`,
-        gt`Remove worktrees whose pull request is merged and whose commits are included in the default branch.`,
-      )}
-      {row(
-        "worktreeAfterDays",
-        gt`Delete inactive worktrees`,
-        gt`Remove worktrees after their threads have been inactive for this many days.`,
-      )}
-      <Pressable
-        accessibilityRole="button"
-        accessibilityState={{ expanded: advanced }}
-        onPress={() => setAdvanced(!advanced)}
-        className="min-h-11 flex-row items-center justify-between"
-      >
-        <Text className="font-t3-medium text-primary-text">{gt`Advanced`}</Text>
-        <Text className="text-primary-text">{advanced ? "−" : "+"}</Text>
-      </Pressable>
-      <View className={advanced ? "gap-1" : "hidden"}>
-        {capabilities.settledWorktreeCleanup === true
-          ? row(
-              "worktreeSettledAfterDays",
-              gt`Delete settled worktrees`,
-              gt`Remove worktrees this many days after their thread settles. Set 0 days to remove them at the next cleanup.`,
-            )
-          : null}
-        {row(
-          "worktreeUnchanged",
-          gt`Delete unchanged worktrees`,
-          gt`Remove worktrees with no commits beyond the default branch.`,
-        )}
-        {capabilities.storageCleanupRun === true
-          ? row("worktreeKeepWhen", gt`Keep worktrees with local changes`, "")
-          : null}
-      </View>
-      <Text className="border-t border-border pt-3 text-base font-t3-medium text-foreground">{gt`Artifacts and logs`}</Text>
-      {row(
-        "browserArtifactsAfterDays",
-        gt`Delete old browser artifacts`,
-        gt`Delete saved browser captures after this many days. Older capture links will no longer open.`,
-      )}
-      {row(
-        "logsAfterDays",
-        gt`Delete old rotated logs`,
-        gt`Delete inactive rotated log files after this many days. Current logs are kept.`,
-      )}
+      {open !== null ? (
+        <View className={open ? "gap-1" : "hidden"}>
+          <Text className="text-sm text-foreground-muted">
+            {gt`Saving a rule can start cleanup immediately. The server keeps branches and thread history.`}{" "}
+            {protectionText(rules.worktreeKeepWhen, gt)}
+          </Text>
+          {row(
+            "worktreeOnDelete",
+            gt`Delete worktrees with deleted threads`,
+            gt`Remove unused worktrees when you delete active or archived threads. The rule for local changes still applies.`,
+          )}
+          {row(
+            "worktreeOnMerge",
+            gt`Delete merged worktrees`,
+            gt`Remove worktrees whose pull request is merged and whose commits are included in the default branch.`,
+          )}
+          {row(
+            "worktreeAfterDays",
+            gt`Delete inactive worktrees`,
+            gt`Remove worktrees after their threads have been inactive for this many days.`,
+          )}
+          <Pressable
+            accessibilityRole="button"
+            accessibilityState={{ expanded: advanced }}
+            onPress={() => setAdvanced(!advanced)}
+            className="min-h-11 flex-row items-center justify-between"
+          >
+            <Text className="font-t3-medium text-primary-text">{gt`Advanced`}</Text>
+            <SymbolView
+              name={advanced ? "chevron.down" : "chevron.right"}
+              size={14}
+              tintColorClassName="accent-chevron"
+            />
+          </Pressable>
+          <View className={advanced ? "gap-1" : "hidden"}>
+            {capabilities.settledWorktreeCleanup === true
+              ? row(
+                  "worktreeSettledAfterDays",
+                  gt`Delete settled worktrees`,
+                  gt`Remove worktrees this many days after their thread settles. Set 0 days to remove them at the next cleanup.`,
+                )
+              : null}
+            {row(
+              "worktreeUnchanged",
+              gt`Delete unchanged worktrees`,
+              gt`Remove worktrees with no commits beyond the default branch after their threads settle or enter the archive.`,
+            )}
+            {capabilities.storageCleanupRun === true
+              ? row("worktreeKeepWhen", gt`Keep worktrees with local changes`, "")
+              : null}
+          </View>
+          <Text className="border-t border-border pt-3 text-base font-t3-medium text-foreground">{gt`Artifacts and logs`}</Text>
+          {row(
+            "browserArtifactsAfterDays",
+            gt`Delete old browser artifacts`,
+            gt`Delete saved browser captures after this many days. Older capture links will no longer open.`,
+          )}
+          {row(
+            "logsAfterDays",
+            gt`Delete old rotated logs`,
+            gt`Delete inactive rotated log files after this many days. Current logs are kept.`,
+          )}
+        </View>
+      ) : null}
     </View>
   );
 }
@@ -125,6 +172,8 @@ function CleanupRow({
   connected,
   readOnly,
   field,
+  keep,
+  active,
   value,
   title,
   help,
@@ -132,6 +181,8 @@ function CleanupRow({
 }: StorageFieldProps & {
   readonly managed: string | undefined;
   readonly field: Field;
+  readonly keep: WorktreeKeepWhen;
+  readonly active: boolean;
   readonly value: Value;
   readonly title: string;
   readonly help: string;
@@ -166,10 +217,50 @@ function CleanupRow({
   const minimum = field === "worktreeSettledAfterDays" ? 0 : 1;
   const days = Number(text);
   const valid = /^\d+$/.test(text) && days >= minimum && days <= 3650;
+  const label = gt`${{ title }} on ${{ environment }}`;
+  const question = useRef<symbol | null>(null);
+  const confirm = useStableCallback((next: Value, before: Value, protection: WorktreeKeepWhen) => {
+    if (value === before && protection === keep) void save(next);
+  });
+  // oxlint-disable-next-line deva/no-unreasoned-state-sync -- invalidate the native dialog callback when its computer leaves the page
+  useLayoutEffect(
+    () => () => {
+      question.current = null;
+    },
+    [],
+  );
+  const choose = (next: boolean | WorktreeKeepWhen, name = title) => {
+    if (disabled || next === value || question.current !== null) return;
+    if (
+      !next ||
+      (typeof next === "string" &&
+        (!active || protectionLevels.indexOf(next) < protectionLevels.indexOf(keep)))
+    ) {
+      void save(next);
+      return;
+    }
+    const id = Symbol();
+    question.current = id;
+    const warning = protectionText(typeof next === "string" ? next : keep, gt);
+    Dialog.confirm({
+      title: gt`${{ name }} on ${{ environment }}`,
+      message: gt`Cleanup can start immediately. ${{ warning }}`,
+      confirmText: gt`Turn on`,
+      destructive: true,
+      onCancel: () => {
+        if (question.current === id) question.current = null;
+      },
+      onConfirm: () => {
+        if (question.current !== id) return;
+        question.current = null;
+        confirm(next, value, keep);
+      },
+    });
+  };
   const toggle = (enabled: boolean) => {
     if (disabled) return;
     setDetails(null);
-    if (!age) void save(enabled);
+    if (!age) choose(enabled);
     else if (enabled) setEdit({ draft: "8", attempt: null });
     else if (value === null) setEdit(IDLE_LOCATION_EDIT);
     else void save(null);
@@ -186,11 +277,24 @@ function CleanupRow({
             : busy
               ? gt`Saving…`
               : null;
-  const label = gt`${{ title }} on ${{ environment }}`;
+  const choice = (key: WorktreeKeepWhen, name: string) => (
+    <ListChoiceRow
+      label={name}
+      description={protectionText(key, gt)}
+      selected={key === value}
+      disabled={disabled}
+      onPress={() => choose(key, name)}
+    />
+  );
   return (
     <View className="gap-1">
       {typeof value === "string" ? (
-        <KeepWhen value={value} title={title} disabled={disabled} onChange={save} />
+        <View accessibilityRole="radiogroup" className="gap-1 py-2">
+          <Text className="font-t3-medium text-foreground">{title}</Text>
+          {choice("any-local-files", gt`Any local files`)}
+          {choice("uncommitted-changes", gt`Uncommitted changes`)}
+          {choice("tracked-changes", gt`Edited tracked files`)}
+        </View>
       ) : (
         <View className="min-h-11 flex-row items-center gap-2">
           <Pressable
@@ -213,7 +317,7 @@ function CleanupRow({
         </View>
       )}
       {expanded && help ? <Text className="text-sm text-foreground-muted">{help}</Text> : null}
-      {age && on ? (
+      {age && on && !managed ? (
         <>
           <View className="flex-row flex-wrap items-center gap-2 py-1">
             <AppTextInput
@@ -225,7 +329,7 @@ function CleanupRow({
               className="min-h-11 min-w-16 rounded-xl bg-subtle px-3 text-base text-foreground"
             />
             <Text className="text-sm text-foreground-muted">{gt`days`}</Text>
-            {readOnly || managed ? null : (
+            {readOnly ? null : (
               <Button
                 label={gt`Save`}
                 accessibilityLabel={gt`Save ${{ label }}`}
@@ -249,61 +353,20 @@ function CleanupRow({
           ) : null}
         </>
       ) : null}
-      {managed ? <Text className="text-sm text-foreground-muted">{managed}</Text> : null}
+      {managed ? (
+        <Text className="text-sm text-foreground-muted">
+          {typeof value === "number"
+            ? value === 1
+              ? gt`1 day. ${{ managed }}`
+              : gt`${{ days: value }} days. ${{ managed }}`
+            : managed}
+        </Text>
+      ) : null}
       {connected && status ? (
         <Text accessibilityLiveRegion="polite" className="text-sm text-foreground">
           {status}
         </Text>
       ) : null}
-    </View>
-  );
-}
-
-function KeepWhen({
-  value,
-  title,
-  disabled,
-  onChange,
-}: {
-  readonly value: WorktreeKeepWhen;
-  readonly title: string;
-  readonly disabled: boolean;
-  readonly onChange: (value: WorktreeKeepWhen) => void;
-}) {
-  const gt = useGT();
-  const choice = (key: WorktreeKeepWhen, name: string, help: string) => (
-    <Pressable
-      accessibilityRole="radio"
-      accessibilityState={{ checked: key === value, disabled }}
-      disabled={disabled}
-      className="min-h-11 gap-1 py-2"
-      onPress={() => onChange(key)}
-    >
-      <Text className={key === value ? "font-t3-medium text-primary-text" : "text-foreground"}>
-        {key === value ? "● " : "○ "}
-        {name}
-      </Text>
-      <Text className="text-sm text-foreground-muted">{help}</Text>
-    </Pressable>
-  );
-  return (
-    <View accessibilityRole="radiogroup" className="py-2">
-      <Text className="font-t3-medium text-foreground">{title}</Text>
-      {choice(
-        "any-local-files",
-        gt`Any local files`,
-        gt`Includes ignored files, except node_modules.`,
-      )}
-      {choice(
-        "uncommitted-changes",
-        gt`Uncommitted changes`,
-        gt`Keeps edits and untracked files. Deletes ignored files, including .env.`,
-      )}
-      {choice(
-        "tracked-changes",
-        gt`Edited tracked files`,
-        gt`Deletes untracked and ignored files, including .env.`,
-      )}
     </View>
   );
 }
