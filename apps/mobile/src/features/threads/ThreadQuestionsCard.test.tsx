@@ -74,6 +74,8 @@ vi.mock("../../components/ui/AppText", () => ({
     <input value={value} onFocus={onFocus} onInput={(e) => onChangeText(e.currentTarget.value)} />
   ),
 }));
+vi.mock("../queues/QuestionPicture", () => ({}));
+vi.mock("../queues/visualLoading", () => ({}));
 vi.mock("../queues/VisualArtifactPreview", async () => {
   const { useState } = await import("react");
   return {

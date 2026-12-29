@@ -7,7 +7,6 @@ import {
   type VisualDiffCursor,
 } from "@deva/client-runtime/state/visual-artifacts";
 import type {
-  AssetResource,
   CoordinatorVisualArtifact,
   CoordinatorVisualDiffArtifact,
   CoordinatorVisualImageArtifact,
@@ -25,11 +24,11 @@ import { PresentationSource } from "../../components/ui/NativePresentation";
 import { PillAction } from "../../components/ui/PillAction";
 import { assetImageSource } from "../../lib/assetImageSource";
 import { cn } from "../../lib/cn";
-import { useImageAssetUrlState, useRefreshAssetUrl } from "../../state/assets";
 import { changeTone } from "../review/reviewDiffRendering";
 import { CardImageViewer } from "./CardImageViewer";
 import { HtmlArtifact } from "./HtmlArtifact";
-import { useLastVisible, useVisualFold, useVisualVisible } from "./visualLoading";
+import { useCardImage } from "./useCardImage";
+import { useVisualFold } from "./visualLoading";
 import { VisualUnavailable } from "./VisualUnavailable";
 
 const IMAGE_MAX_HEIGHT = 240;
@@ -63,35 +62,17 @@ function ImageArtifact(props: {
   const { artifact, environmentId } = props;
   const gt = useGT();
   const sourceIdentifier = useId();
-  const visible = useVisualVisible();
   const label = visualImageName(artifact) ?? gt`Visual decision artifact`;
-  const resource: AssetResource = {
-    _tag: "attachment",
-    attachmentId: artifact.attachmentId,
-    mimeType: artifact.mimeType,
-  };
-  const asset = useImageAssetUrlState(environmentId, visible ? resource : null);
-  const refresh = useRefreshAssetUrl(environmentId, resource);
+  const { visible, resource, url, failed, setFailedUrl, retry } = useCardImage(
+    environmentId,
+    artifact,
+  );
   const [viewerOpen, setViewerOpen] = useState(false);
   const [loaded, setLoaded] = useState(false);
-  const [failedUrl, setFailedUrl] = useState<string | null>(null);
-  const [retrying, setRetrying] = useState(false);
   // Also cancels a large picture that still loads, so it cannot open over something else.
   if (viewerOpen && !visible) setViewerOpen(false);
-  const url = visible && !retrying && asset._tag === "Success" ? asset.url : null;
-  const failed = useLastVisible(
-    visible,
-    !retrying && (asset._tag === "Failure" || (url !== null && url === failedUrl)),
-  );
   const knownBox = imageBox(artifact);
   const box = knownBox ?? { height: UNKNOWN_IMAGE_HEIGHT };
-  const retry = () => {
-    setRetrying(true);
-    void refresh().finally(() => {
-      setFailedUrl(null);
-      setRetrying(false);
-    });
-  };
 
   return (
     <View className="gap-1.5">

@@ -17,7 +17,8 @@ import { cn } from "../../lib/cn";
 import { QueueCommandSign } from "../queues/QueueCommandSign";
 import { useSpokenOnce } from "../queues/useQueueItemCommand";
 import { VisualArtifactPreview } from "../queues/VisualArtifactPreview";
-import { AgentText, agentTextLabel, type AgentTextSource } from "./AgentText";
+import { AgentText, type AgentTextSource } from "./AgentText";
+import { hasPictures, QuestionOptions } from "./QuestionOptions";
 import { customAnswer, toggleOption } from "./threadQuestions";
 import { useThreadQuestions } from "./useThreadQuestions";
 
@@ -194,6 +195,7 @@ export function ThreadQuestionsCard(
     compact?: boolean;
     /** Omit it inside a scrolling list. There the list scrolls the whole card. */
     maxHeight?: number;
+    pictureMaxHeight?: number;
     onInputFocusChange: (focused: boolean) => void;
   },
 ) {
@@ -288,7 +290,9 @@ export function ThreadQuestionsCard(
   const maxHeight =
     props.maxHeight !== undefined && !page && receipt && notice
       ? props.maxHeight + 44
-      : props.maxHeight;
+      : page && props.pictureMaxHeight && hasPictures(page.question)
+        ? props.pictureMaxHeight
+        : props.maxHeight;
   const result = (
     <>
       {feedback}
@@ -386,61 +390,14 @@ export function ThreadQuestionsCard(
             ) : page.item.summary && page.item.summary !== page.question.prompt ? (
               <AgentText look="summary" value={page.item.summary} thread={thread} />
             ) : null}
-            <View className="flex-row flex-wrap gap-1.5">
-              {page.question.options.map((option) => {
-                const selected = page.answer.optionIds.includes(option.id);
-                return (
-                  <Pressable
-                    key={option.id}
-                    accessibilityRole={page.question.multiSelect ? "checkbox" : "radio"}
-                    accessibilityState={{ checked: selected, disabled: !editable }}
-                    accessibilityLabel={agentTextLabel([
-                      option.label,
-                      option.recommended ? gt`Recommended` : null,
-                      option.description,
-                    ])}
-                    disabled={!editable}
-                    onPress={() => change(toggleOption(page.question, page.answer, option.id))}
-                    className={cn(
-                      "min-h-[44px] min-w-[44px] max-w-full flex-row items-center gap-1.5 rounded-xl border px-2 py-1 active:opacity-70",
-                      selected ? "border-primary-text bg-primary/15" : "border-border bg-input",
-                    )}
-                  >
-                    <View
-                      className={cn(
-                        "size-4 items-center justify-center border",
-                        page.question.multiSelect ? "rounded" : "rounded-full",
-                        selected ? "border-primary bg-primary" : "border-foreground-muted",
-                      )}
-                    >
-                      {selected ? (
-                        <SymbolView
-                          name="checkmark"
-                          size={12}
-                          tintColorClassName="accent-primary-foreground"
-                        />
-                      ) : null}
-                    </View>
-                    <View className="shrink">
-                      <Text
-                        textRole="footnote"
-                        className={
-                          option.tone === "danger" ? "text-danger-foreground" : "font-t3-medium"
-                        }
-                      >
-                        {option.label}
-                      </Text>
-                      {option.recommended ? (
-                        <Text className="text-xs text-primary-text">{gt`Recommended`}</Text>
-                      ) : null}
-                      {option.description ? (
-                        <AgentText look="description" value={option.description} thread={thread} />
-                      ) : null}
-                    </View>
-                  </Pressable>
-                );
-              })}
-            </View>
+            <QuestionOptions
+              key={page.item.revision}
+              question={page.question}
+              thread={thread}
+              selectedIds={page.answer.optionIds}
+              editable={editable}
+              onChoose={(id) => change(toggleOption(page.question, page.answer, id))}
+            />
           </QuestionBody>
           {commandSign}
           <View className="flex-row flex-wrap items-center justify-between gap-1.5 pb-2">

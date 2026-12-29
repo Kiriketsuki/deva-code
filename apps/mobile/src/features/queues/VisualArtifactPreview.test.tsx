@@ -26,6 +26,7 @@ const harness = vi.hoisted(() => ({
   webView: null as unknown,
   image: null as unknown,
   send: vi.fn(),
+  resolve: vi.fn(),
   viewer: vi.fn(),
   requests: vi.fn(),
   refresh: vi.fn(),
@@ -38,7 +39,7 @@ const image = () =>
   harness.image as {
     source: { uri: string };
     contentFit: string;
-    onLoad: () => void;
+    onLoad: (event: { source: { width: number; height: number } }) => void;
     onError: () => void;
   };
 
@@ -55,7 +56,7 @@ vi.mock("react-native", async () => {
       style?: { width?: number; height?: number; minHeight?: number };
     },
   ) => {
-    useEffect(() => props.onLayout?.({ nativeEvent: { layout: { width: 320 } } }), []);
+    useEffect(() => props.onLayout?.({ nativeEvent: { layout: { width: 320, height: 640 } } }), []);
     return (
       <div
         data-width={props.style?.width}
@@ -73,6 +74,8 @@ vi.mock("react-native", async () => {
   return {
     AccessibilityInfo: { announceForAccessibilityWithOptions: () => {} },
     Platform: { OS: "android" },
+    Modal: View,
+    useWindowDimensions: () => ({ width: 360 }),
     AppState: { currentState: "active" },
     Keyboard: { dismiss: () => {} },
     View,
@@ -96,6 +99,9 @@ vi.mock("react-native", async () => {
     ),
   };
 });
+vi.mock("react-native-safe-area-context", () => ({
+  useSafeAreaInsets: () => ({ top: 0, bottom: 0 }),
+}));
 vi.mock("react-native-webview", () => ({
   WebView: (props: WebViewProps) => {
     harness.webView = props;
@@ -236,7 +242,7 @@ vi.mock("../../state/coordinatorQueues", () => {
       answerNeedsYouBatch: { ...command, run: harness.send },
       retrySteer: command,
       dismissNeedsYou: command,
-      resolveNeedsYou: command,
+      resolveNeedsYou: { ...command, run: harness.resolve },
     },
   };
 });
@@ -307,6 +313,8 @@ const diff = {
 function setup() {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   for (const spy of [
+    harness.send,
+    harness.resolve,
     harness.viewer,
     harness.requests,
     harness.refresh,
@@ -1049,4 +1057,89 @@ it("loads nothing in the digest sheet until the user asks for it", async () => {
   expect(screen.container.querySelectorAll("iframe")).toHaveLength(0);
   expect(screen.container.querySelectorAll("img")).toHaveLength(1);
   await cancelPicture(screen, "drag");
+});
+
+it("keeps the answer when a person opens another picture or an image fails in an alert", async () => {
+  using screen = setup();
+  const item = {
+    ...awayItem(diff, "compare"),
+    questions: [
+      {
+        id: "layout",
+        prompt: "Choose a layout",
+        image: { ...picture, attachmentId: "question", alt: "Current view" },
+        options: [
+          { id: "a", label: "Cards", image: picture },
+          { id: "b", label: "List", image: { ...picture, attachmentId: "list", alt: "Picture B" } },
+        ],
+      },
+    ],
+  };
+  registry.set(snapshot, AsyncResult.success({ needsYou: [item] }));
+  openAwayCard({ environmentId, threadId, needsYouId: item.id });
+  await screen.render(<AwayNotificationsHost navigate={() => {}} />);
+  expect(screen.button("Open Current view")).toBeDefined();
+  await screen.press("Cards");
+  await screen.press("Open Picture B");
+  expect(screen.button("Close image")).toBeDefined();
+  expect(harness.requests).toHaveBeenLastCalledWith(environmentId, {
+    _tag: "attachment",
+    attachmentId: "list",
+    mimeType: "image/png",
+  });
+  await act(async () => image().onLoad({ source: { width: 1600, height: 900 } }));
+  await screen.press("3×");
+  const enlarged = '[data-width="960"][data-height="540"] img';
+  expect(screen.container.querySelector(enlarged)).not.toBeNull();
+  await screen.press("1×");
+  expect(screen.container.querySelector(enlarged)).toBeNull();
+  expect(screen.button("3×")).toBeDefined();
+  await screen.press("Close image");
+  expect(screen.button("Cards")?.getAttribute("aria-checked")).toBe("true");
+  expect(screen.button("List")?.getAttribute("aria-checked")).toBe("false");
+  expect(harness.send).not.toHaveBeenCalled();
+  await act(async () => registry.set(assetUrl, null));
+  expect(screen.button("Open Picture B")).toBeUndefined();
+  await screen.press("List");
+  expect(screen.button("List")?.getAttribute("aria-checked")).toBe("true");
+  expect(harness.send).not.toHaveBeenCalled();
+  harness.send.mockReturnValueOnce(Effect.succeed({ items: [], decisions: [] }));
+  await screen.press("Send answers");
+  expect(harness.send.mock.calls[0]?.[1]).toMatchObject({
+    environmentId,
+    input: {
+      threadId,
+      items: [{ id: item.id, answers: [{ questionId: "layout", optionIds: ["b"] }] }],
+    },
+  });
+});
+
+it("keeps the choice and delivery receipt for a pictured legacy option in the digest", async () => {
+  using screen = setup();
+  const { questions: _, ...legacy } = awayItem(diff, "legacy-pictures");
+  const item = { ...legacy, options: [{ id: "a", label: "Cards", image: picture }] };
+  selectDigest([item]);
+  registry.set(snapshot, AsyncResult.success({ needsYou: [item] }));
+  await screen.render(<AwayNotificationsHost navigate={() => {}} />);
+  expect(harness.requests).not.toHaveBeenCalled();
+  await screen.press("Show picture");
+  await screen.press("Open Picture A");
+  await screen.press("Close image");
+  expect(screen.button("Cards")?.getAttribute("aria-checked")).toBe("false");
+  await screen.press("Cards");
+  expect(screen.button("Cards")?.getAttribute("aria-checked")).toBe("true");
+  expect(harness.resolve).not.toHaveBeenCalled();
+  expect(harness.send).not.toHaveBeenCalled();
+  await act(async () => registry.set(session, null));
+  expect(screen.text()).toContain("Not connected");
+  await screen.press("Send answers");
+  expect(harness.send).not.toHaveBeenCalled();
+  await act(async () => registry.set(session, { has: () => true }));
+  const saved = { ...item, status: "resolved" as const, steerStatus: "failed" as const };
+  harness.send.mockReturnValueOnce(Effect.succeed({ items: [saved], decisions: [] }));
+  await screen.press("Send answers");
+  expect(harness.send).toHaveBeenCalledOnce();
+  await act(async () => registry.set(snapshot, AsyncResult.success({ needsYou: [] })));
+  expect(screen.text()).toContain("Answers saved. Delivery failed.");
+  expect(screen.button("Retry")).toBeDefined();
 });
