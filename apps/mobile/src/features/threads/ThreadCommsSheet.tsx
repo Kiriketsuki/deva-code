@@ -4,14 +4,18 @@ import {
   threadCommsReadState,
   formatCommsBadgeCount,
   partitionThreadCommsTurnItems,
+  parseCommsBodySections,
   readableCommsTitle,
+  type ThreadCommsChildResultSection,
   type ThreadCommsEntry,
   type ThreadCommsWorkStep,
   type ThreadCommsPartitionResult,
 } from "@deva/client-runtime/thread-comms";
 import { MessageId, type ScopedThreadRef, type ThreadId, type TurnItemId } from "@deva/contracts";
 import { formatDuration } from "@deva/shared/orchestrationTimingCopy";
+import { parseThreadLinkHref, type ThreadLink } from "@deva/shared/threadLinks";
 import { useAtomValue } from "@effect/atom-react";
+import * as Option from "effect/Option";
 import { Plural, T, useGT, useMessages, Var } from "gt-react-native";
 import { useState, useSyncExternalStore } from "react";
 import { Pressable, View } from "react-native";
@@ -20,12 +24,22 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { Sheet } from "../../components/ui/Sheet";
 import { SheetScrollView } from "../../components/ui/SheetScrollView";
 import { cn } from "../../lib/cn";
-import { useQuietThreadShellSelector } from "../../state/entities";
+import { useOpenPullRequest } from "../../native/useOpenPullRequest";
+import { appAtomRegistry } from "../../state/atom-registry";
+import {
+  resolveThreadLink,
+  useLiveThreadLinkLabels,
+  useQuietThreadShellSelector,
+} from "../../state/entities";
+import { useLinkedEnvironments } from "../../state/peerLinks";
+import { environmentSession } from "../../state/session";
 import { environmentThreadDetails } from "../../state/threads";
 import { useThreadHistory, useTimelineVisibleTurnItems } from "../../state/use-thread-detail";
+import { AgentLinkContext, AgentText, type OpenAgentLink } from "./AgentText";
 import { useMessageTimeFormatter } from "./useMessageTimeFormatter";
 import { useWorkflowOpening } from "./thread-workflow-opening";
 import { useOpenLinkedThread, useOpenLinkedThreadRead } from "./useOpenLinkedThread";
+import { useOpenThreadLink } from "./useOpenThreadLink";
 
 type Filter = "all" | ThreadCommsEntry["kind"];
 const selectTitle = (shell: { title: string } | null) => readableCommsTitle(shell?.title);
@@ -112,86 +126,112 @@ function ThreadCommsSheet({
   const formatTime = useMessageTimeFormatter();
   const openThread = useOpenLinkedThread();
   const openLinked = useOpenLinkedThreadRead();
+  const openThreadLink = useOpenThreadLink(detailRef.environmentId);
+  const openPullRequest = useOpenPullRequest();
   function openLocal(threadId: ThreadId) {
     close();
     openThread(scopeThreadRef(detailRef.environmentId, threadId));
   }
+  function openChildLink(link: ThreadLink) {
+    const target =
+      resolveThreadLink((atom) => appAtomRegistry.get(atom), link, detailRef.environmentId) ??
+      scopeThreadRef(link.environmentId ?? detailRef.environmentId, link.threadId);
+    close();
+    openThreadLink(target);
+  }
+  const openAgentLink: OpenAgentLink = (url) => {
+    const connection = appAtomRegistry.get(
+      environmentSession.preparedConnectionValueAtom(detailRef.environmentId),
+    );
+    const link = parseThreadLinkHref(
+      url,
+      Option.isSome(connection) ? [connection.value.httpBaseUrl] : [],
+    );
+    if (link) {
+      openChildLink(link);
+      return;
+    }
+    void openPullRequest(url);
+  };
   return (
     <Sheet title={gt`Comms`} onClose={close}>
-      <SheetScrollView className="flex-1" contentContainerClassName="px-4 pt-3">
-        <View className="flex-row rounded-xl bg-subtle p-1">
-          {(["all", "peer", "system"] as const).map((kind) => (
-            <Pressable
-              key={kind}
-              accessibilityRole="tab"
-              accessibilityState={{ selected: kind === filter }}
-              className={cn("flex-1 items-center rounded-lg py-2", filter === kind && "bg-card")}
-              onPress={() => setFilter(kind)}
-            >
-              <Text className="text-sm font-medium text-foreground">
-                {kind === "all" ? <T>All</T> : kind === "peer" ? <T>Peers</T> : <T>System</T>}
-              </Text>
-            </Pressable>
-          ))}
-        </View>
-        <Text className="py-3 text-xs text-foreground-muted">
-          <T>
-            <Var>{counts.peer}</Var>{" "}
-            <Plural n={counts.peer} one="peer">
-              peers
-            </Plural>{" "}
-            · <Var>{counts.system}</Var>{" "}
-            <Plural n={counts.system} one="system event">
-              system events
-            </Plural>{" "}
-            · <Var>{counts.internalReplies}</Var>{" "}
-            <Plural n={counts.internalReplies} one="internal reply">
-              internal replies
-            </Plural>
-          </T>
-        </Text>
-        {filter !== "all" && !counts[filter] ? (
-          <Text className="py-4 text-center text-sm text-foreground-muted">
-            <T>No messages in this filter.</T>
+      <AgentLinkContext value={openAgentLink}>
+        <SheetScrollView className="flex-1" contentContainerClassName="px-4 pt-3">
+          <View className="flex-row rounded-xl bg-subtle p-1">
+            {(["all", "peer", "system"] as const).map((kind) => (
+              <Pressable
+                key={kind}
+                accessibilityRole="tab"
+                accessibilityState={{ selected: kind === filter }}
+                className={cn("flex-1 items-center rounded-lg py-2", filter === kind && "bg-card")}
+                onPress={() => setFilter(kind)}
+              >
+                <Text className="text-sm font-medium text-foreground">
+                  {kind === "all" ? <T>All</T> : kind === "peer" ? <T>Peers</T> : <T>System</T>}
+                </Text>
+              </Pressable>
+            ))}
+          </View>
+          <Text className="py-3 text-xs text-foreground-muted">
+            <T>
+              <Var>{counts.peer}</Var>{" "}
+              <Plural n={counts.peer} one="peer">
+                peers
+              </Plural>{" "}
+              · <Var>{counts.system}</Var>{" "}
+              <Plural n={counts.system} one="system event">
+                system events
+              </Plural>{" "}
+              · <Var>{counts.internalReplies}</Var>{" "}
+              <Plural n={counts.internalReplies} one="internal reply">
+                internal replies
+              </Plural>
+            </T>
           </Text>
-        ) : null}
-        {entries.map((entry) =>
-          filter === "all" || filter === entry.kind ? (
-            <CommsRow
-              key={entry.messageId}
-              entry={entry}
-              detailRef={detailRef}
-              time={formatTime(entry.createdAt)}
-              openLocal={openLocal}
-              openChild={(step) => {
-                if (step.remoteChild) {
-                  close();
-                  openLinked(
-                    step.remoteChild,
-                    { viaEnvironmentId: detailRef.environmentId, label: step.remoteChild.label },
-                    step.remoteChild.title ?? step.label,
-                    { source: detailRef },
-                  );
-                } else if (step.childThreadId) openLocal(step.childThreadId);
-              }}
-              openSender={(title) => {
-                if (entry.linkedSender) {
-                  close();
-                  openLinked(
-                    entry.linkedSender,
-                    { viaEnvironmentId: detailRef.environmentId, label: title },
-                    title,
-                    { source: detailRef },
-                  );
-                } else if (entry.senderThreadId) openLocal(entry.senderThreadId);
-              }}
-            />
-          ) : null,
-        )}
-        <Text className="py-3 text-xs text-foreground-muted">
-          <T>Only human messages and replies to you appear in the main chat.</T>
-        </Text>
-      </SheetScrollView>
+          {filter !== "all" && !counts[filter] ? (
+            <Text className="py-4 text-center text-sm text-foreground-muted">
+              <T>No messages in this filter.</T>
+            </Text>
+          ) : null}
+          {entries.map((entry) =>
+            filter === "all" || filter === entry.kind ? (
+              <CommsRow
+                key={entry.messageId}
+                entry={entry}
+                detailRef={detailRef}
+                time={formatTime(entry.createdAt)}
+                openLocal={openLocal}
+                openChildLink={openChildLink}
+                openChild={(step) => {
+                  if (step.remoteChild) {
+                    close();
+                    openLinked(
+                      step.remoteChild,
+                      { viaEnvironmentId: detailRef.environmentId, label: step.remoteChild.label },
+                      step.remoteChild.title ?? step.label,
+                      { source: detailRef },
+                    );
+                  } else if (step.childThreadId) openLocal(step.childThreadId);
+                }}
+                openSender={(title) => {
+                  if (entry.linkedSender) {
+                    close();
+                    openLinked(
+                      entry.linkedSender,
+                      { viaEnvironmentId: detailRef.environmentId, label: title },
+                      title,
+                      { source: detailRef },
+                    );
+                  } else if (entry.senderThreadId) openLocal(entry.senderThreadId);
+                }}
+              />
+            ) : null,
+          )}
+          <Text className="py-3 text-xs text-foreground-muted">
+            <T>Only human messages and replies to you appear in the main chat.</T>
+          </Text>
+        </SheetScrollView>
+      </AgentLinkContext>
     </Sheet>
   );
 }
@@ -201,6 +241,7 @@ function CommsRow({
   detailRef,
   time,
   openLocal,
+  openChildLink,
   openSender,
   openChild,
 }: {
@@ -208,6 +249,7 @@ function CommsRow({
   detailRef: ScopedThreadRef;
   time: string;
   openLocal: (id: ThreadId) => void;
+  openChildLink: (link: ThreadLink) => void;
   openSender: (title: string) => void;
   openChild: (step: ThreadCommsWorkStep) => void;
 }) {
@@ -228,7 +270,9 @@ function CommsRow({
     readableCommsTitle(linkedSender?.title) ??
     entry.senderTitle ??
     (peer || senderThreadId ? gt`Child thread` : "Deva Code");
+  const summary = entry.summaryNeedsTitle ? `${title} ${entry.summary}` : entry.summary;
   const hasReply = entry.internalReplyStreaming || entry.internalReplyText !== null;
+  const showSenderButton = Boolean(linkedSender || (senderThreadId && !entry.senderLinkedInText));
   return (
     <View className="border-t border-border">
       <Pressable
@@ -250,7 +294,7 @@ function CommsRow({
             <Text className="text-xs text-foreground-muted">{time}</Text>
           </View>
           <Text numberOfLines={1} className="text-sm text-foreground">
-            {entry.summary}
+            {summary}
           </Text>
           <View className="flex-row gap-2">
             <Text className="text-xs text-foreground-muted">
@@ -277,10 +321,14 @@ function CommsRow({
       </Pressable>
       {expanded ? (
         <View className="gap-2 pb-3 pl-6">
-          <Text selectable className="text-sm text-foreground">
-            {entry.text}
-          </Text>
-          {senderThreadId || linkedSender ? (
+          {entry.hasChildResults ? (
+            <CommsBody entry={entry} detailRef={detailRef} openChildLink={openChildLink} />
+          ) : (
+            <Text selectable className="text-sm text-foreground">
+              {entry.text}
+            </Text>
+          )}
+          {showSenderButton ? (
             <Pressable
               accessibilityRole="button"
               onPress={() => openSender(title)}
@@ -295,7 +343,7 @@ function CommsRow({
             <MentionLink
               key={id}
               threadRef={scopeThreadRef(detailRef.environmentId, id)}
-              index={index + 2}
+              index={index + (showSenderButton ? 2 : 1)}
               openLocal={openLocal}
             />
           ))}
@@ -458,6 +506,87 @@ function MentionLink({
         </T>
       </Text>
     </Pressable>
+  );
+}
+
+function CommsBody({
+  entry,
+  detailRef,
+  openChildLink,
+}: {
+  entry: ThreadCommsEntry;
+  detailRef: ScopedThreadRef;
+  openChildLink: (link: ThreadLink) => void;
+}) {
+  const linkedEnvironments = useLinkedEnvironments(detailRef.environmentId);
+  const sections = parseCommsBodySections(entry.text, entry.isBatchEvent);
+  return (
+    <View className="gap-3">
+      {sections.map((section) =>
+        section.kind === "child_result" ? (
+          <CommsChildResultView
+            key={section.key}
+            section={section}
+            detailRef={detailRef}
+            linkedEnvironments={linkedEnvironments}
+            openChildLink={openChildLink}
+          />
+        ) : (
+          <Text key={section.key} selectable className="text-sm text-foreground">
+            {section.text}
+          </Text>
+        ),
+      )}
+    </View>
+  );
+}
+
+function CommsChildResultView({
+  section,
+  detailRef,
+  linkedEnvironments,
+  openChildLink,
+}: {
+  section: ThreadCommsChildResultSection;
+  detailRef: ScopedThreadRef;
+  linkedEnvironments: ReadonlyMap<ScopedThreadRef["environmentId"], string>;
+  openChildLink: (link: ThreadLink) => void;
+}) {
+  const gt = useGT();
+  const targetRef = scopeThreadRef(
+    section.link.environmentId ?? detailRef.environmentId,
+    section.link.threadId,
+  );
+  const liveTitle = useQuietThreadShellSelector(targetRef, selectTitle);
+  const label = liveTitle ?? section.title ?? gt`Child thread`;
+  const liveAnswer = useLiveThreadLinkLabels(
+    section.answer ?? "",
+    detailRef.environmentId,
+    linkedEnvironments,
+  );
+  return (
+    <View className="gap-1.5">
+      <View className="flex-row flex-wrap items-baseline gap-x-1">
+        <Pressable
+          accessibilityRole="link"
+          onPress={() => openChildLink(section.link)}
+          className="active:opacity-70"
+        >
+          <Text className="text-sm font-semibold text-primary underline">{label}</Text>
+        </Pressable>
+        <Text selectable className="text-sm text-foreground">
+          {section.status}
+        </Text>
+      </View>
+      {section.reasons ? (
+        <Text selectable className="text-xs text-foreground-muted">
+          {section.reasons}
+        </Text>
+      ) : null}
+      {section.answer ? (
+        <AgentText look="body" threadLinks value={liveAnswer} thread={detailRef} />
+      ) : null}
+    </View>
   );
 }
 

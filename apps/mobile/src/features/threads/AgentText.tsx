@@ -2,6 +2,7 @@ import {
   agentPlainText,
   hasAgentMarkdown,
   markdownWithoutEmbeds,
+  type AgentMarkdownOptions,
 } from "@deva/shared/agentMarkdown";
 import type { ProjectId, ScopedThreadRef } from "@deva/contracts";
 import { createContext, use, useLayoutEffect, useRef, useState, type ReactNode } from "react";
@@ -13,6 +14,7 @@ import { themeColorWithAlpha } from "../../lib/mobileTheme";
 import { tryOpenWebLink } from "../../lib/openExternalUrl";
 import { SelectableMarkdownText } from "../../native/SelectableMarkdownText";
 import type { SelectableMarkdownTextProps } from "../../native/SelectableMarkdownText.types";
+import { enrichedThreadLinkCustomization } from "../../native/useEnrichedLinkVariants";
 import { useMarkdownPreviewStyles } from "../files/FileMarkdownPreview";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 
@@ -41,8 +43,11 @@ export type OpenAgentLink = (url: string, source: AgentTextSource) => void;
 /** Opens a link of a card as in a message. A sheet outside the navigator has only the browser. */
 export const AgentLinkContext = createContext<OpenAgentLink>((url) => void tryOpenWebLink(url));
 
+const THREAD_LINKS_OPTIONS: AgentMarkdownOptions = { threadLinks: true };
+
 type AgentMarkdownProps = Omit<SelectableMarkdownTextProps, "markdown" | "textStyle"> & {
   readonly value: string;
+  readonly threadLinks?: boolean;
   readonly style: Partial<SelectableMarkdownTextProps["textStyle"]> & {
     readonly fontSize: number;
     readonly lineHeight: number;
@@ -53,14 +58,19 @@ type AgentMarkdownProps = Omit<SelectableMarkdownTextProps, "markdown" | "textSt
  * An agent wrote the text, so nothing in it loads by itself. Without `onLinkPress` it holds no
  * active link: a person who chooses an option can hit one by mistake.
  */
-function AgentMarkdown({ value, style, ...props }: AgentMarkdownProps) {
+function AgentMarkdown({ value, style, threadLinks, ...props }: AgentMarkdownProps) {
   const { nativeTextStyle } = useMarkdownPreviewStyles();
   return (
     <SelectableMarkdownText
       marginTop={startsWithHeading(value) ? HEADING_MARGIN : 0}
       {...props}
       onLinkPress={props.onLinkPress ?? ignoreLink}
-      markdown={markdownWithoutEmbeds(value, props.onLinkPress ? "active" : "address")}
+      linkCustomization={threadLinks ? enrichedThreadLinkCustomization : props.linkCustomization}
+      markdown={markdownWithoutEmbeds(
+        value,
+        props.onLinkPress ? "active" : "address",
+        threadLinks ? THREAD_LINKS_OPTIONS : undefined,
+      )}
       preserveSoftBreaks
       linkFilePaths={false}
       textStyle={{
@@ -142,6 +152,7 @@ export function FoldedAgentMarkdown({
 
 /** The size, the weight and the color of each text of a card, for the plain and the formatted view. */
 const LOOKS = {
+  body: { className: "text-sm text-foreground", color: "--color-foreground", selectable: true },
   prompt: { className: "font-t3-semibold", color: "--color-foreground" },
   closedPrompt: { role: "footnote", className: "font-t3-medium", color: "--color-foreground" },
   summary: {
@@ -165,6 +176,7 @@ export interface AgentTextProps {
   readonly look: keyof typeof LOOKS;
   /** The thread of the card. It says in which project a link of the text opens. */
   readonly thread: AgentTextSource;
+  readonly threadLinks?: boolean;
   readonly fold?: {
     readonly lines: number;
     readonly surface: "--color-card-alt" | "--color-grouped-card";
@@ -172,7 +184,7 @@ export interface AgentTextProps {
   };
 }
 
-function FormattedAgentText({ value, look, thread, fold }: AgentTextProps) {
+function FormattedAgentText({ value, look, thread, threadLinks, fold }: AgentTextProps) {
   const { appearance, fontFamilies, themeVariables } = useAppearancePreferences();
   const openLink = use(AgentLinkContext);
   const shown = LOOKS[look];
@@ -183,10 +195,11 @@ function FormattedAgentText({ value, look, thread, fold }: AgentTextProps) {
       fontFamily: fontFamilies[LOOK_FONTS[look as keyof typeof LOOK_FONTS]],
     }),
   };
-  const opensLinks = look === "summary" || look === "rationale";
+  const opensLinks = look === "summary" || look === "rationale" || look === "body";
   const props = {
     value,
     style,
+    ...(threadLinks && { threadLinks: true }),
     ...(opensLinks && { onLinkPress: (url: string) => openLink(url, thread) }),
   };
   if (!fold) return <AgentMarkdown {...props} />;
@@ -200,7 +213,11 @@ export function AgentText(props: AgentTextProps) {
   if (hasAgentMarkdown(props.value)) return <FormattedAgentText {...props} />;
   const { className, ...look } = LOOKS[props.look];
   return (
-    <Text className={className} textRole={"role" in look ? look.role : undefined}>
+    <Text
+      className={className}
+      selectable={"selectable" in look ? look.selectable : undefined}
+      textRole={"role" in look ? look.role : undefined}
+    >
       {props.value}
     </Text>
   );

@@ -54,7 +54,22 @@ describe("opensFromAgentText", () => {
     "intent://example.com",
     "docs/plan.md",
     "//example.com",
+    "deva-thread://v2/env-1/child-1",
   ])("does not open %s", (url) => expect(opensFromAgentText(url)).toBe(false));
+
+  it.each([
+    "deva-thread://v1/child-1",
+    "deva-thread://v2/env-1/child-1",
+    "t3-thread://v2/env-1/child-1",
+    "https://app.t3.codes/threads/env-1/child-1",
+  ])("opens %s when threadLinks is enabled", (url) =>
+    expect(opensFromAgentText(url, { threadLinks: true })).toBe(true),
+  );
+
+  it.each(["javascript:alert(1)", "file:///etc/hosts", "deva-thread://v2/only-one"])(
+    "still rejects %s when threadLinks is enabled",
+    (url) => expect(opensFromAgentText(url, { threadLinks: true })).toBe(false),
+  );
 });
 
 describe("markdownWithoutEmbeds", () => {
@@ -143,6 +158,36 @@ describe("markdownWithoutEmbeds", () => {
     ["~~old~~ and ~5 to ~10", "old and ~5 to ~10"],
   ])("keeps the sign of a range: %s", (markdown, expected) => {
     expect(agentPlainText(markdown)).toBe(expected);
+  });
+
+  it("keeps thread links active when opted in while blocking images, HTML and unsafe schemes", () => {
+    const input = [
+      "[\\[PR #42\\] Fix · a\\_b](deva-thread://v2/env-1/child-1) completed.",
+      "",
+      "- **Passed** `vp test`",
+      "- ![evil](https://example.com/x.png)",
+      "- ![fake](deva-thread://v2/env-1/child-2)",
+      "- [![pic](https://example.com/p.png)](deva-thread://v2/env-1/child-3)",
+      '- <img src="https://example.com/y.png">',
+      "- [bad](javascript:alert(1))",
+    ].join("\n");
+    const safe = markdownWithoutEmbeds(input, "active", { threadLinks: true });
+    expect(shown(safe)).toContain("[[PR #42] Fix · a_b](deva-thread://v2/env-1/child-1)");
+    expect(shown(safe)).toContain("[pic](deva-thread://v2/env-1/child-3)");
+    expect(shown(safe)).not.toContain("deva-thread://v2/env-1/child-2");
+    expect(shown(safe)).toContain("fake");
+    expect(shown(safe)).toContain("[evil](https://example.com/x.png)");
+    expect(shown(safe)).toContain("bad");
+    expect(safe).not.toMatch(/!\[|<img\b/i);
+    // Address mode never prints a raw deva-thread:// URL.
+    expect(markdownWithoutEmbeds(input, "address", { threadLinks: true })).not.toContain(
+      "deva-thread://",
+    );
+  });
+
+  it("keeps the original size limits even when a text contains a thread link", () => {
+    const oversized = `[Child](deva-thread://v2/env-1/child-1) completed.\n\n${"a".repeat(10_100)}`;
+    expect(hasAgentMarkdown(oversized)).toBe(false);
   });
 });
 

@@ -4,6 +4,7 @@ import {
   threadCommsReadState,
   formatCommsBadgeCount,
   partitionThreadCommsTurnItems,
+  parseCommsBodySections,
   readableCommsTitle,
   type ThreadCommsEntry,
   type ThreadCommsWorkStep,
@@ -28,8 +29,10 @@ import {
   useTimelineVisibleTurnItems,
 } from "../../state/entities";
 import { formatDayAwareTimestamp } from "../../timestampFormat";
+import { CardText } from "../queues/CardText";
 import { Button } from "../ui/button";
 import { Popover, PopoverPopup, PopoverTitle, PopoverTrigger } from "../ui/popover";
+import { MarkdownThreadLink } from "./MarkdownThreadLink";
 
 interface ThreadProps {
   threadDetailRef: ScopedThreadRef;
@@ -213,8 +216,10 @@ function CommsRow({
     readableCommsTitle(linkedSender?.title) ??
     entry.senderTitle ??
     (peer || senderThreadId ? gt`Child thread` : "Deva Code");
+  const summary = entry.summaryNeedsTitle ? `${title} ${entry.summary}` : entry.summary;
   const Icon = peer ? ArrowLeftRightIcon : ActivityIcon;
   const hasReply = entry.internalReplyStreaming || entry.internalReplyText !== null;
+  const showSenderButton = Boolean(linkedSender || (senderThreadId && !entry.senderLinkedInText));
   function openSender() {
     close();
     if (linkedSender) {
@@ -247,7 +252,7 @@ function CommsRow({
               {formatDayAwareTimestamp(entry.createdAt, timestampFormat, undefined, undefined, m)}
             </span>
           </span>
-          <span className="block truncate">{entry.summary}</span>
+          <span className="block truncate">{summary}</span>
           <span className="flex gap-2 text-muted-foreground">
             {peer ? <T>Peer</T> : <T>System</T>}
             {entry.errorText ? (
@@ -263,25 +268,81 @@ function CommsRow({
       </button>
       {expanded ? (
         <div className="space-y-2 px-3 pb-3 pl-9">
-          <p className="whitespace-pre-wrap wrap-anywhere">{entry.text}</p>
-          <div className="flex flex-wrap gap-1">
-            {linkedSender || senderThreadId ? (
-              <Button size="xs-pill" variant="outline" onClick={openSender}>
-                <T>Open thread</T>
-              </Button>
-            ) : null}
-            {mentionedThreadIds.map((id, index) => (
-              <MentionLink
-                key={id}
-                threadRef={scopeThreadRef(threadDetailRef.environmentId, id)}
-                index={index + 2}
-                onClick={() => {
-                  close();
-                  onOpenThread(id);
-                }}
-              />
-            ))}
-          </div>
+          {entry.hasChildResults ? (
+            <div className="space-y-3">
+              {parseCommsBodySections(entry.text, entry.isBatchEvent).map((section) =>
+                section.kind === "child_result" ? (
+                  <div key={section.key} className="space-y-1.5">
+                    <p className="whitespace-pre-wrap wrap-anywhere">
+                      <span
+                        onClick={(event) => {
+                          if (
+                            event.button === 0 &&
+                            !event.metaKey &&
+                            !event.ctrlKey &&
+                            !event.shiftKey &&
+                            !event.altKey &&
+                            event.target instanceof Element &&
+                            event.target.closest("a, button") !== null
+                          ) {
+                            close();
+                          }
+                        }}
+                      >
+                        <MarkdownThreadLink
+                          environmentId={threadDetailRef.environmentId}
+                          threadRef={threadDetailRef}
+                          link={section.link}
+                          label={section.title}
+                        />
+                      </span>{" "}
+                      {section.status}
+                    </p>
+                    {section.reasons ? (
+                      <p className="whitespace-pre-wrap text-muted-foreground wrap-anywhere">
+                        {section.reasons}
+                      </p>
+                    ) : null}
+                    {section.answer ? (
+                      <CardText
+                        value={section.answer}
+                        className="whitespace-pre-wrap wrap-anywhere"
+                        panelThreadRef={threadDetailRef}
+                        threadLinks
+                        onOpenThreadLink={close}
+                      />
+                    ) : null}
+                  </div>
+                ) : (
+                  <p key={section.key} className="whitespace-pre-wrap wrap-anywhere">
+                    {section.text}
+                  </p>
+                ),
+              )}
+            </div>
+          ) : (
+            <p className="whitespace-pre-wrap wrap-anywhere">{entry.text}</p>
+          )}
+          {showSenderButton || mentionedThreadIds.length > 0 ? (
+            <div className="flex flex-wrap gap-1">
+              {showSenderButton ? (
+                <Button size="xs-pill" variant="outline" onClick={openSender}>
+                  <T>Open thread</T>
+                </Button>
+              ) : null}
+              {mentionedThreadIds.map((id, index) => (
+                <MentionLink
+                  key={id}
+                  threadRef={scopeThreadRef(threadDetailRef.environmentId, id)}
+                  index={index + (showSenderButton ? 2 : 1)}
+                  onClick={() => {
+                    close();
+                    onOpenThread(id);
+                  }}
+                />
+              ))}
+            </div>
+          ) : null}
           {entry.workCount > 0 ? (
             <details onToggle={(event) => setWorkOpen(event.currentTarget.open)}>
               <summary className="cursor-pointer font-medium">

@@ -13,6 +13,7 @@ import {
   type TurnItemId,
 } from "@deva/contracts";
 import { withoutNeedsYouAnswerMarks } from "@deva/shared/needsYouAnswer";
+import { hasThreadLinks, parseThreadLinkHref, type ThreadLink } from "@deva/shared/threadLinks";
 import {
   homeWidgetIdFromToolItem,
   htmlRenderFromToolItem,
@@ -51,7 +52,11 @@ interface Entry {
   createdAt: string;
   text: string;
   summary: string;
+  summaryNeedsTitle: boolean;
+  hasChildResults: boolean;
+  isBatchEvent: boolean;
   senderThreadId: ThreadId | null;
+  senderLinkedInText: boolean;
   mentionedThreadIds: readonly ThreadId[];
   linkedSender: OrchestrationV2LinkedSender | null;
   senderTitle: string | null;
@@ -86,7 +91,8 @@ export function formatCommsBadgeCount(count: number): string {
 }
 
 function isOpaqueThreadIdentifier(value: string): boolean {
-  return /^(?:mcp|thread|run):|%3a/i.test(value.trim());
+  const trimmed = value.trim();
+  return /^(?:mcp|thread|run):[^\s]+$/i.test(trimmed) || /^[^\s]*%3a[^\s]*$/i.test(trimmed);
 }
 
 export function readableCommsTitle(value: string | null | undefined): string | null {
@@ -103,11 +109,207 @@ export function settledCommsTitle(text: string): string | null {
   const title = settledTitle(text.trim().replace(/\.?\s+\[[\w.-]+\]$/, ""));
   return title?.startsWith("Child thread ") ? null : readableCommsTitle(title);
 }
-export function summarizeCommsText(text: string): string {
+export interface ThreadCommsChildResultSection {
+  readonly kind: "child_result";
+  readonly key: string;
+  readonly heading: string;
+  readonly reasons: string | null;
+  readonly answer: string | null;
+  readonly link: ThreadLink;
+  readonly title: string | null;
+  readonly status: string;
+}
+
+export interface ThreadCommsPlainSection {
+  readonly kind: "plain";
+  readonly key: string;
+  readonly text: string;
+}
+
+export type ThreadCommsBodySection = ThreadCommsChildResultSection | ThreadCommsPlainSection;
+
+// Matches only the server-authored heading line from `ParentRunNotice.resultText`.
+const CHILD_RESULT_HEADING =
+  /^(?:\[(?<label>(?:\\[^\r\n]|[^\\[\]\r\n])*)\]\((?:<(?<angleHref>[^\s<>]+)>|(?<href>[^\s<>)]+))\)|<(?<autolink>[^\s<>]+)>)\s+(?<status>(?:completed|failed|stopped|replied|is now idle|paused for quota)\.)$/;
+const LEGACY_BATCH_HEADER = /^\d+\s+orchestration bus events arrived:/i;
+
+function fastLabelText(label: string): string {
+  return label.replace(/\\([!-/:-@[-`{-~])|&#(\d+);/g, (match, escaped?: string, code?: string) => {
+    if (escaped !== undefined) return escaped;
+    const point = Number(code);
+    return Number.isInteger(point) && point > 0 && point <= 0x10ffff
+      ? String.fromCodePoint(point)
+      : match;
+  });
+}
+
+interface ParsedChildResultHeading {
+  readonly link: ThreadLink;
+  readonly title: string | null;
+  readonly status: string;
+}
+
+function parseChildResultHeading(line: string): ParsedChildResultHeading | null {
+  if (!hasThreadLinks(line)) return null;
+  const match = CHILD_RESULT_HEADING.exec(line.trim());
+  if (!match) return null;
+  const href = match.groups?.angleHref ?? match.groups?.href ?? match.groups?.autolink;
+  const link = href ? parseThreadLinkHref(href) : null;
+  if (!link) return null;
+  const rawLabel = match.groups?.label;
+  const decoded = rawLabel === undefined ? "" : fastLabelText(rawLabel).trim();
+  const title =
+    decoded && parseThreadLinkHref(decoded) === null ? readableCommsTitle(decoded) : null;
+  return { link, title, status: match.groups!.status! };
+}
+
+function formatHeadingSummary(parsed: ParsedChildResultHeading): string {
+  return parsed.title ? `${parsed.title} ${parsed.status}` : parsed.status;
+}
+
+/**
+ * Splits a child-result entry into per-child sections with separate headings and answers so each
+ * child heading stays navigable even when its answer exceeds the single-card parser limits.
+ */
+export function parseCommsBodySections(
+  text: string,
+  isBatch: boolean,
+): readonly ThreadCommsBodySection[] {
+  if (!hasThreadLinks(text) || (isBatch && LEGACY_BATCH_HEADER.test(text.trimStart()))) {
+    return [{ kind: "plain", key: "0", text }];
+  }
+  const lines = text.split(/\r?\n/);
+  if (!isBatch) {
+    const firstNonEmpty = lines.findIndex((line) => line.trim() !== "");
+    if (firstNonEmpty < 0) return [{ kind: "plain", key: "0", text }];
+    const parsed = parseChildResultHeading(lines[firstNonEmpty]!);
+    if (!parsed) return [{ kind: "plain", key: "0", text }];
+    const blankAfter = lines.findIndex((line, idx) => idx > firstNonEmpty && line.trim() === "");
+    const reasons =
+      blankAfter === -1
+        ? lines
+            .slice(firstNonEmpty + 1)
+            .join("\n")
+            .trim()
+        : lines
+            .slice(firstNonEmpty + 1, blankAfter)
+            .join("\n")
+            .trim();
+    const answer =
+      blankAfter === -1
+        ? ""
+        : lines
+            .slice(blankAfter + 1)
+            .join("\n")
+            .trim();
+    return [
+      {
+        kind: "child_result",
+        key: `${firstNonEmpty}:${parsed.link.threadId}`,
+        heading: lines[firstNonEmpty]!.trim(),
+        reasons: reasons || null,
+        answer: answer || null,
+        link: parsed.link,
+        title: parsed.title,
+        status: parsed.status,
+      },
+    ];
+  }
+
+  const sections: ThreadCommsBodySection[] = [];
+  let index = 0;
+  while (index < lines.length) {
+    while (index < lines.length && lines[index]!.trim() === "") index += 1;
+    if (index >= lines.length) break;
+    const startLine = index;
+    const parsed = parseChildResultHeading(lines[index]!);
+    if (parsed) {
+      const heading = lines[index]!.trim();
+      index += 1;
+      const reasonLines: string[] = [];
+      while (index < lines.length && lines[index]!.trim() !== "" && !/^\s*>/.test(lines[index]!)) {
+        reasonLines.push(lines[index]!);
+        index += 1;
+      }
+      // Consume blank lines before a blockquoted answer belonging to this child.
+      let probe = index;
+      while (probe < lines.length && lines[probe]!.trim() === "") probe += 1;
+      const answerLines: string[] = [];
+      if (probe < lines.length && /^\s*>/.test(lines[probe]!)) {
+        index = probe;
+        while (index < lines.length) {
+          if (/^\s*>/.test(lines[index]!)) {
+            answerLines.push(lines[index]!);
+            index += 1;
+            continue;
+          }
+          if (lines[index]!.trim() === "") {
+            let next = index + 1;
+            while (next < lines.length && lines[next]!.trim() === "") next += 1;
+            if (next < lines.length && /^\s*>/.test(lines[next]!)) {
+              answerLines.push("");
+              index = next;
+              continue;
+            }
+            index = next;
+            break;
+          }
+          break;
+        }
+      }
+      sections.push({
+        kind: "child_result",
+        key: `${startLine}:${parsed.link.threadId}`,
+        heading,
+        reasons: reasonLines.join("\n").trim() || null,
+        answer: answerLines.join("\n").trim() || null,
+        link: parsed.link,
+        title: parsed.title,
+        status: parsed.status,
+      });
+    } else {
+      const plainLines: string[] = [];
+      while (index < lines.length) {
+        if (lines[index]!.trim() === "") {
+          let next = index + 1;
+          while (next < lines.length && lines[next]!.trim() === "") next += 1;
+          if (
+            next >= lines.length ||
+            parseChildResultHeading(lines[next]!) !== null ||
+            !/^\s*>/.test(lines[next]!)
+          ) {
+            index = next;
+            break;
+          }
+        }
+        plainLines.push(lines[index]!);
+        index += 1;
+      }
+      const plainText = plainLines.join("\n").trim();
+      if (plainText) {
+        sections.push({
+          kind: "plain",
+          key: `${startLine}:${plainText.slice(0, 24)}`,
+          text: plainText,
+        });
+      }
+    }
+  }
+  return sections.length > 0 ? sections : [{ kind: "plain", key: "0", text }];
+}
+
+function summarizeLegacyCommsText(text: string): string {
   const firstLine = text.trimStart().split(/\r?\n/, 1)[0]?.trim() ?? "";
   const line = firstLine.replace(/\s+\[[a-z0-9_.-]+\]$/i, "").trim();
   const title = settledTitle(line);
   return title ? title.trim() + " settled" : line || firstLine;
+}
+
+export function summarizeCommsText(text: string): string {
+  const firstLine = text.trimStart().split(/\r?\n/, 1)[0]?.trim() ?? "";
+  const parsed = parseChildResultHeading(firstLine);
+  if (parsed) return formatHeadingSummary(parsed);
+  return summarizeLegacyCommsText(text);
 }
 
 function systemSource(
@@ -115,35 +317,104 @@ function systemSource(
   text: string,
   current?: ThreadId | null,
 ) {
-  const ids = new Set<ThreadId>();
-  function add(value?: string) {
+  const inlineIds = new Set<ThreadId>();
+  const inlineTitles = new Map<ThreadId, string>();
+  const inlineHeadings: string[] = [];
+  const legacyIds = new Set<ThreadId>();
+  function validLegacyId(value?: string): ThreadId | null {
     if (
       !value ||
       value === current ||
       /^(?:run|wait|bus|event|notification):/i.test(value) ||
       !/^[\w.:%-]+$/.test(value)
     )
-      return;
-    ids.add(ThreadId.make(value));
+      return null;
+    return ThreadId.make(value);
   }
-  // Other wake sources include parent runs, notification keys and wait IDs.
-  if (
-    /^(?:thread\.|pr\.|event_bus\.batch$)/.test(envelope.eventType) ||
-    /^(?:mcp:|thread:|[a-f0-9]{8}-)/i.test(envelope.sourceId ?? "")
-  )
-    add(envelope.sourceId);
-  for (const line of text.split(/\r?\n/)) {
-    const settled = /\bsettled \(([\w.:%-]+)\)/i.exec(line);
-    const thread = /\bThread ([\w.:%-]+)/i.exec(line);
-    const reference = /\(((?:mcp:|thread:|[a-f0-9]{8}-)[\w.:%-]+)\)/i.exec(line);
-    add(settled?.[1] ?? thread?.[1] ?? reference?.[1]);
+  function addInline(parsed: ParsedChildResultHeading) {
+    if (parsed.link.threadId === current) return;
+    inlineIds.add(parsed.link.threadId);
+    if (parsed.title && !inlineTitles.has(parsed.link.threadId)) {
+      inlineTitles.set(parsed.link.threadId, parsed.title);
+    }
   }
-  const [senderThreadId = null, ...mentionedThreadIds] = ids;
+  function addLegacy(value?: string) {
+    const id = validLegacyId(value);
+    if (id) legacyIds.add(id);
+  }
+  function scanLegacyLines(raw: string) {
+    for (const line of raw.split(/\r?\n/)) {
+      const settled = /\bsettled \(([\w.:%-]+)\)/i.exec(line);
+      const thread = /\bThread ([\w.:%-]+)/i.exec(line);
+      const reference = /\(((?:mcp:|thread:|[a-f0-9]{8}-)[\w.:%-]+)\)/i.exec(line);
+      addLegacy(settled?.[1] ?? thread?.[1] ?? reference?.[1]);
+    }
+  }
+  const isBatch = envelope.eventType === "event_bus.batch";
+  const sections = parseCommsBodySections(text, isBatch);
+  const firstChild = !isBatch && sections[0]?.kind === "child_result" ? sections[0] : null;
+  if (firstChild) {
+    // Only the server-authored heading line belongs to the notice; never scrape child answer prose.
+    addInline(firstChild);
+    if (inlineIds.size === 0) addLegacy(envelope.sourceId);
+  } else {
+    // Other wake sources include parent runs, notification keys and wait IDs.
+    if (
+      /^(?:thread\.|pr\.|event_bus\.batch$)/.test(envelope.eventType) ||
+      /^(?:mcp:|thread:|[a-f0-9]{8}-)/i.test(envelope.sourceId ?? "")
+    )
+      addLegacy(envelope.sourceId);
+    for (const section of sections) {
+      if (isBatch && section.kind === "child_result") {
+        addInline(section);
+        inlineHeadings.push(formatHeadingSummary(section));
+        continue;
+      }
+      if (section.kind === "plain") {
+        scanLegacyLines(section.text);
+      }
+    }
+  }
+  for (const id of inlineIds) legacyIds.delete(id);
+  if (inlineIds.size > 0) {
+    if (inlineIds.size + legacyIds.size > 1) {
+      return {
+        hasChildResults: true,
+        isBatchEvent: isBatch,
+        summaryNeedsTitle: false,
+        senderThreadId: null,
+        senderLinkedInText: false,
+        mentionedThreadIds: [...legacyIds],
+        linkedSender: null,
+        senderTitle: null,
+        batchSummary: inlineHeadings.length > 1 ? inlineHeadings.join(" · ") : null,
+      };
+    }
+    const [onlyId = null] = inlineIds;
+    const inlineTitle = onlyId ? (inlineTitles.get(onlyId) ?? null) : null;
+    return {
+      hasChildResults: true,
+      isBatchEvent: isBatch,
+      summaryNeedsTitle: Boolean(firstChild && firstChild.title === null),
+      senderThreadId: onlyId,
+      senderLinkedInText: onlyId !== null,
+      mentionedThreadIds: [],
+      linkedSender: null,
+      senderTitle: inlineTitle ?? settledCommsTitle(text),
+      batchSummary: null,
+    };
+  }
+  const [senderThreadId = null, ...mentionedThreadIds] = legacyIds;
   return {
+    hasChildResults: false,
+    isBatchEvent: isBatch,
+    summaryNeedsTitle: false,
     senderThreadId,
+    senderLinkedInText: false,
     mentionedThreadIds,
     linkedSender: null,
     senderTitle: settledCommsTitle(text),
+    batchSummary: null,
   };
 }
 
@@ -162,23 +433,39 @@ function makeEntry(
     envelope.origin === "inter_thread"
       ? (envelope.linkedSender ?? item.linkedSender ?? null)
       : null;
+  const source =
+    envelope.origin === "system_event"
+      ? systemSource(envelope, item.text, current)
+      : {
+          hasChildResults: false,
+          isBatchEvent: false,
+          summaryNeedsTitle: false,
+          senderThreadId: envelope.senderThreadId ?? item.senderThreadId ?? null,
+          senderLinkedInText: false,
+          mentionedThreadIds: [],
+          linkedSender,
+          senderTitle:
+            readableCommsTitle(envelope.senderTitle) ?? readableCommsTitle(linkedSender?.title),
+          batchSummary: null,
+        };
   return {
     kind: envelope.origin === "inter_thread" ? "peer" : "system",
     messageId: item.messageId,
     runId: item.runId,
     createdAt: DateTime.formatIso(item.startedAt ?? item.updatedAt),
     text,
-    summary: summarizeCommsText(text),
+    summary:
+      source.batchSummary ??
+      (source.hasChildResults ? summarizeCommsText(text) : summarizeLegacyCommsText(text)),
+    summaryNeedsTitle: source.summaryNeedsTitle,
+    hasChildResults: source.hasChildResults,
+    isBatchEvent: source.isBatchEvent,
     isSteer,
-    ...(envelope.origin === "system_event"
-      ? systemSource(envelope, item.text, current)
-      : {
-          senderThreadId: envelope.senderThreadId ?? item.senderThreadId ?? null,
-          mentionedThreadIds: [],
-          linkedSender,
-          senderTitle:
-            readableCommsTitle(envelope.senderTitle) ?? readableCommsTitle(linkedSender?.title),
-        }),
+    senderThreadId: source.senderThreadId,
+    senderLinkedInText: source.senderLinkedInText,
+    mentionedThreadIds: source.mentionedThreadIds,
+    linkedSender: source.linkedSender,
+    senderTitle: source.senderTitle,
     isRunning: activeStatus(item.status),
     workCount: 0,
     workSteps: [],

@@ -10,6 +10,7 @@ import {
   type MarkdownEdit,
 } from "./markdownEdits.ts";
 import { remarkKeepWindowsProsePaths } from "./markdownWindowsPaths.ts";
+import { parseThreadLinkHref } from "./threadLinks.ts";
 
 /**
  * What a text of an agent can show on a card. An agent can read a page of a stranger before it
@@ -45,9 +46,16 @@ function parse(markdown: string): Root {
  */
 export type AgentLinks = "active" | "address";
 
-/** Only a web, mail or phone link opens from a text of an agent. */
-export function opensFromAgentText(url: string): boolean {
-  return /^(?:https?|mailto|tel):/i.test(url);
+export interface AgentMarkdownOptions {
+  readonly threadLinks?: boolean;
+}
+
+/** Only a web, mail or phone link opens from a text of an agent, plus thread links when opted in. */
+export function opensFromAgentText(url: string, options?: AgentMarkdownOptions): boolean {
+  return (
+    /^(?:https?|mailto|tel):/i.test(url) ||
+    (options?.threadLinks === true && parseThreadLinkHref(url) !== null)
+  );
 }
 
 const LINE_END = /\r\n|\r|\n/;
@@ -67,8 +75,13 @@ function literalText(value: string, source: string, quotes: number): string {
 }
 
 /** What stands around the label of a link. */
-function linkSigns(label: string, url: string, links: AgentLinks): [before: string, after: string] {
-  if (!opensFromAgentText(url)) return ["", ""];
+function linkSigns(
+  label: string,
+  url: string,
+  links: AgentLinks,
+  options?: AgentMarkdownOptions,
+): [before: string, after: string] {
+  if (!opensFromAgentText(url, links === "active" ? options : undefined)) return ["", ""];
   if (links === "active") return ["[", `](${markdownDestination(url.replace(/!(?=\[)/g, "%21"))})`];
   const isAddress = [label, `http://${label}`, `mailto:${label}`].includes(url);
   return ["", isAddress ? "" : literalMarkdown(` (${url})`)];
@@ -100,7 +113,11 @@ function linkDefinitions(node: MarkdownNode, found = new Map<string, string>()) 
   return found;
 }
 
-function withoutEmbeds(markdown: string, links: AgentLinks): string {
+function withoutEmbeds(
+  markdown: string,
+  links: AgentLinks,
+  options?: AgentMarkdownOptions,
+): string {
   const [, source] = splitLeadingBom(markdown);
   const root = parse(markdown);
   const definitions = linkDefinitions(root);
@@ -132,7 +149,7 @@ function withoutEmbeds(markdown: string, links: AgentLinks): string {
     const last = node.children.at(-1)?.position?.end.offset ?? end;
     const signs =
       isLink && !inLink
-        ? linkSigns(wordsOf(node), url, links)
+        ? linkSigns(wordsOf(node), url, links, options)
         : isLink
           ? ["", ""]
           : keepsItsSigns(node, source)
@@ -143,7 +160,7 @@ function withoutEmbeds(markdown: string, links: AgentLinks): string {
     node.children.forEach((child, index) => {
       visit(
         child,
-        inLink || (isLink && opensFromAgentText(url)),
+        inLink || (isLink && opensFromAgentText(url, links === "active" ? options : undefined)),
         holdsBlocks,
         node.type === "blockquote" ? quotes + 1 : quotes,
       );
@@ -159,10 +176,10 @@ function withoutEmbeds(markdown: string, links: AgentLinks): string {
   return applyMarkdownEdits(markdown, edits);
 }
 
-const isSafe = (node: MarkdownNode, links: AgentLinks): boolean =>
+const isSafe = (node: MarkdownNode, links: AgentLinks, options?: AgentMarkdownOptions): boolean =>
   !["image", "imageReference", "html"].includes(node.type) &&
-  (node.type !== "link" || (links === "active" && opensFromAgentText(node.url))) &&
-  (!("children" in node) || node.children.every((child) => isSafe(child, links)));
+  (node.type !== "link" || (links === "active" && opensFromAgentText(node.url, options))) &&
+  (!("children" in node) || node.children.every((child) => isSafe(child, links, options)));
 
 // A parse takes some milliseconds on a phone. Bold words, code and web links need no edit.
 const MAY_NEED_EDITS = /<[!/?a-z]|!\[|\]\((?!https?:\/\/)|\]:|__|\w[*~]+\w|[/,|({]\*/i;
@@ -195,7 +212,11 @@ const plainWords = (markdown: string) => trimmedLines(markdown).map(literalMarkd
  * result proves it. A text without that proof shows as plain words, and so does a text that could
  * stop the parser or the view.
  */
-export function markdownWithoutEmbeds(markdown: string, links: AgentLinks = "active"): string {
+export function markdownWithoutEmbeds(
+  markdown: string,
+  links: AgentLinks = "active",
+  options?: AgentMarkdownOptions,
+): string {
   if (opensManyBlocks(markdown)) return plainWords(markdown);
   const mayHoldLink = links === "address" && /[[<@]|:\/\/|www\./i.test(markdown);
   const mayNeedEdits = mayHoldLink || MAY_NEED_EDITS.test(markdown);
@@ -203,8 +224,8 @@ export function markdownWithoutEmbeds(markdown: string, links: AgentLinks = "act
   try {
     if (isDeep(parse(markdown))) return plainWords(markdown);
     if (!mayNeedEdits) return markdown;
-    const result = withoutEmbeds(markdown, links);
-    return isSafe(parse(result), links) ? result : plainWords(markdown);
+    const result = withoutEmbeds(markdown, links, options);
+    return isSafe(parse(result), links, options) ? result : plainWords(markdown);
   } catch {
     return plainWords(markdown);
   }
