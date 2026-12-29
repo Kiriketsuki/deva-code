@@ -157,6 +157,8 @@ const SETTINGS_SEARCH_TERMS = {
     msg({ context: "settings search keyword" })`judge`,
   ],
   SettingsProjectOverview: [
+    msg({ context: "settings search keyword" })`project actions`,
+    msg({ context: "settings search keyword" })`scripts`,
     msg({ context: "settings search keyword" })`project`,
     msg({ context: "settings search keyword" })`overview`,
     msg({ context: "settings search keyword" })`checkouts`,
