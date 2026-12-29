@@ -38,6 +38,7 @@ import * as TestClock from "effect/testing/TestClock";
 import * as Tracer from "effect/Tracer";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Statement from "effect/sql/Statement";
+import { addCompression } from "@deva/shared/nodeSqliteClient";
 import * as Quiescence from "@deva/shared/Quiescence";
 import { checkpointWorkspace } from "@deva/provider-testing/replayWorkspace";
 import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
@@ -51,6 +52,7 @@ import * as DelegatedTaskQuestionReactor from "./DelegatedTaskQuestionReactor.ts
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
 import * as Orchestrator from "./Orchestrator.ts";
+import * as ProjectionMaintenance from "./ProjectionMaintenance.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
@@ -1736,6 +1738,191 @@ it.effect(
     }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect("a request stays answerable if it gets the rowid of an item that a pass selected", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
+    const sql = yield* SqlClient.SqlClient;
+    const asking = ThreadId.make("thread:compress-asking");
+    const deleted = ThreadId.make("thread:compress-deleted");
+    const now = yield* DateTime.now;
+    for (const threadId of [asking, deleted]) {
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make(`create:${threadId}`),
+        threadId,
+        projectId: ProjectId.make("project:compress"),
+        title: "Compress",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "web",
+      });
+    }
+    const base = {
+      runId: null,
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      title: null,
+    };
+    // 25 items fill the first page. The second page holds only the item of the deleted thread.
+    for (let ordinal = 1; ordinal <= 26; ordinal++) {
+      const threadId = ordinal === 26 ? deleted : asking;
+      yield* projections.apply({
+        id: EventId.make(`event:compress:${ordinal}`),
+        type: "turn-item.updated",
+        threadId,
+        occurredAt: now,
+        payload: {
+          ...base,
+          id: TurnItemId.make(`item:compress:${ordinal}`),
+          threadId,
+          nodeId: null,
+          ordinal,
+          status: "completed",
+          startedAt: now,
+          completedAt: now,
+          updatedAt: now,
+          type: "reasoning",
+          text: "x".repeat(9_000),
+          streaming: false,
+        },
+      });
+    }
+    const newest = sql<{ readonly id: number; readonly itemId: string }>`
+      SELECT rowid AS id, turn_item_id AS "itemId" FROM orchestration_v2_projection_turn_items
+      ORDER BY rowid DESC LIMIT 1
+    `.pipe(Effect.map((rows) => rows[0]!));
+    const selected = yield* newest;
+    assert.equal(selected.itemId, "item:compress:26");
+    yield* TestClock.adjust("1 day");
+
+    const requestId = RuntimeRequestId.make("request:compress");
+    const nodeId = NodeId.make("node:compress");
+    const sessionId = ProviderSessionId.make("session:compress");
+    const askInTheRest = Effect.gen(function* () {
+      yield* orchestrator.dispatch({
+        type: "thread.delete",
+        commandId: CommandId.make("delete:compress"),
+        threadId: deleted,
+      });
+      // No effect worker runs here, and the purge waits for the thread's other effects.
+      yield* sql`
+        UPDATE orchestration_v2_effect_outbox SET status = 'succeeded' WHERE thread_id = ${deleted}
+      `;
+      assert.isAbove(yield* maintenance.purgeDeletedThread(deleted), 0);
+      const at = yield* DateTime.now;
+      const event = { threadId: asking, occurredAt: at };
+      yield* projections.apply({
+        ...event,
+        id: EventId.make("event:compress:session"),
+        type: "provider-session.attached",
+        payload: {
+          id: sessionId,
+          driver: adapter.driver,
+          providerInstanceId: instanceId,
+          status: "ready",
+          cwd: "/repo",
+          model: modelSelection.model,
+          capabilities: CodexProviderCapabilities,
+          createdAt: at,
+          updatedAt: at,
+          lastError: null,
+        },
+      });
+      yield* projections.apply({
+        ...event,
+        id: EventId.make("event:compress:request"),
+        type: "runtime-request.updated",
+        payload: {
+          id: requestId,
+          nodeId,
+          providerTurnId: null,
+          nativeRequestRef: null,
+          kind: "user_input",
+          status: "pending",
+          responseCapability: { type: "live", providerSessionId: sessionId },
+          createdAt: at,
+          resolvedAt: null,
+        },
+      });
+      yield* projections.apply({
+        ...event,
+        id: EventId.make("event:compress:node"),
+        type: "node.updated",
+        payload: {
+          id: nodeId,
+          threadId: asking,
+          runId: null,
+          parentNodeId: null,
+          rootNodeId: nodeId,
+          kind: "user_input_request",
+          status: "waiting",
+          countsForRun: false,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          runtimeRequestId: requestId,
+          checkpointScopeId: null,
+          startedAt: at,
+          completedAt: null,
+        },
+      });
+      yield* projections.apply({
+        ...event,
+        id: EventId.make("event:compress:question"),
+        type: "turn-item.updated",
+        payload: {
+          ...base,
+          id: TurnItemId.make("item:compress:question"),
+          threadId: asking,
+          nodeId,
+          ordinal: 100,
+          status: "waiting",
+          startedAt: at,
+          completedAt: null,
+          updatedAt: at,
+          type: "user_input_request",
+          requestId,
+          questions: [{ id: "color", header: "Color", question: "Which color?", options: [] }],
+        },
+      });
+      assert.deepEqual(yield* newest, { id: selected.id, itemId: "item:compress:question" });
+    });
+    // The pass rests once after its scan and once after each page.
+    let rests = 0;
+    const count = yield* maintenance.compressTurnItems(
+      Effect.suspend(() => (++rests === 2 ? Effect.orDie(askInTheRest) : Effect.void)),
+    );
+    const pending = yield* projections.getRuntimeResponseContext(asking, requestId);
+    assert.equal(pending.item?.id, "item:compress:question");
+    yield* orchestrator.dispatch({
+      type: "runtime-request.respond",
+      commandId: CommandId.make("respond:compress"),
+      threadId: asking,
+      requestId,
+      answers: { color: "Blue" },
+    });
+    const { request, item } = yield* projections.getRuntimeResponseContext(asking, requestId);
+    assert.equal(request?.status, "resolved");
+    assert.equal(item?.status, "completed");
+    assert.deepEqual(item?.type === "user_input_request" && item.questionAnswer?.answers, {
+      color: "Blue",
+    });
+    assert.equal(count, 25);
+  }).pipe(
+    Effect.provide(
+      Layer.merge(layerTest, ProjectionMaintenance.layer.pipe(Layer.provide(layerDatabase))),
+    ),
+  ),
+);
+
 it.effect("implements a proposed plan that the command projection leaves out", () =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -3019,6 +3206,7 @@ it.effect("records a new thread and delegates work without reading the parent's 
     // the task and its wake, which walk one index.
     const copyPath = "file:/delegated-task-reads?vfs=memdb";
     using copy = new NodeSqlite.DatabaseSync(copyPath);
+    addCompression(copy);
     yield* sql`VACUUM INTO ${copyPath}`;
     const reads = statements.filter(
       ([query]) => /^\s*(SELECT|WITH)\b/.test(query) && !query.includes("COUNT(*)"),

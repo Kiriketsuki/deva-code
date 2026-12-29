@@ -14,6 +14,12 @@ import {
   EVENT_LOG_PRUNED_THROUGH,
 } from "../persistence/OrchestrationEventStore.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import {
+  compressibleTypes,
+  compressTurnItem,
+  compressTurnItemTexts,
+  isCompressible,
+} from "./turnItemPayload.ts";
 
 export class ProjectionMaintenanceError extends Schema.TaggedError<ProjectionMaintenanceError>()(
   "ProjectionMaintenanceError",
@@ -47,6 +53,13 @@ export interface ProjectionMaintenanceV2Shape {
   readonly purgeDeletedThread: (
     threadId: ThreadId,
   ) => Effect.Effect<number, ProjectionMaintenanceError>;
+  /**
+   * Compresses the stored text of large tool items that finished and did not change for a day.
+   * Continues where the last pass stopped. Returns the number of compressed items.
+   */
+  readonly compressTurnItems: (
+    betweenPages?: Effect.Effect<void>,
+  ) => Effect.Effect<number, ProjectionMaintenanceError>;
 }
 
 export class ProjectionMaintenanceV2 extends Context.Service<
@@ -66,6 +79,14 @@ const PURGE_BATCH_SIZE = 50;
 // Only the v2 migration made legacy receipts, so every later receipt has a higher rowid. This
 // holds the newest legacy thread receipt a pass left, and later passes read no further.
 const LEGACY_RECEIPTS_THROUGH = "legacy-receipts-through";
+// Every item up to this rowid was compressed or stays as it is. VACUUM can change rowids, so
+// `deva doctor` removes the mark.
+export const TURN_ITEMS_COMPRESSED_THROUGH = "turn-items-compressed-through";
+const COMPRESS_AFTER = Duration.days(1);
+const COMPRESS_SCAN_ROWS = 500;
+// Bounds how long one page holds the writer. A larger item has a page of its own.
+const COMPRESS_PAGE_ROWS = 25;
+const COMPRESS_PAGE_BYTES = 256 * 1024;
 // Titles default to the first message, so a tombstone cannot keep the real one.
 export const DELETED_THREAD_TITLE = "Deleted thread";
 
@@ -925,6 +946,87 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
       ),
     );
 
-    return ProjectionMaintenanceV2.of({ pruneEventStore, purgeDeletedThread });
+    const compressPage = Effect.fnUntraced(function* (
+      due: Parameters<typeof compressTurnItemTexts>[1],
+      unchangedSince: string,
+    ) {
+      const items = yield* compressTurnItemTexts(sql, due, unchangedSince).pipe(
+        NodeSqliteClient.readOnly,
+      );
+      if (items.length === 0) return 0;
+      const changed = yield* sql.withTransaction(
+        Effect.forEach(items, (item) => compressTurnItem(sql, item.id, item.blob)),
+      );
+      return changed.flat().length;
+    });
+
+    const compressTurnItems = Effect.fn("ProjectionMaintenance.compressTurnItems")(
+      function* (betweenPages: Effect.Effect<void> = Effect.void) {
+        const recentAfter = DateTime.formatIso(
+          DateTime.subtractDuration(yield* DateTime.now, COMPRESS_AFTER),
+        );
+        const [bounds] = yield* sql<{ readonly through: number; readonly head: number }>`
+          SELECT
+            COALESCE((
+              SELECT last_sequence FROM orchestration_v2_projection_metadata
+              WHERE projection_name = ${TURN_ITEMS_COMPRESSED_THROUGH}
+            ), 0) AS through,
+            COALESCE((SELECT MAX(rowid) FROM orchestration_v2_projection_turn_items), 0) AS head
+        `.pipe(NodeSqliteClient.readOnly);
+        const head = bounds?.head ?? 0;
+        let compressed = 0;
+        let cursor = bounds?.through ?? 0;
+        // The mark stops before the first recent item, so the next pass looks at that one again.
+        let markMoves = true;
+        while (cursor < head) {
+          // Reads no text: SQLite takes the length of a value from the row's header.
+          const rows = yield* sql<{
+            readonly id: number;
+            readonly itemId: string;
+            readonly bytes: number;
+            readonly recent: number;
+            readonly due: number;
+          }>`
+            SELECT rowid AS id, turn_item_id AS "itemId", octet_length(payload_json) AS bytes,
+              type IN ${compressibleTypes(sql)} AND updated_at > ${recentAfter} AS recent,
+              ${isCompressible(sql, recentAfter, "item")} AS due
+            FROM orchestration_v2_projection_turn_items AS item
+            WHERE rowid > ${cursor} AND rowid <= ${head}
+            ORDER BY rowid
+            LIMIT ${COMPRESS_SCAN_ROWS}
+          `.pipe(NodeSqliteClient.readOnly);
+          yield* betweenPages;
+          const due = rows.filter((row) => row.due === 1);
+          for (let start = 0; start < due.length;) {
+            let end = start + 1;
+            let bytes = due[start]!.bytes;
+            while (end < due.length && end - start < COMPRESS_PAGE_ROWS) {
+              bytes += due[end]!.bytes;
+              if (bytes > COMPRESS_PAGE_BYTES) break;
+              end += 1;
+            }
+            compressed += yield* compressPage(due.slice(start, end), recentAfter);
+            start = end;
+            yield* betweenPages;
+          }
+          cursor = rows.at(-1)?.id ?? head;
+          if (markMoves) {
+            const recent = rows.find((row) => row.recent === 1);
+            markMoves = recent === undefined;
+            yield* writeMetadata(
+              TURN_ITEMS_COMPRESSED_THROUGH,
+              recent === undefined ? cursor : recent.id - 1,
+              yield* DateTime.now,
+            );
+          }
+        }
+        return compressed;
+      },
+      Effect.mapError(
+        (cause) => new ProjectionMaintenanceError({ operation: "compress turn items", cause }),
+      ),
+    );
+
+    return ProjectionMaintenanceV2.of({ pruneEventStore, purgeDeletedThread, compressTurnItems });
   }),
 );
