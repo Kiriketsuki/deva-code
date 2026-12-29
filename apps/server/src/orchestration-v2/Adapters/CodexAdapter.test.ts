@@ -979,6 +979,216 @@ describe("CodexAdapter session lifecycle & initialize", () => {
         assert.isTrue(Option.isSome(settled) && failedOnDeadline(settled.value));
       }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
+
+  /** A turn of the default thread writes one message each minute while other requests wait. */
+  const openWithWorkingThread = Effect.fn("CodexAdapter.test.openWithWorkingThread")(function* (
+    scenario: string,
+    client: FakeCodexClientOptions,
+    options: { readonly backgroundCompaction?: Effect.Effect<boolean> } = {},
+  ) {
+    const opened = yield* openCodexHarness({
+      scenario,
+      ...options,
+      client: {
+        ...client,
+        onTurnStart: (turn) =>
+          turn.prompt === "Work."
+            ? Effect.void
+            : turn.controller.emitTextTurn({ ...turn, text: turn.prompt }),
+      },
+    });
+    const { harness, thread, controller, nativeThreadId } = opened;
+    const other = yield* harness.ensureThread({ threadId: ThreadId.make(`${scenario}-other`) });
+    const working = yield* thread.startTurn("Work.");
+    const turnId = (yield* working.awaitStarted()).nativeTurnRef!.nativeId!;
+    return {
+      ...opened,
+      other,
+      workFor: Effect.fn("CodexAdapter.test.workFor")(function* (minutes: number) {
+        for (let minute = 1; minute <= minutes; minute += 1) {
+          yield* TestClock.adjust("1 minute");
+          yield* controller.emitAgentText({
+            threadId: nativeThreadId(),
+            turnId,
+            text: `minute ${minute}`,
+          });
+        }
+      }),
+      finishWork: controller.completeTurn({ threadId: nativeThreadId(), turnId }).pipe(
+        Effect.andThen(working.awaitTerminal()),
+        Effect.map((terminal) => terminal.status),
+      ),
+    };
+  });
+
+  // regression: #541 one late answer ended the running turns of every Codex thread
+  it.effect.each(["thread/start", "thread/resume"] as const)(
+    "keeps the turns of other threads when %s answers late or never",
+    (lateMethod) =>
+      Effect.gen(function* () {
+        const sent = yield* Queue.unbounded<void>();
+        const answer = yield* Deferred.make<void>();
+        let hold: Effect.Effect<void> | undefined;
+        const opened = yield* openWithWorkingThread(`late-${lateMethod}`, {
+          onRequest: (method, _params, _ctrl, fallback) =>
+            method === lateMethod && hold !== undefined
+              ? Queue.offer(sent, undefined).pipe(Effect.andThen(hold), Effect.andThen(fallback()))
+              : fallback(),
+        });
+        const { harness, other, workFor, finishWork, controller, hasPendingBackgroundWork } =
+          opened;
+        const load = (name: string) =>
+          lateMethod === "thread/start"
+            ? harness.ensureThread({ threadId: ThreadId.make(name) }).pipe(Effect.asVoid)
+            : other.resume().pipe(Effect.asVoid);
+
+        hold = Deferred.await(answer);
+        const late = yield* load("late").pipe(
+          Effect.exit,
+          Effect.forkChild({ startImmediately: true }),
+        );
+        yield* Queue.take(sent);
+        yield* workFor(3);
+        yield* Deferred.succeed(answer, undefined);
+        assert.isTrue(Exit.isSuccess(yield* Fiber.join(late)));
+        assert.isFalse(yield* hasPendingBackgroundWork);
+
+        hold = Effect.never;
+        const requestsBefore = controller
+          .requests()
+          .filter(({ method }) => method === lateMethod).length;
+        const never = yield* load("never").pipe(
+          Effect.exit,
+          Effect.forkChild({ startImmediately: true }),
+        );
+        yield* Queue.take(sent);
+        assert.isTrue(yield* hasPendingBackgroundWork, "an idle release must not cut the wait");
+        yield* workFor(10);
+        const failed = yield* Fiber.join(never);
+        assert.isTrue(failedOnDeadline(failed));
+        assert.include(
+          Exit.isFailure(failed) ? Cause.pretty(failed.cause) : "",
+          `did not answer ${lateMethod} within 10 minutes. It still works for other threads.`,
+        );
+        hold = undefined;
+        yield* load("after");
+        assert.lengthOf(
+          controller.requests().filter(({ method }) => method === lateMethod),
+          requestsBefore + 2,
+        );
+        assert.equal(yield* finishWork, "completed");
+      }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("retires a shared app-server two minutes after its last message", () =>
+    Effect.gen(function* () {
+      const sent = yield* Deferred.make<void>();
+      const { harness, workFor } = yield* openWithWorkingThread("silent-later", {
+        onRequest: (method, params, _ctrl, fallback) =>
+          method === "thread/start" && threadEnvOf(params) === "thread-unanswered"
+            ? Deferred.succeed(sent, undefined).pipe(Effect.andThen(Effect.never))
+            : fallback(),
+      });
+      const ensured = yield* harness
+        .ensureThread({ threadId: ThreadId.make("thread-unanswered") })
+        .pipe(Effect.exit, Effect.forkChild({ startImmediately: true }));
+      yield* Deferred.await(sent);
+      yield* workFor(3);
+      yield* TestClock.adjust("119 seconds");
+      assert.isUndefined(ensured.pollUnsafe());
+      yield* TestClock.adjust("1 second");
+      assert.isTrue(failedOnDeadline(yield* Fiber.join(ensured)));
+      assert.isTrue(Exit.isFailure(yield* harness.awaitStreamExit()));
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
+  // regression: #541 a late turn/start must run its prompt one time and never outlive its run
+  it.effect("waits for a late turn/start and retires the app-server when no answer comes", () =>
+    Effect.gen(function* () {
+      const sent = yield* Queue.unbounded<void>();
+      const answer = yield* Deferred.make<void>();
+      const { harness, other, controller, workFor } = yield* openWithWorkingThread(
+        "late-turn-start",
+        {
+          onRequest: (method, params, _ctrl, fallback) => {
+            if (method !== "turn/start") return fallback();
+            const hold = encodeUnknownJson(params).includes("Late.")
+              ? Deferred.await(answer)
+              : encodeUnknownJson(params).includes("Never.")
+                ? Effect.never
+                : undefined;
+            return hold === undefined
+              ? fallback()
+              : Queue.offer(sent, undefined).pipe(Effect.andThen(hold), Effect.andThen(fallback()));
+          },
+        },
+      );
+      const late = yield* other
+        .startTurn("Late.")
+        .pipe(Effect.forkChild({ startImmediately: true }));
+      yield* Queue.take(sent);
+      yield* workFor(3);
+      yield* Deferred.succeed(answer, undefined);
+      const turn = yield* Fiber.join(late);
+      assert.equal((yield* turn.awaitTerminal()).status, "completed");
+      assert.lengthOf(
+        controller
+          .requests()
+          .filter(
+            ({ method, params }) =>
+              method === "turn/start" && encodeUnknownJson(params).includes("Late."),
+          ),
+        1,
+      );
+
+      const never = yield* other
+        .startTurn("Never.")
+        .pipe(Effect.exit, Effect.forkChild({ startImmediately: true }));
+      yield* Queue.take(sent);
+      yield* workFor(9);
+      assert.isUndefined(never.pollUnsafe());
+      yield* workFor(1);
+      const failed = yield* Fiber.join(never);
+      assert.isTrue(failedOnDeadline(failed));
+      const reason = Exit.isFailure(failed) ? Cause.pretty(failed.cause) : "";
+      assert.include(reason, "did not answer turn/start within 10 minutes.");
+      assert.notInclude(reason, "still works for other threads");
+      assert.isTrue(Exit.isFailure(yield* harness.awaitStreamExit()));
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("reloads a thread again after its reload got no answer", () =>
+    Effect.gen(function* () {
+      const backgroundCompaction = yield* Ref.make(false);
+      const sent = yield* Deferred.make<void>();
+      let resumes = 0;
+      const { other, controller, workFor } = yield* openWithWorkingThread(
+        "reload-unanswered",
+        {
+          onRequest: (method, _params, _ctrl, fallback) =>
+            method === "thread/resume" && ++resumes === 1
+              ? Deferred.succeed(sent, undefined).pipe(Effect.andThen(Effect.never))
+              : fallback(),
+        },
+        { backgroundCompaction: Ref.get(backgroundCompaction) },
+      );
+      yield* Ref.set(backgroundCompaction, true);
+      const starting = yield* other
+        .startTurn("First.")
+        .pipe(Effect.exit, Effect.forkChild({ startImmediately: true }));
+      yield* Deferred.await(sent);
+      yield* workFor(10);
+      assert.isTrue(failedOnDeadline(yield* Fiber.join(starting)));
+      assert.equal((yield* other.turn("Next.")).terminal.status, "completed");
+      assert.deepEqual(
+        controller
+          .requests()
+          .map(({ method }) => method)
+          .filter((method) => method === "thread/resume" || method === "turn/start"),
+        ["turn/start", "thread/resume", "thread/resume", "turn/start"],
+      );
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
 });
 
 describe("CodexAdapter model, approvals, MCP & steering", () => {

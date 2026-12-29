@@ -1,6 +1,7 @@
 import * as CodexClient from "effect-codex-app-server/client";
 import * as CodexError from "effect-codex-app-server/errors";
 import * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FiberSet from "effect/FiberSet";
@@ -201,6 +202,10 @@ export const makeFakeCodexClient = Effect.fn("CodexFakeClient.make")(function* (
   let threadCounter = 0;
   let turnCounter = 0;
   let itemCounter = 0;
+  let lastMessageAt = yield* Clock.currentTimeMillis;
+  const markMessage = Effect.map(Clock.currentTimeMillis, (now) => {
+    lastMessageAt = now;
+  });
   let lastTurn: { readonly threadId: string; readonly turnId: string } | undefined;
 
   const controller: FakeCodexClientController = {
@@ -208,6 +213,7 @@ export const makeFakeCodexClient = Effect.fn("CodexFakeClient.make")(function* (
       method: string,
       params: unknown,
     ) {
+      yield* markMessage;
       const handler = notificationHandlers.get(method);
       if (handler !== undefined) {
         return yield* handler(params);
@@ -220,6 +226,7 @@ export const makeFakeCodexClient = Effect.fn("CodexFakeClient.make")(function* (
       method: string,
       params: unknown,
     ) {
+      yield* markMessage;
       const handler = requestHandlers.get(method);
       if (handler !== undefined) {
         return yield* handler(params);
@@ -589,9 +596,13 @@ export const makeFakeCodexClient = Effect.fn("CodexFakeClient.make")(function* (
     Effect.suspend(() => {
       recordedRequests.push({ method, params });
       const fallback = () => defaultHandleRequest(method, params);
-      return options.onRequest
+      const answer = options.onRequest
         ? options.onRequest(method, params, controller, fallback)
         : fallback();
+      return answer.pipe(
+        Effect.tap(() => markMessage),
+        Effect.tapError(() => markMessage),
+      );
     });
 
   const dispatchNotify = (
@@ -613,6 +624,7 @@ export const makeFakeCodexClient = Effect.fn("CodexFakeClient.make")(function* (
       respondError: () => Effect.void,
     },
     awaitTermination: Deferred.await(termination),
+    lastMessageAt: Effect.sync(() => lastMessageAt),
     request: ((method, payload) =>
       dispatchRequest(method, payload)) as CodexClient.CodexAppServerClient["Service"]["request"],
     notify: (method, payload) => dispatchNotify(method, payload),

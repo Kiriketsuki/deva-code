@@ -1,4 +1,5 @@
 import * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -76,6 +77,8 @@ export interface CodexAppServerPatchedProtocol {
     requestId: string | number,
     error: CodexError.CodexAppServerRequestError,
   ) => Effect.Effect<void, CodexError.CodexAppServerError>;
+  /** When the process last sent an event, a request or an answer, in epoch milliseconds. */
+  readonly lastMessageAt: Effect.Effect<number>;
 }
 
 interface CodexAppServerPendingRequest {
@@ -176,6 +179,7 @@ export const makeCodexAppServerPatchedProtocol = Effect.fn("makeCodexAppServerPa
     const remainder: Array<string> = [];
     let remainderBytes = 0;
     let consecutiveStrayLines = 0;
+    let lastMessageAt = yield* Clock.currentTimeMillis;
     const terminationHandled = yield* Ref.make(false);
     const terminationFailure = yield* Ref.make(Option.none<CodexError.CodexAppServerError>());
     const terminationSignal = yield* Deferred.make<void>();
@@ -434,6 +438,7 @@ export const makeCodexAppServerPatchedProtocol = Effect.fn("makeCodexAppServerPa
         );
       }
       consecutiveStrayLines = 0;
+      lastMessageAt = yield* Clock.currentTimeMillis;
       if (isIncomingRequest(message)) return yield* handleRequest(message);
       if (isIncomingNotification(message)) return yield* handleNotification(message);
       return yield* handleResponse(message);
@@ -609,6 +614,7 @@ export const makeCodexAppServerPatchedProtocol = Effect.fn("makeCodexAppServerPa
       notify,
       respond,
       respondError,
+      lastMessageAt: Effect.sync(() => lastMessageAt),
     } satisfies CodexAppServerPatchedProtocol;
   },
 );

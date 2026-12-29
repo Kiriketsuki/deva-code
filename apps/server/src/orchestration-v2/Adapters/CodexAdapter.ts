@@ -115,9 +115,11 @@ import * as CodexClient from "effect-codex-app-server/client";
 import * as CodexErrors from "effect-codex-app-server/errors";
 import * as CodexSchema from "effect-codex-app-server/schema";
 import * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
 import * as Digest from "effect/crypto/Digest";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
@@ -630,15 +632,20 @@ function codexMcpToolOutput(
 
 // A hung MCP resource read must not hold run ingestion open.
 const MCP_APP_CAPTURE_TIMEOUT = "20 seconds";
-// Session setup and turn start requests answer promptly; silence this long means a wedged app-server.
+// All threads share one app-server. It is wedged when it sends nothing at all this long.
 const CODEX_APP_SERVER_REQUEST_DEADLINE = "2 minutes";
+// A live app-server can answer one request late. This limit fails only that request, except for
+// turn/start: its prompt could still run after its run failed, so the app-server ends with it.
+const CODEX_APP_SERVER_ANSWER_LIMIT = "10 minutes";
 
 class CodexAppServerUnresponsiveError extends Schema.TaggedError<CodexAppServerUnresponsiveError>()(
   "CodexAppServerUnresponsiveError",
-  { method: Schema.String },
+  { method: Schema.String, silent: Schema.Boolean, retires: Schema.Boolean },
 ) {
   override get message() {
-    return `Codex app-server did not answer ${this.method} within ${CODEX_APP_SERVER_REQUEST_DEADLINE}.`;
+    return this.silent
+      ? `Codex app-server did not answer ${this.method} and sent nothing for ${CODEX_APP_SERVER_REQUEST_DEADLINE}.`
+      : `Codex app-server did not answer ${this.method} within ${CODEX_APP_SERVER_ANSWER_LIMIT}.${this.retires ? "" : " It still works for other threads."}`;
   }
 }
 
@@ -2729,18 +2736,33 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           retired ? Effect.fail(new CodexAppServerRetiredError()) : Effect.void,
         );
         yield* client.awaitTermination.pipe(Effect.catch(retireAppServer), Effect.forkScoped);
+        const failUnanswered = Effect.fnUntraced(function* (method: string) {
+          const sentAt = yield* Clock.currentTimeMillis;
+          const giveUpAt = sentAt + Duration.toMillis(CODEX_APP_SERVER_ANSWER_LIMIT);
+          while (true) {
+            const now = yield* Clock.currentTimeMillis;
+            const silentAt =
+              Math.max(sentAt, yield* client.lastMessageAt) +
+              Duration.toMillis(CODEX_APP_SERVER_REQUEST_DEADLINE);
+            if (now >= silentAt || now >= giveUpAt) {
+              const silent = now >= silentAt;
+              const retires = silent || method === "turn/start";
+              const error = new CodexAppServerUnresponsiveError({ method, silent, retires });
+              if (retires) yield* retireAppServer(error);
+              return yield* error;
+            }
+            yield* Effect.sleep(Math.min(silentAt, giveUpAt) - now);
+          }
+        });
+        let waitingRequests = 0;
         // The outcome of an unanswered request is unknown, so it fails rather than retries.
         const withAppServerDeadline =
           (method: string) =>
           <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-            effect.pipe(
-              Effect.timeoutOrElse({
-                duration: CODEX_APP_SERVER_REQUEST_DEADLINE,
-                orElse: () => {
-                  const error = new CodexAppServerUnresponsiveError({ method });
-                  return retireAppServer(error).pipe(Effect.andThen(Effect.fail(error)));
-                },
-              }),
+            Effect.acquireUseRelease(
+              Effect.sync(() => (waitingRequests += 1)),
+              () => Effect.raceFirst(effect, failUnanswered(method)),
+              () => Effect.sync(() => (waitingRequests -= 1)),
             );
         // Read per thread: a workspace's project config can add its own servers.
         const readMcpServerNames = (cwd: string | null | undefined) =>
@@ -9269,7 +9291,13 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                   }),
                 },
                 toolsFingerprint,
-              ).pipe(withAppServerDeadline("thread/resume"));
+              ).pipe(
+                withAppServerDeadline("thread/resume"),
+                // The old pin makes the next turn reload again.
+                Effect.tapErrorTag("CodexAppServerUnresponsiveError", () =>
+                  Effect.sync(() => loadedConfig.set(threadId, pinned)),
+                ),
+              );
             }
             const kiokuMemoryContext =
               Option.isSome(providerHost) && providerHost.value.getKiokuMemoryContext !== undefined
@@ -9521,8 +9549,8 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                     recordNativeGoal(threadId, goal == null ? null : providerGoalFromCodex(goal));
                     return emitGoalUpdate(threadId);
                   }),
-                  // A report that arrived during a failed read is the answer. A read with no answer
-                  // retired the session, and that still fails.
+                  // A report that arrived during a failed read is the answer. A read that retired the
+                  // session still fails.
                   Effect.catchIf(
                     () => !retired && goalsByNativeThread.has(threadId),
                     () => Effect.void,
@@ -9906,7 +9934,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 return true;
               }
             }
-            if (undeliveredResults.size > 0) return true;
+            if (undeliveredResults.size > 0 || waitingRequests > 0) return true;
             // Start-Process can finish while its worker still belongs to the app-server's kill job.
             if (client.windowsShellThreads !== undefined) {
               const threads = yield* client.windowsShellThreads;
