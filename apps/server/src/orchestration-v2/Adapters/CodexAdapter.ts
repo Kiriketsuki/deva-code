@@ -152,6 +152,7 @@ import * as ServerSettings from "../../serverSettings.ts";
 import * as ProviderHost from "@deva/provider-core/server/ProviderHost";
 import { expandHomePath } from "@deva/provider-core/server/pathExpansion";
 import { codexAudioExtensions, isCodexAudio } from "../../provider/CodexAudio.ts";
+import { isUnreadableLogin } from "../../sourceControl/AgentSourceControlEnvironment.ts";
 import {
   buildCodexAdditionalContext,
   buildCodexConstitutionContext,
@@ -2055,6 +2056,10 @@ export function codexThreadRuntimeParams(input: {
   };
 }
 
+/** The part of the policy that only a load gives Codex. It holds a digest and no secret. */
+const codexLoadPolicyKey = (policy: ProviderAdapter.ProviderAdapterRuntimePolicy | undefined) =>
+  `${policy?.governanceReadOnly === true}:${ProviderAdapter.runtimePolicyEnvironmentKey(policy)}`;
+
 /** The user's MCP servers as `mcp_servers.<name>` keys, which leave other servers alone. */
 function codexUserMcpServers(
   servers: ReadonlyArray<ResolvedMcpServer>,
@@ -2904,6 +2909,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             hasT3Mcp: boolean;
             disableNativeProviderMemory: boolean;
             toolsFingerprint: string;
+            policyKey: string;
           }
         >();
         // Codex answers thread/archive for an archived thread with "no rollout found".
@@ -2915,16 +2921,18 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           hasT3Mcp: boolean,
           disableNativeProviderMemory: boolean,
           toolsFingerprint: string,
+          runtimePolicy: ProviderAdapter.ProviderAdapterRuntimePolicy | undefined,
         ) => {
           const previous = loadedConfig.get(id);
           loadedConfig.set(id, {
             servers: new Set([...(previous?.servers ?? []), ...names.all]),
-            // An in-place resume cannot change async compaction.
+            // An in-place resume cannot change async compaction or the policy.
             asyncCompaction: previous?.asyncCompaction ?? asyncCompaction,
             hasT3Mcp: previous?.hasT3Mcp ?? hasT3Mcp,
             disableNativeProviderMemory:
               previous?.disableNativeProviderMemory ?? disableNativeProviderMemory,
             toolsFingerprint,
+            policyKey: previous?.policyKey ?? codexLoadPolicyKey(runtimePolicy),
           });
         };
         /** Codex acceptForSession covers only the exact command or patch, not future commands. */
@@ -9128,6 +9136,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           mcpServerNames: CodexMcpServerNames,
           params: Record<string, unknown> & ReturnType<typeof codexThreadRuntimeParams>,
           toolsFingerprint: string,
+          runtimePolicy?: ProviderAdapter.ProviderAdapterRuntimePolicy,
         ) {
           const resume = client.raw.request("thread/resume", { threadId, ...params });
           return yield* resume.pipe(
@@ -9161,6 +9170,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                   Object.hasOwn(params.config, `mcp_servers.${CODEX_T3_MCP_SERVER}`),
                   params.config["features.memories"] === false,
                   toolsFingerprint,
+                  runtimePolicy,
                 );
               }),
             ),
@@ -9257,22 +9267,33 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             const pinned = loadedConfig.get(threadId);
             const asyncCompaction = yield* asyncCompactionSetting;
             const disableNativeProviderMemory = yield* disableNativeProviderMemoryEnabled;
+            const policyChanged =
+              pinned !== undefined &&
+              !isUnreadableLogin(turnInput.runtimePolicy.environment) &&
+              pinned.policyKey !== codexLoadPolicyKey(turnInput.runtimePolicy);
+            if (policyChanged && mcpServerNames === undefined)
+              return yield* toProtocolError(
+                "Codex could not read its config, so the changed login or role is not loaded. Send the message again.",
+              );
             // Reloading without the server list would lose the user's disabled MCP overrides.
             if (
               pinned !== undefined &&
               mcpServerNames !== undefined &&
-              (pinned.asyncCompaction !== asyncCompaction ||
+              (policyChanged ||
+                pinned.asyncCompaction !== asyncCompaction ||
                 pinned.disableNativeProviderMemory !== disableNativeProviderMemory ||
                 pinned.toolsFingerprint !== toolsFingerprint ||
                 [...pinned.servers].some((name) => !mcpServerNames.all.includes(name)))
             ) {
-              // Only a fresh load drops the removed server's override, updates template/tools
-              // overrides, or changes async compaction. Resume with the thread's saved model and cwd.
+              // Only a fresh load takes new config. Like resumeThread, it needs the policy of the
+              // thread: turn/start carries neither the workspace variables nor the read-only limits.
               const discoveredSkillNames = yield* readSkillNames(
                 turnInput.runtimePolicy.cwd,
                 mcpSession,
               );
-              yield* unsubscribeNativeThread(threadId);
+              yield* unsubscribeNativeThread(threadId).pipe(
+                withAppServerDeadline("thread/unsubscribe"),
+              );
               loadedConfig.delete(threadId);
               yield* resumeNativeThread(
                 threadId,
@@ -9287,15 +9308,17 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                     mcpSession,
                     mcpServerNames,
                     discoveredSkillNames,
+                    runtimePolicy: turnInput.runtimePolicy,
                     reasoningEffort: codexReasoningEffort(models, turnInput.modelSelection),
                   }),
                 },
                 toolsFingerprint,
+                turnInput.runtimePolicy,
               ).pipe(
                 withAppServerDeadline("thread/resume"),
-                // The old pin makes the next turn reload again.
+                // Codex can still take this load, so no policy matches and the next turn reloads.
                 Effect.tapErrorTag("CodexAppServerUnresponsiveError", () =>
-                  Effect.sync(() => loadedConfig.set(threadId, pinned)),
+                  Effect.sync(() => loadedConfig.set(threadId, { ...pinned, policyKey: "" })),
                 ),
               );
             }
@@ -10018,6 +10041,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                                 mcpSession !== undefined,
                                 disableNativeProviderMemory,
                                 mcpSession?.tools?.fingerprint ?? "",
+                                threadInput.runtimePolicy,
                               );
                             }),
                           ),
@@ -10098,6 +10122,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                     : yield* codexLoadPermissions(threadInput.runtimePolicy)),
                 },
                 mcpSession?.tools?.fingerprint ?? "",
+                threadInput.runtimePolicy,
               );
               // Codex resumes an active goal's turns right after the response; own them before it.
               const previousRoot = rootProviderThreads.get(nativeThreadId);
@@ -11550,6 +11575,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 mcpSession !== undefined,
                 disableNativeProviderMemory,
                 mcpSession?.tools?.fingerprint ?? "",
+                threadInput.runtimePolicy,
               );
               let forkedThread = response.thread;
               if (boundary.rollbackTurnCount > 0) {

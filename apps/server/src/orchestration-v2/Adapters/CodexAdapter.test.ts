@@ -47,6 +47,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 import * as Queue from "effect/Queue";
+import * as Redacted from "effect/Redacted";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
@@ -63,6 +64,7 @@ import { MCP_APP_OUTPUT_KEY, readMcpAppReference } from "@deva/shared/mcpApp";
 
 import { resolveAttachmentPath, resolveAttachmentPathById } from "../../attachmentStore.ts";
 import * as PortScanner from "../../preview/PortScanner.ts";
+import { UNREADABLE_LOGIN } from "../../sourceControl/AgentSourceControlEnvironment.ts";
 import * as ModelManifest from "../../provider/ModelManifest.ts";
 import { resolveProviderCompatibility } from "../../provider/providerCompatibility.ts";
 import * as ProviderReplayHarness from "../../../testkit/ProviderReplayHarness.ts";
@@ -2157,6 +2159,7 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
 
         const { thread, controller } = yield* openCodexHarness({
           scenario,
+          runtimePolicy: { environment: { GH_TOKEN: Redacted.make("sample-login") } },
           client: {
             onRequest: (method, _params, _ctrl, fallback) => {
               if (method === "config/read") {
@@ -2230,6 +2233,7 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
           (resumes[0]?.params as { readonly config?: Record<string, unknown> })?.config ?? {};
         assert.equal(resumedConfig["mcp_servers.figma.enabled"], false);
         assert.equal(resumedConfig["mcp_servers.github.enabled"], false);
+        assert.equal(resumedConfig["shell_environment_policy.set.GH_TOKEN"], "sample-login");
         assert.deepEqual(resumedConfig.skills, {
           config: [{ name: "deploy-prod", enabled: false }],
         });
@@ -2241,6 +2245,337 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
           1,
         );
       }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
+  // regression: #552 a reload lost the GitHub login of the workspace and the read-only limits
+  it.effect.each([
+    { name: "workspace variables", readOnly: false, servers: [] },
+    { name: "read-only limits", readOnly: true, servers: ["added"] },
+    { name: "added tool servers", readOnly: false, servers: ["added"] },
+  ])("reloads a Codex thread with its $name", ({ name, readOnly, servers }) =>
+    Effect.gen(function* () {
+      const scenario = `reload-${name.replaceAll(" ", "-")}`;
+      const backgroundCompaction = yield* Ref.make(false);
+      const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+      yield* mcpSessions.set({
+        environmentId: EnvironmentId.make("environment-codex-reload"),
+        threadId: ThreadId.make(`thread-${scenario}`),
+        providerSessionId: `mcp-session-${scenario}`,
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        endpoint: "http://127.0.0.1:43123/mcp",
+        authorizationHeader: "Bearer sample-session",
+        browserToolsAvailable: true,
+        tools: {
+          servers: servers.map((server) => ({
+            name: server,
+            transport: { type: "stdio" as const, command: "added-server", args: [], env: [] },
+          })),
+          disabledSkills: [],
+          fingerprint: "same",
+        },
+      });
+      const { thread, controller } = yield* openCodexHarness({
+        scenario,
+        backgroundCompaction: Ref.get(backgroundCompaction),
+        runtimePolicy: {
+          environment: { GH_TOKEN: Redacted.make("sample-login") },
+          ...(readOnly
+            ? {
+                governanceReadOnly: true,
+                approvalPolicy: "never",
+                sandboxPolicy: { type: "readOnly", networkAccess: false },
+              }
+            : {}),
+        },
+        client: {
+          onRequest: (method, _params, _ctrl, fallback) =>
+            method === "config/read"
+              ? Effect.succeed({
+                  config: { mcp_servers: { native: { command: "native-server" } } },
+                  origins: {},
+                })
+              : fallback(),
+        },
+      });
+      yield* thread.turn("First.");
+      yield* Ref.set(backgroundCompaction, true);
+      yield* thread.turn("Second.");
+
+      const loads = controller
+        .requests()
+        .filter(({ method }) => method === "thread/start" || method === "thread/resume");
+      assert.deepEqual(
+        loads.map(({ method }) => method),
+        ["thread/start", "thread/resume"],
+      );
+      const [first, reload] = loads.map(
+        ({ params }) =>
+          params as { readonly cwd?: string; readonly config: Readonly<Record<string, unknown>> },
+      );
+      assert.equal(first?.config["shell_environment_policy.set.GH_TOKEN"], "sample-login");
+      assert.equal(first?.config["features.apps"], readOnly ? false : undefined);
+      assert.equal("mcp_servers.added" in (first?.config ?? {}), servers.length > 0 && !readOnly);
+      const compactionKeys = ["features.async_compaction", "suppress_unstable_features_warning"];
+      const withoutCompaction = (config: Readonly<Record<string, unknown>> | undefined) =>
+        Object.fromEntries(
+          Object.entries(config ?? {}).filter(([key]) => !compactionKeys.includes(key)),
+        );
+      assert.deepEqual(withoutCompaction(reload?.config), withoutCompaction(first?.config));
+      assert.equal(reload?.cwd, first?.cwd);
+
+      const logged: Array<unknown> = [];
+      const log = CodexAdapter.makeCodexAppServerProtocolLogger({
+        nativeEventLogger: {
+          filePath: "/tmp/events.log",
+          write: (event) => Effect.sync(() => logged.push(event)),
+          close: () => Effect.void,
+        },
+        providerSessionId: ProviderSessionId.make(`provider-session-${scenario}`),
+      });
+      yield* log!({
+        direction: "outgoing",
+        stage: "decoded",
+        payload: { id: 1, method: "thread/resume", params: loads[1]?.params },
+      });
+      assert.lengthOf(logged, 1);
+      assert.include(encodeUnknownJson(logged), "shell_environment_policy.set.GH_TOKEN");
+      assert.notInclude(encodeUnknownJson(logged), "sample-login");
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
+  const openLoadHarness = Effect.fn("CodexAdapter.test.openLoadHarness")(function* (
+    scenario: string,
+    onRequest: NonNullable<FakeCodexClientOptions["onRequest"]> = (_method, _params, _ctrl, next) =>
+      next(),
+  ) {
+    const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+    const setTools = (
+      tools: Pick<McpProviderSession.McpProviderSessionTools, "fingerprint"> &
+        Partial<McpProviderSession.McpProviderSessionTools>,
+    ) =>
+      mcpSessions.set({
+        environmentId: EnvironmentId.make("environment-codex-load"),
+        threadId: ThreadId.make(`thread-${scenario}`),
+        providerSessionId: `mcp-session-${scenario}`,
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        endpoint: "http://127.0.0.1:43123/mcp",
+        authorizationHeader: "Bearer sample-session",
+        browserToolsAvailable: true,
+        tools: { servers: [], disabledSkills: [], ...tools },
+      });
+    yield* setTools({ fingerprint: "one" });
+    const login = (name: string) => ({ environment: { GH_TOKEN: Redacted.make(name) } });
+    const opened = yield* openCodexHarness({
+      scenario,
+      runtimePolicy: login("login-a"),
+      client: {
+        onRequest,
+        onTurnStart: (turn) =>
+          turn.prompt === "Hold."
+            ? Effect.void
+            : turn.controller.emitTextTurn({ ...turn, text: "Done." }),
+      },
+    });
+    const loads = () =>
+      opened.controller
+        .requests()
+        .filter(({ method }) => /^thread\/(start|resume|unsubscribe)$/.test(method));
+    return { ...opened, setTools, login, loads };
+  });
+
+  // regression: #552 a reload ends the background commands of the thread, so it needs a real change
+  it.effect("loads a Codex thread one time while no setting of the load changes", () =>
+    Effect.gen(function* () {
+      const { harness, thread, controller, nativeThreadId, setTools, loads } =
+        yield* openLoadHarness("load-once", (method, params, ctrl, next) => {
+          if (method === "skills/list") {
+            return Effect.succeed({
+              data: [
+                { cwd: "/workspace", skills: [{ name: "sample", path: "/s", enabled: true }] },
+              ],
+            });
+          }
+          if (method !== "thread/compact/start") return next();
+          const { threadId } = params as { readonly threadId: string };
+          const turnId = "compact-turn";
+          return ctrl
+            .schedule(
+              Effect.gen(function* () {
+                const item = { type: "contextCompaction", id: "compact-item" };
+                yield* ctrl.emitTurnStarted({ threadId, turnId });
+                yield* ctrl.emitItem({ phase: "started", threadId, turnId, item });
+                yield* ctrl.emitItem({ phase: "completed", threadId, turnId, item });
+                yield* ctrl.completeTurn({ threadId, turnId });
+              }),
+            )
+            .pipe(Effect.as({}));
+        });
+      yield* (yield* thread.compact()).awaitTerminal();
+      yield* thread.turn("One.");
+      const held = yield* thread.startTurn("Hold.");
+      const turnId = (yield* held.awaitStarted()).nativeTurnRef!.nativeId!;
+      yield* held.steer("Use the smaller change.");
+      yield* controller.completeTurn({ threadId: nativeThreadId(), turnId });
+      yield* held.awaitTerminal();
+      yield* thread.turn("Another model.", {
+        modelSelection: {
+          instanceId: CODEX_DEFAULT_INSTANCE_ID,
+          model: "gpt-5.5",
+          options: [{ id: "reasoningEffort", value: "high" }],
+        },
+      });
+      yield* thread.turn("Another mode.", {
+        runtimePolicy: {
+          runtimeMode: "approval-required",
+          interactionMode: "plan",
+          approvalPolicy: "never",
+          sandboxPolicy: { type: "readOnly", networkAccess: false },
+        },
+      });
+      yield* setTools({
+        fingerprint: "one, with a skill that the message unlocks",
+        skillPolicy: {
+          mode: "allowlist",
+          allowedSkills: ["sample"],
+          allowedSkillTags: [],
+          includeNativeSkills: false,
+          jitUnlockedSkills: ["sample"],
+        },
+      });
+      yield* thread.resume();
+      yield* thread.turn("Use $sample.");
+      yield* setTools({ fingerprint: "one" });
+      yield* thread.resume();
+      yield* thread.turn("Without the skill.");
+      yield* thread.turn("Unreadable settings.", {
+        runtimePolicy: { environment: UNREADABLE_LOGIN },
+      });
+      yield* thread.turn("Last.");
+      assert.lengthOf(harness.terminals(), 9);
+      // The two resumes are the ones of this test.
+      assert.deepEqual(
+        loads().map(({ method }) => method),
+        ["thread/start", "thread/resume", "thread/resume"],
+      );
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect.each(["login", "role", "app load"] as const)(
+    "reloads a Codex thread one time after a change of its %s",
+    (change) =>
+      Effect.gen(function* () {
+        let appCalls = 0;
+        const { harness, thread, controller, nativeThreadId, login, loads } =
+          yield* openLoadHarness(
+            `load-change-${change.replace(" ", "-")}`,
+            (method, _params, _ctrl, next) =>
+              method !== "mcpServer/tool/call"
+                ? next()
+                : ++appCalls === 1
+                  ? Effect.fail(codexRpcError(method, -32600, "thread not found: sample"))
+                  : Effect.succeed({ content: [] }),
+          );
+        yield* thread.turn("One.");
+        const runtimePolicy = {
+          ...login(change === "login" ? "login-b" : "login-a"),
+          ...(change === "role" ? { governanceReadOnly: true } : {}),
+        };
+        // Codex ignores the config of this resume, because the thread is loaded.
+        if (change === "app load") {
+          yield* controller.emitNotification("thread/closed", { threadId: nativeThreadId() });
+          yield* harness.session.mcpApps!.callTool({
+            providerThread: thread.currentProviderThread(),
+            server: "sample",
+            tool: "sample",
+            arguments: {},
+          });
+        } else yield* thread.resume({ runtimePolicy });
+        yield* thread.turn("Two.", { runtimePolicy });
+        yield* thread.turn("Three.", { runtimePolicy });
+
+        assert.deepEqual(
+          loads().map(({ method }) => method),
+          ["thread/start", "thread/resume", "thread/unsubscribe", "thread/resume"],
+        );
+        const { config } = loads().at(-1)!.params as {
+          readonly config: Readonly<Record<string, unknown>>;
+        };
+        assert.equal(
+          config["shell_environment_policy.set.GH_TOKEN"],
+          change === "login" ? "login-b" : "login-a",
+        );
+        assert.equal(config["features.apps"], change === "role" ? false : undefined);
+      }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("reloads a Codex thread after a login change that got no answer", () =>
+    Effect.gen(function* () {
+      const sent = yield* Deferred.make<void>();
+      let resumes = 0;
+      const { thread, controller, login, loads } = yield* openLoadHarness(
+        "load-change-unanswered",
+        (method, _params, _ctrl, next) =>
+          method === "thread/resume" && ++resumes === 1
+            ? Deferred.succeed(sent, undefined).pipe(Effect.andThen(Effect.never))
+            : next(),
+      );
+      yield* thread.turn("One.");
+      const starting = yield* thread
+        .startTurn("Two.", { runtimePolicy: login("login-b") })
+        .pipe(Effect.exit, Effect.forkChild({ startImmediately: true }));
+      yield* Deferred.await(sent);
+      for (let minute = 1; minute <= 10; minute += 1) {
+        yield* TestClock.adjust("1 minute");
+        yield* controller.emitNotification("sample/alive", {});
+      }
+      assert.isTrue(Exit.isFailure(yield* Fiber.join(starting)));
+
+      // Codex can have taken login-b, so the first login needs a load of its own.
+      yield* thread.turn("Three.", { runtimePolicy: login("login-a") });
+      assert.deepEqual(
+        loads().map(({ method }) => method),
+        [
+          "thread/start",
+          "thread/unsubscribe",
+          "thread/resume",
+          "thread/unsubscribe",
+          "thread/resume",
+        ],
+      );
+      assert.nestedPropertyVal(
+        loads().at(-1)?.params,
+        "config.shell_environment_policy\\.set\\.GH_TOKEN",
+        "login-a",
+      );
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("starts no turn with the old login when Codex cannot read its config", () =>
+    Effect.gen(function* () {
+      let unreadable = false;
+      const { thread, controller, login, loads } = yield* openLoadHarness(
+        "load-config-unreadable",
+        (method, _params, _ctrl, next) =>
+          method === "config/read" && unreadable
+            ? Effect.fail(codexRpcError(method, -32603, "invalid config"))
+            : next(),
+      );
+      yield* thread.turn("One.");
+      const turnStarts = () =>
+        controller.requests().filter(({ method }) => method === "turn/start").length;
+      unreadable = true;
+      yield* thread.turn("Same login.");
+      const failed = yield* thread
+        .startTurn("Other login.", { runtimePolicy: login("login-b") })
+        .pipe(Effect.exit);
+      assert.isTrue(Exit.isFailure(failed));
+      assert.equal(turnStarts(), 2);
+      assert.notInclude(Exit.isFailure(failed) ? Cause.pretty(failed.cause) : "", "login-b");
+      unreadable = false;
+      yield* thread.turn("Again.", { runtimePolicy: login("login-b") });
+      assert.equal(turnStarts(), 3);
+      assert.lengthOf(loads(), 3);
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 
   it.effect("waits for native start before interrupting an acknowledged queued turn", () =>
