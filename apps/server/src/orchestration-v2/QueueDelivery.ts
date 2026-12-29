@@ -121,8 +121,23 @@ export const make = <E>(
       unattended: true,
       byPerson: input.by === "person",
     }).pipe(
-      Effect.tapError((error) => Effect.logInfo("A message stays queued", { threadId, error })),
-      Effect.match({ onSuccess: () => "sent" as const, onFailure: () => "stays" as const }),
+      Effect.tapError((error) =>
+        Effect.logInfo("The turn did not take a queued message", { threadId, error }),
+      ),
+      Effect.as("sent" as const),
+      // Another call can take the message after the read above, and then it holds nobody back.
+      // A message that the agent declined waits again under a new run ID.
+      Effect.catch(() =>
+        orchestrator.getThreadRecords(threadId, ["runs"], { runStatuses: ["queued"] }).pipe(
+          Effect.map(({ runs }) =>
+            runs.some((run) => run.userMessageId === queued.userMessageId) ? "stays" : "gone",
+          ),
+          Effect.tapError((error) =>
+            Effect.logWarning("Could not read the queue again", { threadId, error }),
+          ),
+          Effect.orElseSucceed(() => "stays" as const),
+        ),
+      ),
     );
   });
 

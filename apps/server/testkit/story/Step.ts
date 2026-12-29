@@ -36,8 +36,9 @@ export type Step =
   | {
       readonly _tag: "SendAll";
       readonly threadId: ThreadId;
-      readonly commandId: CommandId;
-      readonly check: (result: OrchestrationV2SendQueuedMessagesResult) => void;
+      readonly commandIds: ReadonlyArray<CommandId>;
+      readonly overtakenBy: ReadonlyArray<Steps>;
+      readonly check: (...results: ReadonlyArray<OrchestrationV2SendQueuedMessagesResult>) => void;
     }
   | { readonly _tag: "Rejected"; readonly errorTag: RejectionTag; readonly message?: RegExp }
   | { readonly _tag: "Call"; readonly op: ProviderOp; readonly args?: unknown }
@@ -88,12 +89,37 @@ export const when = (...commands: readonly [CommandBuilder, ...Array<CommandBuil
   commands,
 });
 
-/** A person taps "Send all". Steps with the same `commandId` are one tap that the client repeats. */
+/**
+ * A person taps "Send all". Steps with the same `commandId` are one tap that the client repeats.
+ * Each entry of `overtakenBy` runs after the call read a message and before it sends that message.
+ */
 export const sendAll = (
   threadId: ThreadId,
   check: (result: OrchestrationV2SendQueuedMessagesResult) => void,
   commandId = "send-all",
-): Step => ({ _tag: "SendAll", threadId, commandId: CommandId.make(commandId), check });
+  overtakenBy: ReadonlyArray<Steps> = [],
+): Step => ({
+  _tag: "SendAll",
+  threadId,
+  commandIds: [CommandId.make(commandId)],
+  overtakenBy,
+  check: (...[result]) => check(result!),
+});
+
+/** Two devices tap "Send all" at the same time. */
+export const sendAllTwice = (
+  threadId: ThreadId,
+  check: (
+    first: OrchestrationV2SendQueuedMessagesResult,
+    second: OrchestrationV2SendQueuedMessagesResult,
+  ) => void,
+): Step => ({
+  _tag: "SendAll",
+  threadId,
+  commandIds: [CommandId.make("send-all:phone"), CommandId.make("send-all:web")],
+  overtakenBy: [],
+  check: (...[first, second]) => check(first!, second!),
+});
 
 /** Dispatch errors only differ by cause, so they need a message pattern. */
 export function rejected(errorTag: "OrchestratorDispatchError", message: RegExp): Step;

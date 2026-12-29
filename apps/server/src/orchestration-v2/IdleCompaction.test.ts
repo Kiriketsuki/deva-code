@@ -1,3 +1,4 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import {
   CheckpointId,
@@ -22,7 +23,9 @@ import {
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as Tracer from "effect/Tracer";
@@ -41,6 +44,7 @@ import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as MoneyTest from "../../testkit/MoneyManagerTestkit.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
+import { layerNoTaskFolders } from "../../testkit/ProviderTurnStartFixtures.ts";
 
 const NOW_MS = Date.parse("2026-10-19T12:00:00.000Z");
 const MINUTE_MS = 60_000;
@@ -284,6 +288,8 @@ function makeIdleCompactionRuntime(input: {
     scheduledTaskLookupLayer(input.tasks ?? new Map()),
     layerProjectionStore,
     layerOrchestrator,
+    layerNoTaskFolders,
+    NodeServices.layer,
   );
 }
 
@@ -570,6 +576,139 @@ describe("IdleCompactionService", () => {
       }).pipe(Effect.provide(runtimeLayer));
       expect(dispatched).toEqual([`server:idle-compact:${threadId}:${runId}`]);
     }),
+  );
+
+  // The folder changes while a background copy prepares, after every other check of the service.
+  it.effect("compacts a thread only while its worktree is there", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-idle-worktree-" });
+      const makeFolder = (...names: ReadonlyArray<string>) =>
+        fs.makeDirectory(path.join(root, ...names), { recursive: true }).pipe(Effect.orDie);
+      const checkout = (folder: string) => makeFolder(folder, ".git");
+      const remove = (folder: string) =>
+        fs.remove(path.join(root, folder), { recursive: true }).pipe(Effect.orDie);
+      const move = (worktreePath: string) =>
+        Effect.flatMap(EventSink.EventSinkV2, (sink) =>
+          sink.write({
+            events: [
+              {
+                id: EventId.make("moved"),
+                type: "thread.metadata-updated",
+                threadId,
+                occurredAt: at(),
+                payload: {
+                  ...records().thread,
+                  branch: "feature/moved",
+                  worktreePath: path.join(root, worktreePath),
+                },
+              },
+            ],
+          }),
+        ).pipe(Effect.orDie);
+      const compactions = Effect.fnUntraced(function* (test: {
+        readonly folder: string;
+        readonly branch: string | null;
+        readonly meanwhile: Effect.Effect<unknown, never, EventSink.EventSinkV2>;
+      }) {
+        yield* TestClock.setTime(NOW_MS);
+        yield* checkout(test.folder);
+        const base = records({ cacheExpiresInMs: 2 * MINUTE_MS });
+        const data: IdleCompactionRecords = {
+          ...base,
+          thread: {
+            ...base.thread,
+            branch: test.branch,
+            worktreePath: path.join(root, test.folder),
+          },
+        };
+        let dispatches = 0;
+        const done = yield* Deferred.make<void>();
+        const tracer = Tracer.make({
+          span(options) {
+            const span = new Tracer.NativeSpan(options);
+            const end = span.end.bind(span);
+            span.end = (...args) => {
+              end(...args);
+              if (span.name === "IdleCompactionService.compactWhenDue") {
+                Deferred.doneUnsafe(done, Effect.void);
+              }
+            };
+            return span;
+          },
+        });
+        const waiting = yield* Deferred.make<void>();
+        const copySettled = yield* Deferred.make<void>();
+        const runtimeLayer = makeIdleCompactionRuntime({
+          settings: { idleCompaction: "beforeCacheExpires" },
+          onDispatch: () => {
+            dispatches++;
+          },
+        });
+        yield* Effect.gen(function* () {
+          const sink = yield* EventSink.EventSinkV2;
+          const copies = yield* BackgroundCompactionService.BackgroundCompactions;
+          yield* sink.write({ events: seedEventsFromRecords(data, "worktree") });
+          const service = yield* IdleCompactionService.make.pipe(
+            Effect.provideService(BackgroundCompactionService.BackgroundCompactions, {
+              ...copies,
+              settled: () =>
+                Deferred.succeed(waiting, undefined).pipe(
+                  Effect.andThen(Deferred.await(copySettled)),
+                  Effect.as(false),
+                ),
+            }),
+          );
+          yield* service.start();
+          yield* Effect.yieldNow;
+          yield* sink.write({
+            events: [
+              {
+                id: EventId.make("worktree-completed"),
+                type: "run.updated",
+                threadId,
+                runId,
+                occurredAt: at(),
+                payload: data.runs[0]!,
+              },
+            ],
+          });
+          yield* Deferred.await(waiting);
+          yield* test.meanwhile;
+          yield* Deferred.succeed(copySettled, undefined);
+          yield* Deferred.await(done);
+        }).pipe(Effect.provide(runtimeLayer), Effect.withTracer(tracer));
+        return dispatches;
+      });
+      const branch = "feature/idle";
+      const sent = {
+        there: yield* compactions({ folder: "there", branch, meanwhile: Effect.void }),
+        removed: yield* compactions({ folder: "removed", branch, meanwhile: remove("removed") }),
+        leftovers: yield* compactions({
+          folder: "leftovers",
+          branch,
+          meanwhile: remove("leftovers").pipe(
+            Effect.andThen(makeFolder("leftovers", "node_modules")),
+          ),
+        }),
+        // Turn start restores no folder without a branch.
+        noBranch: yield* compactions({
+          folder: "no-branch",
+          branch: null,
+          meanwhile: remove("no-branch"),
+        }),
+        moved: yield* compactions({
+          folder: "old",
+          branch,
+          meanwhile: checkout("new").pipe(
+            Effect.andThen(move("new")),
+            Effect.andThen(remove("old")),
+          ),
+        }),
+      };
+      expect(sent).toEqual({ there: 1, removed: 0, leftovers: 0, noBranch: 1, moved: 1 });
+    }).pipe(Effect.provide(NodeServices.layer)),
   );
 
   it.effect.each([

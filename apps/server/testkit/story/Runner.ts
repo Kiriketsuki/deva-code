@@ -60,6 +60,10 @@ export interface StoryOptions extends Pick<
   readonly settings?: { readonly backgroundCompactionEnabled?: boolean };
   /** Runs the service that brings waiting messages of agents, events and schedules to a turn. */
   readonly queueDelivery?: boolean;
+  /** Fails a read of the queue delivery, by the options of that read. */
+  readonly failsDeliveryRead?: (
+    options: Parameters<Orchestrator.OrchestratorV2Shape["getThreadRecords"]>[2],
+  ) => boolean;
 }
 
 export interface StoryRunner<Key extends string> {
@@ -84,6 +88,7 @@ const run = Effect.fn("Story.run")(function* (
     providers,
     settings,
     queueDelivery,
+    failsDeliveryRead,
     ...harnessOptions
   }: StoryOptions & {
     readonly providers: ReadonlyArray<readonly [string, StubAdapter.StoryProviderConfig]>;
@@ -133,12 +138,26 @@ const run = Effect.fn("Story.run")(function* (
   ).pipe(Effect.orDie);
   const orchestrator = Context.get(runtime, Orchestrator.OrchestratorV2);
   const { busy } = quiescence.tracker;
+  const overtaking: Array<Effect.Effect<void>> = [];
   const delivery = QueueDelivery.make(
     {
       streamDomainEvents: orchestrator.streamDomainEvents,
-      getThreadRecords: (...args) => busy(orchestrator.getThreadRecords(...args)),
+      getThreadRecords: (...args) =>
+        failsDeliveryRead?.(args[2]) === true
+          ? Effect.fail(
+              new Orchestrator.OrchestratorProjectionError({
+                threadId: args[0],
+                cause: "the read fails in this story",
+              }),
+            )
+          : busy(orchestrator.getThreadRecords(...args)),
     },
-    (command) => busy(orchestrator.dispatch(command)),
+    (command) =>
+      Effect.suspend(() =>
+        command.type === "queued-message.promote-to-steer"
+          ? (overtaking.shift() ?? Effect.void)
+          : Effect.void,
+      ).pipe(Effect.andThen(busy(orchestrator.dispatch(command)))),
     () => Effect.succeed(true),
   );
   if (queueDelivery === true) yield* delivery.start();
@@ -236,7 +255,10 @@ const run = Effect.fn("Story.run")(function* (
   let lastOutcome: StepOutcome | undefined;
   let unasserted: { readonly step: number; readonly error: string } | undefined;
 
-  const execute = Effect.fn("Story.execute")(function* (step: Step, index: number) {
+  const execute = Effect.fn("Story.execute")(function* (
+    step: Step,
+    index: number,
+  ): Effect.fn.Return<void, StepFailed> {
     if (unasserted !== undefined && step._tag !== "Rejected") {
       return yield* new StepFailed({
         message: `step ${unasserted.step} was rejected with ${unasserted.error}, which no step asserts`,
@@ -269,13 +291,21 @@ const run = Effect.fn("Story.run")(function* (
       }
       case "SendAll": {
         const threadId = resolve(step.threadId);
-        const { commandId } = step;
-        const result = yield* delivery
-          .sendAll({ commandId, threadId })
-          .pipe(Effect.mapError((cause) => new StepFailed({ message: cause.message })));
+        overtaking.push(
+          ...step.overtakenBy.map((steps) =>
+            Effect.forEach([steps].flat(), (inner) => execute(inner, index), {
+              discard: true,
+            }).pipe(Effect.orDie),
+          ),
+        );
+        const results = yield* Effect.forEach(
+          step.commandIds,
+          (commandId) => delivery.sendAll({ commandId, threadId }),
+          { concurrency: "unbounded" },
+        ).pipe(Effect.mapError((cause) => new StepFailed({ message: cause.message })));
         yield* settle;
         return yield* Effect.try({
-          try: () => step.check(result),
+          try: () => step.check(...results),
           catch: (cause) =>
             new StepFailed({ message: cause instanceof Error ? cause.message : String(cause) }),
         });
