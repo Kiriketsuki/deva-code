@@ -2257,28 +2257,58 @@ export const layer: Layer.Layer<
       const prepareRetryHandoff = Effect.fn("ProviderTurnStartService.prepareRetryHandoff")(
         function* (context: ReturnType<typeof handoffContextForThread>) {
           const { missedRunIds, coveredItemIds, missedRuns, acceptedAttempts } = context;
-          // The provider has what an earlier attempt of a cut run gave it.
-          const keptNodeIds = new Set(
-            projection.attempts.flatMap(({ id, runId, rootNodeId }) =>
-              deliveredAttemptIds.has(id) &&
-              missedRuns.some((source) => source.id === runId && source.status === "cancelled")
-                ? [rootNodeId]
-                : [],
+          // A normal restart carries earlier dropped messages. A command in an older run
+          // only delivered its own input, so it cannot advance that boundary.
+          const commandNodes = new Set(
+            projection.messages.flatMap((message) =>
+              slashCommandMessageIds.has(message.id) ? [message.nodeId] : [],
             ),
           );
-          const missedHistory =
+          const keptThrough = new Map<RunId, number>();
+          const keptNodeIds = new Set<NodeId>();
+          const nativeNodeIds = new Set<NodeId>();
+          for (const attempt of projection.attempts) {
+            if (!missedRunIds.has(attempt.runId)) continue;
+            if (
+              context.sameNativeThread &&
+              attempt.providerThreadId === providerThread.id &&
+              (attempt.nativeThreadId === undefined ||
+                attempt.nativeThreadId === providerThread.nativeThreadRef?.nativeId)
+            ) {
+              nativeNodeIds.add(attempt.rootNodeId);
+            }
+            if (!deliveredAttemptIds.has(attempt.id)) continue;
+            keptNodeIds.add(attempt.rootNodeId);
+            if (!commandNodes.has(attempt.rootNodeId)) {
+              keptThrough.set(
+                attempt.runId,
+                Math.max(keptThrough.get(attempt.runId) ?? 0, attempt.attemptOrdinal),
+              );
+            }
+          }
+          for (const attempt of projection.attempts) {
+            if (attempt.attemptOrdinal <= (keptThrough.get(attempt.runId) ?? 0)) {
+              keptNodeIds.add(attempt.rootNodeId);
+            }
+          }
+          const history =
             missedRunIds.size === 0
               ? []
-              : (yield* projectionStore.getTurnStartHistory(input.threadId, [
-                  ...missedRunIds,
-                ])).filter(
-                  (item) =>
-                    item.runId !== null &&
-                    missedRunIds.has(item.runId) &&
-                    (item.nodeId === null || !keptNodeIds.has(item.nodeId)) &&
-                    // A message that a person removed from the queue stays out.
-                    !(item.type === "user_message" && item.status === "pending"),
-                );
+              : yield* projectionStore.getTurnStartHistory(input.threadId, [...missedRunIds]);
+          const missedHistory = [];
+          for (const item of history) {
+            if (item.runId === null || !missedRunIds.has(item.runId)) continue;
+            if (item.nodeId !== null && keptNodeIds.has(item.nodeId)) {
+              // A switch back also brings this run as a delta. Only the original
+              // native session can omit the input it already has.
+              if (item.type === "user_message" && nativeNodeIds.has(item.nodeId)) {
+                context.deliveredItemIds.add(item.id);
+              }
+              continue;
+            }
+            // A message that a person removed from the queue stays out.
+            if (item.type !== "user_message" || item.status !== "pending") missedHistory.push(item);
+          }
           const missedItems = missedHistory.filter(
             (item) => !coveredItemIds.has(item.id) && historicalMessage(item) !== null,
           );

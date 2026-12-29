@@ -7184,6 +7184,40 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       );
       yield* setCancelledStartedAt(null);
 
+      // Recovery cut this opener after it left the queue, before the provider took it.
+      const opener = TurnItemId.make(laterCancelledId);
+      const readOpener = () =>
+        projectionStore.getTimelinePage(threadId, { view: "messages", itemId: opener, limit: 1 });
+      yield* sql`
+        UPDATE orchestration_v2_projection_runs
+        SET payload_json = json_set(payload_json, '$.userMessageId', 'message:bounded-sql-history:cancelled:1202')
+        WHERE run_id = ${cancelledRunId}
+      `;
+      assert.equal((yield* readOpener()).items[0]?.item.id, opener);
+      const recovered = yield* projectionStore.getThreadSnapshotWindow(threadId, {
+        rowLimit: sqlPageLimit,
+      });
+      assert.isTrue(
+        recovered.projection.visibleTurnItems.some((row) => row.sourceItemId === opener),
+      );
+      yield* sql`
+        UPDATE orchestration_v2_projection_runs
+        SET payload_json = json_set(payload_json, '$.usageLimitContinuationOfRunId', 'run:limited')
+        WHERE run_id = ${cancelledRunId}
+      `;
+      assert.isEmpty((yield* readOpener()).items);
+      yield* sql`
+        UPDATE orchestration_v2_projection_runs
+        SET payload_json = json_remove(payload_json, '$.usageLimitContinuationOfRunId')
+        WHERE run_id = ${cancelledRunId}
+      `;
+      yield* sql`
+        UPDATE orchestration_v2_projection_turn_items
+        SET status = 'pending', payload_json = json_set(payload_json, '$.status', 'pending')
+        WHERE turn_item_id = ${opener}
+      `;
+      assert.isEmpty((yield* readOpener()).items);
+
       // A steer moves the cancelled queued message outside the window.
       const steeredItemId = "turn-item:bounded-sql-history:steered-output";
       const steeredRunId = RunId.make("run:bounded-sql-history:1000");

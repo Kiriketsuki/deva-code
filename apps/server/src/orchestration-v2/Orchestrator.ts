@@ -128,6 +128,7 @@ import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import { withoutParentSpan } from "../serverActivation.ts";
 import { recordThreadOpen } from "@deva/shared/paletteSearch";
 import { isSlashCommand } from "@deva/shared/composerTrigger";
+import { isSlashCommandMessage } from "./ContextHandoffDelivery.ts";
 import {
   isAttachmentOnlyBootstrapPrompt,
   replaceComposerContextReferences,
@@ -1940,7 +1941,7 @@ function rootProviderThreadsForProvider(
     );
 }
 
-function isHandoffSourceRun(run: OrchestrationV2Run): boolean {
+function isFinishedRun(run: OrchestrationV2Run): boolean {
   return (
     run.status === "completed" ||
     run.status === "failed" ||
@@ -1950,13 +1951,29 @@ function isHandoffSourceRun(run: OrchestrationV2Run): boolean {
   );
 }
 
+// A provider switch already reads the thread's user items. Removed queued messages have
+// no item or a pending one. An unsent usage-limit resume belongs to the recovery worker.
+function handoffSourceFilter(projection: Pick<OrchestrationV2ThreadProjection, "turnItems">) {
+  const completed = new Map<MessageId, RunId>();
+  for (const item of projection.turnItems) {
+    if (item.type === "user_message" && item.status === "completed" && item.runId !== null) {
+      completed.set(item.messageId, item.runId);
+    }
+  }
+  return (run: OrchestrationV2Run) =>
+    isFinishedRun(run) ||
+    (run.status === "cancelled" &&
+      run.usageLimitContinuationOfRunId === undefined &&
+      completed.get(run.userMessageId) === run.id);
+}
+
 function lastDeliveredRunForProviderThread(
   projection: Pick<OrchestrationV2ThreadProjection, "runs" | "providerTurns">,
   providerThreadId: OrchestrationV2ProviderThread["id"],
 ): OrchestrationV2Run | undefined {
   return projection.runs.findLast(
     (run) =>
-      isHandoffSourceRun(run) &&
+      isFinishedRun(run) &&
       run.providerThreadId === providerThreadId &&
       (run.status === "completed" ||
         projection.providerTurns.some(
@@ -3386,6 +3403,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ),
       );
       const latestCompletedRun = projection.runs.findLast((run) => run.status === "completed");
+      const isHandoffSourceRun = handoffSourceFilter(projection);
       const latestHandoffRun = projection.runs.findLast(isHandoffSourceRun);
       const targetLastCompletedRun = lastDeliveredRunForProviderThread(
         projection,
@@ -9672,7 +9690,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         turns !== undefined &&
         turns.supportsInterrupt &&
         turns.supportsQueuedMessages &&
-        !turns.supportsSteeringByInterruptRestart &&
+        // A command cannot carry a dropped prompt. Its own run keeps the interrupted
+        // input eligible for the next ordinary turn even after the command succeeds.
+        (!turns.supportsSteeringByInterruptRestart ||
+          isSlashCommandMessage({ role: "user", text: command.text })) &&
         (targetMessage === undefined || !isNativeMaintenanceCommand(targetMessage)) &&
         !(yield* stopReachedRun(command, command.threadId, target.id))
       ) {
@@ -10464,6 +10485,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const rootNodeId = idAllocator.derive.rootNode({ runId });
     const contextBoundary = freshContext ? ordinal : contextBoundaryOrdinal(projection);
     const latestCompletedRun = projection.runs.findLast((run) => run.status === "completed");
+    const isHandoffSourceRun = handoffSourceFilter(projection);
     const latestHandoffRun = projection.runs.findLast(isHandoffSourceRun);
     const legacyImportItems =
       projection.thread.historyOrigin === "v1_import" && contextBoundary === 0

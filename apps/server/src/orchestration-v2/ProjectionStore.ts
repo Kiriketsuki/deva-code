@@ -4313,6 +4313,14 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       },
     );
 
+    // Match the timeline's completed opener rule without fetching the rest of a run's items.
+    const cutOpener = (item: Statement.Fragment, run: Statement.Fragment) => sql`(
+      ${run}.status = 'cancelled'
+      AND ${item}.status = 'completed'
+      AND json_extract(${run}.payload_json, '$.usageLimitContinuationOfRunId') IS NULL
+      AND json_extract(${item}.payload_json, '$.messageId') IS json_extract(${run}.payload_json, '$.userMessageId')
+    )`;
+
     // Share selection so counting discarded ancestry preserves payload-read positions.
     const retainedWindowRows = Effect.fn("ProjectionStore.retainedWindowRows")(function* (
       threadId: ThreadId,
@@ -4389,7 +4397,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                         SELECT json_extract(input.payload_json, '$.inputIntent')
                         FROM orchestration_v2_projection_turn_items AS input
                         WHERE input.rowid = item.rowid
-                      ) = 'queued_turn'
+                          AND NOT ${cutOpener(sql`input`, sql`run`)}
+                      ) IS 'queued_turn'
                       AND (run.status = 'queued' OR json_extract(run.payload_json, '$.startedAt') IS NULL)
                     )
                     AND (
@@ -10224,8 +10233,15 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       if (inheritsHistory && !allowInherited) return null;
       // Only these runs and attempts can hide rows, and their columns are all visibility reads.
       const [hidingRuns, superseded] = yield* Effect.all([
-        sql<{ id: RunId; status: OrchestrationV2Run["status"] }>`
-          SELECT run_id AS id, status FROM orchestration_v2_projection_runs
+        sql<
+          Pick<
+            OrchestrationV2Run,
+            "id" | "status" | "userMessageId" | "usageLimitContinuationOfRunId"
+          >
+        >`
+          SELECT run_id AS id, status, json_extract(payload_json, '$.userMessageId') AS userMessageId,
+            json_extract(payload_json, '$.usageLimitContinuationOfRunId') AS usageLimitContinuationOfRunId
+          FROM orchestration_v2_projection_runs
             INDEXED BY orchestration_v2_projection_runs_hidden_items_idx
           WHERE thread_id = ${threadId} AND status IN ('rolled_back', 'queued', 'cancelled')
             AND (status <> 'cancelled' OR json_extract(payload_json, '$.startedAt') IS NULL)`,
@@ -10261,6 +10277,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         (runId) => !stoppedRuns.has(runId) && !rolledBack.includes(runId),
       );
       type HiddenCandidate = {
+        status: TimelineIndexItem["status"];
+        message_id: MessageId | null;
         turn_item_id: string;
         run_id: string;
         node_id: string | null;
@@ -10269,7 +10287,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         input_intent: NonNullable<TimelineIndexItem["inputIntent"]> | null;
       };
       const candidateColumns = sql`item.turn_item_id, item.run_id, item.node_id, item.type,
-        item.ordinal, CASE WHEN item.type = 'user_message'
+        item.ordinal, item.status, CASE WHEN item.type = 'user_message'
+          THEN json_extract(item.payload_json, '$.messageId') END AS message_id,
+        CASE WHEN item.type = 'user_message'
           THEN json_extract(item.payload_json, '$.inputIntent') END AS input_intent`;
       const [rolledBackRows, conversationRows] = yield* Effect.all([
         rolledBack.length === 0
@@ -10301,6 +10321,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         (row) =>
           !isVisible({
             type: row.type,
+            status: row.status,
+            ...(row.message_id === null ? {} : { messageId: row.message_id }),
             runId: RunId.make(row.run_id),
             nodeId: row.node_id === null ? null : NodeId.make(row.node_id),
             ...(row.input_intent === null ? {} : { inputIntent: row.input_intent }),
@@ -11750,6 +11772,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           ${row}.type = 'user_message'
           AND COALESCE(${run}.status IN ('queued', 'cancelled'), 0)
           AND json_extract(${row}.payload_json, '$.inputIntent') = 'queued_turn'
+          AND NOT ${cutOpener(row, run)}
           AND (${run}.status = 'queued' OR json_extract(${run}.payload_json, '$.startedAt') IS NULL)
         )`;
       // The prompt must start the turn the window is inside. A later turn start, such as a
