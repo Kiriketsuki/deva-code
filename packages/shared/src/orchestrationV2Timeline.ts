@@ -23,10 +23,13 @@ export function withPreviousProviderTurnUsage(
 }
 
 type TimelineRun = Pick<OrchestrationV2Run, "id" | "status"> &
-  Partial<Pick<OrchestrationV2Run, "startedAt">>;
+  Partial<
+    Pick<OrchestrationV2Run, "startedAt" | "userMessageId" | "usageLimitContinuationOfRunId">
+  >;
 type TimelineRunAttempt = Pick<OrchestrationV2RunAttempt, "runId" | "rootNodeId" | "status">;
 type TimelineTurnItem = Pick<OrchestrationV2TurnItem, "type" | "runId" | "nodeId"> & {
   readonly status?: OrchestrationV2TurnItem["status"];
+  readonly messageId?: OrchestrationV2Run["userMessageId"];
   readonly inputIntent?: OrchestrationV2UserMessageInputIntent;
 };
 
@@ -65,6 +68,18 @@ function isHeldRun(run: TimelineRun): boolean {
   return run.status === "queued" || (run.status === "cancelled" && run.startedAt == null);
 }
 
+// Leaving the queue completes the opener before the provider starts. A removed steer stays
+// pending. Recovery also puts an unsent usage-limit resume back under queued_turn to hide it.
+function hidesQueuedInput(run: TimelineRun, item: TimelineTurnItem): boolean {
+  return (
+    run.status === "queued" ||
+    item.status !== "completed" ||
+    item.messageId === undefined ||
+    item.messageId !== run.userMessageId ||
+    run.usageLimitContinuationOfRunId != null
+  );
+}
+
 export function isOrchestrationV2TurnItemVisible(input: {
   readonly item: TimelineTurnItem;
   readonly runs: ReadonlyArray<TimelineRun>;
@@ -82,7 +97,8 @@ export function isOrchestrationV2TurnItemVisible(input: {
     item.type === "user_message" &&
     item.inputIntent === "queued_turn" &&
     run !== undefined &&
-    isHeldRun(run)
+    isHeldRun(run) &&
+    hidesQueuedInput(run, item)
   ) {
     return false;
   }
@@ -99,10 +115,10 @@ export function createOrchestrationV2TurnItemVisibility(input: {
   readonly attempts: ReadonlyArray<TimelineRunAttempt>;
   readonly items: ReadonlyArray<TimelineTurnItem>;
 }): (item: TimelineTurnItem) => boolean {
-  const statuses = new Map<TimelineRun["id"], TimelineRun["status"]>();
+  const hiddenRuns = new Map<TimelineRun["id"], TimelineRun>();
   for (const run of input.runs) {
-    if (run.status === "rolled_back" || isHeldRun(run)) statuses.set(run.id, run.status);
-    else statuses.delete(run.id);
+    if (run.status === "rolled_back" || isHeldRun(run)) hiddenRuns.set(run.id, run);
+    else hiddenRuns.delete(run.id);
   }
   const supersededRoots = new Map<
     TimelineRunAttempt["runId"],
@@ -114,7 +130,7 @@ export function createOrchestrationV2TurnItemVisibility(input: {
     if (roots === undefined) supersededRoots.set(attempt.runId, (roots = new Set()));
     roots.add(attempt.rootNodeId);
   }
-  if (statuses.size === 0 && supersededRoots.size === 0) return () => true;
+  if (hiddenRuns.size === 0 && supersededRoots.size === 0) return () => true;
   const interruptRuns = new Set<TimelineTurnItem["runId"]>();
   if (supersededRoots.size > 0) {
     for (const item of input.items) {
@@ -124,12 +140,13 @@ export function createOrchestrationV2TurnItemVisibility(input: {
     }
   }
   return (item) => {
-    const status = item.runId === null ? undefined : statuses.get(item.runId);
-    if (status === "rolled_back") return false;
+    const run = item.runId === null ? undefined : hiddenRuns.get(item.runId);
+    if (run?.status === "rolled_back") return false;
     if (
-      (status === "queued" || status === "cancelled") &&
+      run !== undefined &&
       item.type === "user_message" &&
-      item.inputIntent === "queued_turn"
+      item.inputIntent === "queued_turn" &&
+      hidesQueuedInput(run, item)
     )
       return false;
     return !(

@@ -16,6 +16,8 @@ const story = Story.make({
 const withoutContinue = Story.make({
   name: "lost-input-no-continue",
   continueThreadsAfterServerUpdate: false,
+  defaultModel: model("codex"),
+  providers: { codex: { driver: "codex" }, claude: { driver: "claudeAgent" } },
 });
 
 const senders = {
@@ -91,6 +93,80 @@ describe("Regressions: an input that the provider did not get (#500)", () => {
       return withoutContinue(...opens(t1, kind), crash, ...nextBrings(t1, "the input"));
     },
   );
+
+  it.effect.each(["send", "queue"] as const)(
+    "a provider switch after a cut takes the opener once (%s)",
+    (mode) => {
+      const t1 = Thread.ref("lost-switch-" + mode);
+      return withoutContinue(
+        ...opens(t1),
+        crash,
+        Story.when(Thread[mode](t1, "next", { modelSelection: model("claude") })),
+        ...answered(t1, prompt("the input", "next")),
+        Story.when(Thread.send(t1, "last")),
+        ...answered(t1, without(["the input"], "last")),
+      );
+    },
+  );
+
+  it.effect("a switch back after a cut restart skips the prompt the first provider kept", () => {
+    const t1 = Thread.ref("lost-switch-back");
+    return withoutContinue(
+      Story.runningTurn(t1, "initial"),
+      Story.emit(Provider.turnCompleted(t1)),
+      Story.when(Thread.send(t1, "original task")),
+      ...Story.turnStarts(t1),
+      Story.when(Thread.restart(t1, "replacement task")),
+      ...interrupted(t1, "kept"),
+      Story.call(Provider.startTurn, { threadId: t1 }),
+      crash,
+      Story.when(Thread.send(t1, "other task", { modelSelection: model("claude") })),
+      ...answered(t1, prompt("original task", "replacement task", "other task")),
+      Story.when(Thread.send(t1, "back", { modelSelection: model("codex") })),
+      Story.call(Provider.unloadThread, { threadId: t1 }),
+      Story.succeed(Provider.unloadThread),
+      ...answered(
+        t1,
+        /^(?![\s\S]*original task)(?!(?:[\s\S]*replacement task){2})[\s\S]*replacement task[\s\S]*other task[\s\S]*back$/,
+      ),
+    );
+  });
+
+  it.effect("an accepted command inside a legacy run does not cover dropped input", () => {
+    const t1 = Thread.ref("lost-command-legacy");
+    // Without queue support a restart uses another attempt of the same run, as older servers did.
+    return Story.make({
+      name: "lost-legacy",
+      continueThreadsAfterServerUpdate: false,
+      providers: { codex: { capabilities: { turns: { supportsQueuedMessages: false } } } },
+    })(
+      Story.runningTurn(t1, "original task"),
+      Story.when(Thread.restart(t1, "/review main")),
+      ...interrupted(t1, "dropped"),
+      ...Story.turnStarts(t1, /^\/review main$/),
+      Story.when(Thread.restart(t1, "third task")),
+      ...interrupted(t1, "kept"),
+      Story.call(Provider.startTurn, { threadId: t1 }),
+      crash,
+      ...nextBrings(t1, "original task", "third task"),
+    );
+  });
+
+  it.effect("a command after a dropped replacement leaves the kept input out", () => {
+    const t1 = Thread.ref("lost-command-after-restart");
+    return story(
+      ...opens(t1),
+      ...accepted(t1),
+      Story.when(Thread.restart(t1, "second")),
+      ...interrupted(t1, "kept"),
+      ...Story.turnStarts(t1, /^second$/),
+      Story.when(Thread.restart(t1, "/review main")),
+      ...interrupted(t1, "dropped"),
+      ...answered(t1, /^\/review main$/),
+      Story.when(Thread.send(t1, "next")),
+      ...answered(t1, without(["the input"], String.raw`second[\s\S]*next`)),
+    );
+  });
 
   it.effect("a command after a lost input leaves the input to the message after it", () => {
     const t1 = Thread.ref("lost-then-command");
@@ -266,7 +342,7 @@ describe("Regressions: an input that the provider did not get (#500)", () => {
   });
 
   it.effect("a message that a person removed from the queue stays out of the next prompt", () => {
-    const t1 = Thread.ref("lost-removed");
+    const t1 = Thread.ref("lost-cancel");
     return story(
       ...opens(t1),
       ...accepted(t1),
@@ -280,6 +356,10 @@ describe("Regressions: an input that the provider did not get (#500)", () => {
       Story.emit(Provider.turnCompleted(t1)),
       Story.when(Thread.send(t1, "next")),
       ...answered(t1, without(["removed"], "next")),
+      Story.when(Thread.send(t1, "switch", { modelSelection: model("claude") })),
+      Story.call(Provider.unloadThread, { threadId: t1 }),
+      Story.succeed(Provider.unloadThread),
+      ...answered(t1, without(["removed"], "switch")),
     );
   });
 });

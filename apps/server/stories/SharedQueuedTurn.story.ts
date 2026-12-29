@@ -318,6 +318,41 @@ describe("Spec: waiting messages share one turn (#485)", () => {
   });
   const crash = Story.reconcile("startup", { abortInFlightCalls: true });
 
+  it.effect("a cut shared turn stays visible and reaches another provider once", () => {
+    const t1 = Thread.ref("shared-cut-switch");
+    const input = ["agent 1", "agent 2", "agent 3"];
+    return Story.make({
+      name: "shared-cut-switch",
+      continueThreadsAfterServerUpdate: false,
+      defaultModel: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+      providers: { codex: { driver: "codex" }, claude: { driver: "claudeAgent" } },
+    })(
+      ...queued(t1, input),
+      Story.call(Provider.startTurn, { threadId: t1 }),
+      crash,
+      Story.projection(t1, (p) => {
+        const visible = new Set(p.visibleTurnItems.map((row) => row.sourceItemId));
+        assert.deepEqual(
+          p.turnItems.flatMap((item) =>
+            item.type === "user_message" && visible.has(item.id) && input.includes(item.text)
+              ? [item.text]
+              : [],
+          ),
+          input,
+        );
+      }),
+      Story.when(
+        Thread.send(t1, "next", {
+          modelSelection: {
+            instanceId: ProviderInstanceId.make("claude"),
+            model: "claude-sonnet-4-6",
+          },
+        }),
+      ),
+      ...nextBrings(t1, input).slice(1),
+    );
+  });
+
   it.effect("a server restart before the start sends the same prompt again", () => {
     const t1 = Thread.ref("input-resend");
     const prompt = texts.join("\n\n");
@@ -376,6 +411,22 @@ describe("Spec: waiting messages share one turn (#485)", () => {
         Story.call(Provider.startTurn, { threadId: t1 }),
         crash,
         ...nextBrings(t1, [...texts, "replacement"]),
+      );
+    },
+  );
+
+  it.effect.each(["dropped", "kept"] as const)(
+    "a command restart leaves only the missing input for the next turn, first prompt %s",
+    (first) => {
+      const t1 = Thread.ref("command-restart-" + first);
+      return story(
+        ...queued(t1, texts),
+        Story.turnStarts(t1),
+        Story.when(Thread.restart(t1, "/review main")),
+        ...cuts(t1, first),
+        Story.turnStarts(t1, /^\/review main$/),
+        Story.emit(Provider.turnCompleted(t1)),
+        ...(first === "dropped" ? nextBrings(t1, texts) : nextLacks(t1, texts)),
       );
     },
   );
