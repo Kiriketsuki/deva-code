@@ -43,7 +43,6 @@ const mocks = vi.hoisted(() => ({
 }));
 
 type Children = { children?: ReactNode };
-const connectedSince = Atom.make<number | null>(0).pipe(Atom.keepAlive);
 
 /* oxlint-disable deva/no-mock-soup-in-tests -- jsdom needs substitutes for React Native views and native accessibility announcements. The registry and card state are real. */
 vi.mock("react-native", () => ({
@@ -120,7 +119,7 @@ vi.mock("../../state/entities", () => ({
 vi.mock("../../state/coordinatorQueues", () => ({
   coordinatorQueuesEnvironment: {},
   queueConnectedAtom: () => Atom.make(true),
-  queueConnectedSinceAtom: () => connectedSince,
+  queueConnectedSinceAtom: () => Atom.make(0),
 }));
 vi.mock("../../state/threadConstitution", () => ({
   threadConstitutionEnvironment: {},
@@ -259,7 +258,11 @@ function createHarness(
   const resolvedThreadAtom = Atom.make<AsyncResult.AsyncResult<CoordinatorQueueSnapshot, Error>>(
     initialValue,
   ).pipe(Atom.keepAlive);
+  const session = Atom.make<WeakSet<object> | null>(
+    new WeakSet(AsyncResult.isSuccess(initialValue) ? [initialValue.value] : []),
+  ).pipe(Atom.keepAlive);
   const queues = {
+    currentSessionAtom: () => session,
     globalSnapshotAtom: () => globalAtom,
     threadSnapshotAtom: (
       _env: EnvironmentId,
@@ -281,6 +284,8 @@ function createHarness(
 
   return {
     registry,
+    session,
+    threadAtom,
     permission,
     queues,
     container,
@@ -293,6 +298,7 @@ function createHarness(
     publish(items: ReadonlyArray<CoordinatorNeedsYouItem>, customSeq?: number) {
       seq = customSeq ?? seq + 1;
       const snap = makeSnapshot(seq, items);
+      registry.get(session)?.add(snap);
       registry.set(globalAtom, AsyncResult.success(snap));
       registry.set(threadAtom, AsyncResult.success(snap));
       syncMergeApprovalsWithSnapshot(registry, ENV, snap);
@@ -300,6 +306,7 @@ function createHarness(
     publishResolved(items: ReadonlyArray<CoordinatorNeedsYouItem>, customSeq?: number) {
       seq = customSeq ?? seq + 1;
       const snap = makeSnapshot(seq, items);
+      registry.get(session)?.add(snap);
       registry.set(resolvedThreadAtom, AsyncResult.success(snap));
     },
     render(element: ReactNode) {
@@ -602,15 +609,44 @@ describe("MergeApprovalNeedsYouCard (mobile)", () => {
     );
     expect(h.buttonByText("Approve and merge")?.disabled).toBe(false);
 
-    for (const start of [null, Number.MAX_SAFE_INTEGER]) {
-      await act(async () => h.registry.set(connectedSince, start));
+    h.advanceGuard(600);
+    await act(async () => {
+      h.buttonByText("Approve and merge")!.dispatchEvent(
+        new MouseEvent("mousedown", { bubbles: true }),
+      );
+    });
+    const fresh = makeSnapshot(1, [makeMergeItem()]);
+    for (const connection of [null, new WeakSet([fresh])]) {
+      await act(async () => h.registry.set(h.session, connection));
       expect(h.container.textContent).toContain("Not connected");
       expect(h.buttonByText("Approve and merge")?.disabled).toBe(true);
       expect(h.buttonByText("Decline")?.disabled).toBe(true);
     }
 
-    await act(async () => h.registry.set(connectedSince, 0));
+    await act(async () => h.registry.set(h.threadAtom, AsyncResult.success(fresh)));
     expect(h.container.textContent).not.toContain("Not connected");
+    expect(h.buttonByText("Approve and merge")?.disabled).toBe(false);
+    expect(h.buttonByText("Decline")?.disabled).toBe(false);
+    h.advanceGuard(600);
+    await act(async () => h.buttonByText("Approve and merge")!.click());
+    expect(mocks.resolveNeedsYou).not.toHaveBeenCalled();
+
+    // A new tap works. A late list from the old session cannot settle its missing reply.
+    mocks.resolveNeedsYou.mockReturnValue(Effect.interrupt);
+    await act(async () => h.buttonByText("Approve and merge")!.click());
+    expect(mocks.resolveNeedsYou).toHaveBeenCalledOnce();
+    const lost = "Connection lost. Deva Code checks the result.";
+    expect(h.container.textContent).toContain(lost);
+    await act(async () =>
+      h.registry.set(h.threadAtom, AsyncResult.success(makeSnapshot(2, [makeMergeItem()]))),
+    );
+    expect(h.container.textContent).toContain(lost);
+    const reply = makeSnapshot(1, [makeMergeItem()]);
+    await act(async () => {
+      h.registry.get(h.session)?.add(reply);
+      h.registry.set(h.threadAtom, AsyncResult.success(reply));
+    });
+    expect(h.container.textContent).not.toContain(lost);
     expect(h.buttonByText("Approve and merge")?.disabled).toBe(false);
   });
 
@@ -695,6 +731,17 @@ describe("MergeApprovalNeedsYouCard (mobile)", () => {
     );
 
     expect(h.container.textContent).toContain("Merge #55 into main, shop-app");
+    const reload = Promise.withResolvers<{ approvals: GovernanceMergeApproval[] }>();
+    mocks.listApprovals.mockReturnValueOnce(Effect.promise(() => reload.promise));
+    await act(async () => h.registry.set(h.session, null));
+    const next = makeSnapshot(1, []);
+    await act(async () => {
+      h.registry.set(h.session, new WeakSet([next]));
+      h.registry.set(h.threadAtom, AsyncResult.success(next));
+    });
+    expect(h.buttonByText("Approve and merge")?.disabled).toBe(true);
+    await act(async () => reload.resolve({ approvals: [legacyApproval] }));
+    expect(h.buttonByText("Approve and merge")?.disabled).toBe(false);
     h.advanceGuard(600);
     await act(async () => {
       h.buttonByText("Approve and merge")!.click();

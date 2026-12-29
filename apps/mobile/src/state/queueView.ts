@@ -2,10 +2,7 @@ import {
   enabledEnvironmentIds,
   type EnvironmentCatalogState,
 } from "@deva/client-runtime/state/connections";
-import {
-  isQueueResultStale,
-  type CoordinatorQueuesEnvironmentSnapshot,
-} from "@deva/client-runtime/state/coordinator-queues";
+import { type CoordinatorQueuesEnvironmentSnapshot } from "@deva/client-runtime/state/coordinator-queues";
 import {
   groupQueueSnapshots,
   type ThreadGroupMembership,
@@ -50,7 +47,6 @@ export function createQueueViewAtom(input: {
   readonly catalogValueAtom: Atom.Atom<EnvironmentCatalogState>;
   readonly listedEnvironmentIdsAtom: Atom.Atom<ReadonlyArray<EnvironmentId>>;
   readonly currentSessionAtom: (environmentId: EnvironmentId) => Atom.Atom<QueueSession>;
-  readonly connectedSinceAtom: (environmentId: EnvironmentId) => Atom.Atom<number | null>;
   readonly groupMembershipAtom: Atom.Atom<ThreadGroupMembership>;
   readonly globalSnapshotAtom: (
     environmentId: EnvironmentId,
@@ -98,9 +94,8 @@ export function createQueueViewAtom(input: {
           snapshot = AsyncResult.getOrElse(result, () => null);
         }
         if (snapshot !== null) {
-          const stale = isQueueResultStale(result, get(input.connectedSinceAtom(environmentId)));
-          if (isFreshResult(result, get(input.currentSessionAtom(environmentId))))
-            fresh.add(environmentId);
+          const stale = !isFreshResult(result, get(input.currentSessionAtom(environmentId)));
+          if (!stale) fresh.add(environmentId);
           snapshots.push({ environmentId, snapshot, stale });
         }
       }

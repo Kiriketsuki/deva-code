@@ -360,7 +360,8 @@ function Queues(props: {
   );
   // oxlint-disable-next-line deva/no-unreasoned-state-sync -- Syncs fresh server snapshots into the registry lock and outcome stores.
   useEffect(() => {
-    for (const { environmentId, snapshot } of unfilteredSnapshots) {
+    for (const { environmentId, snapshot, stale } of unfilteredSnapshots) {
+      if (stale) continue;
       syncMergeApprovalsWithSnapshot(
         registry,
         environmentId,

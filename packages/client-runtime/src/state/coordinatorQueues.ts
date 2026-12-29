@@ -118,7 +118,7 @@ export function createCoordinatorQueuesEnvironmentAtoms<R, E>(
   runtime: Atom.AtomRuntime<EnvironmentRegistry | R, E>,
 ) {
   const currentSessionAtom = Atom.family((environmentId: EnvironmentId) =>
-    Atom.make((get): Pick<WeakSet<object>, "has"> | null => {
+    Atom.make((get) => {
       const connection = AsyncResult.getOrElse(
         get(environmentConnectionAtom(runtime, environmentId)),
         () => null,

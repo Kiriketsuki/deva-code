@@ -284,7 +284,6 @@ vi.mock("../../state/coordinatorQueues", async () => {
       catalogValueAtom: Atom.make((get) => get(catalog)),
       listedEnvironmentIdsAtom: coordinatorQueuesGlobal.listedEnvironmentIdsAtom,
       currentSessionAtom: (id: EnvironmentId) => currentSessionAtom(id),
-      connectedSinceAtom: coordinatorQueuesGlobal.connectedSinceAtom,
       groupMembershipAtom: groupQueues.membershipAtom,
       globalSnapshotAtom,
       threadSnapshotAtom,
@@ -2111,23 +2110,32 @@ it("keeps the merge buttons off after a lost connection until new data arrives",
   const approve = () => screen.button("Approve and merge #421 into main, shop-app");
   expect(approve()?.disabled).toBe(false);
 
-  await act(async () => screen.registry.set(phase(environmentId), "reconnecting"));
-  expect(approve()?.disabled).toBe(true);
-  expect(screen.button("Decline #421 into main, shop-app")?.disabled).toBe(true);
-  expect(screen.text()).toContain("Not connected");
+  const decline = () => screen.button("Decline #421 into main, shop-app");
+  for (let i = 0; i < 3; i++) {
+    const old = screen.registry.get(query(environmentId, "open"));
+    if (!AsyncResult.isSuccess(old)) throw new Error("Missing open queue");
+    await act(async () => screen.registry.set(phase(environmentId), "reconnecting"));
+    expect(approve()?.disabled).toBe(true);
+    expect(decline()?.disabled).toBe(true);
+    expect(screen.text()).toContain("Not connected");
 
-  // The connection starts after the saved copy arrived.
-  await act(async () => {
-    screen.registry.set(connectedSince, Number.MAX_SAFE_INTEGER);
-    screen.registry.set(phase(environmentId), "connected");
-  });
-  expect(approve()?.disabled).toBe(true);
-
-  await act(async () => {
-    screen.registry.set(connectedSince, 0);
-    screen.publish({ needsYou: [first] });
-  });
-  expect(approve()?.disabled).toBe(false);
+    const next = { ...old.value };
+    await act(async () => {
+      screen.registry.set(received(environmentId), new WeakSet([next]));
+      screen.registry.set(connectedSince, old.timestamp + (i === 2 ? 60_000 : 1));
+      screen.registry.set(phase(environmentId), "connected");
+    });
+    expect(approve()?.disabled).toBe(true);
+    expect(decline()?.disabled).toBe(true);
+    await act(async () =>
+      screen.registry.set(
+        query(environmentId, "open"),
+        AsyncResult.success(next, { timestamp: old.timestamp }),
+      ),
+    );
+    expect(approve()?.disabled).toBe(false);
+    expect(decline()?.disabled).toBe(false);
+  }
 });
 
 it("blocks taps for 500 ms when a new merge arrives above a question and keeps Merged when reply beats push (F2, F4)", async () => {
