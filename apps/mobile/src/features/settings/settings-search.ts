@@ -251,6 +251,8 @@ const SETTINGS_SEARCH_TERMS = {
     msg({ context: "settings search keyword" })`unarchive`,
   ],
   SettingsProviderAccounts: [
+    msg({ context: "settings search keyword" })`automatically update provider CLIs`,
+    msg({ context: "settings search keyword" })`automatic provider updates`,
     msg({ context: "settings search keyword" })`environment variables`,
     msg({ context: "settings search keyword" })`provider accounts`,
     "codex",
