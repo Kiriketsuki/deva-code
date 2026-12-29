@@ -22,8 +22,10 @@ import { scopeThreadRef, scopedThreadKey } from "../environment/scoped.ts";
 import { subscribeDynamicWithSession } from "../rpc/client.ts";
 import type { RpcSession } from "../rpc/session.ts";
 import { type EnvironmentCatalogState, enabledEnvironmentIds } from "./connections.ts";
+import { queueSession } from "./queueSession.ts";
 import { followStreamInEnvironment } from "./environmentStreams.ts";
 import {
+  environmentConnectionAtom,
   createEnvironmentRpcCommand,
   createEnvironmentSubscriptionAtomFamily,
   createRuntimeCommand,
@@ -106,6 +108,7 @@ function accumulateMonotonicSnapshot(
   ) {
     return [current, []];
   }
+  queueSession(session).add(incoming);
   return [{ session, snapshot: incoming }, [incoming]];
 }
 
@@ -114,6 +117,16 @@ type QueueSnapshotOptions = Omit<CoordinatorQueuesQueryInput, "threadId">;
 export function createCoordinatorQueuesEnvironmentAtoms<R, E>(
   runtime: Atom.AtomRuntime<EnvironmentRegistry | R, E>,
 ) {
+  const currentSessionAtom = Atom.family((environmentId: EnvironmentId) =>
+    Atom.make((get): Pick<WeakSet<object>, "has"> | null => {
+      const connection = AsyncResult.getOrElse(
+        get(environmentConnectionAtom(runtime, environmentId)),
+        () => null,
+      );
+      if (connection?.[0].phase !== "connected" || Option.isNone(connection[1])) return null;
+      return queueSession(connection[1].value);
+    }),
+  );
   const snapshotFamily = createEnvironmentSubscriptionAtomFamily(runtime, {
     label: "environment-data:coordinator-queues:snapshot",
     idleTtlMs: 30_000,
@@ -140,6 +153,7 @@ export function createCoordinatorQueuesEnvironmentAtoms<R, E>(
     });
 
   return {
+    currentSessionAtom,
     globalSnapshotAtom,
     threadSnapshotAtom,
     /**

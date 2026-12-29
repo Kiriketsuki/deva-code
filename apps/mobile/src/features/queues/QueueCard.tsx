@@ -71,15 +71,38 @@ export function QueueThreadLink(props: {
 export function QueueCard(props: {
   readonly thread: ScopedThreadRef;
   readonly onOpenThread: OpenQueueThread | null;
+  readonly offline?: boolean;
   readonly badges: ReactNode;
   /** Null where the content below already shows it. */
   readonly title: string | null;
   readonly children?: ReactNode;
 }) {
+  const gt = useGT();
   return (
     <View className="mb-3 gap-2 rounded-[20px] border border-border bg-card px-3 py-3">
       {props.onOpenThread ? (
-        <QueueThreadLink thread={props.thread} onOpen={props.onOpenThread} />
+        <View className="flex-row items-center gap-2">
+          <View className="min-w-0 flex-1">
+            <QueueThreadLink thread={props.thread} onOpen={props.onOpenThread} />
+          </View>
+          {props.offline ? (
+            <Text
+              numberOfLines={1}
+              textRole="footnote"
+              className="shrink text-foreground-secondary"
+            >
+              {gt`Not connected`}
+            </Text>
+          ) : null}
+        </View>
+      ) : props.offline ? (
+        <Text
+          numberOfLines={1}
+          textRole="caption"
+          className="absolute -top-2.5 right-4 rounded-full bg-card px-1.5 text-foreground-secondary"
+        >
+          {gt`Not connected`}
+        </Text>
       ) : null}
       <View className="flex-row flex-wrap items-center gap-1.5">{props.badges}</View>
       {props.title !== null ? (

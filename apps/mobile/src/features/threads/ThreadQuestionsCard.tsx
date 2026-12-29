@@ -185,6 +185,7 @@ export function ThreadQuestionsCard(
     requestId?: CoordinatorNeedsYouId;
     /** The one item to show, from a list that already holds it. Replaces `requestId`. */
     item?: CoordinatorNeedsYouItem;
+    offline?: boolean;
     /** Takes the delivery receipt, for a list that drops the card once its item is answered. */
     onAnswered?: (item: CoordinatorNeedsYouItem) => void;
     /** Takes a result that no receipt says, for the same reason. */
@@ -211,6 +212,7 @@ export function ThreadQuestionsCard(
     signOnPage,
     receipt,
     editable,
+    offline,
     canSend,
     canDismiss,
     canRetry,
@@ -237,6 +239,9 @@ export function ThreadQuestionsCard(
         <View className="min-h-[44px] flex-row items-center gap-2">
           <Text textRole="footnote" className="flex-1">
             {receiptText}
+            {offline && !page && receipt.steerStatus === "failed"
+              ? " · " + gt`Not connected`
+              : null}
           </Text>
           {receipt.steerStatus === "failed" ? (
             <PillAction
@@ -320,12 +325,14 @@ export function ThreadQuestionsCard(
           <Text className="rounded-md bg-subtle-strong px-1.5 py-0.5 text-xs tabular-nums">
             {progress}
           </Text>
-          <Text className="flex-1 text-right text-xs text-foreground-secondary">
-            {props.working === undefined
-              ? null
-              : props.working
-                ? gt`Agent still working`
-                : gt`Agent idle`}
+          <Text numberOfLines={1} className="flex-1 text-right text-xs text-foreground-secondary">
+            {offline
+              ? gt`Not connected`
+              : props.working === undefined
+                ? null
+                : props.working
+                  ? gt`Agent still working`
+                  : gt`Agent idle`}
           </Text>
           <SymbolView
             name={collapsed ? "chevron.up" : "chevron.down"}

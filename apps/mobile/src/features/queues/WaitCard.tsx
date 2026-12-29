@@ -27,6 +27,7 @@ const asBlock = (text: string) =>
   /^\s*(?:(?:[-*+]|\d{1,9}[.)]|#{1,6})\s|>|\||`{3}|~{3})/.test(text) ? `\n\n${text}` : text;
 
 export function WaitCard(props: {
+  readonly offline: boolean;
   readonly entry: ScopedCoordinatorWaitItem;
   /** Null where every item is in one thread. The target thread can still open. */
   readonly onOpenThread: OpenQueueThread | null;
@@ -84,6 +85,7 @@ export function WaitCard(props: {
 
   return (
     <QueueCard
+      offline={props.offline}
       thread={owner}
       onOpenThread={props.onOpenThread}
       title={item.label}
@@ -125,7 +127,7 @@ export function WaitCard(props: {
             <PillAction
               icon="checkmark"
               label={gt({ context: "verb, marks a wait as resolved" })`Resolve`}
-              disabled={!canResolve || pending}
+              disabled={props.offline || !canResolve || pending}
               onPress={resolve}
             />
           ) : null}
@@ -135,7 +137,7 @@ export function WaitCard(props: {
         status={item.wakeStatus}
         error={item.wakeError}
         allowRetry={allowRetry}
-        pending={pending}
+        pending={pending || props.offline}
         sign={sign}
         onRetry={() => void retry()}
       />

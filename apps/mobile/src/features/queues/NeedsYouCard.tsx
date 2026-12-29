@@ -79,6 +79,7 @@ function ClosedAnswers({
 }
 
 type NeedsYouCardProps = {
+  readonly offline: boolean;
   readonly entry: ScopedCoordinatorNeedsYouItem;
   readonly onOpenThread: OpenQueueThread | null;
   readonly onOpenPullRequest?: (url: string) => void;
@@ -140,6 +141,7 @@ function StandardNeedsYouCard(props: NeedsYouCardProps) {
   const urgent = item.priority === "urgent" || item.priority === "high";
   return (
     <QueueCard
+      {...(!open && { offline: props.offline })}
       thread={thread}
       onOpenThread={props.onOpenThread}
       title={open && titleIsPrompt ? null : item.title}
@@ -170,6 +172,7 @@ function StandardNeedsYouCard(props: NeedsYouCardProps) {
             environmentId={environmentId}
             threadId={item.threadId}
             item={item}
+            offline={props.offline}
             onInputFocusChange={() => {}}
             onClosed={(message, tone) =>
               notify(queueItemKey(environmentId, identity.target), {
@@ -205,7 +208,7 @@ function StandardNeedsYouCard(props: NeedsYouCardProps) {
         status={item.steerStatus}
         error={item.steerError}
         allowRetry={allowRetry}
-        pending={pending}
+        pending={pending || props.offline}
         sign={sign}
         onRetry={() => void retry()}
       />
