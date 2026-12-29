@@ -163,6 +163,7 @@ import { SettingsAboutRouteScreen } from "./features/settings/SettingsAboutRoute
 import { SettingsNotificationsRouteScreen } from "./features/settings/SettingsNotificationsRouteScreen";
 import { SettingsRouteScreen } from "./features/settings/SettingsRouteScreen";
 import { SettingsMemoryScreen } from "./features/settings/SettingsMemoryScreen";
+import { SettingsStorageRouteScreen } from "./features/settings/SettingsStorageRouteScreen";
 import { SettingsLabsRouteScreen } from "./features/settings/ThreadSettingsSections";
 import { SettingsEnvironmentFilterProvider } from "./features/settings/settings-environment-filter";
 import { openSettings, settingsFilterActiveIn } from "./features/settings/settings-navigation";
@@ -196,6 +197,7 @@ const ROUTE_TITLES: Readonly<Record<string, string | Msg>> = {
   SettingsIssueTracker: msg("Issue tracker"),
   SettingsEnvironmentAgentBehavior: msg("Threads"),
   SettingsWorktrees: msg("Worktrees"),
+  SettingsStorage: msg("Storage"),
   SettingsLabs: msg("Labs"),
   SettingsProviderAccounts: msg("Providers"),
   SettingsMemory: msg("Memory"),
@@ -320,6 +322,11 @@ const SETTINGS_SCREENS = {
   SettingsProviderAccounts: createNativeStackScreen({
     screen: SettingsProviderAccountsRouteScreen,
     linking: "settings/provider-accounts",
+    options: settingsPage(),
+  }),
+  SettingsStorage: createNativeStackScreen({
+    screen: SettingsStorageRouteScreen,
+    linking: "settings/storage",
     options: settingsPage(),
   }),
   SettingsMemory: createNativeStackScreen({

@@ -51,6 +51,7 @@ import { writeFileStringAtomically } from "@deva/shared/atomicWrite";
 import { redactConfiguredUrl } from "@deva/shared/httpObservability";
 import { resolveSymlinkTarget } from "@deva/shared/symlink";
 import { isAgentMcpServerOff } from "@deva/shared/agentTools";
+import * as HostProcess from "@deva/shared/HostProcess";
 import * as ServerConfig from "./config.ts";
 import { type DeepPartial, deepMerge } from "@deva/shared/Struct";
 import { fromJsonStringPretty, fromLenientJson } from "@deva/shared/schemaJson";
@@ -66,6 +67,7 @@ import * as ManagedPolicy from "./policy/ManagedPolicy.ts";
 import type { SecretProviderDefinitionRegistry } from "@deva/secret-provider-core/shared/definition";
 import { secretProviderDefinitions } from "./secrets/secretProviderDefinitions.ts";
 import { watchDirectoryReplacements } from "./watchDirectoryReplacements.ts";
+import { resolveWorktreesDirectory } from "./worktreesDirectoryRule.ts";
 import {
   readSecretFieldValues,
   sourceControlHostSecretName,
@@ -937,6 +939,7 @@ const makeWith = Effect.fn("serverSettings.makeWith")(function* (
   const { settingsPath } = yield* ServerConfig.ServerConfig;
   const fs = yield* FileSystem.FileSystem;
   const pathService = yield* Path.Path;
+  const homeDirectory = yield* HostProcess.HomeDirectory;
   const secretStore = yield* ServerSecretStore.ServerSecretStore;
   const sql = yield* SqlClient.SqlClient;
   const {
@@ -1503,6 +1506,17 @@ const makeWith = Effect.fn("serverSettings.makeWith")(function* (
   ): Effect.Effect<ServerSettings, ServerSettingsError> =>
     writeSemaphore.withPermits(1)(
       Effect.gen(function* () {
+        // Only a new value is vetted: a bad one already stored must not lock the other settings.
+        if (
+          patch.worktreesDirectory !== undefined &&
+          resolveWorktreesDirectory(patch.worktreesDirectory, "", pathService, homeDirectory) ===
+            null
+        ) {
+          return yield* new ServerSettingsError({
+            settingsPath,
+            operation: "use-worktrees-directory",
+          });
+        }
         const { settings: current, parseFailure } = yield* reloadSettings;
         if (Option.isSome(parseFailure)) {
           return yield* new ServerSettingsError({

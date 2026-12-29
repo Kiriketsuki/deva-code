@@ -287,6 +287,15 @@ const SETTINGS_SEARCH_TERMS = {
     msg({ context: "settings search keyword" })`submodules`,
     msg({ context: "settings search keyword" })`start from remote`,
   ],
+  SettingsStorage: [
+    msg("Worktree location"),
+    msg({ context: "settings search keyword" })`worktree`,
+    msg({ context: "settings search keyword" })`folder`,
+    msg({ context: "settings search keyword" })`directory`,
+    msg({ context: "settings search keyword" })`path`,
+    msg({ context: "settings search keyword" })`drive`,
+    msg({ context: "settings search keyword" })`external disk`,
+  ],
   SettingsLabs: [
     msg({ context: "settings search keyword" })`beta`,
     msg({ context: "settings search keyword" })`boring sidebar`,
