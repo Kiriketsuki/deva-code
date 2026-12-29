@@ -52,6 +52,7 @@ import {
   ThreadId,
 } from "@deva/contracts";
 import * as NodeSqliteClient from "@deva/shared/nodeSqliteClient";
+import * as Clock from "effect/Clock";
 import { NEEDS_YOU_ANSWER_MESSAGE_PREFIX, needsYouAnswerMark } from "@deva/shared/needsYouAnswer";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -75,9 +76,11 @@ import {
 } from "../attachmentStore.ts";
 import * as ServerConfig from "../config.ts";
 import { SAFE_IMAGE_FILE_EXTENSIONS } from "../imageMime.ts";
+import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import { PROPOSAL_RESULT, readProposalAnswer, saveProposalAnswer } from "./constitutionProposal.ts";
 import { endTunes, settleEndedTunes } from "./constitutionTune.ts";
 import * as GovernanceEventSink from "./GovernanceEventSink.ts";
+import { parseGitHubPullRequestUrl } from "./GovernanceForgeGateway.ts";
 import {
   buildMergeApprovalNeedsYouItem,
   MERGE_APPROVAL_APPROVE_OPTION_ID,
@@ -98,8 +101,44 @@ const MAX_DECISIONS_PER_THREAD = 500;
 const MAX_STEER_ERROR_CHARS = 500;
 const PENDING_STEER_TIMEOUT_MINUTES = 2;
 
+type ReadFingerprint = PullRequestService.PullRequestService["Service"]["watchFingerprint"];
+
+type PullRequestCheck =
+  | {
+      readonly type: "sweep";
+      readonly read: ReadFingerprint;
+      readonly watched?: ReadonlySet<string>;
+    }
+  | {
+      readonly type: "add";
+      readonly read: ReadFingerprint;
+      readonly id: CoordinatorWaitId;
+      readonly own: boolean;
+    }
+  | {
+      readonly type: "watch";
+      readonly projectId: ProjectId;
+      readonly key: string;
+      readonly state: "merged" | "closed";
+      readonly notified: ReadonlySet<ThreadId>;
+    };
+
+function pullRequestTarget(key: string, url?: string | null) {
+  const short = /^(?:github\.com\/)?([\w.-]+\/[\w.-]+)#(\d+)$/i.exec(key.trim());
+  const parse = (value: string) => parseGitHubPullRequestUrl(value.split(/[?#]/, 1)[0]!);
+  const fromKey = short
+    ? parseGitHubPullRequestUrl(`https://github.com/${short[1]}/pull/${short[2]}`)
+    : parse(key);
+  const fromUrl = url ? parse(url) : undefined;
+  if (fromKey && fromUrl && fromKey.canonicalUrl !== fromUrl.canonicalUrl) return;
+  const pr = fromKey ?? fromUrl;
+  if (!pr || !Number.isSafeInteger(pr.number) || pr.number < 1) return;
+  return { ...pr, key: `${pr.repository}#${pr.number}` };
+}
+
 export interface AddWaitInput {
   readonly threadId: ThreadId;
+  readonly callerThreadId?: ThreadId | undefined;
   readonly projectId?: ProjectId | null | undefined;
   readonly label: string;
   readonly kind: CoordinatorWaitKind;
@@ -159,6 +198,7 @@ export interface ListDecisionsInput {
 }
 
 export interface ResolveWaitsByTargetInput {
+  readonly waitId?: CoordinatorWaitId;
   readonly kind: CoordinatorWaitKind;
   readonly targetKey: string;
   readonly resolutionSummary: string;
@@ -187,6 +227,9 @@ export class CoordinatorQueueService extends Context.Service<
     readonly addWait: (
       input: AddWaitInput,
     ) => Effect.Effect<CoordinatorWaitItem, CoordinatorQueueError>;
+    readonly checkPullRequestWaits: (
+      input: PullRequestCheck,
+    ) => Effect.Effect<void, CoordinatorQueueError>;
     readonly resolveWait: (
       input: CoordinatorQueuesResolveWaitInput & {
         /** The thread that resolves the wait. Its own wait sends it no wake by default. */
@@ -351,7 +394,10 @@ const toWaitItem = (row: typeof WaitRow.Type): CoordinatorWaitItem => ({
   targetKey: row.targetKey,
   targetThreadId: row.targetThreadId,
   targetUrl: row.targetUrl,
-  summary: row.summary,
+  summary:
+    row.kind === "pr" && row.status === "open" && row.wakeError
+      ? [row.summary, row.wakeError].filter(Boolean).join("\n")
+      : row.summary,
   status: row.status,
   wakeOnResolve: row.wakeOnResolve === 1,
   resolutionSummary: row.resolutionSummary,
@@ -782,6 +828,7 @@ const make = Effect.gen(function* () {
   const config = yield* ServerConfig.ServerConfig;
   const path = yield* Path.Path;
   const threads = yield* ThreadManagementService.ThreadManagementService;
+  const pullRequests = yield* Effect.serviceOption(PullRequestService.PullRequestService);
   const governanceOption = yield* Effect.serviceOption(
     ThreadGovernanceService.ThreadGovernanceService,
   );
@@ -1158,7 +1205,15 @@ const make = Effect.gen(function* () {
     "CoordinatorQueueService.addWait",
   )(function* (input) {
     const label = input.label.trim();
-    const targetKey = input.targetKey.trim();
+    const pr =
+      input.kind === "pr" ? pullRequestTarget(input.targetKey, input.targetUrl) : undefined;
+    if (input.kind === "pr" && !pr) {
+      return yield* invalid(
+        "targetKey",
+        "Use owner/name#12 or a GitHub pull request URL in targetKey or targetUrl.",
+      );
+    }
+    const targetKey = pr?.key ?? input.targetKey.trim();
     if (label.length === 0) {
       return yield* new CoordinatorQueueValidationError({
         field: "label",
@@ -1174,7 +1229,7 @@ const make = Effect.gen(function* () {
     const now = DateTime.formatIso(yield* DateTime.now);
     const projectId = yield* resolveProjectId(input.threadId, input.projectId);
     const targetThreadId = input.targetThreadId ?? null;
-    const targetUrl = trimOrNull(input.targetUrl);
+    const targetUrl = pr?.canonicalUrl ?? trimOrNull(input.targetUrl);
     const summary = trimOrNull(input.summary);
     const wakeOnResolve = input.wakeOnResolve === false ? 0 : 1;
 
@@ -1196,6 +1251,7 @@ const make = Effect.gen(function* () {
             target_thread_id = COALESCE(${targetThreadId}, target_thread_id),
             target_url = COALESCE(${targetUrl}, target_url),
             summary = COALESCE(${summary}, summary),
+            pr_armed = ${pr ? 1 : 0},
             wake_on_resolve = ${wakeOnResolve},
             updated_at = ${now}
           WHERE thread_id = ${input.threadId}
@@ -1225,13 +1281,13 @@ const make = Effect.gen(function* () {
       const [inserted] = yield* sql`
         INSERT INTO coordinator_wait_items (
           item_id, thread_id, project_id, label, kind, target_key,
-          target_thread_id, target_url, summary, status, wake_on_resolve,
+          target_thread_id, target_url, summary, status, wake_on_resolve, pr_armed,
           resolution_summary, resolved_by_event_id, wake_status, wake_error,
           created_at, updated_at, resolved_at
         )
         VALUES (
           ${id}, ${input.threadId}, ${projectId}, ${label}, ${input.kind}, ${targetKey},
-          ${targetThreadId}, ${targetUrl}, ${summary}, 'open', ${wakeOnResolve},
+          ${targetThreadId}, ${targetUrl}, ${summary}, 'open', ${wakeOnResolve}, ${pr ? 1 : 0},
           NULL, NULL, 'none', NULL,
           ${now}, ${now}, NULL
         )
@@ -1244,11 +1300,23 @@ const make = Effect.gen(function* () {
       return toWaitItem(decoded);
     });
 
-    return yield* sql.withTransaction(write).pipe(
+    const wait = yield* sql.withTransaction(write).pipe(
       mapPersistenceError("addWait"),
       Effect.tap(() => notifyChanged),
       Effect.uninterruptible,
     );
+    if (!pr || Option.isNone(pullRequests)) return wait;
+    yield* checkPullRequestWaits({
+      type: "add",
+      read: pullRequests.value.watchFingerprint,
+      id: wait.id,
+      own: input.callerThreadId === input.threadId,
+    });
+    const rows = yield* sql`
+      SELECT ${sql.unsafe(WAIT_SELECT_COLUMNS)} FROM coordinator_wait_items WHERE item_id = ${wait.id}
+    `.pipe(mapPersistenceError("addWait"));
+    const [current] = yield* decodeWaitRows(rows).pipe(mapPersistenceError("addWait"));
+    return current ? toWaitItem(current) : wait;
   });
 
   // Untraced: post-commit wake delivery shared by resolveWait, resolveWaitsByTarget, and retrySteer.
@@ -2530,6 +2598,7 @@ const make = Effect.gen(function* () {
             resolved_at = ${now}
           WHERE kind = ${input.kind}
             AND target_key = ${targetKey}
+            AND (${input.waitId ?? null} IS NULL OR item_id = ${input.waitId ?? null})
             AND status = 'open'
           RETURNING ${sql.unsafe(WAIT_SELECT_COLUMNS)}
         `;
@@ -2550,6 +2619,107 @@ const make = Effect.gen(function* () {
       }
       return finalized;
     });
+
+  // Check for merges during downtime at startup, but keep the retry delay for unreadable PRs.
+  let firstSweep = true;
+  const checkPullRequestWaits = Effect.fn("CoordinatorQueueService.checkPullRequestWaits")(
+    function* (input: PullRequestCheck) {
+      const now = yield* Clock.currentTimeMillis;
+      const nowIso = DateTime.formatIso(DateTime.makeUnsafe(now));
+      const id = input.type === "add" ? input.id : null;
+      const startup = input.type === "sweep" && firstSweep;
+      const rows = yield* sql<{
+        id: CoordinatorWaitId;
+        threadId: ThreadId;
+        projectId: ProjectId | null;
+        targetKey: string;
+        targetUrl: string | null;
+        armed: number;
+        createdAt: string;
+        reason: string | null;
+      }>`
+        SELECT item_id AS id, thread_id AS threadId, project_id AS projectId, target_key AS targetKey,
+          target_url AS targetUrl, pr_armed AS armed, created_at AS createdAt, wake_error AS reason
+        FROM coordinator_wait_items
+        WHERE kind = 'pr' AND status = 'open'
+          AND (${id} IS NULL OR item_id = ${id})
+          AND (${input.type === "watch" ? 1 : 0} = 1 OR pr_check_after IS NULL OR pr_check_after <= ${now}
+            OR (${startup ? 1 : 0} = 1 AND wake_error IS NULL))
+      `.pipe(NodeSqliteClient.readOnly, mapPersistenceError("checkPullRequestWaits"));
+      if (startup) firstSweep = false;
+      const groups = Map.groupBy(
+        rows.map((row) => ({ ...row, pr: pullRequestTarget(row.targetKey, row.targetUrl) })),
+        ({ projectId, pr }) => `${projectId} github.com/${pr?.key}`,
+      );
+      yield* Effect.forEach(
+        groups,
+        ([key, group]) =>
+          Effect.gen(function* () {
+            const { projectId, pr } = group[0]!;
+            if (input.type === "watch" && key !== `${input.projectId} ${input.key.toLowerCase()}`)
+              return;
+            if (
+              input.type === "sweep" &&
+              input.watched?.has(key) &&
+              group.every((wait) => wait.armed && !wait.reason)
+            )
+              return;
+            const state =
+              input.type === "watch"
+                ? input.state
+                : pr && projectId
+                  ? yield* input
+                      .read({
+                        projectId,
+                        host: "github.com",
+                        repository: pr.repository,
+                        number: pr.number,
+                      })
+                      .pipe(
+                        Effect.map((fp) => fp?.state),
+                        Effect.orElseSucceed(() => null),
+                      )
+                  : null;
+            for (const wait of group) {
+              if (pr && (state === "merged" || state === "closed")) {
+                yield* resolveWaitsByTarget({
+                  kind: "pr",
+                  targetKey: wait.targetKey,
+                  waitId: wait.id,
+                  eventId: `pr.${state}:${pr.key}`,
+                  resolutionSummary: `Pull request ${pr.key} ${state}.`,
+                  wakeOwners:
+                    wait.armed === 1 &&
+                    !(input.type === "add" && input.own) &&
+                    !(input.type === "watch" && input.notified.has(wait.threadId)),
+                });
+                continue;
+              }
+              const reason =
+                state === "open"
+                  ? null
+                  : !pr
+                    ? "This wait needs a GitHub pull request URL or owner/name#12."
+                    : "Cannot read this pull request. Check the repository, number and GitHub account. No wake until access returns.";
+              const age = now - Date.parse(wait.createdAt);
+              const minutes = reason ? 60 : age >= 86_400_000 ? 30 : age >= 3_600_000 ? 10 : 0;
+              if (minutes === 0 && wait.armed && wait.reason === null) continue;
+              const changed = yield* sql`
+                UPDATE coordinator_wait_items
+                SET pr_armed = CASE WHEN ${state === "open" ? 1 : 0} = 1 THEN 1 ELSE pr_armed END,
+                    pr_check_after = ${minutes ? now + minutes * 60_000 : null},
+                    wake_error = ${reason},
+                    updated_at = CASE WHEN wake_error IS ${reason} THEN updated_at ELSE ${nowIso} END
+                WHERE item_id = ${wait.id} AND status = 'open'
+                RETURNING item_id
+              `.pipe(mapPersistenceError("checkPullRequestWaits"));
+              if (changed.length && reason !== wait.reason) yield* notifyChanged;
+            }
+          }),
+        { concurrency: 8, discard: true },
+      );
+    },
+  );
 
   const onExternalEvent: CoordinatorQueueService["Service"]["onExternalEvent"] = Effect.fn(
     "CoordinatorQueueService.onExternalEvent",
@@ -2621,6 +2791,7 @@ const make = Effect.gen(function* () {
     subscribeMutations,
     notifyWaitsChanged: notifyChanged,
     addWait,
+    checkPullRequestWaits,
     resolveWait,
     itemOwner,
     listWaits,

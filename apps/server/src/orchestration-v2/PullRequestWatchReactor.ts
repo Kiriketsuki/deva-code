@@ -59,6 +59,7 @@ import {
 } from "@deva/source-control-core/server/PullRequestProvider";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import { forkParked } from "../serverActivation.ts";
+import * as CoordinatorQueueService from "./CoordinatorQueueService.ts";
 import { canonicalPullRequestUrl, parseGitHubPullRequestUrl } from "./GovernanceForgeGateway.ts";
 import * as OrchestrationEventBus from "./OrchestrationEventBus.ts";
 import * as Orchestrator from "./Orchestrator.ts";
@@ -587,6 +588,7 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
   const engine = yield* Orchestrator.OrchestratorV2;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const stateStore = yield* PullRequestWatchStateStore.PullRequestWatchStateStore;
+  const queues = yield* Effect.serviceOption(CoordinatorQueueService.CoordinatorQueueService);
   const eventBusOption = yield* Effect.serviceOption(OrchestrationEventBus.OrchestrationEventBus);
   const governanceOption = yield* Effect.serviceOption(
     ThreadGovernanceService.ThreadGovernanceService,
@@ -941,12 +943,31 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
       ),
     ).pipe(Effect.map((landed) => landed.every(Boolean)));
 
+  const finishWaits = (group: WatchGroup, state: "merged" | "closed") => {
+    const first = group.targets[0]!;
+    if (identityOf(first.link).host !== "github.com" || Option.isNone(queues)) return Effect.void;
+    const prKey = threadPullRequestKeyOf(first.link);
+    return queues.value
+      .checkPullRequestWaits({
+        type: "watch",
+        projectId: first.thread.projectId,
+        key: prKey,
+        state,
+        notified: new Set(
+          group.targets.filter((target) => !endedByAgent(target)).map((target) => target.thread.id),
+        ),
+      })
+      .pipe(Effect.catchCause(logFailure("pull request wait resolution failed", { prKey })));
+  };
+
   // A merged PR's watch holds its thread from settling, so it must not wait out the host.
   const endMergedSnapshots = (group: WatchGroup) => {
     const merged = group.targets.filter((target) => target.link.snapshot?.state === "merged");
+    if (merged.length === 0) return Effect.succeed(group);
     return eachTarget({ ...group, targets: merged }, (target) =>
       target.link.snapshot ? finished(group.key, target, target.link.snapshot) : Effect.void,
     ).pipe(
+      Effect.tap(() => finishWaits({ ...group, targets: merged }, "merged")),
       Effect.as({ ...group, targets: group.targets.filter((target) => !merged.includes(target)) }),
     );
   };
@@ -1368,6 +1389,7 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
     if (detail.state !== "open") {
       lastReads.delete(group.key);
       yield* cancelAdaptiveRetry(prKey, options);
+      yield* finishWaits(group, detail.state);
       const closedRecord: PullRequestWatchStateStore.PullRequestWatchStateRecord = {
         watchKey: group.key,
         projectId: firstTarget.thread.projectId,
@@ -1908,6 +1930,15 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
     const reads = yield* Semaphore.make(GROUP_READS);
     yield* Effect.all(
       [
+        trigger === "sweep" && Option.isSome(queues)
+          ? queues.value
+              .checkPullRequestWaits({
+                type: "sweep",
+                read: pullRequests.watchFingerprint,
+                watched: new Set(byPullRequest.keys()),
+              })
+              .pipe(Effect.catchCause(logFailure("pull request wait check failed", {})))
+          : Effect.void,
         Effect.forEach(
           groups,
           (group) =>
@@ -1958,7 +1989,7 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
           { concurrency: "unbounded", discard: true },
         ),
       ],
-      { concurrency: 2, discard: true },
+      { concurrency: 3, discard: true },
     );
     yield* sendHeld;
   }, passes.withPermit);
