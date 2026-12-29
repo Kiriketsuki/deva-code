@@ -1,8 +1,10 @@
 import { RegistryContext } from "@effect/atom-react";
 import {
   CoordinatorDecisionId,
+  CoordinatorNeedsYouId,
   CoordinatorWaitId,
   EnvironmentId,
+  IsoDateTime,
   ThreadId,
   type ScopedThreadRef,
 } from "@deva/contracts";
@@ -283,6 +285,154 @@ describe("CoordinatorQueuesPanel", () => {
       steerThread: true,
     });
   });
+
+  it("shows the text of each card formatted, and lets it load, run or open nothing by itself", async () => {
+    const environmentId = EnvironmentId.make("env-panel-text");
+    const threadId = ThreadId.make("thread-panel-text");
+    const base = createFixtureSnapshot(threadId);
+    const steps = "**Steps, on the web:**\n1. Open `Settings`\n2. Tap *Save*\n- [x] done";
+    const hostile = [
+      "![chart](https://pixel.example.com/a.png)",
+      '<form action="https://pixel.example.com"><button>Approve</button></form>',
+      "<img src=https://pixel.example.com/b.png onerror=alert(1)><script>alert(1)</script>",
+      "[run](javascript:alert(1)) [docs](https://example.com/docs)",
+    ].join("\n\n");
+    const question = {
+      ...base.needsYou[0]!,
+      summary: `${steps}\n\n${hostile}`,
+      questions: [
+        {
+          id: "target",
+          prompt: "1. Use **Fly** or `relay`?",
+          options: [
+            { id: "fly", label: "Use *Fly*", description: "Runs on **Node**, see `infra/`" },
+            { id: "plain", label: "Neither", description: "Keep it" },
+          ],
+        },
+        // The address, the two spaces and the sign after the bold word are a part of the text.
+        {
+          id: "parts",
+          prompt:
+            "**See** \u2060 [docs](https://example.com/docs), www.example.com or `a  b`\r- [x] not a list",
+          options: [],
+        },
+        // The two Markdown parsers read this text in a different way, and one of them sees a picture.
+        {
+          id: "mixed",
+          prompt: "<a href=https://pixel.example.com>x]![mixed](https://pixel.example.com/c.png)",
+          options: [],
+        },
+      ],
+    };
+    const plain = { ...question, id: CoordinatorNeedsYouId.make("ny-plain"), title: "Plain" };
+    using harness = createPanelTestHarness({
+      environmentId,
+      threadId,
+      snapshot: {
+        ...base,
+        needsYou: [question, { ...plain, summary: "First line\nsecond line", questions: [] }],
+        waits: [{ ...base.waits[0]!, summary: steps }],
+        decisions: [{ ...base.decisions[0]!, rationale: steps }],
+      },
+    });
+    await using screen = await render(
+      <RegistryContext value={harness.registry}>
+        <CoordinatorQueuesRuntimeContext value={harness.runtimeValue}>
+          <CoordinatorQueuesPanel threadRef={{ environmentId, threadId }} />
+        </CoordinatorQueuesRuntimeContext>
+      </RegistryContext>,
+    );
+    const expectSteps = async () => {
+      await expect
+        .element(screen.getByText("Steps, on the web:", { exact: true }))
+        .toHaveProperty("tagName", "STRONG");
+      const items = [...screen.container.querySelectorAll("article li")].slice(0, 3);
+      expect(items.map((item) => item.textContent?.trim())).toEqual([
+        "Open Settings",
+        "Tap Save",
+        "☑ done",
+      ]);
+      expect(items[0]?.querySelector("code")?.textContent).toBe("Settings");
+    };
+
+    await expectSteps();
+    // The name of the group and of each choice comes from the shown text, so it has no signs.
+    await expect
+      .element(screen.getByRole("radiogroup", { name: "1. Use Fly or relay?", exact: true }))
+      .toBeVisible();
+    await expect
+      .element(screen.getByRole("radio", { name: "Use *Fly* Runs on Node, see infra/" }))
+      .toBeVisible();
+
+    const card = screen.container.querySelector("article")!;
+    expect(card.textContent).toContain(
+      "See \u2060 docs (https://example.com/docs), www.example.com or a  b - [x] not a list",
+    );
+    const spaced = [...card.querySelectorAll("code")].find((code) => code.textContent === "a  b")!;
+    expect(getComputedStyle(spaced).whiteSpace).toBe("pre-wrap");
+    expect(card.textContent).toContain("mixed");
+    expect(card.querySelectorAll("img, form, script, iframe, input[type=checkbox]")).toHaveLength(
+      0,
+    );
+    expect([...card.querySelectorAll("a")].map((link) => link.getAttribute("href"))).toEqual([
+      "https://pixel.example.com/a.png",
+      // The address in the HTML that shows as text.
+      "https://pixel.example.com/b.png",
+      "https://example.com/docs",
+    ]);
+    expect(card.textContent).toContain("<button>Approve</button>");
+    expect(card.textContent).toContain("<script>alert(1)</script>");
+
+    const text = screen.getByText(/First line/);
+    await expect.element(text).toHaveProperty("tagName", "P");
+    expect(text.element().className).toBe(
+      "whitespace-pre-wrap text-muted-foreground text-xs leading-relaxed",
+    );
+
+    await userEvent.click(screen.getByRole("button", { name: /Waiting For/ }));
+    await expectSteps();
+    await userEvent.click(screen.getByRole("button", { name: /Made Decisions/ }));
+    await expectSteps();
+  });
+
+  it("keeps a typed answer and its focus while the agent changes the text of the card", async () => {
+    const environmentId = EnvironmentId.make("env-panel-typing");
+    const threadId = ThreadId.make("thread-panel-typing");
+    const base = createFixtureSnapshot(threadId);
+    using harness = createPanelTestHarness({ environmentId, threadId, snapshot: base });
+    await using screen = await render(
+      <RegistryContext value={harness.registry}>
+        <CoordinatorQueuesRuntimeContext value={harness.runtimeValue}>
+          <CoordinatorQueuesPanel threadRef={{ environmentId, threadId }} />
+        </CoordinatorQueuesRuntimeContext>
+      </RegistryContext>,
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Other" }));
+    const answer = screen.getByRole("textbox", { name: "Choose deployment topology" });
+    await userEvent.type(answer, "Keep");
+    harness.publish({
+      ...base,
+      sequence: 2,
+      needsYou: [
+        { ...base.needsYou[0]!, revision: 2, summary: "Use **both**" },
+        // Cards before and after this one, whatever the order of the list is.
+        ...["2026-12-17", "2026-12-19"].map((day) => ({
+          ...base.needsYou[0]!,
+          id: CoordinatorNeedsYouId.make(`ny-${day}`),
+          title: `Card of ${day}`,
+          createdAt: IsoDateTime.make(`${day}T10:00:00.000Z`),
+          updatedAt: IsoDateTime.make(`${day}T10:00:00.000Z`),
+        })),
+      ],
+    });
+    await expect
+      .element(screen.getByText("both", { exact: true }))
+      .toHaveProperty("tagName", "STRONG");
+    await expect.element(screen.getByRole("heading", { name: "Card of 2026-12-19" })).toBeVisible();
+    await userEvent.keyboard(" logs");
+    await expect.element(answer).toHaveFocus();
+    await expect.element(answer).toHaveValue("Keep logs");
+  });
 });
 
 describe("AwayDigestDialog", () => {
@@ -292,7 +442,12 @@ describe("AwayDigestDialog", () => {
       const environmentId = EnvironmentId.make("env-digest");
       const threadId = ThreadId.make("thread-digest");
       using harness = createPanelTestHarness({ environmentId, threadId });
-      const { needsYou, decisions } = createFixtureSnapshot(threadId);
+      const fixture = createFixtureSnapshot(threadId);
+      const needsYou = [
+        { ...fixture.needsYou[0]!, summary: "Pick **one** [relay](https://example.com)" },
+      ];
+      const [first, ...others] = fixture.decisions;
+      const decisions = [{ ...first!, rationale: "Matches `RightPanelTabs`" }, ...others];
       const group = {
         key: "build",
         name: "Build team",
@@ -355,6 +510,15 @@ describe("AwayDigestDialog", () => {
       await expect.element(page.getByText("Build team")).toBeVisible();
       await expect.element(page.getByText("Review team")).toBeVisible();
       await expect.element(page.getByText(/and 2 more/)).toBeVisible();
+      await expect
+        .element(page.getByText("one", { exact: true }))
+        .toHaveProperty("tagName", "STRONG");
+      // The first focus is not on the link, so Enter does not open it.
+      await expect.element(page.getByRole("link", { name: "relay" })).toBeVisible();
+      await expect.element(page.getByRole("dialog")).toHaveFocus();
+      await expect
+        .element(page.getByText("RightPanelTabs", { exact: true }))
+        .toHaveProperty("tagName", "CODE");
       if (action === "Answer batch") {
         await page.getByRole("radio", { name: /Use Cloudflare Worker/ }).click();
         await page.getByRole("radio", { name: /Yes/ }).click();

@@ -33,6 +33,7 @@ import {
   waitStatusVariant,
   type ScopedCoordinatorWaitItem,
 } from "./coordinatorQueues.logic";
+import { CardLine, CardText, useCardsToShow } from "./CardText";
 import { SteerStatusRow } from "./SteerStatusRow";
 
 function WaitCard(props: {
@@ -125,14 +126,16 @@ function WaitCard(props: {
       <div className="flex flex-col gap-1">
         <h3 className="font-medium text-foreground text-sm leading-snug">{item.label}</h3>
         {item.summary ? (
-          <p className="whitespace-pre-wrap text-muted-foreground text-xs leading-relaxed">
-            {item.summary}
-          </p>
+          <CardText
+            value={item.summary}
+            className="whitespace-pre-wrap text-muted-foreground text-xs leading-relaxed"
+            panelThreadRef={panelThreadRef}
+          />
         ) : null}
         {item.resolutionSummary ? (
           <p className="rounded-md bg-muted/40 px-2.5 py-1.5 text-muted-foreground text-xs">
             <T>
-              Resolution: <Var>{item.resolutionSummary}</Var>
+              Resolution: <Var>{<CardLine value={item.resolutionSummary} />}</Var>
             </T>
           </p>
         ) : null}
@@ -212,6 +215,7 @@ export function WaitingForTab(props: {
   const visibleItems = props.showResolved
     ? props.items
     : props.items.filter((entry) => entry.item.status === "open");
+  const shown = useCardsToShow(visibleItems.length);
 
   if (visibleItems.length === 0) {
     return (
@@ -237,7 +241,7 @@ export function WaitingForTab(props: {
 
   return (
     <div className="flex flex-col gap-3">
-      {visibleItems.map((entry) => (
+      {visibleItems.slice(0, shown).map((entry) => (
         <WaitCard
           key={`${entry.environmentId}:${entry.item.id}`}
           entry={entry}

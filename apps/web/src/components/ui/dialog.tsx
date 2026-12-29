@@ -83,7 +83,9 @@ function useDialogActionInitialFocus() {
     return (
       popupRef.current?.querySelector<HTMLElement>(
         '[data-slot="dialog-action"]:not(:disabled):not([aria-disabled="true"])',
-      ) ?? true
+      ) ??
+      // Enter must not open a link that an agent wrote before the person chose it.
+      (popupRef.current?.querySelector('[data-slot="card-text"] a') ? popupRef.current : true)
     );
   };
   return { popupRef, initialFocus };
