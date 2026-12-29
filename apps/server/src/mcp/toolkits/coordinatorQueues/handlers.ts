@@ -419,13 +419,14 @@ export const layer = McpToolAccess.toLayer(CoordinatorQueuesToolkit, {
           const wait = yield* service
             .addWait({
               threadId,
+              callerThreadId: caller.caller?.id,
               label,
               kind,
               targetKey,
               targetThreadId: input.targetThreadId,
               targetUrl: input.targetUrl,
               summary: input.summary,
-              wakeOnResolve: input.wakeOnResolve,
+              wakeOnResolve: input.wakeOnResolve ?? input.wakeOwner,
             })
             .pipe(Effect.mapError(toQueueFailure));
           return { wait };

@@ -157,6 +157,7 @@ describe("V2 preview upgrade", () => {
         [176, "ConstitutionProposals"],
         [177, "CompressedTurnItems"],
         [178, "ChildResults"],
+        [179, "PullRequestWaits"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(yield* sql`SELECT * FROM orchestration_v2_legacy_imports`, imports);

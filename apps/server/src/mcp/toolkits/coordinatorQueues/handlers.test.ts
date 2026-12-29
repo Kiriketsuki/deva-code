@@ -217,7 +217,7 @@ it.effect.each([
       threadId: owner,
       label: "Build",
       kind: "pr",
-      targetKey: "build",
+      targetKey: "sample-org/app#12",
       wakeOnResolve: false,
     });
     const results = [
@@ -339,6 +339,11 @@ it.effect("rejects a write action that omits its required fields", () =>
     const scope = threadScope(fullAccessThreadId);
     const outcomes = yield* Effect.all([
       callTool("deva_wait", { action: "add", label: "CI" }, scope),
+      callTool(
+        "deva_wait",
+        { action: "add", label: "Merge", kind: "pr", targetKey: "build" },
+        scope,
+      ),
       callTool("deva_wait", { action: "resolve" }, scope),
       callTool("deva_needs_you", { action: "add", title: "Pick" }, scope),
       callTool("deva_needs_you", { action: "dismiss" }, scope),

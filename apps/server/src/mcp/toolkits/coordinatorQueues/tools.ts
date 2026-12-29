@@ -98,7 +98,7 @@ export type CoordinatorVisualArtifactInput = typeof CoordinatorVisualArtifactInp
 const WaitTool = Tool.make("deva_wait", {
   ...sharedQueue,
   description:
-    "Omit `threadId` for this thread. Add label, kind, targetKey. A `thread` wait resolves once when its target's runs, queue and background work drain. Resolve by id. wakeOwner wakes its thread.",
+    "Omit `threadId` for this thread. Add label, kind, targetKey. thread ends on drain, pr on merge/close (owner/name#12 or URL). Resolve event/external manually by id. wakeOnResolve defaults on.",
   parameters: Schema.Struct({
     action: Schema.Literals(["add", "resolve", "list"]),
     threadId: Schema.optionalKey(ThreadId),

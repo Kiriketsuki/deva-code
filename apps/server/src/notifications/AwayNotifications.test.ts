@@ -619,7 +619,7 @@ it.effect(
           threadId,
           label: "Review API",
           kind: "pr",
-          targetKey: "acme/app/1",
+          targetKey: "sample-org/app#1",
           wakeOnResolve: false,
         });
         yield* queues.resolveWait({ id: wait.id, wakeOwner: false });
