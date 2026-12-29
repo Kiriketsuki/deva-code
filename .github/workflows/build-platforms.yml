@@ -1,8 +1,6 @@
 name: Build Platforms
 
 on:
-  release:
-    types: [published]
   workflow_dispatch:
     inputs:
       version:
@@ -11,7 +9,7 @@ on:
         default: ""
         type: string
       publish_release:
-        description: Create or update the GitHub release with built artifacts
+        description: Publish a new release with the built artifacts
         required: false
         default: true
         type: boolean
@@ -30,7 +28,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: build-platforms-${{ github.ref }}-${{ github.event_name == 'release' && github.event.release.tag_name || inputs.version || 'head' }}
+  group: build-platforms-${{ github.ref }}-${{ inputs.version || 'head' }}
   cancel-in-progress: false
 
 jobs:
@@ -41,40 +39,34 @@ jobs:
     outputs:
       version: ${{ steps.resolve.outputs.version }}
       tag: ${{ steps.resolve.outputs.tag }}
-      should_publish: ${{ steps.resolve.outputs.should_publish }}
     steps:
-      - name: Checkout package manifest
+      - name: Checkout package manifest and migrations
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           sparse-checkout: |
             apps/server/package.json
+            apps/server/src/persistence/Migrations
+            scripts/publish-release.mjs
           sparse-checkout-cone-mode: false
+
+      - name: Check migration order against the latest release
+        if: inputs.publish_release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/publish-release.mjs check
 
       - id: resolve
         name: Resolve target version
         shell: bash
         env:
-          EVENT_NAME: ${{ github.event_name }}
-          RELEASE_TAG_NAME: ${{ github.event.release.tag_name }}
           INPUT_VERSION: ${{ inputs.version }}
-          INPUT_PUBLISH_RELEASE: ${{ inputs.publish_release }}
         run: |
           set -euo pipefail
-          if [[ "$EVENT_NAME" == "release" ]]; then
-            raw="$RELEASE_TAG_NAME"
-            should_publish="true"
-          else
-            raw="$INPUT_VERSION"
-            if [[ -z "$raw" ]]; then
-              raw="$(jq -r '.version' apps/server/package.json)"
-            fi
-            should_publish="$INPUT_PUBLISH_RELEASE"
-          fi
+          raw="${INPUT_VERSION:-$(jq -r '.version' apps/server/package.json)}"
           version="${raw#v}"
           {
             echo "version=$version"
             echo "tag=v$version"
-            echo "should_publish=$should_publish"
           } >> "$GITHUB_OUTPUT"
 
   build-bundle:
@@ -329,7 +321,7 @@ jobs:
   build-macos:
     name: Build macOS arm64
     needs: [meta, build-bundle]
-    if: github.event_name == 'workflow_dispatch' && inputs.build_macos
+    if: inputs.build_macos
     runs-on: macos-latest
     timeout-minutes: 45
     env:
@@ -417,7 +409,7 @@ jobs:
   build-android:
     name: Build Android arm64 APK
     needs: [meta]
-    if: github.event_name == 'release' || inputs.build_android
+    if: inputs.build_android
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
@@ -480,8 +472,20 @@ jobs:
 
   publish-release:
     name: Publish GitHub Release
-    needs: [meta, build-linux, build-windows, build-macos, build-android]
-    if: always() && needs.meta.outputs.should_publish == 'true' && (needs.build-linux.result == 'success' || needs.build-windows.result == 'success' || needs.build-macos.result == 'success' || needs.build-android.result == 'success')
+    needs: [meta, build-bundle, build-linux, build-windows, build-macos, build-android]
+    if: >-
+      ${{ !cancelled() && inputs.publish_release &&
+          needs.meta.result == 'success' && needs.build-bundle.result == 'success' &&
+          (needs.build-linux.result == 'success' || needs.build-linux.result == 'skipped') &&
+          (needs.build-windows.result == 'success' || needs.build-windows.result == 'skipped') &&
+          (needs.build-macos.result == 'success' || needs.build-macos.result == 'skipped') &&
+          (needs.build-android.result == 'success' || needs.build-android.result == 'skipped') &&
+          (needs.build-linux.result == 'success' || needs.build-windows.result == 'success' ||
+           needs.build-macos.result == 'success' || needs.build-android.result == 'success') }}
+    # Keep latest stable between the last migration check and publication.
+    concurrency:
+      group: publish-latest
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -489,12 +493,18 @@ jobs:
     env:
       VERSION: ${{ needs.meta.outputs.version }}
       TAG: ${{ needs.meta.outputs.tag }}
+      LINUX_RESULT: ${{ needs.build-linux.result }}
+      WINDOWS_RESULT: ${{ needs.build-windows.result }}
+      MACOS_RESULT: ${{ needs.build-macos.result }}
+      ANDROID_RESULT: ${{ needs.build-android.result }}
     steps:
       - name: Checkout packaging metadata
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           sparse-checkout: |
             packaging/arch
+            apps/server/src/persistence/Migrations
+            scripts/publish-release.mjs
             scripts/write-release-checksums.mjs
             LICENSE
           sparse-checkout-cone-mode: false
@@ -537,10 +547,6 @@ jobs:
       # have its CLI archive, or this step stops the job before it makes the release.
       - name: Write the checksums of the CLI archives
         shell: bash
-        env:
-          LINUX_RESULT: ${{ needs.build-linux.result }}
-          WINDOWS_RESULT: ${{ needs.build-windows.result }}
-          MACOS_RESULT: ${{ needs.build-macos.result }}
         run: |
           set -euo pipefail
           required=()
@@ -549,18 +555,13 @@ jobs:
           if [[ "$MACOS_RESULT" == "success" ]]; then required+=(darwin-arm64); fi
           node scripts/write-release-checksums.mjs release-assets "$VERSION" "${required[@]}"
 
-      - name: Upload assets to GitHub Release
-        shell: bash
+      - name: Upload files to a fresh draft
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" --title "Deva Code $TAG" --generate-notes
-          fi
-          mapfile -t assets < <(find release-assets -maxdepth 1 -type f | sort)
-          if (( ${#assets[@]} == 0 )); then
-            echo "No release assets found to upload." >&2
-            exit 1
-          fi
-          gh release upload "$TAG" "${assets[@]}" --clobber
+        run: node scripts/publish-release.mjs stage
+
+      - name: Publish the complete draft
+        if: ${{ success() && !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/publish-release.mjs publish
