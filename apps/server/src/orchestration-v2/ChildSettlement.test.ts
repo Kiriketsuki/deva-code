@@ -148,10 +148,13 @@ const layerFileStores = layerStoresOf(
 interface Outside {
   terminalBusy: boolean;
   changedFiles: boolean;
+  isRepo?: boolean;
+  onDequeue?: Effect.Effect<void>;
+  runScript?: ProjectSetupScriptRunner.ProjectSetupScriptRunner["Service"]["runForThread"];
   /** How often the service asked git for changed files. */
   statusReads?: number;
   /** Git waits for this before it answers for the present folder of the process. */
-  slowGit?: Effect.Effect<void>;
+  slowGit?: Effect.Effect<void, string>;
   /** Runs once, after the service asked for the programs in the terminal of a thread. */
   afterTerminalCheck?: ((threadId: ThreadId) => Effect.Effect<unknown>) | null;
   /** Runs once, after the reader loaded a message of the parent and before its next read. */
@@ -172,7 +175,7 @@ const layerOutside = (outside: Outside) =>
         Effect.gen(function* () {
           outside.statusReads = (outside.statusReads ?? 0) + 1;
           if (cwd === process.cwd()) yield* outside.slowGit ?? Effect.void;
-          return { isRepo: true, hasWorkingTreeChanges: outside.changedFiles };
+          return { isRepo: outside.isRepo ?? true, hasWorkingTreeChanges: outside.changedFiles };
         }),
     } as unknown as GitManager.GitManager["Service"]),
     Layer.succeed(PullRequestService.PullRequestService, {
@@ -201,7 +204,8 @@ const layerOutside = (outside: Outside) =>
     Layer.succeed(
       ProjectSetupScriptRunner.ProjectSetupScriptRunner,
       ProjectSetupScriptRunner.ProjectSetupScriptRunner.of({
-        runForThread: () => Effect.succeed({ status: "no-script" as const }),
+        runForThread: (input) =>
+          outside.runScript?.(input) ?? Effect.succeed({ status: "no-script" as const }),
       }),
     ),
     // Both day settings are off, so only the rule under test can settle a launched child.
@@ -269,7 +273,13 @@ const makeHarness = (outside: Outside) =>
       );
       const bus = Context.get(services, OrchestrationEventBus.OrchestrationEventBus);
       yield* bus.start().pipe(Scope.provide(scope));
+      const pending = Context.get(services, PendingSettleScripts.PendingSettleScripts);
       const settlement = yield* ThreadSettlementService.make.pipe(
+        Effect.provideService(PendingSettleScripts.PendingSettleScripts, {
+          ...pending,
+          settle: (id, at) =>
+            pending.settle(id, at).pipe(Effect.tap(() => outside.onDequeue ?? Effect.void)),
+        }),
         Effect.provideService(
           ProjectionStore.ProjectionStoreV2,
           storeWithHook(yield* ProjectionStore.ProjectionStoreV2, outside),
@@ -637,6 +647,69 @@ type HoldStep = (
 >;
 
 describe("the settle of a launched child", () => {
+  it.effect.each([
+    "changed files",
+    "no repository",
+    "a Git error",
+    "a change during shell startup",
+  ])("drops the settle script on %s and allows a new settlement after a commit", (reason) =>
+    withServer((harness, outside) =>
+      Effect.gen(function* () {
+        yield* harness.createThread(childId, { worktreePath: process.cwd() });
+        let writes = 0;
+        let starts = 0;
+        outside.runScript = ({ canWriteCommand }) =>
+          Effect.gen(function* () {
+            starts++;
+            if (reason === "a change during shell startup" && starts === 1)
+              outside.changedFiles = true;
+            const written = yield* canWriteCommand ?? Effect.succeed(true);
+            if (written) writes++;
+            return {
+              status: "started" as const,
+              commandWritten: Effect.succeed(written),
+              terminalId: "cleanup",
+              scriptId: "cleanup",
+              scriptName: "Cleanup",
+              scriptCommand: "cleanup",
+              cwd: process.cwd(),
+              async: true,
+            };
+          });
+        const settle = Effect.gen(function* () {
+          const done = yield* Deferred.make<void>();
+          outside.onDequeue = Deferred.succeed(done, undefined).pipe(Effect.asVoid);
+          yield* harness.orchestrator.dispatch({
+            type: "thread.settle",
+            commandId: CommandId.make(harness.nextId("settle")),
+            threadId: childId,
+          });
+          yield* Deferred.await(done);
+          assert.isEmpty(yield* harness.sql`SELECT * FROM pending_settle_scripts`);
+        });
+        outside.changedFiles = reason === "changed files";
+        outside.isRepo = reason !== "no repository";
+        if (reason === "a Git error") outside.slowGit = Effect.fail("git status failed");
+        yield* settle;
+        assert.strictEqual(writes, 0);
+        assert.strictEqual(starts, reason === "a change during shell startup" ? 1 : 0);
+        assert.isTrue(yield* harness.isSettled(childId));
+        outside.changedFiles = false;
+        outside.isRepo = true;
+        outside.slowGit = Effect.void;
+        yield* harness.orchestrator.dispatch({
+          type: "thread.unsettle",
+          reason: "user",
+          commandId: CommandId.make("unsettle"),
+          threadId: childId,
+        });
+        yield* TestClock.adjust("1 second");
+        yield* settle;
+        assert.strictEqual(writes, 1);
+      }),
+    ),
+  );
+
   it.effect("settles a review child at once when its parent ends the run with the notice", () =>
     withServer((harness) =>
       Effect.gen(function* () {
@@ -1761,9 +1834,13 @@ describe("the settle of a launched child", () => {
         yield* harness.pass("10 minutes");
         assert.strictEqual(outside.statusReads, 1);
         outside.changedFiles = false;
+        const done = yield* Deferred.make<void>();
+        outside.onDequeue = Deferred.succeed(done, undefined).pipe(Effect.asVoid);
         yield* harness.pass("10 minutes");
         assert.isTrue(yield* harness.isSettled(childId));
-        assert.strictEqual(outside.statusReads, 2);
+        yield* Deferred.await(done);
+        // Two quiet-hour checks and one fresh check before the script runner.
+        assert.strictEqual(outside.statusReads, 3);
       }),
     ),
   );
