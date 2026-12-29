@@ -473,6 +473,39 @@ it.layer(NodeServices.layer)("effect-codex-app-server protocol", (it) => {
     }),
   );
 
+  // regression: #541 a late answer must not count as a dead process while other messages come in
+  it.effect("keeps the time of the last event, request or answer of the process", () =>
+    Effect.gen(function* () {
+      const { stdio, input, output } = yield* makeInMemoryStdio();
+      const handled = yield* Queue.unbounded<void>();
+      const transport = yield* CodexProtocol.makeCodexAppServerPatchedProtocol({
+        stdio,
+        onNotification: () => Queue.offer(handled, undefined).pipe(Effect.asVoid),
+        onRequest: () => Queue.offer(handled, undefined).pipe(Effect.as({})),
+      });
+      const receive = Effect.fnUntraced(function* (message: unknown) {
+        yield* TestClock.adjust("1 second");
+        yield* Queue.offer(input, encodeJsonl(message));
+      });
+
+      yield* receive({ method: "turn/started", params: {} });
+      yield* Queue.take(handled);
+      assert.equal(yield* transport.lastMessageAt, 1_000);
+
+      yield* receive({ id: "server-1", method: "item/tool/call", params: {} });
+      yield* Queue.take(handled);
+      assert.equal(yield* transport.lastMessageAt, 2_000);
+      yield* Queue.take(output);
+
+      const answer = yield* transport.request("thread/read", {}).pipe(Effect.forkScoped);
+      yield* Queue.take(output);
+      yield* receive({ stray: true });
+      yield* receive({ id: 1, result: {} });
+      yield* Fiber.join(answer);
+      assert.equal(yield* transport.lastMessageAt, 4_000);
+    }),
+  );
+
   it.effect("correlates response errors with the originating request", () =>
     Effect.gen(function* () {
       const { stdio, input, output } = yield* makeInMemoryStdio();
