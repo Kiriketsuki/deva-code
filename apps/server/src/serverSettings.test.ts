@@ -305,6 +305,54 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
     }).pipe(Effect.provide(layerServerSettings())),
   );
 
+  it.effect("refuses a worktree location that is not a full path of a folder on this host", () =>
+    Effect.gen(function* () {
+      const path = yield* Path.Path;
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      const good = path.resolve("worktrees");
+      yield* service.updateSettings({ worktreesDirectory: good });
+      const foreign = path.sep === "/" ? ["D:\\worktrees"] : [];
+      for (const worktreesDirectory of ["relative/worktrees", path.parse(good).root, ...foreign]) {
+        for (const write of [
+          service.updateSettings({ worktreesDirectory, defaultAutoPull: false }),
+          service.updateProviderInstance(
+            { operation: "remove", instanceId: ProviderInstanceId.make("codex_none") },
+            { worktreesDirectory },
+          ),
+        ]) {
+          const error = yield* Effect.flip(write);
+          assert.equal(error.operation, "use-worktrees-directory", worktreesDirectory);
+          assert.include(error.message, "must be the full path of a folder");
+        }
+      }
+      const kept = yield* service.getSettings;
+      assert.equal(kept.worktreesDirectory, good);
+      assert.equal(kept.defaultAutoPull, DEFAULT_SERVER_SETTINGS.defaultAutoPull);
+      for (const worktreesDirectory of ["~/worktrees", ""]) {
+        const saved = yield* service.updateSettings({ worktreesDirectory });
+        assert.equal(saved.worktreesDirectory, worktreesDirectory);
+      }
+    }).pipe(Effect.provide(layerServerSettings())),
+  );
+
+  it.effect("a bad worktree location already on disk blocks no start, read or other write", () =>
+    Effect.gen(function* () {
+      const config = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      yield* fs.writeFileString(config.settingsPath, `{ "worktreesDirectory": "relative" }`);
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      yield* service.start;
+      assert.equal((yield* service.getSettings).worktreesDirectory, "relative");
+      const other = yield* service.updateSettings({
+        defaultAutoPull: !DEFAULT_SERVER_SETTINGS.defaultAutoPull,
+      });
+      assert.equal(other.defaultAutoPull, !DEFAULT_SERVER_SETTINGS.defaultAutoPull);
+      assert.equal(other.worktreesDirectory, "relative");
+      const reset = yield* service.updateSettings({ worktreesDirectory: "" });
+      assert.equal(reset.worktreesDirectory, "");
+    }).pipe(Effect.provide(layerServerSettings())),
+  );
+
   it.effect("deep merges nested settings updates without dropping siblings", () =>
     Effect.gen(function* () {
       const serverSettings = yield* ServerSettingsModule.ServerSettingsService;

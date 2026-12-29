@@ -20,7 +20,13 @@ const SECTIONS = [
       { id: "SettingsKeyboard", label: "Keyboard" },
     ],
   },
-  { title: "Code", rows: [{ id: "SettingsProjectOverview", label: "Projects" }] },
+  {
+    title: "Code",
+    rows: [
+      { id: "SettingsProjectOverview", label: "Projects" },
+      { id: "SettingsStorage", label: "Storage" },
+    ],
+  },
   {
     title: "Server settings",
     rows: [
@@ -77,5 +83,9 @@ describe("filterSettingsSections", () => {
     ].map((query) => ({ query, expected: [["Server settings", ["Constitutions"]]] })),
   ])("$query", ({ query, expected }) => {
     expect(visible(query)).toEqual(expected);
+  });
+
+  it.each(["storage", "worktree", "folder", "drive", "disk"])("finds Storage with %s", (query) => {
+    expect(visible(query)).toContainEqual(["Code", ["Storage"]]);
   });
 });

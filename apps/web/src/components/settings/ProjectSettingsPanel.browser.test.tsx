@@ -10,7 +10,7 @@ import {
   type AuthEnvironmentScope,
   type AuthSessionState,
 } from "@deva/contracts";
-import { DEFAULT_CLIENT_SETTINGS } from "@deva/contracts/settings";
+import { DEFAULT_CLIENT_SETTINGS, ServerSettingsError } from "@deva/contracts/settings";
 import { DEFAULT_RESOLVED_KEYBINDINGS } from "@deva/shared/keybindings";
 import {
   createMemoryHistory,
@@ -21,7 +21,7 @@ import {
 } from "@tanstack/react-router";
 import * as Cause from "effect/Cause";
 import { AsyncResult, Atom } from "effect/reactivity";
-import { describe, expect, it, vi } from "vite-plus/test";
+import { describe, expect, it, onTestFinished, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import { act, render, type Screen } from "../../../test/render";
@@ -45,6 +45,7 @@ const state = vi.hoisted(() => ({
         input: DeleteProjectInput;
       }) => Promise<AsyncResult.Success<void>>
     >(),
+  updateSettings: vi.fn(),
   confirm: vi.fn<() => Promise<boolean>>(),
   releaseUploads: vi.fn(),
   clearDraft: vi.fn(),
@@ -99,7 +100,8 @@ vi.mock(import("~/state/projects"), async (original) => {
 });
 vi.mock(import("~/state/use-atom-command"), async (original) => ({
   ...(await original()),
-  useAtomCommand: ((command: "update" | "delete") => state[command]) as never,
+  useAtomCommand: ((command: "update" | "delete" | object) =>
+    typeof command === "string" ? state[command] : state.updateSettings) as never,
 }));
 vi.mock(import("~/hooks/useSettings"), async (original) => ({
   ...(await original()),
@@ -142,6 +144,7 @@ import { ProjectSettingsPanel } from "./ProjectSettingsPanel";
 import { ProjectsSettings } from "./ProjectsSettings";
 import { SettingsScopeProvider } from "./SettingsScopeContext";
 import { validateSettingsScopeSearch, type SettingsScopeSearch } from "./settingsScope";
+import { WorktreesDirectoryRow } from "./StorageSettings";
 import { retainSettingsScope, validateSettingsRouteSearch } from "./settingsScopeNavigation";
 
 const primaryId = EnvironmentId.make("primary");
@@ -154,7 +157,10 @@ const environments = [primaryId, remoteId].map((environmentId) => ({
   serverConfig: {
     keybindings: DEFAULT_RESOLVED_KEYBINDINGS,
     settings: DEFAULT_SERVER_SETTINGS,
-    environment: { platform: { machine: "server" }, capabilities: { projectOrganization: true } },
+    environment: {
+      platform: { machine: "server" },
+      capabilities: { projectOrganization: true, worktreesDirectory: true },
+    },
   },
 }));
 const session = (scopes: ReadonlyArray<AuthEnvironmentScope>): AuthSessionState => ({
@@ -578,6 +584,83 @@ describe("project settings scope", () => {
 
     await vi.waitFor(() =>
       expect(screen.router.state.location.search).toEqual({ project: key, machine: primaryId }),
+    );
+  });
+});
+
+describe("worktree location", () => {
+  const field = page.getByRole("textbox", { name: "Worktree location" });
+  const row = (machine: EnvironmentId) => (
+    <RegistryContext.Provider value={appAtomRegistry}>
+      <SettingsScopeProvider search={{ machine }} onChange={() => {}}>
+        <WorktreesDirectoryRow />
+      </SettingsScopeProvider>
+    </RegistryContext.Provider>
+  );
+  /** Another client saves a folder on the machine. */
+  const setFolder = (index: number, worktreesDirectory: string) => {
+    const environment = environments[index]!;
+    environments[index] = {
+      ...environment,
+      serverConfig: {
+        ...environment.serverConfig,
+        settings: { ...environment.serverConfig.settings, worktreesDirectory },
+      },
+    };
+  };
+
+  it("keeps a refused folder in the field of its own machine only", async () => {
+    setup();
+    const shared = [...environments];
+    onTestFinished(() => {
+      environments.splice(0, environments.length, ...shared);
+      state.updateSettings.mockReset();
+    });
+    setFolder(0, "/primary");
+    setFolder(1, "/remote");
+    await grant(primaryId, AsyncResult.success(session([AuthSettingsWriteScope])));
+    const refusal = new ServerSettingsError({
+      settingsPath: "settings.json",
+      operation: "use-worktrees-directory",
+    });
+    state.updateSettings.mockResolvedValue(AsyncResult.failure(Cause.fail(refusal)));
+    await using screen = await render(row(primaryId));
+
+    setFolder(0, "/primary/new");
+    await screen.rerender(row(primaryId));
+    await expect.element(field).toHaveValue("/primary/new");
+
+    await userEvent.fill(field, "relative/worktrees");
+    await userEvent.tab();
+    await vi.waitFor(() =>
+      expect(state.toast).toHaveBeenCalledWith(
+        expect.objectContaining({ description: expect.stringContaining(refusal.message) }),
+      ),
+    );
+    await expect.element(field).toHaveValue("relative/worktrees");
+    expect(state.updateSettings.mock.calls.map(([request]) => request.environmentId)).toEqual([
+      primaryId,
+    ]);
+
+    setFolder(0, "/primary/other");
+    await screen.rerender(row(primaryId));
+    await expect.element(field).toHaveValue("relative/worktrees");
+
+    await screen.rerender(row(remoteId));
+    await expect.element(field).toHaveValue("/remote");
+    await screen.rerender(row(primaryId));
+
+    state.updateSettings.mockImplementation(async ({ input }) => {
+      setFolder(0, input.patch.worktreesDirectory);
+      return AsyncResult.success(environments[0]!.serverConfig.settings);
+    });
+    await userEvent.click(page.getByRole("button", { name: "Reset worktree location to default" }));
+    await expect.element(field).toHaveValue("");
+    expect(state.updateSettings).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        environmentId: primaryId,
+        input: { patch: { worktreesDirectory: "" } },
+      }),
     );
   });
 });

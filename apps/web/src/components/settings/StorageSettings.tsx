@@ -60,8 +60,8 @@ export function WorktreesDirectoryRow() {
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
   const mixed = useScopedSettingsMixed(["worktreesDirectory"]);
-  const edited = useRef(false);
-  const draft = useRef("");
+  const [draft, setDraft] = useState<{ scopeKey: string; text: string } | null>(null);
+  const lastSave = useRef(0);
   if (
     connectedEnvironments.some(
       (environment) =>
@@ -70,6 +70,18 @@ export function WorktreesDirectoryRow() {
   )
     return null;
   const scopeKey = targets.map((target) => target.environmentId).join(",");
+  const saved = mixed ? "" : settings.worktreesDirectory;
+  const typed = draft?.scopeKey === scopeKey ? draft.text : null;
+  const save = (text: string) => {
+    const id = ++lastSave.current;
+    setDraft(null);
+    // A refused folder comes back into its own scope, unless a later save or reset replaced it.
+    const onFailed = () => {
+      if (text !== "" && id === lastSave.current)
+        setDraft((current) => current ?? { scopeKey, text });
+    };
+    updateSettings({ worktreesDirectory: text.trim() }, { onFailed });
+  };
 
   return (
     <SettingsRow
@@ -78,34 +90,27 @@ export function WorktreesDirectoryRow() {
       serverScoped
       settingKeys={["worktreesDirectory"]}
       resetAction={
-        mixed || settings.worktreesDirectory !== "" ? (
+        mixed || saved !== "" || typed ? (
           <SettingResetButton
             ariaLabel={gt`Reset worktree location to default`}
-            onClick={() => updateSettings({ worktreesDirectory: "" })}
+            onClick={() => save("")}
           />
         ) : null
       }
       control={
         <Input
-          key={`${scopeKey}:${mixed}:${settings.worktreesDirectory}`}
           aria-label={gt`Worktree location`}
           autoCapitalize="none"
           spellCheck={false}
           placeholder={mixed ? gt`Mixed` : gt`Default`}
-          defaultValue={mixed ? "" : settings.worktreesDirectory}
-          onFocus={(event) => {
-            draft.current = event.target.value;
-          }}
-          onChange={(event) => {
-            edited.current = true;
-            draft.current = resolvePastedPath(draft.current, event.target.value);
-            event.target.value = draft.current;
-          }}
-          onBlur={(event) => {
-            const value = event.target.value.trim();
-            if (edited.current && (mixed || value !== settings.worktreesDirectory))
-              updateSettings({ worktreesDirectory: value });
-            edited.current = false;
+          value={typed ?? saved}
+          onChange={(event) =>
+            setDraft({ scopeKey, text: resolvePastedPath(typed ?? saved, event.target.value) })
+          }
+          onBlur={() => {
+            if (typed === null) return;
+            if (mixed || typed.trim() !== saved) save(typed);
+            else setDraft(null);
           }}
         />
       }
