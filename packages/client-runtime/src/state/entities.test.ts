@@ -25,6 +25,17 @@ import { derivePendingThreadRequests } from "./threadRequests.ts";
 const environmentId = EnvironmentId.make("environment-v2");
 
 describe("V2 client presentation", () => {
+  it("shows all lines of a stored thread title on one line", () => {
+    const shell = presentThreadShell(environmentId, {
+      ...v2ThreadShell,
+      title: " Sample\r\n  build\n\nof\rthe\u2028chart ",
+    });
+    expect(shell.title).toBe("Sample build of the chart");
+    expect(presentThreadShell(environmentId, { ...v2ThreadShell, title: "A  B" }).title).toBe(
+      "A  B",
+    );
+  });
+
   it("changes the shown working duration exactly when its label changes", () => {
     let changes = 0;
     for (let ms = -1_000; ms <= 2 * 60 * 60 * 1_000; ms += 250) {

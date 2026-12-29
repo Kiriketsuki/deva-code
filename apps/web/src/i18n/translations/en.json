@@ -11443,6 +11443,8 @@
   "ad7b7b674375c2cf": "Can merge",
   "08e82403653ffeec": "Can start threads",
   "c2f9eb1e8b19cd02": "Only reads",
+  "917b30695c5e776d": "Deleted role",
+  "269139c4eb5014ff": "Role unavailable",
   "be649a04e2fea815": "allowed",
   "12ab54ae39ef4fc5": "denied",
   "0d0d14c090002b66": ["All tools, from ", ["name"]],

@@ -36,6 +36,7 @@ import { ProjectFavicon } from "../../components/ProjectFavicon";
 import { useProjects, useServerConfigs } from "../../state/entities";
 import { projectEnvironment } from "../../state/projects";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { showLocalRoleWarning } from "./draft-role-warning";
 import { retargetSavedNewTaskDraft } from "../../state/use-composer-drafts";
 import { useRemoteConnectionStatus } from "../../state/use-remote-environment-registry";
 import type { WorkspaceState } from "../../state/workspaceModel";
@@ -293,6 +294,7 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
             () => null,
           );
     if (signal?.aborted) return;
+    if (retargeted === "local-role") return showLocalRoleWarning(m);
     if (retargeted === null) {
       Dialog.alert(gt`Could not change project`, gt`Saved drafts could not be loaded. Try again.`);
       return;

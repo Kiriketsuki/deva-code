@@ -17,6 +17,10 @@ import {
   ProjectId,
   ThreadId,
 } from "@deva/contracts";
+import {
+  NEEDS_YOU_ANSWER_MESSAGE_PREFIX,
+  withoutNeedsYouAnswerMarks,
+} from "@deva/shared/needsYouAnswer";
 import * as DateTime from "effect/DateTime";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -113,6 +117,7 @@ const SearchRow = Schema.Struct({
   source: OrchestrationThreadSearchSource,
   text: Schema.String,
   hasSearchText: Schema.Number,
+  creationSource: Schema.NullOr(Schema.String),
   messageCreatedAt: Schema.NullOr(IsoDateTime),
 });
 
@@ -441,6 +446,8 @@ export const messageHitsQuery = (
     cjkMatch === null ? "orchestration_v2_message_search" : "orchestration_v2_message_cjk_search",
   );
   const indexMatch = cjkMatch ?? match;
+  const answerSource = sql`CASE WHEN messages.message_id GLOB ${NEEDS_YOU_ANSWER_MESSAGE_PREFIX + "*"}
+    THEN json_extract(messages.payload_json, '$.creationSource') END`;
   return sql`
     WITH eligible AS MATERIALIZED (
       SELECT threads.thread_id, threads.project_id
@@ -459,6 +466,7 @@ export const messageHitsQuery = (
             messages.thread_id AS "threadId",
             eligible.project_id AS "projectId",
             messages.role AS source,
+            ${answerSource} AS "creationSource",
             COALESCE(messages.search_text, json_extract(messages.payload_json, '$.text')) AS text,
             messages.search_text IS NOT NULL AS "hasSearchText",
             messages.created_at AS "messageCreatedAt"
@@ -487,6 +495,7 @@ export const messageHitsQuery = (
             messages.thread_id AS "threadId",
             eligible.project_id AS "projectId",
             messages.role AS source,
+            ${answerSource} AS "creationSource",
             COALESCE(messages.search_text, json_extract(messages.payload_json, '$.text')) AS text,
             messages.search_text IS NOT NULL AS "hasSearchText",
             messages.created_at AS "messageCreatedAt"
@@ -795,7 +804,11 @@ export const make = Effect.gen(function* () {
       // A thread shows a link as its text, so messages are matched as they read. Webhook URL
       // tokens are withheld before matching, so a snippet cut inside the URL has none.
       // search_text is already the readable text; streaming rows have none yet.
-      const readable = row.hasSearchText === 1 ? row.text : plainSearchText(row.text);
+      const readable = withoutNeedsYouAnswerMarks({
+        id: row.messageId,
+        creationSource: row.creationSource ?? undefined,
+        text: row.hasSearchText === 1 ? row.text : plainSearchText(row.text),
+      });
       const text = readable.includes("/hooks/") ? withoutWebhookUrlToken(readable) : readable;
       const match = matchMessage(text);
       if (match === null) continue;

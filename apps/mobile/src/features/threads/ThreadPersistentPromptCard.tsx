@@ -59,8 +59,10 @@ export function RoleIdentity({
   );
   const definition = findCustomRoleDefinition(settings, customRoleId);
   const description =
-    customRoleId && settings && !definition
-      ? gt`Role unavailable`
+    customRoleId && !definition
+      ? customRoleName && settings
+        ? gt`Role unavailable`
+        : null
       : !matches
         ? gt`Tools and skills from ${{ name: template.name }}`
         : !card
@@ -116,7 +118,7 @@ export function ThreadPersistentPromptCard({
   const settings = useAtomValue(serverEnvironment.settingsValueAtom(environmentId));
   const local = useComposerDraftSettings(draftKey ?? null);
   const current = queued
-    ? draftConstitution(queued.constitution ?? { threadRole: "none" }, template, settings)
+    ? draftConstitution(queued.constitution, template, settings)
     : draftKey
       ? draftConstitution(local.constitution, template, settings)
       : resolveThreadConstitutionSummary(cached, summary);

@@ -35,8 +35,15 @@ import * as Schema from "effect/Schema";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { type M, getMessages, msg, select } from "gt-react-native";
 
-import { resolveEffectiveEnvironmentTemplate } from "@deva/shared/environmentTemplates";
-import { draftConstitution, draftTemplateId } from "@deva/client-runtime/state/constitution-role";
+import {
+  resolveEffectiveEnvironmentTemplate,
+  resolveTemplateTitlePrefix,
+  resolveTemplateHierarchyRole,
+} from "@deva/shared/environmentTemplates";
+import {
+  newThreadConstitution,
+  draftTemplateId,
+} from "@deva/client-runtime/state/constitution-role";
 import { createDebugLogger } from "../lib/debugLog";
 import type { DraftComposerAttachment } from "../lib/composerImages";
 import { scopedThreadKey } from "../lib/scopedEntities";
@@ -1241,14 +1248,15 @@ export function createThreadOutboxDelivery(): {
     const tools = templateId
       ? { ...queuedMessage.toolOverrides, templateId }
       : queuedMessage.toolOverrides;
-    const constitution =
-      creation.constitution && serverConfig.settings
-        ? draftConstitution(
-            creation.constitution,
-            resolveEffectiveEnvironmentTemplate(serverConfig.settings, creation.projectId, tools),
-            serverConfig.settings,
-          )
-        : creation.constitution;
+    const roleSettings = serverConfig.settings;
+    const template =
+      roleSettings && resolveEffectiveEnvironmentTemplate(roleSettings, creation.projectId, tools);
+    const constitution = template
+      ? newThreadConstitution(creation.constitution, template, roleSettings)
+      : creation.constitution;
+    // Resolve naming with the late default, but never relabel a role chosen before queueing.
+    const lateDefault =
+      template && !creation.constitution?.threadRole && !creation.constitution?.customRoleId;
     launchedCreations.set(persistedMessage.messageId, { revision: deliveryRevision, workspace });
     const deliveryResult = yield* deliveryCommand(threadEnvironment.startTurn, {
       environmentId: queuedMessage.environmentId,
@@ -1261,8 +1269,12 @@ export function createThreadOutboxDelivery(): {
           messageId: queuedMessage.messageId,
           createdAt: queuedMessage.createdAt,
           titleText: queuedMessage.text,
-          titlePrefix: creation.titlePrefix,
-          hierarchyRole: creation.hierarchyRole,
+          titlePrefix: lateDefault
+            ? resolveTemplateTitlePrefix({ template })
+            : creation.titlePrefix,
+          hierarchyRole: lateDefault
+            ? resolveTemplateHierarchyRole({ template })
+            : creation.hierarchyRole,
           constitution,
           ...serializeComposerMessageForServer(
             trimMessageText(queuedMessage.text),
