@@ -109,6 +109,8 @@ function accumulateMonotonicSnapshot(
   return [{ session, snapshot: incoming }, [incoming]];
 }
 
+type QueueSnapshotOptions = Omit<CoordinatorQueuesQueryInput, "threadId">;
+
 export function createCoordinatorQueuesEnvironmentAtoms<R, E>(
   runtime: Atom.AtomRuntime<EnvironmentRegistry | R, E>,
 ) {
@@ -121,27 +123,20 @@ export function createCoordinatorQueuesEnvironmentAtoms<R, E>(
       ).pipe(Stream.mapAccum(() => INITIAL_ACCUMULATOR, accumulateMonotonicSnapshot)),
   });
 
-  const globalSnapshotAtom = (
-    environmentId: EnvironmentId,
-    options?: { readonly includeResolved?: boolean },
-  ) =>
+  const globalSnapshotAtom = (environmentId: EnvironmentId, options?: QueueSnapshotOptions) =>
     snapshotFamily({
       environmentId,
-      input:
-        options?.includeResolved === undefined ? {} : { includeResolved: options.includeResolved },
+      input: options ?? {},
     });
 
   const threadSnapshotAtom = (
     environmentId: EnvironmentId,
     threadId: ThreadId,
-    options?: { readonly includeResolved?: boolean },
+    options?: QueueSnapshotOptions,
   ) =>
     snapshotFamily({
       environmentId,
-      input:
-        options?.includeResolved === undefined
-          ? { threadId }
-          : { threadId, includeResolved: options.includeResolved },
+      input: { ...options, threadId },
     });
 
   return {
@@ -224,7 +219,7 @@ export function createCoordinatorQueuesGlobalAtoms<ESnap, EConn>(input: {
   readonly serverConfigValueAtom: (environmentId: EnvironmentId) => Atom.Atom<ServerConfig | null>;
   readonly globalSnapshotAtom: (
     environmentId: EnvironmentId,
-    options?: { readonly includeResolved?: boolean },
+    options?: QueueSnapshotOptions,
   ) => Atom.Atom<AsyncResult.AsyncResult<CoordinatorQueueSnapshot, ESnap>>;
 }) {
   /** False while the client has no connection to the host. */
@@ -261,16 +256,11 @@ export function createCoordinatorQueuesGlobalAtoms<ESnap, EConn>(input: {
     }),
   ).pipe(Atom.withLabel("coordinator-queues-listed-environment-ids"));
 
-  const snapshotsForOptions = (includeResolved: boolean) =>
+  const snapshotsForOptions = (options?: QueueSnapshotOptions) =>
     Atom.make((get): ReadonlyArray<CoordinatorQueuesEnvironmentSnapshot> => {
       const next: Array<CoordinatorQueuesEnvironmentSnapshot> = [];
       for (const environmentId of get(listedEnvironmentIdsAtom)) {
-        const result = get(
-          input.globalSnapshotAtom(
-            environmentId,
-            includeResolved ? { includeResolved: true } : undefined,
-          ),
-        );
+        const result = get(input.globalSnapshotAtom(environmentId, options));
         const snapshot = AsyncResult.getOrElse(result, () => null);
         if (snapshot !== null) {
           const stale = isQueueResultStale(result, get(connectedSinceAtom(environmentId)));
@@ -296,14 +286,17 @@ export function createCoordinatorQueuesGlobalAtoms<ESnap, EConn>(input: {
       return next;
     }).pipe(
       Atom.withLabel(
-        includeResolved
+        options?.includeResolved
           ? "coordinator-queues-global-snapshots:all"
-          : "coordinator-queues-global-snapshots:open",
+          : options?.includeDecisionImages
+            ? "coordinator-queues-global-snapshots:decisions"
+            : "coordinator-queues-global-snapshots:open",
       ),
     );
 
-  const globalSnapshotsAtom = snapshotsForOptions(false);
-  const globalSnapshotsWithResolvedAtom = snapshotsForOptions(true);
+  const globalSnapshotsAtom = snapshotsForOptions();
+  const globalSnapshotsWithResolvedAtom = snapshotsForOptions({ includeResolved: true });
+  const globalDecisionSnapshotsAtom = snapshotsForOptions({ includeDecisionImages: true });
 
   const globalCountsAtom = Atom.make((get): CoordinatorQueuesAggregateCounts => {
     const next = aggregateCoordinatorQueueCounts(get(globalSnapshotsAtom));
@@ -341,6 +334,7 @@ export function createCoordinatorQueuesGlobalAtoms<ESnap, EConn>(input: {
     openNeedsYouThreadKeysAtom,
     globalSnapshotsAtom,
     globalSnapshotsWithResolvedAtom,
+    globalDecisionSnapshotsAtom,
     globalCountsAtom,
   };
 }
