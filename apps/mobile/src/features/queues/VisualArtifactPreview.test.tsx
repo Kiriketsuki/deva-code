@@ -145,6 +145,15 @@ vi.mock("../../components/ui/FilePreviewModal", async () => {
 vi.mock("../../components/ui/NativePresentation", () => ({
   PresentationSource: ({ children }: Children) => children,
 }));
+vi.mock("../../native/SelectableMarkdownText", () => import("../threads/agentText.test-support"));
+vi.mock(
+  "../files/FileMarkdownPreview",
+  async () => (await import("../threads/agentText.test-support")).settings,
+);
+vi.mock(
+  "../settings/appearance/AppearancePreferencesProvider",
+  async () => (await import("../threads/agentText.test-support")).settings,
+);
 vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
 vi.mock("../../components/ui/AppActivityIndicator", () => ({
   AppActivityIndicator: () => <i>loading</i>,

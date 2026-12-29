@@ -253,6 +253,8 @@ import {
 } from "./ThreadComposer";
 import { GovernanceMergeApprovalCard } from "./GovernanceMergeApprovalCard";
 import { ThreadConstitutionProposal } from "./ThreadConstitutionProposal";
+import { useOpenPullRequest } from "../../native/useOpenPullRequest";
+import { AgentLinkContext } from "./AgentText";
 import { ThreadQuestionsCard } from "./ThreadQuestionsCard";
 import { ComposerPopoverHost } from "./ComposerPopoverHost";
 import { ThreadFeed, type ThreadFeedProps, type ThreadFeedHistoryControls } from "./ThreadFeed";
@@ -537,6 +539,12 @@ function ThreadTimelineFeed(
     pendingCreation.length > 0 ? pendingCreationMessage : null,
   );
   return <ThreadFeed {...feedProps} feed={feed} />;
+}
+
+/** Its own component, because the hook follows every project. */
+function RouteAgentLinks({ children }: { readonly children: React.ReactNode }) {
+  const openLink = useOpenPullRequest();
+  return <AgentLinkContext value={(url) => void openLink(url)}>{children}</AgentLinkContext>;
 }
 
 // Anchors, the submitted message, follow state and pending scrolls belong to
@@ -2269,20 +2277,22 @@ function ThreadDetailBody(
                       !props.activePendingApproval &&
                       !usageLimitsOpen ? (
                         <View className="w-full self-center" style={{ maxWidth: contentMaxWidth }}>
-                          <ThreadQuestionsCard
-                            environmentId={props.environmentId}
-                            threadId={props.selectedThread.id}
-                            compact={isKeyboardVisible && screenAreaHeight < 720}
-                            working={props.activeThreadBusy}
-                            maxHeight={Math.max(
-                              164,
-                              Math.min(
-                                screenAreaHeight * 0.44,
-                                draftViewportHeight - composerOverlapHeight - 56,
-                              ),
-                            )}
-                            onInputFocusChange={handleOwnedInputFocusChange}
-                          />
+                          <RouteAgentLinks>
+                            <ThreadQuestionsCard
+                              environmentId={props.environmentId}
+                              threadId={props.selectedThread.id}
+                              compact={isKeyboardVisible && screenAreaHeight < 720}
+                              working={props.activeThreadBusy}
+                              maxHeight={Math.max(
+                                164,
+                                Math.min(
+                                  screenAreaHeight * 0.44,
+                                  draftViewportHeight - composerOverlapHeight - 56,
+                                ),
+                              )}
+                              onInputFocusChange={handleOwnedInputFocusChange}
+                            />
+                          </RouteAgentLinks>
                         </View>
                       ) : null}
                       <ThreadComposer

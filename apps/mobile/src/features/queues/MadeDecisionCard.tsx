@@ -3,6 +3,7 @@ import {
   NEEDS_YOU_CATEGORY_LABELS,
   type ScopedCoordinatorDecisionItem,
 } from "@deva/client-runtime/state/coordinator-queue-items";
+import { agentPlainText } from "@deva/shared/agentMarkdown";
 import { useAtomValue } from "@effect/atom-react";
 import { useGT, useMessages } from "gt-react-native";
 import { View } from "react-native";
@@ -12,6 +13,7 @@ import * as Dialog from "../../components/ui/Dialog";
 import { PillAction } from "../../components/ui/PillAction";
 import { coordinatorQueuesEnvironment as queues } from "../../state/coordinatorQueues";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { AgentText } from "../threads/AgentText";
 import { QueueBadge, QueueCard, QueueSteerStatus, type OpenQueueThread } from "./QueueCard";
 import { useQueueCommand } from "./useQueueCommand";
 import { VisualArtifactPreview } from "./VisualArtifactPreview";
@@ -49,7 +51,7 @@ export function MadeDecisionCard(props: {
     environmentId,
     threadId: item.threadId,
     target: { targetKind: "decision", id: item.id },
-    name: item.title,
+    name: agentPlainText(item.title),
     onUndelivered: props.onUndelivered,
   });
   const choice = draft?.choice.trim() ?? "";
@@ -135,9 +137,14 @@ export function MadeDecisionCard(props: {
         {gt`Chosen: ${{ chosen: item.chosenOption }}`}
       </Text>
       {item.rationale.trim() ? (
-        <Text textRole="footnote" className="text-foreground-secondary">
-          {item.rationale}
-        </Text>
+        <AgentText
+          look="summary"
+          value={item.rationale}
+          thread={{
+            ...scopeThreadRef(environmentId, item.threadId),
+            projectId: item.projectId,
+          }}
+        />
       ) : null}
       {item.alternatives.length > 0 ? (
         <Text textRole="footnote" className="text-foreground-muted">

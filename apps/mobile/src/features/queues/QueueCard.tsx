@@ -4,6 +4,7 @@ import {
   steerStatusPresentation,
 } from "@deva/client-runtime/state/coordinator-queue-items";
 import type { CoordinatorSteerStatus, ScopedThreadRef } from "@deva/contracts";
+import { agentPlainText } from "@deva/shared/agentMarkdown";
 import { useGT, useMessages } from "gt-react-native";
 import type { ReactNode } from "react";
 import { Pressable, View } from "react-native";
@@ -81,7 +82,9 @@ export function QueueCard(props: {
         <QueueThreadLink thread={props.thread} onOpen={props.onOpenThread} />
       ) : null}
       <View className="flex-row flex-wrap items-center gap-1.5">{props.badges}</View>
-      {props.title !== null ? <Text className="font-t3-semibold">{props.title}</Text> : null}
+      {props.title !== null ? (
+        <Text className="font-t3-semibold">{agentPlainText(props.title)}</Text>
+      ) : null}
       {props.children}
     </View>
   );

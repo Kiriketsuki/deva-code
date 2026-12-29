@@ -14,6 +14,7 @@ import {
   type AwayDigest,
   type AwayDigestGroup,
 } from "@deva/contracts";
+import { agentPlainText } from "@deva/shared/agentMarkdown";
 import { formatDuration } from "@deva/shared/orchestrationTimingCopy";
 import { RegistryContext, useAtom, useAtomSubscribe, useAtomValue } from "@effect/atom-react";
 import { NavigationContainerRefContext } from "@react-navigation/native";
@@ -45,6 +46,7 @@ import {
 } from "../queues/MergeApprovalNeedsYouCard";
 import { VisualArtifactPreview } from "../queues/VisualArtifactPreview";
 import { VisualLoadingContext, makeSheetVisual } from "../queues/visualLoading";
+import { AgentText } from "../threads/AgentText";
 import { ThreadQuestionsCard, SheetSummary } from "../threads/ThreadQuestionsCard";
 import { claimAndroidAwayAlert } from "./androidNotifications";
 import { awayCardAtom, AwayCardTarget } from "./awaySheet";
@@ -471,8 +473,14 @@ function StandardRequestCard({ item, environmentId, openThread, closed }: Reques
   const answerable = !closed && state !== "answered";
   return (
     <View className="gap-2 rounded-2xl bg-grouped-card p-4">
-      <Text className="font-t3-medium text-foreground">{item.title}</Text>
-      {!(answerable && item.questions?.length) ? <SheetSummary summary={item.summary} /> : null}
+      <Text className="font-t3-medium text-foreground">{agentPlainText(item.title)}</Text>
+      {!(answerable && item.questions?.length) ? (
+        <SheetSummary
+          summary={item.summary}
+          thread={{ environmentId, threadId: item.threadId }}
+          surface="--color-grouped-card"
+        />
+      ) : null}
       {item.visualArtifact && !(answerable && item.questions?.length) ? (
         <VisualArtifactPreview
           environmentId={environmentId}
@@ -568,9 +576,13 @@ function DecisionCard({
   };
   return (
     <View className="gap-2 rounded-2xl bg-grouped-card p-4">
-      <Text className="font-t3-medium text-foreground">{item.title}</Text>
+      <Text className="font-t3-medium text-foreground">{agentPlainText(item.title)}</Text>
       <Text className="text-foreground">{item.chosenOption}</Text>
-      <Text className="text-foreground-muted">{item.rationale}</Text>
+      <AgentText
+        look="rationale"
+        value={item.rationale}
+        thread={{ environmentId, threadId: item.threadId }}
+      />
       {state === "saved" ? (
         <Text className="text-foreground">{gt`Decision overridden and steered`}</Text>
       ) : choice === null ? (

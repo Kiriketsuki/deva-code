@@ -6,11 +6,11 @@ import {
   type ScopedCoordinatorWaitItem,
 } from "@deva/client-runtime/state/coordinator-queue-items";
 import type { ScopedThreadRef } from "@deva/contracts";
+import { agentPlainText } from "@deva/shared/agentMarkdown";
 import { useAtomValue } from "@effect/atom-react";
 import { useGT, useMessages } from "gt-react-native";
 import { View } from "react-native";
 
-import { AppText as Text } from "../../components/ui/AppText";
 import { PillAction } from "../../components/ui/PillAction";
 import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
 import type { useNavigateToPullRequest } from "../../native/useOpenPullRequest";
@@ -18,8 +18,13 @@ import { coordinatorQueuesEnvironment as queues } from "../../state/coordinatorQ
 import { readThreadShell } from "../../state/entities";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { PullRequestGlyph } from "../pull-requests/pullRequestGlyphs";
+import { AgentText } from "../threads/AgentText";
 import { QueueBadge, QueueCard, QueueSteerStatus, type OpenQueueThread } from "./QueueCard";
 import { useQueueCommand } from "./useQueueCommand";
+
+/** A list, a heading or another block needs its own line after the word before it. */
+const asBlock = (text: string) =>
+  /^\s*(?:(?:[-*+]|\d{1,9}[.)]|#{1,6})\s|>|\||`{3}|~{3})/.test(text) ? `\n\n${text}` : text;
 
 export function WaitCard(props: {
   readonly entry: ScopedCoordinatorWaitItem;
@@ -39,10 +44,11 @@ export function WaitCard(props: {
     environmentId,
     threadId: item.threadId,
     target: { targetKind: "wait", id: item.id },
-    name: item.label,
+    name: agentPlainText(item.label),
     onUndelivered: props.onUndelivered,
   });
   const owner: ScopedThreadRef = scopeThreadRef(environmentId, item.threadId);
+  const source = { ...owner, projectId: item.projectId };
   const { targetThreadId } = item;
   const targetUrl =
     item.targetUrl !== null && isSafeExternalUrl(item.targetUrl) ? item.targetUrl : null;
@@ -91,15 +97,13 @@ export function WaitCard(props: {
         </>
       }
     >
-      {item.summary ? (
-        <Text textRole="footnote" className="text-foreground-secondary">
-          {item.summary}
-        </Text>
-      ) : null}
+      {item.summary ? <AgentText look="summary" value={item.summary} thread={source} /> : null}
       {item.resolutionSummary ? (
-        <Text textRole="footnote" className="text-foreground-secondary">
-          {gt`Resolution: ${{ resolution: item.resolutionSummary }}`}
-        </Text>
+        <AgentText
+          look="summary"
+          value={gt`Resolution: ${{ resolution: asBlock(item.resolutionSummary) }}`}
+          thread={source}
+        />
       ) : null}
       {targetThreadId !== null || targetUrl !== null || item.status === "open" ? (
         <View className="flex-row flex-wrap items-center gap-2">

@@ -1,11 +1,10 @@
+import { markdownWithoutEmbeds } from "@deva/shared/agentMarkdown";
 import { describe, expect, it } from "vite-plus/test";
 
 import { ENRICHED_INLINE_FILE_LINK_REGEX } from "./enrichedLinkPresentation";
-import {
-  markdownForNativeRendering,
-  markdownWithoutEmbeds,
-  parseMarkdownDocument,
-} from "./markdownDocument";
+import { markdownForNativeRendering, parseMarkdownDocument } from "./markdownDocument";
+import { hostileAgentTexts } from "../../../../packages/shared/src/agentMarkdownTexts.test-support";
+import { parseEnrichedMarkdown } from "./parseEnrichedMarkdown.test-support";
 const render = (markdown: string) =>
   markdownForNativeRendering(markdown, ENRICHED_INLINE_FILE_LINK_REGEX);
 
@@ -76,11 +75,18 @@ describe("ruby annotations inside emphasis", () => {
 
 // Rules can come from an agent, so an image in them must not send a request by itself.
 describe("text without embeds", () => {
+  /** The nodes without their places, because a sign can stand there as a character reference. */
+  const meaning = (markdown: string): unknown =>
+    JSON.parse(
+      JSON.stringify(parseMarkdownDocument(markdown), (key, value) =>
+        key === "position" ? undefined : value,
+      ),
+    );
   it.each([
     ["![a](https://example.com/a.png)", "[a](<https://example.com/a.png>)"],
     ["![](https://example.com/a.png)", null],
     ["!![a](https://example.com/a.png)", "\\![a](<https://example.com/a.png>)"],
-    ["![a][r]\n\n[r]: https://example.com/a.png", "[a][r]\n\n[r]: https://example.com/a.png"],
+    ["![a][r]\n\n[r]: https://example.com/a.png", "[a](https://example.com/a.png)"],
     ["[![a](https://example.com/a.png)](https://example.com)", "[a](https://example.com)"],
     ["- | a |\n  | - |\n  | ![a](https://example.com/a.png) |", null],
     ['<img src="https://example.com/a.png">', null],
@@ -89,7 +95,7 @@ describe("text without embeds", () => {
     ['> <video src="https://example.com/a.mp4"></video>', null],
   ])("holds no image and no HTML: %s", (markdown, expected) => {
     const result = markdownWithoutEmbeds(markdown);
-    if (expected !== null) expect(result).toBe(expected);
+    if (expected !== null) expect(meaning(result)).toEqual(meaning(expected));
     expect(JSON.stringify(parseMarkdownDocument(result))).not.toMatch(
       /"type":"(?:image|imageReference|html)"/,
     );
@@ -116,11 +122,75 @@ describe("text without embeds", () => {
     ["[![a](https://example.com/a.png)](docs/plan.md)", "[a](<https://example.com/a.png>)"],
     ["`src/main.ts:4` and /home/sample/main.ts", "`src/main.ts:4` and /home/sample/main.ts"],
   ])("shows a file without a link, because this view cannot open it: %s", (markdown, expected) => {
-    expect(markdownForNativeRendering(markdownWithoutEmbeds(markdown))).toBe(expected);
+    expect(meaning(markdownForNativeRendering(markdownWithoutEmbeds(markdown)))).toEqual(
+      meaning(expected),
+    );
   });
 
   it("leaves code and plain text as written", () => {
     const markdown = "1 < 2 and `![a](b)`\n\n```html\n<img src='x'>\n```";
-    expect(markdownWithoutEmbeds(markdown)).toBe(markdown);
+    expect(meaning(markdownWithoutEmbeds(markdown))).toEqual(meaning(markdown));
   });
+});
+
+/** The nodes of the parser that draws on the phone. */
+async function drawn(markdown: string) {
+  const flags = { hardSoftBreaks: true, latexMath: true, preserveWindowsPaths: true };
+  const nodes = [await parseEnrichedMarkdown(markdownForNativeRendering(markdown), flags)];
+  for (const node of nodes) nodes.push(...(node.children ?? []));
+  const count = (type: RegExp) => nodes.filter((node) => type.test(node.type)).length;
+  return {
+    links: count(/link/i),
+    embeds: count(/image|video|html/i),
+    text: nodes.map(({ content }) => content ?? "").join(""),
+  };
+}
+
+// The web shows the same results in `CardLine`.
+describe("a text without an active link", () => {
+  it.each([
+    [
+      "See [the plan](https://example.com/plan) first",
+      "See the plan (https://example.com/plan) first",
+    ],
+    ["Read https://example.com/a now", "Read https://example.com/a now"],
+    ["[https://example.com](https://example.com)", "https://example.com"],
+    ["See www.example.com or [www.example.com", "See www.example.com or [www.example.com"],
+    ["Write to a@example.com", "Write to a@example.com"],
+    ["[https://example.com](https://example.org/x)", "https://example.com (https://example.org/x)"],
+    ["[docs](https://example.com/docs)", "docs (https://example.com/docs)"],
+    ["[https://example.com](https://example.com/)", "https://example.com (https://example.com/)"],
+    ["[call](tel:+123)", "call (tel:+123)"],
+    ["[a][x]\n\n[x]: https://example.com/x", "a (https://example.com/x)"],
+    ["![a chart](https://example.com/a.png)", "a chart (https://example.com/a.png)"],
+    ["[run](javascript:alert(1)) and [open](file:///a)", "run and open"],
+    ["Take 5~10 min or 20~30 min?", "Take 5~10 min or 20~30 min?"],
+  ])("shows the address one time: %s", async (markdown, expected) => {
+    expect(await drawn(markdownWithoutEmbeds(markdown, "address"))).toEqual({
+      links: 0,
+      embeds: 0,
+      text: expected,
+    });
+  });
+
+  it("would show a link without this step", async () => {
+    expect(await drawn("[a](https://example.com) and https://example.com")).toMatchObject({
+      links: 2,
+    });
+  });
+
+  it("leaves a text without a link as written", () => {
+    const markdown = "Runs `vp test` **at once**";
+    expect(markdownWithoutEmbeds(markdown, "address")).toBe(markdown);
+  });
+});
+
+it("draws no picture, no HTML and no link of an option in 2000 generated texts", async () => {
+  const bad: string[] = [];
+  for (const text of hostileAgentTexts(2000)) {
+    const card = await drawn(markdownWithoutEmbeds(text));
+    const option = await drawn(markdownWithoutEmbeds(text, "address"));
+    if (card.embeds + option.embeds + option.links > 0) bad.push(text);
+  }
+  expect(bad).toEqual([]);
 });
