@@ -1,16 +1,23 @@
 import {
   listBuiltInRoles,
   listOwnRoles,
-  NEW_ROLE_PERMISSIONS,
   ownPermissions,
   ownTools,
-  planRoleSave,
   rolesWithSamePrompt,
   type BuiltInRole,
   type OwnRole,
   type RolePermissions,
 } from "@deva/client-runtime/state/constitution-settings";
 import { changeDraftMode } from "@deva/client-runtime/state/role-draft";
+import {
+  copyRole,
+  editorOf,
+  followRole,
+  openRoleEditor,
+  planEditorSave,
+  resolveRoleChange,
+  type RoleEditor,
+} from "@deva/client-runtime/state/role-editor";
 import { makeNewRoleId } from "@deva/client-runtime/state/thread-governance";
 import {
   ENVIRONMENT_TEMPLATE_STARTER_PROMPT_MAX_CHARS,
@@ -26,7 +33,6 @@ import {
   type EnvironmentTemplateRole,
   type ProviderSuppressionSupport,
   type ServerSettings,
-  type ServerSettingsPatch,
 } from "@deva/contracts";
 import {
   resolveTemplateTitlePreview,
@@ -35,7 +41,7 @@ import {
   listEnvironmentTemplates,
 } from "@deva/shared/environmentTemplates";
 import { templatePickerDescription } from "@deva/shared/environmentTemplatesCopy";
-import { RegistryContext } from "@effect/atom-react";
+import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import * as Schema from "effect/Schema";
 import { msg, part, plural, T, useGT, useMessages } from "gt-react";
 import {
@@ -81,9 +87,6 @@ import {
   PROVIDER_SUPPRESSION_ORDER,
   TEMPLATE_HIERARCHY_ROLE_OPTIONS,
   TEMPLATE_ROLE_OPTIONS,
-  createBlankTemplateDraft,
-  createClonedTemplateDraft,
-  draftFromTemplate,
   parseTokenList,
   templateFromDraft,
   validateTemplateDraft,
@@ -93,18 +96,6 @@ import {
 } from "./templatesSettings.logic";
 
 const isValidMcpServerName = Schema.is(McpServerName);
-const MAX_ROLE_PROMPT_CHARS = 8_000;
-
-type RoleDialogMode =
-  | { readonly kind: "create" }
-  /** A new role with the tools and the permissions of another role or of a thread. */
-  | {
-      readonly kind: "copy";
-      readonly source: EnvironmentTemplate;
-      readonly permissions: RolePermissions;
-    }
-  | { readonly kind: "own"; readonly role: OwnRole }
-  | { readonly kind: "builtIn"; readonly role: BuiltInRole };
 
 interface RoleDialogOptions {
   readonly environmentId: EnvironmentId;
@@ -118,14 +109,17 @@ interface RoleDialogOptions {
 }
 
 export function useTemplateEditorDialog(options: RoleDialogOptions) {
+  const m = useMessages();
   const [session, setSession] = useState<{
-    readonly mode: RoleDialogMode;
+    readonly editor: RoleEditor;
     readonly id: number;
   } | null>(null);
   const sessions = useRef(0);
-  const open = (mode: RoleDialogMode) => setSession({ mode, id: ++sessions.current });
+  const open = (editor: RoleEditor | null) => {
+    if (editor) setSession({ editor, id: ++sessions.current });
+  };
   const copy = (source: EnvironmentTemplate, permissions: RolePermissions) =>
-    open({ kind: "copy", source, permissions });
+    open(openRoleEditor({ kind: "copy", source, permissions }, null, m));
 
   const dialog = (
     <Dialog
@@ -139,8 +133,8 @@ export function useTemplateEditorDialog(options: RoleDialogOptions) {
           <TemplateEditorForm
             key={session.id}
             {...options}
-            mode={session.mode}
-            onCopy={copy}
+            initial={session.editor}
+            onCopy={open}
             onClose={() => setSession((current) => (current?.id === session.id ? null : current))}
           />
         )}
@@ -149,10 +143,10 @@ export function useTemplateEditorDialog(options: RoleDialogOptions) {
   );
 
   return {
-    create: () => open({ kind: "create" }),
+    create: () => open(openRoleEditor({ kind: "new" }, null, m)),
     copy,
-    openBuiltIn: (role: BuiltInRole) => open({ kind: "builtIn", role }),
-    openOwn: (role: OwnRole) => open({ kind: "own", role }),
+    openBuiltIn: (role: BuiltInRole) => open(editorOf(role)),
+    openOwn: (role: OwnRole) => open(editorOf(role)),
     copyOwn: (role: OwnRole) => {
       const source = ownTools(role);
       const permissions = ownPermissions(role);
@@ -161,37 +155,15 @@ export function useTemplateEditorDialog(options: RoleDialogOptions) {
     openTemplate: (id: EnvironmentTemplateId) => {
       const own = listOwnRoles(options.settings).find((role) => role.tools?.id === id);
       const builtIn = listBuiltInRoles(options.settings).find((role) => role.template.id === id);
-      if (own) open({ kind: "own", role: own });
-      else if (builtIn) open({ kind: "builtIn", role: builtIn });
+      if (own) open(editorOf(own));
+      else if (builtIn) open(editorOf(builtIn));
     },
     dialog,
   };
 }
 
-function initialDraft(
-  mode: RoleDialogMode,
-  resolve: ReturnType<typeof useMessages>,
-): TemplateEditorDraft {
-  if (mode.kind === "copy") return createClonedTemplateDraft(mode.source, resolve);
-  const tools =
-    mode.kind === "own"
-      ? ownTools(mode.role)
-      : mode.kind === "builtIn"
-        ? mode.role.template
-        : undefined;
-  return tools ? draftFromTemplate(tools) : createBlankTemplateDraft();
-}
-
-function initialPermissions(mode: RoleDialogMode): RolePermissions {
-  if (mode.kind === "copy") return mode.permissions;
-  if (mode.kind === "builtIn") {
-    return { baseRole: mode.role.baseRole, deny: [], prompt: mode.role.prompt };
-  }
-  return (mode.kind === "own" ? ownPermissions(mode.role) : undefined) ?? NEW_ROLE_PERMISSIONS;
-}
-
 function TemplateEditorForm({
-  mode,
+  initial,
   environmentId,
   settings,
   configuredMcpServerNames,
@@ -201,37 +173,38 @@ function TemplateEditorForm({
   onCopy,
   onClose,
 }: RoleDialogOptions & {
-  readonly mode: RoleDialogMode;
-  readonly onCopy: (source: EnvironmentTemplate, permissions: RolePermissions) => void;
+  readonly initial: RoleEditor;
+  readonly onCopy: (editor: RoleEditor) => void;
   readonly onClose: () => void;
 }) {
   const gt = useGT();
   const m = useMessages();
   const formId = useId();
-  const builtIn = mode.kind === "builtIn" ? mode.role : null;
-  const own = mode.kind === "own" ? mode.role : null;
+  const settingsAtom = serverEnvironment.settingsValueAtom(environmentId);
+  const liveSettings = useAtomValue(settingsAtom);
+  const [stored, setEditor] = useState(initial);
+  const [failure, setFailure] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const { editor, change } = followRole(stored, liveSettings, { rememberPartialCreation: true });
+  if (editor !== stored) {
+    setEditor(editor);
+    setFailure(null);
+  }
+  const { opened, draft, permissions } = editor;
+  const builtIn = opened && "template" in opened ? opened : null;
+  const own = opened && !("template" in opened) ? opened : null;
   // The ID of such a role fits only one of its two records, so only a copy can change it.
   const oldId = own !== null && !own.canComplete;
   const readOnly = builtIn !== null || oldId || lockedReason !== undefined;
   const reason = builtIn ? promptLockedReason : lockedReason;
   const save = useAtomCommand(serverEnvironment.updateSettings, { reportFailure: false });
   const registry = useContext(RegistryContext);
-  const [draft, setDraft] = useState(() => initialDraft(mode, m));
-  const [permissions, setPermissions] = useState(() => initialPermissions(mode));
   const [customMcpInput, setCustomMcpInput] = useState("");
   const [attempted, setAttempted] = useState(false);
-  const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [openParts, setOpenParts] = useState<ReadonlyArray<string>>([]);
-  const [failure, setFailure] = useState<string | null>(null);
-  // A save can reach the server while its reply is lost. A retry with the same ID makes no second role.
+  // Keep the ID across retries, even if the name changes after a lost reply.
   const [newRoleId, setNewRoleId] = useState<string | null>(null);
-  // Once the new role arrived here, a retry must not bring it back after somebody deleted it.
-  const [createdRole, setCreatedRole] = useState<OwnRole | null>(null);
-  if (newRoleId !== null && createdRole === null) {
-    const arrived = listOwnRoles(settings).find((role) => role.id === newRoleId);
-    if (arrived) setCreatedRole(arrived);
-  }
 
   const liveTemplate = templateFromDraft(draft);
   const naming = resolveTemplateTitlePreview({ template: liveTemplate });
@@ -243,15 +216,17 @@ function TemplateEditorForm({
     knownSkillCount,
   });
   const problem = !readOnly && attempted ? validateTemplateDraft(draft) : undefined;
-  const canSave = builtIn
-    ? reason === undefined && builtIn.hasPrompt && permissions.prompt !== builtIn.prompt
-    : !readOnly;
+  const editable = builtIn ? reason === undefined && builtIn.hasPrompt : !readOnly;
+  const canSave = editable && (!builtIn || permissions.prompt !== builtIn.prompt);
+  const saveDisabled = !canSave || saving || change.kind !== "none";
   const sharedWith = builtIn ? rolesWithSamePrompt(settings, builtIn) : [];
 
+  const setDraft = (next: (value: TemplateEditorDraft) => TemplateEditorDraft) =>
+    setEditor((value) => ({ ...value, draft: next(value.draft) }));
   const update = (patch: Partial<TemplateEditorDraft>) =>
     setDraft((current) => ({ ...current, ...patch }));
   const updatePermissions = (change: Partial<RolePermissions>) =>
-    setPermissions((current) => ({ ...current, ...change }));
+    setEditor((value) => ({ ...value, permissions: { ...value.permissions, ...change } }));
 
   const handleModeChange = (nextMode: EnvironmentTemplateMode) =>
     setDraft((current) => changeDraftMode(current, nextMode));
@@ -303,44 +278,36 @@ function TemplateEditorForm({
     });
   };
 
-  const planSave = (): ServerSettingsPatch | string => {
-    if (permissions.prompt.length > MAX_ROLE_PROMPT_CHARS) {
-      return gt`Use a role prompt of up to 8,000 characters. Nothing was saved.`;
-    }
-    if (builtIn) return { threadRoleDefaultPrompts: { [builtIn.baseRole]: permissions.prompt } };
-    // The patch replaces the whole list of own roles, so it needs the list of this server now.
-    const id = newRoleId ?? makeNewRoleId(liveTemplate.name, randomUUID());
-    if (own === null) setNewRoleId(id);
-    const plan = planRoleSave(registry.get(serverEnvironment.settingsValueAtom(environmentId)), {
-      role: own ?? createdRole ?? id,
-      tools: liveTemplate,
-      permissions,
-    });
-    if ("patch" in plan) return plan.patch;
-    if (plan.refused === "not-loaded") {
-      return gt`The settings of this machine are not loaded yet. Nothing was saved. Try again in a moment.`;
-    }
-    return plan.refused === "deleted"
-      ? gt`Somebody deleted this role while it was open. Nothing was saved.`
-      : gt`The server cannot store this role. Nothing was saved.`;
-  };
-
   const submit = async () => {
-    if (!canSave) return;
+    if (saveDisabled) return;
     setAttempted(true);
     const invalid = builtIn ? undefined : validateTemplateDraft(draft);
     if (invalid !== undefined) {
       if (invalid.field !== "name") setOpenParts([...openParts, "more"]);
       return;
     }
-    const patch = planSave();
-    if (typeof patch === "string") {
-      setFailure(patch);
+    // A settings update can arrive between the last render and the click.
+    const now = registry.get(settingsAtom);
+    const latest = followRole(editor, now, { rememberPartialCreation: true });
+    if (latest.change.kind !== "none" || latest.editor !== editor) return;
+    const id = newRoleId ?? makeNewRoleId(liveTemplate.name, randomUUID());
+    const plan = planEditorSave(editor, now, id);
+    if ("refused" in plan) {
+      setFailure(
+        {
+          "prompt-too-long": gt`Use a role prompt of up to 8,000 characters. Nothing was saved.`,
+          "not-loaded": gt`The settings of this machine are not loaded yet. Nothing was saved. Try again in a moment.`,
+          deleted: gt`Somebody deleted this role while it was open. Nothing was saved.`,
+          invalid: gt`The server cannot store this role. Nothing was saved.`,
+        }[plan.refused],
+      );
       return;
     }
+    if (!opened) setNewRoleId(id);
+    setEditor({ ...editor, sent: plan.sent });
     setSaving(true);
     setFailure(null);
-    const result = await save({ environmentId, input: { patch } });
+    const result = await save({ environmentId, input: { patch: plan.patch } });
     setSaving(false);
     if (result._tag === "Failure") {
       setFailure(formatEnvironmentQueryError(result.cause, m));
@@ -389,7 +356,7 @@ function TemplateEditorForm({
       setOpenParts(open ? [...openParts, id] : openParts.filter((entry) => entry !== id)),
   });
   const secondaryActions =
-    (own || builtIn) && lockedReason === undefined ? (
+    (own || builtIn) && lockedReason === undefined && change.kind !== "deleted" ? (
       <>
         {own ? (
           <Button
@@ -406,7 +373,7 @@ function TemplateEditorForm({
           type="button"
           variant="outline"
           disabled={saving}
-          onClick={() => onCopy(builtIn?.template ?? liveTemplate, permissions)}
+          onClick={() => onCopy(copyRole(editor, m))}
         >
           <CopyPlusIcon aria-hidden />
           {builtIn ? <T>Save as my own role</T> : <T>Make a copy</T>}
@@ -420,9 +387,9 @@ function TemplateEditorForm({
       <DialogHeader>
         <div className="pe-8">
           <DialogTitle>
-            {mode.kind === "create"
+            {editor.kind === "new"
               ? gt`New role`
-              : mode.kind === "copy"
+              : editor.kind === "copy"
                 ? gt`Save as my own role`
                 : (own?.name ?? liveTemplate.name)}
           </DialogTitle>
@@ -436,17 +403,56 @@ function TemplateEditorForm({
             <T>This role has no permissions yet. Check them and save.</T>
           ) : own && !own.tools ? (
             <T>This role has no tools yet. Check them and save.</T>
-          ) : mode.kind === "copy" ? (
+          ) : editor.kind === "copy" ? (
             <T>The new role starts with the prompt, the permissions and the tools of its source.</T>
           ) : (
             <T>One role sets the prompt, the permissions, the tools and the skills of a thread.</T>
           )}
         </DialogDescription>
       </DialogHeader>
+      {!saving && change.kind !== "none" ? (
+        <div className="mx-6 mb-3 grid gap-2 rounded-lg border border-border/70 bg-muted/30 p-3">
+          <p role="alert" className="text-sm">
+            {change.kind === "deleted"
+              ? gt`Somebody deleted this role while it was open. Your text is still here. Make a copy to keep it.`
+              : gt`Somebody changed this role while it was open. Your text is still here.`}
+          </p>
+          <div className="flex flex-wrap gap-2">
+            {change.kind === "deleted" ? (
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={lockedReason !== undefined}
+                onClick={() => onCopy(copyRole(editor, m))}
+              >
+                <T>Make a copy</T>
+              </Button>
+            ) : (
+              <>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setEditor(resolveRoleChange(editor, change.role, "theirs"))}
+                >
+                  <T>Use the new version</T>
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setEditor(resolveRoleChange(editor, change.role, "mine"))}
+                >
+                  <T>Keep my text</T>
+                </Button>
+              </>
+            )}
+          </div>
+        </div>
+      ) : null}
       <DialogPanel>
         <form
           id={formId}
           className="grid gap-6"
+          inert={saving}
           noValidate
           onSubmit={(event) => {
             event.preventDefault();
@@ -1065,13 +1071,8 @@ function TemplateEditorForm({
         >
           {canSave ? <T>Cancel</T> : <T>Close</T>}
         </Button>
-        {(builtIn ? builtIn.hasPrompt && reason === undefined : !readOnly) ? (
-          <Button
-            type="submit"
-            form={formId}
-            className="max-sm:flex-1"
-            disabled={saving || !canSave}
-          >
+        {editable ? (
+          <Button type="submit" form={formId} className="max-sm:flex-1" disabled={saveDisabled}>
             {saving && <Spinner size="sm" />}
             <T>Save</T>
           </Button>
