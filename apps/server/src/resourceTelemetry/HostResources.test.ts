@@ -27,6 +27,8 @@ interface DiskFixture {
 
 interface HostProbeOptions {
   readonly busy?: number;
+  /** Free memory of the 4 GiB host. */
+  readonly freemem?: () => number;
   readonly disk?: DiskFixture;
   readonly worktreesDisk?: DiskFixture | null;
   readonly disksByPath?: Readonly<Record<string, DiskFixture>>;
@@ -89,7 +91,7 @@ function makeHostProbes(options: HostProbeOptions = {}) {
       return Promise.resolve(resolved);
     },
     totalmem: () => 4 * 1024 ** 3,
-    freemem: () => 2 * 1024 ** 3,
+    freemem: options.freemem ?? (() => 2 * 1024 ** 3),
     loadavg: () => [0, 0, 0],
     availableParallelism: () => 8,
     cpus: () => {
@@ -613,6 +615,7 @@ const quiet: HostResources.PressureSample = {
   agentsMemoryFull: 0,
   memoryAvailableShare: 0.6,
   darwinMemoryLevel: null,
+  windowsMemory: null,
   cpuSome: 0,
   ioFull: 0,
   loadPerCpu: null,
@@ -626,6 +629,7 @@ const unread: HostResources.PressureSample = {
   agentsMemoryFull: null,
   memoryAvailableShare: null,
   darwinMemoryLevel: null,
+  windowsMemory: null,
   cpuSome: null,
   ioFull: null,
   loadPerCpu: null,
@@ -633,6 +637,11 @@ const unread: HostResources.PressureSample = {
   diskFreeBytes: null,
   diskTotalBytes: null,
 };
+const windows = (freeGiB: number, totalGiB: number, severeForSeconds: number) => ({
+  freeBytes: freeGiB * GiB,
+  totalBytes: totalGiB * GiB,
+  severeForMs: severeForSeconds * 1000,
+});
 const levels = (overrides: Partial<HostResources.PressureLevels>) => ({
   ...HostResources.CALM,
   ...overrides,
@@ -658,6 +667,54 @@ describe("pressure levels", () => {
       previous: {},
       sample: { ...unread, darwinMemoryLevel: 4 },
       expected: { memory: "severe" },
+    },
+    {
+      name: "a 32 GiB Windows host with 3 GiB free for a minute",
+      previous: {},
+      sample: { ...unread, windowsMemory: windows(3, 32, 60) },
+      expected: { memory: "severe" },
+    },
+    {
+      name: "a 32 GiB Windows host that just fell to 3 GiB free",
+      previous: {},
+      sample: { ...unread, windowsMemory: windows(3, 32, 55) },
+      expected: { memory: "elevated" },
+    },
+    {
+      name: "a 32 GiB Windows host with 4.5 GiB free",
+      previous: {},
+      sample: { ...unread, windowsMemory: windows(4.5, 32, 0) },
+      expected: { memory: "elevated" },
+    },
+    {
+      name: "a 32 GiB Windows host on a normal day",
+      previous: {},
+      sample: { ...unread, windowsMemory: windows(5, 32, 0) },
+      expected: {},
+    },
+    {
+      name: "a Windows host that recovers only a little",
+      previous: { memory: "severe" },
+      sample: { ...unread, windowsMemory: windows(4, 32, 0) },
+      expected: { memory: "severe" },
+    },
+    {
+      name: "a Windows host above the severe level again",
+      previous: { memory: "severe" },
+      sample: { ...unread, windowsMemory: windows(4.5, 32, 0) },
+      expected: { memory: "elevated" },
+    },
+    {
+      name: "a Windows host with a fifth of its memory free again",
+      previous: { memory: "elevated" },
+      sample: { ...unread, windowsMemory: windows(6.5, 32, 0) },
+      expected: {},
+    },
+    {
+      name: "a 128 GiB Windows host with 10 GiB free",
+      previous: {},
+      sample: { ...unread, windowsMemory: windows(10, 128, 0) },
+      expected: {},
     },
     {
       name: "work waiting for a CPU most of the last minute",
@@ -988,4 +1045,52 @@ describe("HostResources pressure on macOS", () => {
       ]);
     }).pipe(Effect.provide(layerDarwin({ memoryPressureLevel: answersOnce(4) }))),
   );
+});
+
+describe("HostResources pressure on Windows", () => {
+  it.effect("warns only after a minute of low memory, and not for a short dip", () => {
+    let free = 2 * GiB;
+    return Effect.gen(function* () {
+      const hostResources = yield* HostResources.HostResources;
+      // One reading each 10 seconds, as `level, warning`.
+      const readAt = Effect.fnUntraced(function* (freeGiB: number, times: number) {
+        free = freeGiB * GiB;
+        const seen = new Set<string>();
+        for (let count = 0; count < times; count += 1) {
+          yield* TestClock.adjust("10 seconds");
+          const pressure = yield* hostResources.readPressure;
+          seen.add([pressure.memory, ...hostPressureWarningKinds(pressure)].join());
+        }
+        return [...seen];
+      });
+      expect(yield* readAt(2, 2)).toEqual(["none"]);
+      expect(yield* readAt(0.3, 6)).toEqual(["elevated"]);
+      expect(yield* readAt(0.7, 1)).toEqual(["elevated"]);
+      expect(yield* readAt(0.3, 6)).toEqual(["elevated"]);
+      expect(yield* readAt(0.3, 3)).toEqual(["severe,memory"]);
+      expect(yield* readAt(0.5, 3)).toEqual(["severe,memory"]);
+      // Nobody listens for a while. The old warning must not come back.
+      yield* TestClock.adjust("5 minutes");
+      expect(yield* readAt(0.5, 3)).toEqual(["elevated"]);
+      expect(yield* readAt(2, 2)).toEqual(["none"]);
+    }).pipe(
+      Effect.provide(
+        HostResources.layer.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              FileSystem.layerNoop({}),
+              Layer.succeed(HostProcess.Platform, "win32"),
+              makeHostProbes({ freemem: () => free }).layer,
+              NativeTelemetryClient.layerTest(),
+              layerConfig,
+              Layer.succeed(
+                ChildProcessSpawner.ChildProcessSpawner,
+                ChildProcessSpawner.make(() => Effect.die("sampling spawned a process")),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  });
 });
