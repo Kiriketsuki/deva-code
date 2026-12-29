@@ -15,7 +15,7 @@ export const GovernanceRoleId = Schema.Literals(GOVERNANCE_ROLE_IDS);
 export type GovernanceRoleId = typeof GovernanceRoleId.Type;
 
 const coordinatorGuidance =
-  " The server settles a finished child after one quiet hour, except an Owner or an Orch, and a note in your next turn names the rest. When groups are available, launch distinct workstreams and batches in nested sub-groups (depth 3 maximum). Use deva_thread_launch group with nestUnderCurrentGroup: true or parentGroupId. Move existing threads atomically with deva_thread_group threadIds.";
+  " Give each child the goal, reason, hard limits and expected result. Share facts and risks the child cannot see. Omit optional steps, files and designs, even as suggestions. The child chooses how. You steer and verify. The server settles a finished child after one quiet hour, except an Owner or an Orch, and a note in your next turn names the rest. When groups are available, launch distinct workstreams and batches in nested sub-groups (depth 3 maximum). Use deva_thread_launch group with nestUnderCurrentGroup: true or parentGroupId. Move existing threads atomically with deva_thread_group threadIds.";
 
 export const GOVERNANCE_ROLE_DEFAULT_PROMPTS: Readonly<Record<GovernanceRoleId, string>> = {
   none: "",
