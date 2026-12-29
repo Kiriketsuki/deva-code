@@ -20,6 +20,7 @@ import * as Dialog from "../../components/ui/Dialog";
 import { ASSISTANT_CITATION_MAX_TEXT_LENGTH, type AssistantCitation } from "@deva/contracts";
 import { useOpenPullRequest } from "../../native/useOpenPullRequest";
 import { useWorkspaceSettledContentWidth } from "../layout/workspace-content-width";
+import { useThreadFeedLanding } from "./useThreadFeedLanding";
 import { useVisibleSecondClock } from "./use-visible-second-clock";
 import {
   ThreadMarkdownVideo,
@@ -480,6 +481,8 @@ export interface ThreadFeedProps {
   readonly statusLines?: ReadonlyArray<ThreadStatusLineModel>;
   readonly footer?: ReactNode;
   readonly contentPresentation: ThreadContentPresentation;
+  /** The rows are the server's, not only this device's copy of them. */
+  readonly contentLive: boolean;
   readonly latestRun: ThreadFeedLatestRun | null;
   readonly activeWorkStartedAt: string | null;
   readonly runlessWorkActive?: boolean;
@@ -4284,10 +4287,6 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   };
   const feedThreadKey = scopedThreadKey(props.environmentId, props.threadId);
   const [loadedListKey, setLoadedListKey] = useState<string | null>(null);
-  const [landedListKey, setLandedListKey] = useState<string | null>(null);
-  // LegendList reports ready, and shows its rows, while rows measured during its initial scroll can
-  // still leave it hundreds of points short of the end; isAtEnd stays true through that.
-  const settling = props.feed.length > 0 && landedListKey !== feedThreadKey;
   const landingFallback = useRef<ReturnType<typeof setTimeout> | null>(null);
   const reportMetrics = (ready: boolean) => {
     const state = listRef.current?.getState();
@@ -4299,7 +4298,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
       !jumpsToOpenAnchor &&
       (state.distanceFromEnd <= 2 || !state.isFollowingEnd || jumpToMessageId)
     ) {
-      setLandedListKey(feedThreadKey);
+      land();
     }
     // Offset 0 before the first positioning, and the gaps while rows measure in, are not the
     // user leaving the end; only a scroll away stops end following.
@@ -4368,6 +4367,14 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     { zen: props.toolCallVisibility === "zen" },
     m,
   );
+  // LegendList reports ready, and shows its rows, while rows measured during its initial scroll can
+  // still leave it hundreds of points short of the end; isAtEnd stays true through that.
+  const { settling, land } = useThreadFeedLanding({
+    feedKey: feedThreadKey,
+    contentLive: props.contentLive,
+    loadedRowCount: props.feed.length,
+    shownRowCount: presentedFeed.length,
+  });
   const pendingFoldMessageId =
     presentedFeed.findLast((entry) => entry.type === "pending-fold")?.messageId ?? null;
   const jumpRunId =
@@ -4466,7 +4473,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
       if (cancelled || listRef.current !== list) return;
       if (jumpsToOpenAnchor) {
         setOpenAnchorMessageId(null);
-        setLandedListKey(feedThreadKey);
+        land();
       } else props.onJumpedToMessage?.();
     });
     return () => {
@@ -5274,7 +5281,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
               setLoadedListKey(feedThreadKey);
               reportMetrics(true);
               // Never leave the feed hidden if end following stalls short of the end.
-              landingFallback.current = setTimeout(() => setLandedListKey(feedThreadKey), 1000);
+              landingFallback.current = setTimeout(land, 1000);
             }}
             onLayout={handleMetricsChange}
             onMetricsChange={({ headerSize }) => {

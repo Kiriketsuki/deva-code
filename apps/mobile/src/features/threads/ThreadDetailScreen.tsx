@@ -212,6 +212,7 @@ import { acknowledgedThreadMessagesAtom } from "../../state/acknowledged-thread-
 import { pendingThreadCreationMessage } from "../../state/pending-thread-creation";
 import {
   useQuietThreadStructure,
+  useThreadDetailStatus,
   useQuietVisibleTurnItems,
   useThreadHistory,
   useTimelineVisibleTurnItems,
@@ -485,7 +486,7 @@ const EMPTY_TIMELINE_SEQUENCE_ATOM = Atom.make(0).pipe(
  * their individual rows.
  */
 function ThreadTimelineFeed(
-  props: Omit<ComponentProps<typeof ThreadFeed>, "feed"> & {
+  props: Omit<ComponentProps<typeof ThreadFeed>, "feed" | "contentLive"> & {
     readonly pendingCreationMessage: QueuedThreadMessage | null;
   },
 ) {
@@ -494,6 +495,8 @@ function ThreadTimelineFeed(
   const locale = useLocale();
   const timelineVisibleTurnItems = useTimelineVisibleTurnItems(feedProps.detailRef);
   const structure = useQuietThreadStructure(feedProps.detailRef);
+  const detailStatus = useThreadDetailStatus(feedProps.detailRef);
+  const contentLive = structure !== null && detailStatus === "live";
   const acknowledgedMessages = useAtomValue(acknowledgedThreadMessagesAtom);
   const threadKey = scopedThreadKey(feedProps.environmentId, feedProps.threadId);
   const hasAcknowledgedForThread = acknowledgedMessages.some(
@@ -538,7 +541,7 @@ function ThreadTimelineFeed(
     pendingAcknowledgments,
     pendingCreation.length > 0 ? pendingCreationMessage : null,
   );
-  return <ThreadFeed {...feedProps} feed={feed} />;
+  return <ThreadFeed {...feedProps} feed={feed} contentLive={contentLive} />;
 }
 
 /** Its own component, because the hook follows every project. */
@@ -1847,7 +1850,7 @@ function ThreadDetailBody(
         ? props.onAttachPreviewFile
         : undefined,
     onUseArtifactTemplate: handleUseArtifactTemplate,
-  } satisfies Omit<ComponentProps<typeof ThreadFeed>, "feed">;
+  } satisfies Omit<ComponentProps<typeof ThreadFeed>, "feed" | "contentLive">;
 
   return (
     <View className="flex-1" onLayout={handleScreenLayout}>
@@ -1890,7 +1893,11 @@ function ThreadDetailBody(
               <ColumnWidth width={columnWidth}>
                 <McpServerIconsProvider environmentId={props.environmentId}>
                   {props.selectedThreadFeed !== undefined ? (
-                    <ThreadFeed {...feedProps} feed={props.selectedThreadFeed} />
+                    <ThreadFeed
+                      {...feedProps}
+                      feed={props.selectedThreadFeed}
+                      contentLive={false}
+                    />
                   ) : (
                     <ThreadTimelineFeed
                       {...feedProps}
