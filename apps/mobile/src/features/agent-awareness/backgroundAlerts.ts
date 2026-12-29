@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 
 interface Conditions {
   readonly android: boolean;
@@ -7,6 +7,39 @@ interface Conditions {
   readonly channel: "enabled" | "blocked" | null;
   readonly hasMachine: boolean;
   readonly active: boolean;
+}
+
+/** Only an installation that began without a saved machine can make the automatic offer. */
+export function useFirstAlertOffer(
+  input: Conditions & {
+    readonly catalogReady: boolean;
+    readonly ready: boolean;
+    readonly connected: boolean;
+  },
+  offer: () => void,
+) {
+  const { android, catalogReady, ready, hasMachine, active, connected, enabled, granted, channel } =
+    input;
+  const eligible = useRef<boolean | null>(null);
+  // oxlint-disable-next-line deva/no-unreasoned-state-sync -- The first successful connection can open the Android permission dialog.
+  useEffect(() => {
+    if (!android || !catalogReady) return;
+    if (eligible.current === null) eligible.current = !hasMachine;
+    if (!eligible.current || !ready || !hasMachine || !active || !connected) return;
+    eligible.current = false;
+    if (enabled !== false && !granted && channel === null) offer();
+  }, [
+    android,
+    catalogReady,
+    ready,
+    hasMachine,
+    active,
+    connected,
+    enabled,
+    granted,
+    channel,
+    offer,
+  ]);
 }
 
 export type BackgroundAlertsStatus =

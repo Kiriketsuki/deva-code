@@ -7,12 +7,60 @@ import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
 import type { BackgroundLossEntry } from "../../connection/background-loss-history";
 import type { BackgroundServerSnapshot } from "../../connection/background-reconnect";
-import { useBackgroundAlerts, type BackgroundAlertsStatus } from "./backgroundAlerts";
+import {
+  useFirstAlertOffer,
+  useBackgroundAlerts,
+  type BackgroundAlertsStatus,
+} from "./backgroundAlerts";
 import {
   attachBackgroundLossHistoryBridge,
   attachBackgroundReconnectBridge,
 } from "./backgroundReconnectBridge";
 import type { Preferences } from "../../persistence/mobile-preferences";
+
+it("offers alerts only on a first visible connection and respects an earlier choice", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const root = createRoot(document.createElement("div"));
+  const offer = vi.fn();
+  const initial: Parameters<typeof useFirstAlertOffer>[0] = {
+    android: true,
+    enabled: undefined,
+    catalogReady: true,
+    ready: true,
+    hasMachine: false,
+    connected: false,
+    active: true,
+    granted: false,
+    channel: null,
+  };
+  function Host(props: typeof initial) {
+    useFirstAlertOffer(props, offer);
+    return null;
+  }
+  const render = (props: Partial<typeof initial>, key = "first") =>
+    act(async () => root.render(<Host key={key} {...initial} {...props} />));
+  const connected = { hasMachine: true, connected: true };
+  try {
+    await render({ catalogReady: false });
+    await render({});
+    await render({ hasMachine: true });
+    await render({ ...connected, active: false });
+    expect(offer).not.toHaveBeenCalled();
+    await render(connected);
+    await render({});
+    await render(connected);
+    await render({ catalogReady: false }, "upgrade");
+    await render(connected, "upgrade");
+    await render({}, "denied");
+    await render({ ...connected, channel: "enabled" }, "denied");
+    await render({}, "off");
+    await render({ ...connected, enabled: false }, "off");
+    expect(offer).toHaveBeenCalledOnce();
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
 
 function setup() {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);

@@ -11,6 +11,9 @@ import android.os.PowerManager
 import android.os.Process
 import android.os.SystemClock
 import android.provider.Settings
+import android.util.Log
+import java.io.File
+import java.io.IOException
 import androidx.annotation.VisibleForTesting
 
 internal enum class BackgroundStopCause(val wire: String) {
@@ -102,6 +105,9 @@ internal fun openBatterySettings(packageName: String, preferAppInfo: Boolean, st
 
 internal object BackgroundStopTracker {
   private const val PREFS_NAME = "t3_background_alerts_stop"
+  private const val KEY_STARTING = "starting"
+  private var prepared = false
+  private var interruptedAt: Long? = null
   private const val KEY_PID = "active_pid"
   private const val KEY_STARTED_AT = "active_started_at"
   private const val KEY_PENDING = "pending_stop"
@@ -115,6 +121,30 @@ internal object BackgroundStopTracker {
 
   private fun prefs(context: Context) =
     context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+  // Android restores shared preferences on another phone. The local file stays here. On upgrade
+  // the existing wanted mark identifies this installation before JavaScript writes a new one.
+  @Synchronized fun prepare(context: Context) {
+    if (prepared) return
+    prepared = true
+    val store = prefs(context)
+    try {
+      if (File(context.noBackupFilesDir, PREFS_NAME).createNewFile() && BackgroundAlertsMark.read(context) == null) {
+        store.edit().clear().apply()
+      }
+    } catch (error: IOException) {
+      Log.w("BackgroundStopTracker", "Cannot check the installation for alert history.", error)
+    }
+    interruptedAt = store.getLong(KEY_STARTING, -1L).takeIf { it >= 0L }
+  }
+
+  @Synchronized fun recordStarting(context: Context, nowMs: Long = System.currentTimeMillis()) {
+    prepare(context)
+    // Keep the earliest attempt through replacement requests. Write asynchronously and
+    // defer the process exit query until history capture.
+    val store = prefs(context)
+    if (!store.contains(KEY_STARTING)) store.edit().putLong(KEY_STARTING, nowMs).apply()
+  }
 
   private fun readMark(context: Context): RunningMark? {
     val store = prefs(context)
@@ -181,14 +211,22 @@ internal object BackgroundStopTracker {
   private fun captureIfNeeded(context: Context, nowMs: Long) {
     if (captured) return
     captured = true
+    prepare(context)
     val store = prefs(context)
     loadStoredPending(store.getString(KEY_PENDING, null))
     loadNotStarted(store.getString(KEY_NOT_STARTED, null))
+    val interrupted = interruptedAt?.takeIf { it <= nowMs }
+    if (interrupted != null) {
+      finalizeUserStopIfNeeded(context, interrupted)
+      if (notStarted?.endedAtMs != OPEN) {
+        saveNotStarted(context, BackgroundStopRecord(interrupted, OPEN, BackgroundStopCause.NOT_STARTED, false))
+      }
+    }
     val mark = readMark(context) ?: return
     if (mark.pid == Process.myPid()) return
     // Gap ends when alerts or history start again, not when an earlier headless process spawned.
     val resolved = resolvePreviousStop(
-      mark, Process.myPid(), nowMs, SystemClock.elapsedRealtime(),
+      mark, Process.myPid(), interrupted ?: nowMs, SystemClock.elapsedRealtime(),
       Build.VERSION.SDK_INT, readExits(context, mark.pid),
     )
     val editor = store.edit().remove(KEY_PID).remove(KEY_STARTED_AT)
@@ -210,29 +248,32 @@ internal object BackgroundStopTracker {
     captureIfNeeded(context, nowMs)
     finalizeUserStopIfNeeded(context, nowMs)
     closeNotStarted(context, nowMs)
-    prefs(context).edit().putInt(KEY_PID, Process.myPid()).putLong(KEY_STARTED_AT, nowMs).apply()
+    prefs(context).edit().remove(KEY_STARTING).putInt(KEY_PID, Process.myPid()).putLong(KEY_STARTED_AT, nowMs).apply()
   }
 
   @Synchronized fun clearRunningMark(context: Context, nowMs: Long = System.currentTimeMillis()) {
     captureIfNeeded(context, nowMs)
-    prefs(context).edit().remove(KEY_PID).remove(KEY_STARTED_AT).apply()
+    prefs(context).edit().remove(KEY_STARTING).remove(KEY_PID).remove(KEY_STARTED_AT).apply()
   }
 
   /** Opens a gap without alerts. It closes when they run, and `dropNotStarted` ends it if nobody wants them. */
   @Synchronized fun recordNotStarted(context: Context, nowMs: Long = System.currentTimeMillis()) {
     captureIfNeeded(context, nowMs)
     finalizeUserStopIfNeeded(context, nowMs)
+    prefs(context).edit().remove(KEY_STARTING).apply()
     if (notStarted?.endedAtMs == OPEN) return
     saveNotStarted(context, BackgroundStopRecord(nowMs, OPEN, BackgroundStopCause.NOT_STARTED, false))
   }
 
   @Synchronized fun dropNotStarted(context: Context, nowMs: Long = System.currentTimeMillis()) {
     captureIfNeeded(context, nowMs)
+    prefs(context).edit().remove(KEY_STARTING).apply()
     if (notStarted?.endedAtMs == OPEN) saveNotStarted(context, null)
   }
 
   @Synchronized fun recordUserStop(context: Context, nowMs: Long = System.currentTimeMillis()) {
     captureIfNeeded(context, nowMs)
+    prefs(context).edit().remove(KEY_STARTING).apply()
     // Without a start since then, the open gap goes on. A second line would overlap it.
     if (notStarted?.endedAtMs == OPEN) return
     pendingStop = null; pendingUserStopAtMs = nowMs
@@ -273,9 +314,11 @@ internal object BackgroundStopTracker {
     captured = false; pendingStop = null; pendingUserStopAtMs = null; prefs(context).edit().putString(KEY_PENDING, encodePending(record)).commit()
   }
   @VisibleForTesting @Synchronized internal fun resetMemoryForTesting() {
+    prepared = false; interruptedAt = null
     captured = false; pendingStop = null; pendingUserStopAtMs = null; notStarted = null
   }
   @VisibleForTesting @Synchronized internal fun resetForTesting(context: Context) {
     resetMemoryForTesting(); prefs(context).edit().clear().commit()
+    prepare(context)
   }
 }

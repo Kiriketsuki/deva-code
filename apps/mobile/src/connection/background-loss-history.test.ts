@@ -46,6 +46,61 @@ function server(
 }
 
 describe("background loss history", () => {
+  it("counts a swipe once across retries and keeps losses outside the swipe", () => {
+    const tracker = createBackgroundLossTracker();
+    const start = 2 * MINUTE;
+    const end = start + 2 * MINUTE;
+    const loss = (environmentId: EnvironmentId, startedAt: number) =>
+      server(environmentId, "Office", {
+        state: connectionState({ phase: "backoff", disconnectedSince: startedAt }),
+      });
+    const input = {
+      alertsActive: true,
+      alertsTurnedOff: false,
+      catalogReady: true,
+      servers: [loss(ENV_A, start - 1), loss(ENV_B, start)],
+      nowMs: end,
+    };
+    const before = tracker.reconcile([], input);
+    const stop = { cause: "user", startedAt: start, endedAt: end, mayBeBattery: false } as const;
+    const after = tracker.reconcile(before, { ...input, stop });
+    const visible = [{ kind: "app-stopped", ...stop }, before[1]];
+    expect(visibleBackgroundLossHistory(after, end)).toEqual(visible);
+    expect(tracker.reconcile(after, input)).toBe(after);
+    tracker.recordAlarmRetry([ENV_B]);
+    const closed = tracker.reconcile(after, {
+      ...input,
+      servers: [
+        input.servers[0]!,
+        server(ENV_B, "Office", {
+          state: connectionState({ phase: "connected", connectedSince: end + MINUTE }),
+        }),
+      ],
+      nowMs: end + MINUTE,
+    });
+    expect(closed[0]).toMatchObject({ startedAt: end, alarmRetries: 1 });
+    const reconnected = tracker.reconcile(before, {
+      ...input,
+      servers: [
+        input.servers[0]!,
+        server(ENV_B, "Office", {
+          state: connectionState({ phase: "connected", connectedSince: end }),
+        }),
+      ],
+    });
+    expect(
+      visibleBackgroundLossHistory(tracker.reconcile(reconnected, { ...input, stop }), end),
+    ).toEqual(visible);
+    const prolonged = tracker.reconcile(after, { ...input, nowMs: end + MINUTE });
+    expect(prolonged[0]).toMatchObject({ kind: "server-loss", startedAt: end });
+    const later = tracker.reconcile([], {
+      stop,
+      ...input,
+      servers: [input.servers[0]!, loss(ENV_B, end)],
+    });
+    expect(later[0]).toMatchObject({ kind: "server-loss", startedAt: end });
+  });
+
   it("records start and end of a server loss without writing on intermediate retries", () => {
     const tracker = createBackgroundLossTracker();
     let history: ReadonlyArray<BackgroundLossEntry> = [];
