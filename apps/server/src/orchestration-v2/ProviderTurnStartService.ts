@@ -451,6 +451,7 @@ export interface ProviderTurnStartServiceV2Shape {
     readonly runId: RunId;
     readonly willRetry?: boolean;
     readonly launchSlot?: DelegateLaunches.LaunchSlot | undefined;
+    readonly publishPromptRefresh?: ThreadConstitutionService.PublishPromptRefresh | undefined;
   }) => Effect.Effect<void, ProviderTurnStartError>;
   readonly failStartingRun: (input: {
     readonly threadId: ThreadId;
@@ -967,11 +968,7 @@ export const layer: Layer.Layer<
     });
 
     const start = Effect.fn("orchestrationV2.providerTurnStart.start")(function* (
-      input: {
-        readonly threadId: ThreadId;
-        readonly runId: RunId;
-        readonly willRetry?: boolean;
-      },
+      input: Parameters<ProviderTurnStartServiceV2Shape["start"]>[0],
       captureStartingRun: (run: OrchestrationV2Run) => void,
       admissionValid: Effect.Effect<boolean> | undefined,
     ) {
@@ -3657,6 +3654,7 @@ export const layer: Layer.Layer<
       return runExecution.startRootRun({
         commandId: CommandId.make(`command:effect:provider-turn.start:${run.id}`),
         appThread: projection.thread,
+        publishPromptRefresh: input.publishPromptRefresh,
         providerSessionId,
         session: deliverySession,
         run: runningRun,
