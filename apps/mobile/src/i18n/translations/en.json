@@ -12866,6 +12866,7 @@
   ],
   "d3d9829ec9b5cff4": "Reading skill file…",
   "ce2136b36f87b655": "Connect this environment to change its settings.",
+  "3941dd8440ee977f": "Folder where new worktrees are created, on any drive, such as D:\\worktrees or ~/worktrees. Enter the full path. Existing worktrees stay where they are. Leave empty to use the Deva home folder.",
   "200b47a8077ebf59": "Connect to an environment to change its storage settings.",
   "83a36aee9447dec8": [
     "Not connected to ",
@@ -12878,8 +12879,6 @@
     " to choose the folder for new worktrees."
   ],
   "930ca58840d06f9d": ["This connection cannot change settings on ", ["environment"], "."],
-  "49e057e2c903f83a": "Folder where new worktrees are created, on any drive, such as D:\\worktrees or ~/worktrees. Existing worktrees stay where they are. Leave empty to use the Deva home folder.",
-  "b6e534505c5a83dc": "Enter the full path of a folder on this computer.",
   "f54f512de9c372b1": ["Current folder: ", ["path"]],
   "08dbeed176a4ecfc": ["Last known folder, possibly out of date: ", ["path"]],
   "be0bc6624527df49": ["Worktree location on ", ["environment"]],

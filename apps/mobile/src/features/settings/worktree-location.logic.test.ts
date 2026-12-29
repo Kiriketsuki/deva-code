@@ -8,6 +8,7 @@ import {
   endSave,
   IDLE_LOCATION_EDIT,
   observeLocation,
+  showsSavedFolder,
   startSave,
   typeLocation,
 } from "./worktree-location.logic";
@@ -62,5 +63,14 @@ describe("worktree location edit", () => {
   it("keeps the typed text when another client changes the folder", () => {
     expect(observeLocation(typed, "/other")).toBe(typed);
     expect(observeLocation(typed, "/new").draft).toBe("/new");
+  });
+
+  it("names the saved folder only when the field does not show it or a save is in doubt", () => {
+    expect(showsSavedFolder(IDLE_LOCATION_EDIT, "/old")).toBe(false);
+    expect(showsSavedFolder(typed, "/old")).toBe(true);
+    expect(showsSavedFolder(typeLocation(typed, "/old", "/old"), "/old")).toBe(false);
+    expect(showsSavedFolder(observeLocation(saving, "/new"), "/new")).toBe(false);
+    const lostReset = endSave(startSave(IDLE_LOCATION_EDIT, "/old", ""), lostReply);
+    expect(showsSavedFolder(lostReset, "/old")).toBe(true);
   });
 });

@@ -58,3 +58,12 @@ export function observeLocation(edit: LocationEdit, saved: string): LocationEdit
     ? { draft: null, attempt: { ...attempt, state: "confirmed" } }
     : edit;
 }
+
+/** The field shows the saved folder itself, unless the person typed or the last save is in doubt. */
+export function showsSavedFolder({ draft, attempt }: LocationEdit, saved: string): boolean {
+  return (
+    (draft !== null && draft.trim() !== saved) ||
+    attempt?.state === "failed" ||
+    attempt?.state === "unknown"
+  );
+}

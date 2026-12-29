@@ -24,6 +24,7 @@ import {
   endSave,
   IDLE_LOCATION_EDIT,
   observeLocation,
+  showsSavedFolder,
   startSave,
   typeLocation,
   type LocationEdit,
@@ -49,13 +50,18 @@ export function SettingsStorageRouteScreen() {
       contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 18) + 18 }}
     >
       {shown.length > 0 ? (
-        shown.map((environment) => (
-          <SettingsSection key={environment.environmentId} title={environment.label}>
-            <View className="gap-2.5 px-4 py-3">
-              <WorktreeLocation environment={environment} />
-            </View>
-          </SettingsSection>
-        ))
+        <>
+          <Text className="px-4 text-sm text-foreground-muted">
+            {gt`Folder where new worktrees are created, on any drive, such as D:\\worktrees or ~/worktrees. Enter the full path. Existing worktrees stay where they are. Leave empty to use the Deva home folder.`}
+          </Text>
+          {shown.map((environment) => (
+            <SettingsSection key={environment.environmentId} title={environment.label}>
+              <View className="gap-2.5 px-4 py-3">
+                <WorktreeLocation environment={environment} />
+              </View>
+            </SettingsSection>
+          ))}
+        </>
       ) : (
         <EmptyState
           variant="plain"
@@ -155,17 +161,11 @@ function WorktreeLocationField({
   const path = saved === "" ? gt`Default` : saved;
   return (
     <>
-      <Text className="text-sm text-foreground-muted">
-        {gt`Folder where new worktrees are created, on any drive, such as D:\\worktrees or ~/worktrees. Existing worktrees stay where they are. Leave empty to use the Deva home folder.`}
-      </Text>
-      <Text className="text-sm text-foreground-muted">
-        {gt`Enter the full path of a folder on this computer.`}
-      </Text>
-      <Text className="text-sm text-foreground">
-        {connected
-          ? gt`Current folder: ${{ path }}`
-          : gt`Last known folder, possibly out of date: ${{ path }}`}
-      </Text>
+      {connected ? null : (
+        <Text className="text-sm text-foreground">
+          {gt`Last known folder, possibly out of date: ${{ path }}`}
+        </Text>
+      )}
       {connected && blocked !== null ? (
         <Text className="text-sm text-foreground-muted">{blocked}</Text>
       ) : null}
@@ -189,7 +189,11 @@ function WorktreeLocationField({
           className="min-h-10 rounded-xl px-3 py-2 text-base text-foreground"
         />
       ) : null}
-      {connected ? <AttemptMessage edit={edit} saved={saved} label={label} /> : null}
+      {connected && edit.attempt?.state === "failed" ? (
+        <Text accessibilityRole="alert" className="text-sm text-danger-foreground">
+          {edit.attempt.reason}
+        </Text>
+      ) : null}
       {connected ? (
         <View className="flex-row flex-wrap items-center gap-2">
           <Button
@@ -209,6 +213,11 @@ function WorktreeLocationField({
           />
         </View>
       ) : null}
+      {/* Below the buttons, so that Save does not move while the person types. */}
+      {connected ? <AttemptMessage edit={edit} saved={saved} label={label} /> : null}
+      {connected && showsSavedFolder(edit, saved) ? (
+        <Text className="text-sm text-foreground">{gt`Current folder: ${{ path }}`}</Text>
+      ) : null}
     </>
   );
 }
@@ -224,13 +233,6 @@ function AttemptMessage({
 }) {
   const gt = useGT();
   if (attempt === null) return null;
-  if (attempt.state === "failed") {
-    return (
-      <Text accessibilityRole="alert" className="text-sm text-danger-foreground">
-        {attempt.reason}
-      </Text>
-    );
-  }
   const message =
     attempt.state === "confirmed" && saved === attempt.value
       ? gt({ context: "status, the setting is saved" })`Saved`
