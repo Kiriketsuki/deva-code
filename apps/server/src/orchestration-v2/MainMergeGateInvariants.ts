@@ -29,7 +29,6 @@ export interface GateInvariantResult extends MainMergeInvariantResult {
  * GitHub `mergeable_state` values that block the merge on GitHub itself. `unknown` means GitHub
  * still computes mergeability, `behind` and `dirty` need a branch update, and `blocked` waits on
  * branch protection. GitHub refuses the merge in each case, so an approval cannot help.
- * `unstable`, `has_hooks` and `draft` stay policy failures.
  */
 const notReady = <C extends MergeBlockCauseCode>(
   invariant: MainMergeInvariant,
@@ -350,12 +349,14 @@ export function evaluateHygiene(input: {
   if (input.pr.state === "merged") return fail(invariant, "pr_already_merged");
   if (input.pr.state !== "open") return fail(invariant, "pr_closed");
   if (!input.autonomous || input.requireCleanMergeable) {
-    if (input.pr.isDraft) return fail(invariant, "pr_draft");
+    const state = input.pr.mergeableState;
+    if (input.pr.isDraft || state === "draft") return fail(invariant, "pr_draft");
+    // GitHub uses unstable for failed and running checks. The Autonomous CI rule decides both.
     if (
-      input.pr.mergeableState !== "clean" &&
-      !(input.autonomous && input.pr.mergeableState === "has_hooks")
+      state !== "clean" &&
+      !(input.autonomous && (state === "has_hooks" || state === "unstable"))
     ) {
-      switch (input.pr.mergeableState) {
+      switch (state) {
         case "unknown":
           return notReady(invariant, "pr_mergeability_unknown");
         case "behind":
@@ -365,7 +366,7 @@ export function evaluateHygiene(input: {
         case "blocked":
           return notReady(invariant, "pr_blocked_by_github");
         default:
-          return fail(invariant, "pr_not_mergeable", { state: input.pr.mergeableState });
+          return fail(invariant, "pr_not_mergeable", { state });
       }
     }
   }
