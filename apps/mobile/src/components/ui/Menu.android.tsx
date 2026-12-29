@@ -29,18 +29,17 @@ export function Menu(props: MenuProps) {
         {(open) => {
           if (keepsTap) return child;
           const openMenu = () => {
+            if (props.canOpen?.() === false) return;
             void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
             open();
           };
           return cloneElement(child, {
             delayLongPress: LONG_PRESS_MS,
-            onLongPress: () => {
-              if (props.canOpen?.() !== false) openMenu();
-            },
+            onLongPress: openMenu,
             // React Native calls this after a long press too, if its JS timer is late or a small
             // move of the finger stopped the timer. The native times still show the long press.
             onPress: (event) => {
-              if (touchDuration(event) >= LONG_PRESS_MS && props.canOpen?.() !== false) openMenu();
+              if (touchDuration(event) >= LONG_PRESS_MS) openMenu();
               else onPress?.(event);
             },
             ...(onPress == null ? { android_disableSound: true } : {}),

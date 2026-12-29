@@ -102,12 +102,30 @@ describe("a long press menu on Android", () => {
     expect(open).toHaveBeenCalledTimes(1);
   });
 
-  it("keeps the tap while the menu cannot open", () => {
+  it("does nothing on a long press while the menu cannot open", () => {
     const { onPress, props } = renderMenu({ canOpen: () => false });
     props().onLongPress?.(release(0, 500));
     props().onPress?.(release(0, 5_000));
     expect(open).not.toHaveBeenCalled();
+    expect(onPress).not.toHaveBeenCalled();
+    props().onPress?.(release(0, 100));
+    expect(open).not.toHaveBeenCalled();
     expect(onPress).toHaveBeenCalledTimes(1);
+  });
+
+  it("measures the finger that let go, not another finger on the screen", () => {
+    const { onPress, props } = renderMenu();
+    props().onPress?.({
+      nativeEvent: { identifier: 1 },
+      touchHistory: {
+        touchBank: [
+          { startTimeStamp: 0, currentTimeStamp: 5_000 },
+          { startTimeStamp: 4_900, currentTimeStamp: 5_000 },
+        ],
+      },
+    } as unknown as GestureResponderEvent);
+    expect(onPress).toHaveBeenCalledTimes(1);
+    expect(open).not.toHaveBeenCalled();
   });
 
   it("uses the entries of the moment of the release", () => {
