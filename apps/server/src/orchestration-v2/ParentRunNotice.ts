@@ -1,14 +1,17 @@
 import {
   CommandId,
+  idleCompactionOf,
   isOrchestrationV2WorkActive,
   isProviderNativeSubagentThread,
   IsoDateTime,
   MessageId,
+  type OrchestratorMcpThreadTimelineItem,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2AppThread,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2Run,
   type RunId,
+  type OrchestrationBusEvent,
   ThreadId,
 } from "@deva/contracts";
 import {
@@ -17,6 +20,14 @@ import {
   turnItemUpdateCanEndBackgroundWork,
 } from "@deva/shared/orchestrationV2PendingBackgroundWork";
 import * as NodeSqliteClient from "@deva/shared/nodeSqliteClient";
+import {
+  SUBAGENT_RESULT_TURN_ITEM_TYPES,
+  subagentResultForRun,
+  subagentStopNotice,
+} from "@deva/provider-core/server/subagentProjection";
+import { formatThreadLink } from "@deva/shared/threadLinks";
+import * as Option from "effect/Option";
+import { ServerEnvironmentIdentity } from "../environment/ServerEnvironment.ts";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -117,6 +128,7 @@ export interface DrainedThreadWait {
   readonly waitId: string;
   readonly ownerThreadId: ThreadId;
   readonly wakeOnResolve: boolean;
+  readonly createdAt: string;
 }
 
 export const make = Effect.gen(function* () {
@@ -124,6 +136,8 @@ export const make = Effect.gen(function* () {
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const orchestrator = yield* Orchestrator.OrchestratorV2;
 
+  const identity = yield* Effect.serviceOption(ServerEnvironmentIdentity);
+  const environmentId = Option.isSome(identity) ? yield* identity.value.getEnvironmentId : null;
   const getRun = (threadId: ThreadId, runId: RunId) =>
     projections.getRun(threadId, runId).pipe(Effect.orElseSucceed(() => undefined));
 
@@ -468,8 +482,9 @@ export const make = Effect.gen(function* () {
       readonly waitId: string;
       readonly ownerThreadId: string;
       readonly wakeOnResolve: number;
+      readonly createdAt: string;
     }>`
-      SELECT item_id AS "waitId", thread_id AS "ownerThreadId", wake_on_resolve AS "wakeOnResolve"
+      SELECT item_id AS "waitId", thread_id AS "ownerThreadId", wake_on_resolve AS "wakeOnResolve", created_at AS "createdAt"
       FROM coordinator_wait_items
       WHERE kind = 'thread'
         AND status = 'open'
@@ -483,6 +498,7 @@ export const make = Effect.gen(function* () {
       waitId: row.waitId,
       ownerThreadId: ThreadId.make(row.ownerThreadId),
       wakeOnResolve: row.wakeOnResolve === 1,
+      createdAt: row.createdAt,
     }));
   });
 
@@ -532,8 +548,318 @@ export const make = Effect.gen(function* () {
     });
   });
 
+  const resultOwner = Effect.fn("ParentRunNotice.resultOwner")(function* (childId: ThreadId) {
+    const [row] = yield* sql<{ parent: ThreadId; pending: number; ended: string }>`
+      SELECT parent_id AS parent, pending, ended_at AS ended FROM orchestration_v2_child_results WHERE child_id = ${childId}
+    `;
+    return row;
+  });
+
+  // A descendant can be idle between its own workers. Its pending result will start another
+  // turn here, as will a delivery that the bus has reserved but has not yet dispatched.
+  const hasWork = Effect.fn("ParentRunNotice.hasWork")(function* (
+    root: ThreadId,
+    now: DateTime.Utc,
+  ) {
+    const remaining = [root];
+    const seen = new Set<ThreadId>();
+    for (const id of remaining) {
+      if (seen.has(id)) continue;
+      seen.add(id);
+      const busy = yield* sql`
+        SELECT 1 WHERE ${targetHasRunWork(sql, id)} OR EXISTS (
+          SELECT 1 FROM orchestration_v2_projection_subagents WHERE thread_id = ${id}
+            AND completion_delivery_state IN ('claimed','pending')
+        ) OR EXISTS (
+          SELECT 1 FROM orchestration_v2_event_deliveries
+          WHERE subscriber_thread_id = ${id} AND status = 'pending'
+        ) OR EXISTS (
+          SELECT 1 FROM orchestration_v2_child_results WHERE parent_id = ${id} AND pending = 1
+        )
+      `;
+      if (busy.length > 0) return true;
+      const shell = yield* projections.getThreadShell(id);
+      if (shell === null) continue;
+      if (
+        shell.activeRunId !== null ||
+        shell.pendingRuntimeRequest !== null ||
+        backgroundWorkHoldsCompletion(shell.pendingBackgroundTasks ?? []) ||
+        (shell.runningSubagentCount ?? 0) > 0 ||
+        (shell.limitRecovery?.autoResume && shell.limitRecovery.runId === shell.latestRunId) ||
+        (shell.lastErrorClass === "usage_limit" &&
+          shell.limitRecovery?.runId !== shell.latestRunId &&
+          shell.usageLimitResetAt &&
+          shell.usageLimitResetAt > DateTime.formatIso(now))
+      )
+        return true;
+      if (shell.latestRunId !== null) {
+        const latest = yield* projections.getRun(id, shell.latestRunId);
+        if (latest && (yield* continuationPending(latest))) return true;
+      }
+      remaining.push(...(yield* openChildren(id)));
+    }
+    return false;
+  });
+
+  // A passive wait can last forever. Tell the parent why the child has paused.
+  const pauses = Effect.fn("ParentRunNotice.pauses")(function* (
+    child: ThreadId,
+    thread: OrchestrationV2AppThread,
+    now: DateTime.Utc,
+  ) {
+    const reasons = yield* sql<{ reason: string }>`
+      SELECT 'Waiting for ' || label AS reason FROM coordinator_wait_items
+        WHERE thread_id = ${child} AND status = 'open'
+      UNION ALL SELECT 'Scheduled: ' || title FROM scheduled_tasks
+        WHERE thread_id = ${child} AND enabled = 1
+      UNION ALL SELECT 'Queue on hold' WHERE EXISTS (
+        SELECT 1 FROM orchestration_v2_projection_runs WHERE thread_id = ${child}
+        AND status = 'queued' AND json_extract(payload_json, '$.queueHeld') = 1)
+      LIMIT 3
+    `;
+    const labels = reasons.map(({ reason }) => reason.slice(0, 160));
+    if (thread.snoozedUntil && DateTime.isGreaterThan(thread.snoozedUntil, now))
+      labels.push(`Snoozed until ${DateTime.formatIso(thread.snoozedUntil)}`);
+    return labels;
+  });
+
+  const readyResults = Effect.fn("ParentRunNotice.readyResults")(function* (
+    now: DateTime.Utc,
+    immediate?: { child: ThreadId; runId: RunId },
+  ) {
+    // Unary + removes the TEXT affinity on the right. Without it SQLite scans the entire
+    // hierarchy expression index for every child instead of seeking to one parent's workers.
+    const candidates = yield* sql<{
+      child: ThreadId;
+      parent: ThreadId;
+      runId: RunId;
+      ended: string;
+    }>`
+      SELECT child_id AS child, parent_id AS parent, run_id AS "runId", ended_at AS ended
+      FROM orchestration_v2_child_results AS result
+      WHERE pending = 1 AND ${
+        immediate
+          ? sql`child_id = ${immediate.child} AND run_id = ${immediate.runId}`
+          : sql`ended_at <= ${DateTime.formatIso(DateTime.subtractDuration(now, Duration.minutes(2)))}`
+      }
+        AND NOT EXISTS (
+          SELECT 1 FROM orchestration_v2_projection_runs WHERE thread_id = result.child_id
+            AND status IN ('preparing','starting','running','waiting')
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM orchestration_v2_child_results WHERE parent_id = result.child_id AND pending = 1
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM orchestration_v2_projection_threads AS worker
+          WHERE worker.deleted_at IS NULL AND worker.archived_at IS NULL
+            AND (CASE WHEN json_valid(worker.payload_json) THEN json_extract(worker.payload_json, '$.hierarchyParentThreadId') END) = +result.child_id
+            AND json_extract(worker.payload_json, '$.settledOverride') IS NOT 'settled'
+            AND EXISTS (
+              SELECT 1 FROM orchestration_v2_projection_runs WHERE thread_id = worker.thread_id
+                AND status IN ('preparing','starting','running','waiting')
+            )
+        )
+      ORDER BY ended_at
+    `;
+    const ready: Array<{
+      parent: ThreadId;
+      event: Extract<OrchestrationBusEvent, { type: "thread.run_completed" | "thread.failed" }>;
+      silent: boolean;
+      reported: boolean;
+    }> = [];
+    const inspect = Effect.fn("ParentRunNotice.inspect")(function* ({
+      child,
+      parent,
+      runId,
+      ended,
+    }: (typeof candidates)[number]) {
+      const run = yield* projections.getRun(child, runId);
+      const source = yield* projections.findThread(child);
+      const target = yield* projections.findThread(parent);
+      if (
+        !run ||
+        run.completedAt === null ||
+        (run.status !== "completed" &&
+          run.status !== "failed" &&
+          run.status !== "cancelled" &&
+          run.status !== "interrupted") ||
+        source?.hierarchyParentThreadId !== parent ||
+        source.archivedAt !== null ||
+        source.deletedAt !== null ||
+        target?.archivedAt !== null ||
+        target.deletedAt !== null
+      ) {
+        yield* sql`DELETE FROM orchestration_v2_child_results WHERE child_id = ${child} AND run_id = ${runId}`;
+        return;
+      }
+      if (yield* hasWork(child, now)) return;
+      const { runs, messages, askedAt } = yield* requestOf(run);
+      const openings = messages.filter((message) =>
+        runs.some((entry) => entry.userMessageId === message.id),
+      );
+      const person = openings.some(
+        (message) => message.createdBy === "user" && !message.scheduledTaskId,
+      );
+      const sends = messages.filter((message) => directMessageSender(message) === parent);
+      const requests = sends.filter(
+        (message) =>
+          message.envelope?.origin === "inter_thread" &&
+          message.envelope.notifyOnCompletion !== false,
+      );
+      if (immediate && (!requests.length || (yield* pauses(child, source, now)).length)) return;
+      const since = requests
+        .map(askedAt)
+        .reduce((a, b) => DateTime.max(a, b), runs.at(-1)?.startedAt ?? run.requestedAt);
+      let silent = openings.some(
+        (message) =>
+          idleCompactionOf(message) !== undefined ||
+          (message.envelope?.origin === "inter_thread" &&
+            message.envelope.relation === "parent_broadcast"),
+      );
+
+      const reported =
+        run.status === "completed" &&
+        (yield* lastReportTo({
+          childId: child,
+          parentId: parent,
+          askedAt: since,
+          endedAt: run.completedAt,
+        })) !== undefined;
+      silent ||= run.status === "completed" && sends.length > 0 && requests.length === 0;
+      // A task in reply to an earlier result is new work, however many rounds it takes.
+      if (
+        run.status === "completed" &&
+        !person &&
+        sends.length > 0 &&
+        sends.every((sent) =>
+          /^(?:thank you|thanks|acknowledged|ack|ok|got it)[. !]*$/iu.test(sent.text.trim()),
+        )
+      ) {
+        const sent = sends.at(-1)!;
+        const sentAt = DateTime.formatIso(sent.createdAt);
+        const [reply] = yield* sql`
+          SELECT 1 FROM orchestration_v2_event_deliveries d
+          JOIN orchestration_v2_projection_messages m
+            ON m.message_id = 'message:' || substr(d.batch_command_id, 8)
+          JOIN orchestration_v2_projection_runs r ON r.run_id = m.run_id
+          WHERE d.source_thread_id = ${child} AND d.subscriber_thread_id = ${parent}
+            AND r.thread_id = ${parent} AND r.requested_at <= ${sentAt}
+            AND (r.completed_at IS NULL OR r.completed_at >= ${sentAt})
+          ORDER BY d.dispatched_at DESC LIMIT 1
+        `;
+        if (reply) silent = true;
+      }
+      const base = {
+        sourceThreadId: child,
+        runId,
+        occurredAt: IsoDateTime.make(ended),
+        busEventId: `result:${runId}`,
+        projectId: source.projectId,
+      };
+      const event: OrchestrationBusEvent =
+        run.status === "failed"
+          ? { ...base, type: "thread.failed" }
+          : { ...base, type: "thread.run_completed", status: run.status };
+      ready.push({ parent, event, silent, reported });
+    });
+    for (const candidate of candidates) {
+      yield* inspect(candidate).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Could not check a child result", { child: candidate.child, cause }),
+        ),
+      );
+    }
+    return ready;
+  });
+
+  const resultRecords = (child: ThreadId, runId: RunId) =>
+    projections.getThreadRecords(child, ["messages", "turnItems"], {
+      messageRoles: ["assistant"],
+      messageRunIds: [runId],
+      turnItemRunIds: [runId],
+      turnItemTypes: SUBAGENT_RESULT_TURN_ITEM_TYPES,
+    });
+  const acknowledgeRead = Effect.fn("ParentRunNotice.acknowledgeRead")(
+    function* (
+      parent: ThreadId,
+      child: ThreadId,
+      items: ReadonlyArray<
+        Pick<
+          OrchestratorMcpThreadTimelineItem,
+          "sourceThreadId" | "itemId" | "messageId" | "text" | "textTruncated" | "type" | "runId"
+        >
+      >,
+    ) {
+      const [row] = yield* sql<{ runId: RunId }>`
+      SELECT run_id AS runId FROM orchestration_v2_child_results
+      WHERE child_id = ${child} AND parent_id = ${parent} AND pending = 1 AND acknowledged = 0
+    `;
+      if (!row) return;
+      const shown = items.filter(
+        (item) =>
+          item.sourceThreadId === child &&
+          item.runId === row.runId &&
+          item.text &&
+          !item.textTruncated,
+      );
+      if (!shown.length) return;
+      const run = yield* projections.getRun(child, row.runId);
+      if (!run) return;
+      const records = yield* resultRecords(child, run.id);
+      const result = subagentResultForRun({ ...records, providerTurns: [] }, run);
+      const notice = subagentStopNotice(records, run);
+      if (notice && !shown.some((item) => item.itemId === notice.id)) return;
+      if (
+        !shown.some(
+          (item) =>
+            item.itemId === result.turnItemId ||
+            (result.messageId !== null &&
+              item.type === "assistant_message" &&
+              item.messageId === result.messageId),
+        )
+      )
+        return;
+      yield* sql`UPDATE orchestration_v2_child_results SET acknowledged = 1
+      WHERE child_id = ${child} AND parent_id = ${parent} AND run_id = ${run.id} AND pending = 1`;
+    },
+    Effect.catchCause((cause) =>
+      Effect.logWarning("Could not acknowledge child result", { cause }),
+    ),
+  );
+
+  const resultText = Effect.fn("ParentRunNotice.resultText")(function* (
+    child: ThreadId,
+    runId: RunId,
+  ) {
+    const run = yield* projections.getRun(child, runId);
+    const thread = yield* projections.findThread(child);
+    if (!run || !thread) return;
+    const records = yield* resultRecords(child, runId);
+    const answer =
+      records.messages.length || records.turnItems.length
+        ? subagentResultForRun({ ...records, providerTurns: [] }, run).text.trim()
+        : "No final answer.";
+    const status =
+      run.status === "interrupted" || run.status === "cancelled" ? "stopped" : run.status;
+    const link = formatThreadLink({ environmentId, threadId: child }, thread.title);
+    const reasons = yield* pauses(child, thread, yield* DateTime.now);
+    const preview =
+      answer.length <= 1600
+        ? answer
+        : `${answer.slice(0, 1600).replace(/[\uD800-\uDBFF]$/u, "")}… (Open the child for the full answer.)`;
+    return {
+      summary: `${thread.title} ${status}.`,
+      heading: [`${link} ${status}.`, ...reasons].join("\n"),
+      answer: preview,
+    };
+  });
+
   return {
     noticeParents,
+    resultOwner,
+    readyResults,
+    resultText,
+    acknowledgeRead,
     parentUsedResult,
     openChildren,
     sharesFolder,

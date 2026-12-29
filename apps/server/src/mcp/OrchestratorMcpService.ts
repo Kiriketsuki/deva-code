@@ -137,6 +137,7 @@ import {
   delegatedTaskRuns,
   runOutcome,
 } from "../orchestration-v2/RestartBackgroundNote.ts";
+import { OrchestrationEventBus } from "../orchestration-v2/OrchestrationEventBus.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import { placeholderThreadTitle } from "../orchestration-v2/placeholderThreadTitle.ts";
 import { firstLineTitle } from "./firstLineTitle.ts";
@@ -1681,6 +1682,7 @@ const make = Effect.gen(function* () {
   const digest = yield* Digest.Digest;
   const threadManagement = yield* ThreadManagementService.ThreadManagementService;
   const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
+  const bus = yield* Effect.serviceOption(OrchestrationEventBus);
   const quotaHealth = yield* Effect.serviceOption(QuotaHealthService.QuotaHealthService);
   const providerAdapters = yield* ProviderAdapterRegistry.ProviderAdapterRegistryV2;
   const scheduledTasks = yield* ScheduledTaskService.ScheduledTaskService;
@@ -4463,6 +4465,14 @@ const make = Effect.gen(function* () {
             );
           }
         }
+      }
+      if (
+        parent &&
+        parent.thread.id === target.thread.hierarchyParentThreadId &&
+        !input.textOffset &&
+        Option.isSome(bus)
+      ) {
+        yield* bus.value.acknowledgeChildRead(parent.thread.id, target.thread.id, items);
       }
       const earlierPosition =
         timeline.hasEarlier || start > 0 ? (items[0]?.position ?? null) : null;

@@ -1626,7 +1626,7 @@ describe("OrchestrationEventBus parent run notice (#208)", () => {
       }),
     );
   const fromParent = { sender: parentId, relation: "parent" } as const;
-  // The launch opened run 1. Its notice is the launch's opt-in, not a send.
+  // Start with a quiet request so the later send tests count only the requested run.
   const launchRun = running("r1", 1, 1);
 
   const withBus = <A, E>(
@@ -1647,9 +1647,10 @@ describe("OrchestrationEventBus parent run notice (#208)", () => {
       readonly waits: Effect.Effect<ReadonlyArray<Record<string, unknown>>>;
       readonly bus: OrchestrationEventBus.OrchestrationEventBus["Service"];
       readonly afterDrainRead: (effect: Effect.Effect<void>) => void;
-      readonly failDispatch: () => void;
+      readonly failDispatch: (fail?: boolean) => void;
     }) => Effect.Effect<A, E, EventSink.EventSinkV2 | SqlClient.SqlClient>,
     pendingContinuations: ReadonlySet<string> = new Set(),
+    quietFirstRequest = true,
   ) => {
     const recorder = makeRecordingOrchestrator(pendingContinuations);
     return Effect.gen(function* () {
@@ -1668,12 +1669,17 @@ describe("OrchestrationEventBus parent run notice (#208)", () => {
         ),
         threadCreatedEvent("notice-owner", makeThread(ownerId, baseTime)),
         threadCreatedEvent("notice-peer", makeThread(peerId, baseTime)),
-        message("m-r1", launchRun.id, 1, fromParent),
+        message(
+          "m-r1",
+          launchRun.id,
+          1,
+          quietFirstRequest ? { ...fromParent, notifyOnCompletion: false } : fromParent,
+        ),
         started(launchRun),
       );
       const flush = Effect.gen(function* () {
         yield* bus.drain;
-        yield* TestClock.adjust(Duration.millis(300));
+        yield* TestClock.adjust(Duration.seconds(245));
         yield* bus.drain;
       }).pipe(Effect.orDie);
       return yield* body({
@@ -1690,8 +1696,8 @@ describe("OrchestrationEventBus parent run notice (#208)", () => {
         afterDrainRead: (effect) => {
           recorder.hooks.onContinuationCheck = effect;
         },
-        failDispatch: () => {
-          recorder.hooks.failDispatch = true;
+        failDispatch: (fail = true) => {
+          recorder.hooks.failDispatch = fail;
         },
         wakes: (threadId) =>
           recorder.dispatched
@@ -1726,7 +1732,359 @@ describe("OrchestrationEventBus parent run notice (#208)", () => {
     );
   };
 
-  it.effect("leaves a refused launch to its existing failure callback", () =>
+  it.effect("reports only the final answer after the last worker wakes the child", () =>
+    withBus(
+      ({ write, flush, wakes, bus }) =>
+        Effect.gen(function* () {
+          yield* bus.subscribe({
+            subscriberThreadId: parentId,
+            sourceThreadId: childId,
+            eventTypes: ["thread.run_completed", "thread.settled", "thread.failed"],
+            oneShot: true,
+            createdBy: `notify_on_completion:${parentId}`,
+          });
+          const worker = makeRun(peerId, RunId.make("worker"), at(1), { status: "running" });
+          yield* write(
+            {
+              id: EventId.make("attach-worker"),
+              threadId: peerId,
+              type: "thread.metadata-updated",
+              occurredAt: at(1),
+              payload: makeThread(peerId, baseTime, { hierarchyParentThreadId: childId }),
+            },
+            started(worker),
+            ended(launchRun, 2),
+          );
+          yield* flush;
+          assert.deepEqual(wakes(parentId), []);
+          yield* write(ended(worker, 70));
+          yield* bus.drain;
+          yield* TestClock.adjust("120 seconds");
+          yield* bus.drain;
+          assert.lengthOf(wakes(childId), 1);
+          assert.deepEqual(wakes(parentId), []);
+          const final = running("final", 2, 125);
+          yield* write(
+            messageUpdatedEvent(
+              "final-opener",
+              makeMessage(childId, MessageId.make("m-final"), at(125), {
+                runId: final.id,
+                role: "user",
+                createdBy: "agent",
+                creationSource: "server",
+                envelope: {
+                  origin: "system_event",
+                  eventType: "thread.run_completed",
+                  sourceId: peerId,
+                  summary: "Review completed.",
+                },
+              }),
+            ),
+            started(final),
+            messageUpdatedEvent(
+              "answer",
+              makeMessage(childId, MessageId.make("answer"), at(126), {
+                runId: final.id,
+                text: "All checks pass.",
+              }),
+            ),
+            ended(final, 127),
+          );
+          yield* bus.drain;
+          yield* TestClock.adjust("3 minutes");
+          yield* bus.drain;
+          assert.deepEqual(wakes(parentId), [
+            `[${makeThread(childId, baseTime).title}](deva-thread://v1/${childId}) completed.\n\nAll checks pass.`,
+          ]);
+        }),
+      new Set(),
+      false,
+    ),
+  );
+
+  it.effect("batches siblings and does not report an acknowledgement of that batch", () =>
+    withBus(
+      ({ write, flush, wakes, addWait }) =>
+        Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          yield* addWait(childId, "external", false);
+          yield* sql`UPDATE coordinator_wait_items SET kind = 'external', label = 'the merge' WHERE item_id = 'external'`;
+          const sibling = makeRun(peerId, RunId.make("review"), at(1), { status: "running" });
+          yield* write(
+            {
+              id: EventId.make("attach-review"),
+              threadId: peerId,
+              type: "thread.metadata-updated",
+              occurredAt: at(1),
+              payload: makeThread(peerId, baseTime, {
+                hierarchyParentThreadId: parentId,
+                title: "Review",
+              }),
+            },
+            started(sibling),
+            ended(sibling, 2, "failed"),
+            ended(launchRun, 3),
+          );
+          yield* flush;
+          assert.lengthOf(wakes(parentId), 1);
+          assert.include(wakes(parentId)[0], "Waiting for the merge");
+          assert.include(wakes(parentId)[0], `(deva-thread://v1/${childId})`);
+          assert.include(wakes(parentId)[0], `[Review](deva-thread://v1/${peerId}) failed.`);
+          assert.include(wakes(parentId)[0], "completed.");
+          const [batch] = yield* sql<{ id: string }>`
+          SELECT batch_command_id AS id FROM orchestration_v2_event_deliveries
+          WHERE subscriber_thread_id = ${parentId} AND source_thread_id = ${childId}
+        `;
+          const wakeId = MessageId.make(batch!.id.replace(/^server:/, "message:"));
+          const reply = parentRun("ack", 61, { userMessageId: wakeId });
+          const thanks = running("thanks", 2, 66);
+          const send = message("m-thanks", thanks.id, 66, fromParent);
+          yield* write(
+            started(reply),
+            messageUpdatedEvent(
+              "batch",
+              makeMessage(parentId, wakeId, at(61), {
+                runId: reply.id,
+                role: "user",
+                createdBy: "agent",
+                creationSource: "server",
+              }),
+            ),
+            { ...send, payload: { ...send.payload, text: "Thank you!" } },
+            started(thanks),
+            ended(thanks, 68),
+          );
+          yield* flush;
+          assert.lengthOf(wakes(parentId), 1);
+        }),
+      new Set(),
+      false,
+    ),
+  );
+
+  it.effect("retries a failed result dispatch once the parent can receive it", () =>
+    withBus(
+      ({ write, wakes, bus, failDispatch }) =>
+        Effect.gen(function* () {
+          failDispatch();
+          yield* write(ended(launchRun, 2));
+          yield* bus.drain;
+          yield* TestClock.adjust("2 seconds");
+          assert.isEmpty(wakes(parentId));
+          failDispatch(false);
+          yield* TestClock.adjust("2 minutes");
+          assert.lengthOf(wakes(parentId), 1);
+        }),
+      new Set(),
+      false,
+    ),
+  );
+
+  it.effect("answers a direct request immediately for ten successive rounds of work", () =>
+    withBus(
+      ({ write, wakes, bus }) =>
+        Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          let childRun = launchRun;
+          for (let round = 1; round <= 10; round++) {
+            yield* write(ended(childRun, round * 2));
+            yield* bus.drain;
+            yield* TestClock.adjust("2 seconds");
+            assert.lengthOf(wakes(parentId), round);
+            const [batch] = yield* sql<{ id: string }>`
+          SELECT batch_command_id AS id FROM orchestration_v2_event_deliveries
+          WHERE source_thread_id = ${childId} AND subscriber_thread_id = ${parentId}
+            AND json_extract(payload_json,'$.runId') = ${childRun.id}`;
+            if (round === 10) break;
+            const wakeId = MessageId.make(batch!.id.replace(/^server:/, "message:"));
+            const reply = parentRun(`reply-${round}`, round * 2, {
+              userMessageId: wakeId,
+              ordinal: round,
+            });
+            childRun = running(`task-${round}`, round + 1, round * 2 + 1);
+            yield* write(
+              started(reply),
+              messageUpdatedEvent(
+                `batch-${round}`,
+                makeMessage(parentId, wakeId, at(round * 2), {
+                  runId: reply.id,
+                  role: "user",
+                  createdBy: "agent",
+                  creationSource: "server",
+                }),
+              ),
+              message(`m-${childRun.id}`, childRun.id, round * 2 + 1, fromParent),
+              started(childRun),
+              ended(reply, round * 2 + 1),
+            );
+          }
+        }),
+      new Set(),
+      false,
+    ),
+  );
+
+  it.effect.each(["read", "partial", "settle"] as const)(
+    "checks whether the parent already knows the delayed result after %s",
+    (action) =>
+      withBus(({ write, flush, wakes, bus }) =>
+        Effect.gen(function* () {
+          const run = running("read", 2, 3);
+          const messageId = MessageId.make("final-answer");
+          yield* write(
+            ended(launchRun, 2),
+            message("m-read", run.id, 3),
+            started(run),
+            messageUpdatedEvent(
+              "answer",
+              makeMessage(childId, messageId, at(4), { runId: run.id, text: "Done" }),
+            ),
+            ended(run, 5),
+          );
+          yield* bus.drain;
+          const item = {
+            sourceThreadId: childId,
+            runId: run.id,
+            messageId,
+            itemId: TurnItemId.make("answer"),
+            type: "assistant_message",
+            text: "Done",
+            textTruncated: false,
+          };
+          yield* bus.acknowledgeChildRead(peerId, childId, [item]);
+          yield* bus.acknowledgeChildRead(parentId, childId, [
+            { ...item, messageId: MessageId.make("old") },
+          ]);
+          if (action === "settle") {
+            yield* write({
+              id: EventId.make("settled"),
+              type: "thread.settled",
+              threadId: childId,
+              settledByThreadId: parentId,
+              occurredAt: at(6),
+              payload: makeThread(childId, baseTime, {
+                hierarchyParentThreadId: parentId,
+                settledAt: at(6),
+                settledOverride: "settled",
+              }),
+            });
+          } else {
+            yield* bus.acknowledgeChildRead(parentId, childId, [
+              { ...item, textTruncated: action === "partial" },
+            ]);
+          }
+          yield* flush;
+          assert.lengthOf(wakes(parentId), action === "partial" ? 1 : 0);
+        }),
+      ),
+  );
+
+  it.effect("reports long snoozes and schedules after two minutes with a bounded answer", () =>
+    withBus(
+      ({ write, bus, wakes }) =>
+        Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          yield* sql`INSERT INTO scheduled_tasks(task_id,title,prompt,enabled,schedule_json,project_id,thread_id,workspace_strategy_json,model_selection_json,runtime_mode,interaction_mode,created_by,creation_source,created_at,updated_at,last_run_status,run_count)
+      VALUES('timer','Check again','',1,'{}','app',${childId},'{}','{}','auto','default','user','web','a','a','idle',0)`;
+          yield* write(
+            messageUpdatedEvent(
+              "answer",
+              makeMessage(childId, MessageId.make("answer"), at(2), {
+                runId: launchRun.id,
+                text: "a".repeat(63800),
+              }),
+            ),
+            ended(launchRun, 3),
+            {
+              type: "thread.snoozed",
+              threadId: childId,
+              id: EventId.make("sleep"),
+              occurredAt: at(4),
+              payload: makeThread(childId, baseTime, {
+                hierarchyParentThreadId: parentId,
+                snoozedUntil: DateTime.makeUnsafe("9999-01-01T00:00:00Z"),
+                snoozedAt: at(4),
+              }),
+            },
+          );
+          yield* bus.drain;
+          yield* TestClock.adjust("120 seconds");
+          assert.isEmpty(wakes(parentId));
+          yield* TestClock.adjust("125 seconds");
+          assert.lengthOf(wakes(parentId), 1);
+          const text = wakes(parentId)[0]!;
+          assert.include(text, "Scheduled: Check again");
+          assert.include(text, "Snoozed until 9999");
+          assert.include(text, "Open the child for the full answer.");
+          assert.isBelow(text.length, 2000);
+        }),
+      new Set(),
+      false,
+    ),
+  );
+
+  it.effect("keeps the last answer of a conversation after the person pauses", () =>
+    withBus(({ write, wakes }) =>
+      Effect.gen(function* () {
+        yield* write(ended(launchRun, 2));
+        for (const seconds of [3, 70]) {
+          const run = running(`chat-${seconds}`, seconds, seconds);
+          yield* write(
+            message(`m-${run.id}`, run.id, seconds),
+            started(run),
+            messageUpdatedEvent(
+              `answer-${seconds}`,
+              makeMessage(childId, MessageId.make(`answer-${seconds}`), at(seconds + 1), {
+                runId: run.id,
+                text: `Answer ${seconds}`,
+              }),
+            ),
+            ended(run, seconds + 2),
+          );
+          yield* TestClock.adjust("65 seconds");
+          assert.isEmpty(wakes(parentId));
+        }
+        yield* TestClock.adjust("2 minutes");
+        assert.lengthOf(wakes(parentId), 1);
+        assert.include(wakes(parentId)[0], "Answer 70");
+      }),
+    ),
+  );
+
+  it.effect("waits for a quota continuation and reports the resumed run", () =>
+    withBus(
+      ({ write, flush, wakes }) =>
+        Effect.gen(function* () {
+          const child = makeThread(childId, baseTime, { hierarchyParentThreadId: parentId });
+          yield* write(ended(launchRun, 2, "failed"), {
+            id: EventId.make("hold"),
+            threadId: childId,
+            type: "thread.metadata-updated",
+            occurredAt: at(2),
+            payload: {
+              ...child,
+              limitRecovery: {
+                runId: launchRun.id,
+                autoResume: true,
+                resetAt: IsoDateTime.make(DateTime.formatIso(at(70))),
+              },
+            },
+          });
+          yield* flush;
+          assert.isEmpty(wakes(parentId));
+          const run = running("resumed", 2, 70, { usageLimitContinuationOfRunId: launchRun.id });
+          // The thread can still carry the recovery record of the preceding run.
+          yield* write(started(run), ended(run, 72));
+          yield* flush;
+          assert.lengthOf(wakes(parentId), 1);
+          assert.include(wakes(parentId)[0], "completed.");
+        }),
+      new Set(),
+      false,
+    ),
+  );
+
+  it.effect("reports a refused launch with its reason", () =>
     withBus(({ write, flush, wakes }) =>
       Effect.gen(function* () {
         yield* write(
@@ -1743,7 +2101,7 @@ describe("OrchestrationEventBus parent run notice (#208)", () => {
         );
         yield* flush;
         assert.lengthOf(wakes(parentId), 1);
-        assert.notInclude(wakes(parentId)[0], "Launch refusal");
+        assert.include(wakes(parentId)[0], "Launch refusal");
       }),
     ),
   );
@@ -1805,7 +2163,7 @@ describe("OrchestrationEventBus parent run notice (#208)", () => {
             assert.deepEqual(notices, []);
           } else {
             assert.lengthOf(notices, 1);
-            assert.include(notices[0], "[thread.failed]");
+            assert.include(notices[0], scenario === "parent" ? "failed." : "[thread.failed]");
             assert.include(notices[0], reason);
           }
         }),
@@ -1831,7 +2189,7 @@ describe("OrchestrationEventBus parent run notice (#208)", () => {
         yield* write(ended(review, 4));
         yield* flush;
         assert.lengthOf(wakes(parentId), 2);
-        assert.include(wakes(parentId)[1], "r2");
+        assert.include(wakes(parentId)[1], "completed.");
       }),
     ),
   );
@@ -1840,7 +2198,7 @@ describe("OrchestrationEventBus parent run notice (#208)", () => {
     { name: "an immediate finish", expected: 1 },
     { name: "a failure", expected: 1 },
     { name: "a steer", expected: 1 },
-    { name: "an unrelated sender", expected: 0 },
+    { name: "an unrelated sender", expected: 1 },
     { name: "task delivery", expected: 0 },
     { name: "a replay", expected: 1 },
   ] as const)("sends one notice for $name", ({ name, expected }) =>
@@ -1848,7 +2206,7 @@ describe("OrchestrationEventBus parent run notice (#208)", () => {
       Effect.gen(function* () {
         yield* write(ended(launchRun, 2));
         yield* flush;
-        // Without notifyOnCompletion the launch run sends no notice.
+        // The first request explicitly asked for silence.
         assert.lengthOf(wakes(parentId), 0);
 
         const run = running(
@@ -1875,7 +2233,7 @@ describe("OrchestrationEventBus parent run notice (#208)", () => {
         yield* flush;
         assert.lengthOf(wakes(parentId), expected);
         assert.lengthOf(wakes(peerId), 0);
-        if (name === "a failure") assert.include(wakes(parentId)[0], "thread.failed");
+        if (name === "a failure") assert.include(wakes(parentId)[0], "failed.");
       }),
     ),
   );
@@ -2087,7 +2445,7 @@ describe("OrchestrationEventBus parent run notice (#208)", () => {
         yield* write(ended(active, 7));
         yield* flush;
         assert.lengthOf(wakes(parentId), 1);
-        assert.include(wakes(parentId)[0], "r3");
+        assert.include(wakes(parentId)[0], "completed.");
       }),
     ),
   );
@@ -2134,11 +2492,13 @@ describe("OrchestrationEventBus parent run notice (#208)", () => {
               sourceThreadId: childId,
               eventTypes: ["thread.run_completed", "thread.settled", "thread.failed"],
               oneShot: true,
+              createdBy: `notify_on_completion:${parentId}`,
             });
+            yield* write(message("launch-steer", launchRun.id, 1.1, fromParent));
             yield* send(report("answer", 1.5));
             yield* write(ended(launchRun, 2));
             yield* flush;
-            assert.lengthOf(wakes(parentId), 1);
+            assert.isEmpty(wakes(parentId));
             return;
           }
           yield* write(ended(launchRun, 2));
@@ -2167,16 +2527,15 @@ describe("OrchestrationEventBus parent run notice (#208)", () => {
           }
           yield* write(ended(run, 5, path === "refused prompt" ? "failed" : "completed"));
           yield* flush;
-          assert.lengthOf(wakes(parentId), path === "delegated task" ? 0 : 1);
+          assert.lengthOf(wakes(parentId), path === "refused prompt" ? 1 : 0);
           if (path === "refused prompt") {
             assert.include(wakes(parentId)[0], "The provider refused this request.");
           }
           if (path === "thread wait") {
-            // The parent asked for this wake, so the wait sends it in place of the notice.
-            assert.include(wakes(parentId)[0], "[wait.resolved]");
-            assert.notInclude(wakes(parentId)[0], "thread.run_completed");
+            // The direct report covers both the result and the waiting parent.
+            assert.isEmpty(wakes(parentId));
             assert.deepStrictEqual(yield* waits, [
-              { item_id: "wait-parent", status: "resolved", wake_status: "sent" },
+              { item_id: "wait-parent", status: "resolved", wake_status: "skipped" },
             ]);
           }
         }),
@@ -2218,7 +2577,7 @@ describe("OrchestrationEventBus parent run notice (#208)", () => {
         yield* flush;
         for (const thread of [parentId, peerId, ownerId]) {
           assert.lengthOf(wakes(thread), 1);
-          assert.include(wakes(thread)[0], "r2");
+          assert.include(wakes(thread)[0], thread === parentId ? "completed." : "r2");
         }
       }),
     ),
@@ -2240,7 +2599,7 @@ describe("OrchestrationEventBus parent run notice (#208)", () => {
         yield* write(ended({ ...queued, startedAt: at(5) }, 6));
         yield* flush;
         assert.lengthOf(wakes(parentId), 1);
-        assert.include(wakes(parentId)[0], "r3");
+        assert.include(wakes(parentId)[0], "completed.");
       }),
     ),
   );
@@ -2368,7 +2727,7 @@ describe("OrchestrationEventBus parent run notice (#208)", () => {
           yield* write(ended(continuation, 6));
           yield* flush;
           assert.lengthOf(wakes(parentId), 1);
-          assert.include(wakes(parentId)[0], "r3");
+          assert.include(wakes(parentId)[0], "completed.");
         }),
       new Set(["r2"]),
     ),
@@ -2390,8 +2749,8 @@ describe("OrchestrationEventBus parent run notice (#208)", () => {
           yield* write(message("m-r3", queued.id, 3), started(queued));
           yield* write(ended(sent, 4));
           yield* flush;
-          // r3 still waits in the queue, so no wait resolves yet.
-          assert.lengthOf(wakes(parentId), 1);
+          // The queue holds the notice and both waits.
+          assert.lengthOf(wakes(parentId), 0);
           assert.lengthOf(wakes(ownerId), 0);
           assert.deepStrictEqual(
             (yield* waits).map((row) => row.status),
@@ -2407,16 +2766,18 @@ describe("OrchestrationEventBus parent run notice (#208)", () => {
           );
           yield* write(ended({ ...queued, startedAt: at(5) }, 6));
           yield* flush;
-          // The parent asked only for r2, so the drain wakes it for its wait. The muted wait stays quiet.
-          assert.lengthOf(wakes(parentId), 2);
-          assert.include(wakes(parentId)[1], "wait-parent");
+          // The final result also satisfies the parent wait after two quiet minutes.
+          assert.lengthOf(wakes(parentId), 1);
+          yield* TestClock.adjust("5 minutes");
+          assert.lengthOf(wakes(parentId), 1);
+          assert.include(wakes(parentId)[0], "completed.");
           assert.lengthOf(wakes(ownerId), 1);
           assert.include(wakes(ownerId)[0], "wait-owner");
           assert.lengthOf(wakes(peerId), 0);
           assert.deepStrictEqual(yield* waits, [
             { item_id: "wait-muted", status: "resolved", wake_status: "skipped" },
             { item_id: "wait-owner", status: "resolved", wake_status: "sent" },
-            { item_id: "wait-parent", status: "resolved", wake_status: "sent" },
+            { item_id: "wait-parent", status: "resolved", wake_status: "skipped" },
           ]);
         }),
       ),
@@ -2462,10 +2823,10 @@ describe("OrchestrationEventBus parent run notice (#208)", () => {
           Effect.gen(function* () {
             const bus = yield* OrchestrationEventBus.OrchestrationEventBus;
             yield* bus.start();
-            yield* TestClock.adjust(Duration.millis(300));
+            yield* TestClock.adjust(Duration.seconds(245));
             yield* bus.drain;
             assert.lengthOf(recorder.dispatched, 1, `after restart ${round}`);
-            assert.include(recorder.dispatched[0]!.text, "r2");
+            assert.include(recorder.dispatched[0]!.text, "completed.");
           }),
         );
       }
@@ -2493,6 +2854,37 @@ describe("OrchestrationEventBus parent run notice (#208)", () => {
     ),
   );
 
+  it.effect("a parent can ask for a result with a wait after a quiet send", () =>
+    withBus(({ write, flush, wakes, addWait, waits }) =>
+      Effect.gen(function* () {
+        yield* write(ended(launchRun, 2));
+        const sent = running("quiet", 2, 3);
+        yield* write(
+          message("m-quiet", sent.id, 3, { ...fromParent, notifyOnCompletion: false }),
+          started(sent),
+        );
+        yield* addWait(parentId, "explicit-wake", true, 4);
+        yield* write(
+          messageUpdatedEvent(
+            "answer",
+            makeMessage(childId, MessageId.make("answer"), at(5), {
+              runId: sent.id,
+              text: "The change works.",
+            }),
+          ),
+          ended(sent, 6),
+        );
+        yield* flush;
+        assert.deepEqual(wakes(parentId), [
+          `[${makeThread(childId, baseTime).title}](deva-thread://v1/${childId}) completed.\n\nThe change works.`,
+        ]);
+        assert.deepStrictEqual(yield* waits, [
+          { item_id: "explicit-wake", status: "resolved", wake_status: "skipped" },
+        ]);
+      }),
+    ),
+  );
+
   it.effect("resolves the parent's wait silently when the same run sends its notice", () =>
     withBus(({ write, flush, wakes, addWait, waits }) =>
       Effect.gen(function* () {
@@ -2503,7 +2895,7 @@ describe("OrchestrationEventBus parent run notice (#208)", () => {
         yield* write(message("m-r2", sent.id, 3, fromParent), started(sent), ended(sent, 4));
         yield* flush;
         assert.lengthOf(wakes(parentId), 1);
-        assert.include(wakes(parentId)[0], "thread.run_completed");
+        assert.include(wakes(parentId)[0], "completed.");
         assert.deepStrictEqual(yield* waits, [
           { item_id: "wait-parent", status: "resolved", wake_status: "skipped" },
         ]);
@@ -3137,7 +3529,12 @@ describe("OrchestrationEventBus parent run notice (#208)", () => {
           const run = running("r2", 2, 3);
           const end = ended(run, 4, status);
           yield* write(
-            message("m-r2", run.id, 3, route === "failure callback" ? undefined : fromParent),
+            message(
+              "m-r2",
+              run.id,
+              3,
+              route === "failure callback" ? { sender: peerId, relation: "peer" } : fromParent,
+            ),
             started(run),
             end,
             checkpointItem(run, 5),
