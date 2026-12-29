@@ -2,6 +2,8 @@ import type {
   CoordinatorNeedsYouConstitutionProposal,
   CoordinatorNeedsYouItem,
   CoordinatorQueuesAnswerNeedsYouBatchInput,
+  CoordinatorQueuesRetrySteerInput,
+  CoordinatorQueuesRetrySteerResult,
   CoordinatorQueueSnapshot,
   EnvironmentId,
   ThreadConstitutionSummary,
@@ -214,6 +216,16 @@ export function constitutionProposalResult(item: ConstitutionProposalItem) {
     case "apply":
       return { result: msg("Applied"), reason: msg`${{ title }} has the new text.` };
     case "change":
+      if (item.steerStatus === "failed" || item.steerStatus === "pending") {
+        return {
+          result: msg("You asked for a change"),
+          reason:
+            item.steerStatus === "failed"
+              ? msg("The helper did not get your words.")
+              : msg("Sending your words to the helper."),
+          continues: true,
+        };
+      }
       return {
         result: msg("You asked for a change"),
         reason: msg("Nothing was saved. The helper makes a new proposal."),
@@ -239,15 +251,93 @@ export function constitutionProposalResult(item: ConstitutionProposalItem) {
   }
 }
 
-/**
- * Words that the server did not take, for a closed card. Its own card shows them, and so does the
- * last proposal of the helper, because some places show only that one.
- */
-export const unsentConstitutionWords = (
-  item: CoordinatorNeedsYouItem,
-  { words, wordsCard }: Pick<ConstitutionProposalWork, "words" | "wordsCard">,
-  isLast: boolean,
-): string => ((wordsCard === item.id || isLast) && !holdsWords(item, words) ? words.trim() : "");
+/** The list, the thread and the reply can arrive in any order. A closed card never opens again. */
+export function latestConstitutionProposal(
+  listed: ConstitutionProposalItem,
+  ...updates: Array<CoordinatorNeedsYouItem | null | undefined>
+) {
+  let latest = listed;
+  for (const next of updates) {
+    if (!next || next.id !== listed.id || !hasConstitutionProposal(next)) continue;
+    if (latest.status === "open") {
+      if (next.status !== "open" || (next.revision ?? 1) > (latest.revision ?? 1)) latest = next;
+    } else if (
+      next.status !== "open" &&
+      latest.steerStatus !== "sent" &&
+      (next.steerStatus === "sent" ||
+        next.updatedAt > latest.updatedAt ||
+        (next.updatedAt === latest.updatedAt && latest.steerStatus === "pending"))
+    ) {
+      latest = next;
+    }
+  }
+  return latest;
+}
+
+/** A lost reply can leave the saved words in the editor. Identical words on a new card are a new draft. */
+export function constitutionProposalDraft(
+  item: ConstitutionProposalItem,
+  { words, wordsCard, closed }: ConstitutionProposalWork,
+  items: ReadonlyArray<CoordinatorNeedsYouItem>,
+) {
+  const own = wordsCard === item.id;
+  const source = own
+    ? item
+    : closed?.id === wordsCard
+      ? closed
+      : items.find((entry) => entry.id === wordsCard && hasConstitutionProposal(entry));
+  const draft = source && holdsWords(source, words) ? "" : words;
+  // The list can show the next card before we know whether the server saved these words.
+  const canSend =
+    draft.trim() !== "" && (own || (source !== undefined && source.status !== "open"));
+  return { draft, canSend };
+}
+
+/** A retry belongs to the saved answer, even when a new card has a draft of its own. */
+export const constitutionDeliveryAtom = Atom.family((key: string) =>
+  Atom.make<{ item?: CoordinatorNeedsYouItem; error?: string }>({}).pipe(
+    Atom.withLabel(`constitution-delivery:${key}`),
+  ),
+);
+
+export async function retryConstitutionDelivery<E>(
+  registry: AtomRegistry.AtomRegistry,
+  input: {
+    readonly environmentId: EnvironmentId;
+    readonly item: ConstitutionProposalItem;
+    readonly retry: (
+      target: CoordinatorQueuesRetrySteerInput,
+    ) => Promise<AtomCommandResult<CoordinatorQueuesRetrySteerResult, E>>;
+    readonly follow: (until: (snapshot: CoordinatorQueueSnapshot) => boolean) => Promise<unknown>;
+    readonly formatError: (error: unknown) => string;
+  },
+) {
+  const { item, environmentId } = input;
+  const target = { targetKind: "needs_you", id: item.id } as const;
+  const key = queueItemKey(environmentId, target);
+  const delivery = constitutionDeliveryAtom(key);
+  await runExclusive(registry, key, async () => {
+    const current = latestConstitutionProposal(item, registry.get(delivery).item);
+    if (current.chosenOptionId !== "change" || current.steerStatus !== "failed") return;
+    registry.set(delivery, { item: current });
+    const result = await input.retry(target);
+    if (result._tag === "Success") {
+      if (result.value.targetKind === "needs_you")
+        registry.set(delivery, { item: result.value.item });
+    } else if (isAtomCommandOutcomeUnknown(result)) {
+      await input.follow((snapshot) => {
+        const saved = snapshot.needsYou.find((entry) => entry.id === item.id);
+        if (saved) registry.set(delivery, { item: saved });
+        return true;
+      });
+    } else {
+      registry.set(delivery, {
+        item: current,
+        error: input.formatError(squashAtomCommandFailure(result)),
+      });
+    }
+  });
+}
 
 /**
  * Sends one decision for the version of the card that the person sees. It never sends again. After

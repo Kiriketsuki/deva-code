@@ -14,7 +14,10 @@ import {
   type SupervisorConnectionState,
 } from "@deva/client-runtime/connection";
 import type { EnvironmentCatalogState } from "@deva/client-runtime/state/connections";
-import { setMergeGuardClockForTesting } from "@deva/client-runtime/state/merge-approval-card";
+import {
+  MERGE_ACTION_SETTLE_MS,
+  setMergeGuardClockForTesting,
+} from "@deva/client-runtime/state/merge-approval-card";
 import type { EnvironmentThreadShell } from "@deva/client-runtime/state/models";
 import { RegistryContext } from "@effect/atom-react";
 import * as Effect from "effect/Effect";
@@ -1385,6 +1388,7 @@ async function proposalList() {
   await screen.render(screenFor("needs-you"));
   now += 10_000;
   return Object.assign(screen, {
+    settleCard: () => (now += MERGE_ACTION_SETTLE_MS),
     [Symbol.dispose]: ((dispose) => () => {
       dispose();
       restore();
@@ -1454,7 +1458,9 @@ it("keeps the words of a change, and shows the next proposal as its own card", a
   await writeWords(screen, "More");
   expect(screen.text()).not.toContain("The helper did not get your words");
   hold(mocks.send);
+  screen.settleCard();
   await screen.press("Send to the helper");
+  expect(mocks.send).toHaveBeenCalledTimes(2);
   expect(screen.text()).toContain("You asked for a change");
   expect(screen.text()).not.toContain("The helper did not get your words");
 });
@@ -1470,6 +1476,9 @@ it("keeps unsent words on their closed card until the person sends them with the
   expect(screen.text()).toContain("The helper did not get your words:Less strict.");
   expect(screen.container.querySelector("input")!.value).toBe("Less strict.");
   hold(mocks.send);
+  await screen.press("Send to the helper");
+  expect(mocks.send).not.toHaveBeenCalled();
+  screen.settleCard();
   await screen.press("Send to the helper");
   expect(mocks.send.mock.calls[0]![1].input.items[0]).toMatchObject({
     id: "next",
