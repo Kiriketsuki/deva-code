@@ -461,6 +461,51 @@ describe("queued task launches", () => {
       },
     });
 
+  it.each([undefined, { threadDoc: "Keep this" }])(
+    "applies the project role and its title after an offline start with %j",
+    async (constitution) => {
+      state.config.settings = {
+        ...DEFAULT_SERVER_SETTINGS,
+        defaultEnvironmentTemplateId: "owner",
+        projectSettingsOverrides: {
+          [ProjectId.make("project")]: { defaultEnvironmentTemplateId: "review" },
+        },
+      };
+      state.cleanups.push(() => {
+        state.config.settings = undefined;
+      });
+      setOperateGrant("secondary", true);
+      await state.manager.enqueue(queuedTask({ constitution }));
+      await runDrain();
+      expect(state.start.mock.calls[0]?.[0].input.bootstrap.createThread).toMatchObject({
+        title: "Review: My dictated idea",
+        hierarchyRole: "review",
+        constitution: { ...constitution, threadRole: "reviewer" },
+      });
+    },
+  );
+
+  it("keeps an explicit role when a more permissive default arrives", async () => {
+    state.config.settings = { ...DEFAULT_SERVER_SETTINGS, defaultEnvironmentTemplateId: "owner" };
+    state.cleanups.push(() => {
+      state.config.settings = undefined;
+    });
+    setOperateGrant("secondary", true);
+    await state.manager.enqueue(
+      queuedTask({
+        constitution: { threadRole: "reviewer", promptSnapshot: "Read only" },
+        hierarchyRole: "review",
+        titlePrefix: "Review:",
+      }),
+    );
+    await runDrain();
+    expect(state.start.mock.calls[0]?.[0].input.bootstrap.createThread).toMatchObject({
+      title: "Review: My dictated idea",
+      hierarchyRole: "review",
+      constitution: { threadRole: "reviewer", promptSnapshot: "Read only" },
+    });
+  });
+
   it.each([true, false])(
     "resolves a draft queued before settings loaded (custom %s)",
     async (custom) => {

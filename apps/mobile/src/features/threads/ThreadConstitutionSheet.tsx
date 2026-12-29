@@ -255,9 +255,7 @@ function ConstitutionEditor({
     );
   }, [registry, environmentId, threadId, newRevision]);
 
-  const input = queued
-    ? (queued.constitution ?? { threadRole: "none" as const })
-    : local.constitution;
+  const input = queued ? queued.constitution : local.constitution;
   const initial = draftConstitution(input, active, settings);
   const updatedAt = IsoDateTime.make("1970-01-01T00:00:00.000Z");
   const original: ThreadConstitution | null = previewOnly
