@@ -218,33 +218,67 @@ describe("GitHub merge state classes", () => {
     ),
   );
 
-  it.effect("a check that still runs is not ready", () =>
+  const run = makeFakeForge().checks[0]!;
+  it.effect.each([
+    { name: "failed", checks: [{ ...run, conclusion: "failure" }] },
+    { name: "running", checks: [{ ...run, status: "in_progress", conclusion: null }] },
+    { name: "missing", checks: [] },
+  ])("merges an unstable PR with a $name check and no approval when CI is off", ({ checks }) =>
     withForge(
       (forge) => {
-        const run = forge.checks[0]!;
-        forge.checks = [{ ...run, status: "in_progress", conclusion: null }];
+        forge.pr = { ...forge.pr, mergeableState: "unstable" };
+        forge.protection.main = { ...forge.protection.main!, requiredCheckNames: [] };
+        forge.checks = checks;
+      },
+      (forge) =>
+        Effect.gen(function* () {
+          yield* setGrant({ preset: "autonomous", requireChecksPassing: false });
+          const { outcome, events } = yield* executeWithClock(agent(OWNER));
+          assert.strictEqual(tagOf(outcome), "Success");
+          assert.deepStrictEqual(forge.merges, [{ prUrl: PR_URL, headSha: HEAD_SHA }]);
+          assert.strictEqual(yield* approvalRows, 0);
+          assert.isFalse(events.some((event) => event.type.includes("approval")));
+        }),
+    ),
+  );
+
+  it.effect("an unstable PR with a running check waits without an approval", () =>
+    withForge(
+      (forge) => {
+        forge.pr = { ...forge.pr, mergeableState: "unstable" };
+        forge.checks = [{ ...forge.checks[0]!, status: "in_progress", conclusion: null }];
       },
       () =>
         Effect.gen(function* () {
           yield* setGrant({ preset: "autonomous" });
           const { outcome } = yield* executeWithClock(agent(OWNER));
           assert.strictEqual(tagOf(outcome), "GovernanceMergeNotReadyError");
+          if (outcome._tag === "Failure")
+            assert.match(outcome.failure.message, /Check "ci" still runs/);
           assert.strictEqual(yield* approvalRows, 0);
         }),
     ),
   );
 
-  it.effect("a failed check opens an approval", () =>
+  it.effect("an unstable PR names the failed check and the rule on one approval", () =>
     withForge(
       (forge) => {
-        const run = forge.checks[0]!;
-        forge.checks = [{ ...run, conclusion: "failure" }];
+        forge.pr = { ...forge.pr, mergeableState: "unstable" };
+        forge.checks = [{ ...forge.checks[0]!, conclusion: "failure" }];
       },
       () =>
         Effect.gen(function* () {
           yield* setGrant({ preset: "autonomous" });
           const { outcome } = yield* executeWithClock(agent(OWNER));
           assert.strictEqual(tagOf(outcome), "GovernanceApprovalRequiredError");
+          if (
+            outcome._tag === "Failure" &&
+            outcome.failure._tag === "GovernanceApprovalRequiredError"
+          ) {
+            const reasons = outcome.failure.reasons ?? [];
+            assert.strictEqual(reasons.length, 1);
+            assert.match(reasons[0]!, /CI checks passing.*Check "ci" failed/);
+          }
           assert.strictEqual(yield* approvalRows, 1);
         }),
     ),
