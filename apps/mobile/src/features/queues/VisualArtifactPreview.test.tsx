@@ -228,6 +228,7 @@ vi.mock("../../state/coordinatorQueues", () => {
   const command = { run: vi.fn(), permissionAtom: () => permission };
   return {
     queueConnectedAtom: () => permission,
+    queueConnectedSinceAtom: () => Atom.make(0),
     coordinatorQueuesEnvironment: {
       currentSessionAtom: () => session,
       followThreadQueue: command,
@@ -910,6 +911,55 @@ function selectDigest(needsYou: CoordinatorNeedsYouItem[], offline = false) {
     },
   ]);
 }
+
+it("keeps merge actions off in alerts and digests until their thread answers", async () => {
+  using screen = setup();
+  const item = {
+    ...awayItem(picture),
+    mergeApproval: {
+      approvalId: "review",
+      repository: "sample-org/app",
+      prNumber: 42,
+      prTitle: "Keep the search bar",
+      baseRef: "main",
+      prUrl: "https://github.com/sample-org/app/pull/42",
+      headSha: "abcdef1234",
+      changedLines: null,
+      checksPassed: null,
+      checksTotal: null,
+      lastError: null,
+      lastErrorCode: null,
+      reasons: [],
+    },
+  } as unknown as CoordinatorNeedsYouItem;
+  registry.set(snapshot, AsyncResult.success({ needsYou: [item] }));
+  openAwayCard({ environmentId, threadId, needsYouId: "card" });
+  await screen.render(<AwayNotificationsHost navigate={() => {}} />);
+  for (const surface of ["alert", "digest"]) {
+    if (surface === "digest") {
+      await screen.press("Close sheet");
+      await act(async () => selectDigest([item]));
+    }
+    const approve = () => screen.button("Approve and merge");
+    expect(approve()?.disabled).toBe(false);
+    await act(async () => registry.set(session, null));
+    expect(approve()?.disabled).toBe(true);
+    const fresh = { needsYou: [item] };
+    await act(async () => registry.set(session, new WeakSet([fresh])));
+    expect(approve()?.disabled).toBe(true);
+    expect(screen.button("Decline")?.disabled).toBe(true);
+    await act(async () => registry.set(snapshot, AsyncResult.success(fresh)));
+    expect(approve()?.disabled).toBe(false);
+    expect(screen.button("Decline")?.disabled).toBe(false);
+  }
+  const empty = { needsYou: [] };
+  await act(async () => {
+    registry.set(session, new WeakSet([empty]));
+    registry.set(snapshot, AsyncResult.success(empty));
+  });
+  expect(screen.button("Approve and merge")).toBeUndefined();
+  expect(screen.button("Decline")).toBeUndefined();
+});
 
 it("guards a direct alert answer and digest actions until their own data returns", async () => {
   using screen = setup();

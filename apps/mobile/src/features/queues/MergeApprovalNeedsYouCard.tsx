@@ -111,6 +111,9 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
   const lockKey = mergeApprovalLockKey(environmentId, approvalId);
   const inFlight = useAtomValue(mergeApprovalInFlightAtom(lockKey));
   const [cardGuard] = useState(() => createMergeActionTapGuard());
+  const sessionAtom = queues.currentSessionAtom(environmentId);
+  const session = useAtomValue(sessionAtom);
+  const pressed = useRef<{ session: typeof session; version: string } | null>(null);
   const lastGeometryRef = useRef<{ readonly height: number; readonly y: number | null } | null>(
     null,
   );
@@ -237,17 +240,28 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
   };
 
   const beginActionPress = () => {
+    pressed.current = { session, version: completeItem.updatedAt };
     const now = nowForMergeGuard();
     cardGuard.beginPress(now, layoutGuard?.isBlocked(now) ?? false);
   };
 
   const cancelActionPress = () => {
+    pressed.current = null;
     cardGuard.cancelPress();
   };
 
   const allowActionPress = () => {
     const now = nowForMergeGuard();
-    return cardGuard.allowPressAction(now, layoutGuard?.isBlocked(now) ?? false);
+    // A finger can stay down across a reconnect, even when the new card has the same size.
+    const start = pressed.current;
+    pressed.current = null;
+    return (
+      cardGuard.allowPressAction(now, layoutGuard?.isBlocked(now) ?? false) &&
+      !offline &&
+      session !== null &&
+      registry.get(sessionAtom) === session &&
+      (!start || (start.session === session && start.version === completeItem.updatedAt))
+    );
   };
 
   const runDecision = async (action: "approve" | "decline") => {

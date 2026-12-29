@@ -77,7 +77,6 @@ export const queueViewAtom = createQueueViewAtom({
   groupMembershipAtom: groupQueues.membershipAtom,
   listedEnvironmentIdsAtom: coordinatorQueuesGlobal.listedEnvironmentIdsAtom,
   currentSessionAtom: coordinatorQueuesEnvironment.currentSessionAtom,
-  connectedSinceAtom: queueConnectedSinceAtom,
   globalSnapshotAtom: coordinatorQueuesEnvironment.globalSnapshotAtom,
   threadSnapshotAtom: coordinatorQueuesEnvironment.threadSnapshotAtom,
 });

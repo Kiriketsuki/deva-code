@@ -1,6 +1,5 @@
 import { awayDigestCount } from "@deva/client-runtime/state/away-notifications";
 import { hasConstitutionProposal } from "@deva/client-runtime/state/constitution-proposal";
-import { isQueueResultStale } from "@deva/client-runtime/state/coordinator-queues";
 import {
   hasCompleteMergeApproval,
   mergeApprovalLockKey,
@@ -32,10 +31,7 @@ import { Sheet } from "../../components/ui/Sheet";
 import { SheetScrollView } from "../../components/ui/SheetScrollView";
 import { away, selectedDigestAtom, pendingDigestsAtom } from "../../state/awayNotifications";
 import { appAtomRegistry } from "../../state/atom-registry";
-import {
-  coordinatorQueuesEnvironment as queues,
-  queueConnectedSinceAtom,
-} from "../../state/coordinatorQueues";
+import { coordinatorQueuesEnvironment as queues } from "../../state/coordinatorQueues";
 import { useStableCallback } from "../../lib/useStableCallback";
 import { isFreshResult } from "../../state/queueView";
 import { connectedEnvironmentIdsAtom } from "../../state/presentation";
@@ -193,14 +189,14 @@ function CardSheet({ target, close }: { target: typeof AwayCardTarget.Type; clos
     queues.threadSnapshotAtom(target.environmentId, target.threadId, { includeResolved: true }),
   );
   const snapshot = result._tag === "Success" ? result.value : null;
+  const session = useAtomValue(queues.currentSessionAtom(target.environmentId));
   // oxlint-disable-next-line deva/no-unreasoned-state-sync -- Releases connection-lost locks when a fresh snapshot arrives in the alert sheet.
   useEffect(() => {
-    if (snapshot === null) return;
+    if (snapshot === null || !session?.has(snapshot)) return;
     syncMergeApprovalsWithSnapshot(registry, target.environmentId, snapshot, {
       threadId: target.threadId,
     });
-  }, [registry, target.environmentId, target.threadId, snapshot]);
-  const session = useAtomValue(queues.currentSessionAtom(target.environmentId));
+  }, [registry, target.environmentId, target.threadId, snapshot, session]);
   const item = snapshot?.needsYou.find((request) => request.id === target.needsYouId) ?? null;
   const openMergeRules = () => {
     close();
@@ -433,14 +429,17 @@ function MergeRequestCard({
     queues.threadSnapshotAtom(environmentId, item.threadId, { includeResolved: true }),
   );
   const snapshot = result._tag === "Success" ? result.value : null;
+  const session = useAtomValue(queues.currentSessionAtom(environmentId));
   // oxlint-disable-next-line deva/no-unreasoned-state-sync -- Syncs live thread snapshots in the digest so disconnects release and closed cards update.
   useEffect(() => {
-    if (snapshot === null) return;
+    if (snapshot === null || !session?.has(snapshot)) return;
     syncMergeApprovalsWithSnapshot(registry, environmentId, snapshot, { threadId: item.threadId });
-  }, [registry, environmentId, item.threadId, snapshot]);
+  }, [registry, environmentId, item.threadId, snapshot, session]);
 
-  const connectedSince = useAtomValue(queueConnectedSinceAtom(environmentId));
-  const liveItem = snapshot?.needsYou.find((candidate) => candidate.id === item.id) ?? item;
+  // The digest is historical. A fresh list can omit a card that closed while we were away.
+  const current = snapshot?.needsYou.find((candidate) => candidate.id === item.id);
+  const fresh = isFreshResult(result, session);
+  const liveItem = current ?? item;
   const key = mergeApprovalLockKey(environmentId, item.mergeApproval.approvalId);
   const recorded = outcomes.get(key);
   const closedOutcome =
@@ -454,8 +453,8 @@ function MergeRequestCard({
       <MergeApprovalNeedsYouCard
         environmentId={environmentId}
         item={liveItem}
-        offline={isQueueResultStale(result, connectedSince)}
-        closedOutcome={closedOutcome}
+        offline={!fresh}
+        closedOutcome={closedOutcome ?? (fresh && !current ? "closed" : null)}
         closedCause={closedOutcome === "not_merged" ? (recorded?.cause ?? null) : null}
         dismissible={false}
         onOpenPullRequest={(url) => {
