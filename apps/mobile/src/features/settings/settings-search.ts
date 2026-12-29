@@ -25,6 +25,8 @@ const SETTINGS_SEARCH_TERMS = {
     msg({ context: "settings search keyword" })`sharing & access`,
   ],
   SettingsEnvironments: [
+    msg("Rename environment"),
+    msg("computer name machine icon"),
     msg({ context: "settings search keyword" })`servers`,
     msg({ context: "settings search keyword" })`connections`,
     msg({ context: "settings search keyword" })`remote`,
