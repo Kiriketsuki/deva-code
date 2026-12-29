@@ -43,12 +43,23 @@ import { AgentLinkContext, AgentText, agentTextLabel, type OpenAgentLink } from 
 
 const thread = { environmentId: EnvironmentId.make("env"), threadId: ThreadId.make("thread") };
 
-async function show(value: string, open?: OpenAgentLink) {
+async function show(
+  value: string,
+  open?: OpenAgentLink,
+  options?: { look?: "summary" | "body"; threadLinks?: boolean },
+) {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   mocks.views.length = 0;
   mocks.browser.mockClear();
   const container = document.createElement("div");
-  const text = <AgentText look="summary" value={value} thread={thread} />;
+  const text = (
+    <AgentText
+      look={options?.look ?? "summary"}
+      threadLinks={options?.threadLinks}
+      value={value}
+      thread={thread}
+    />
+  );
   await act(async () =>
     createRoot(container).render(
       open ? <AgentLinkContext value={open}>{text}</AgentLinkContext> : text,
@@ -107,4 +118,17 @@ it("names a control without the signs, and leaves a plain one to name itself", (
     "Now, Runs vp test at once",
   );
   expect(agentTextLabel(["Now", null, "Runs at once"])).toBeUndefined();
+});
+
+it("keeps thread links active in body look while blocking images and unsafe schemes", async () => {
+  const open = vi.fn();
+  const { tap, view } = await show(
+    "[Build: Parser Fix](deva-thread://v2/env/child-1) completed.\n\n- ![pic](https://example.com/a.png)\n- [bad](javascript:alert(1))",
+    open,
+    { look: "body", threadLinks: true },
+  );
+  expect(view?.linkCustomization).toBeTypeOf("function");
+  expect(view?.markdown).not.toMatch(/!\[|javascript:/i);
+  await tap("deva-thread://v2/env/child-1");
+  expect(open).toHaveBeenCalledExactlyOnceWith("deva-thread://v2/env/child-1", thread);
 });

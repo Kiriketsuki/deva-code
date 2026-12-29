@@ -11,11 +11,13 @@ import {
   ThreadId,
   TurnItemId,
 } from "@deva/contracts";
+import { formatThreadLink } from "@deva/shared/threadLinks";
 import { DateTime } from "effect";
 import { expect, it } from "vite-plus/test";
 import {
   partitionThreadCommsTurnItems as partition,
   commsReplyText,
+  parseCommsBodySections,
   threadCommsReadState,
   summarizeCommsText,
 } from "./threadComms.ts";
@@ -386,4 +388,389 @@ it("seeds seen messages only at hydration and remembers read cursors across swit
   expect(updates).toBe(1);
   expect(threadCommsReadState("a:thread", true, latest).getSnapshot()).toBe(first);
   expect(threadCommsReadState("b:thread", true, latest).getSnapshot()).toBe(latest);
+});
+
+it("formats a single child-result link without raw URLs or duplicate buttons", () => {
+  const title = "[PR #42] Fix · a_b";
+  const link = formatThreadLink(
+    { environmentId: EnvironmentId.make("env-1"), threadId: child },
+    title,
+  );
+  const text = `${link} completed.\n\nFixed thread safety in the parser.\n- **Done** with \`vp test\``;
+  const [entry] = partition(
+    rows({
+      ...wake,
+      text,
+      envelope: {
+        origin: "system_event",
+        eventType: "thread.run_completed",
+        sourceId: child,
+        summary: `${title} completed.`,
+      },
+    }),
+    { currentThreadId: threadId },
+  ).commsEntries;
+  expect(entry).toMatchObject({
+    summary: "[PR #42] Fix · a_b completed.",
+    summaryNeedsTitle: false,
+    hasChildResults: true,
+    isBatchEvent: false,
+    senderThreadId: child,
+    senderTitle: "[PR #42] Fix · a_b",
+    senderLinkedInText: true,
+    mentionedThreadIds: [],
+  });
+  expect(entry!.summary).not.toContain("deva-thread://");
+  expect(summarizeCommsText(`<deva-thread://v2/env-1/${child}> is now idle.`)).toBe("is now idle.");
+  const explicitAddressLabel = `[deva-thread://v2/env-1/${child}](deva-thread://v2/env-1/${child}) completed.`;
+  const [unlabeled] = partition(
+    rows({
+      ...wake,
+      text: explicitAddressLabel,
+      envelope: {
+        origin: "system_event",
+        eventType: "thread.run_completed",
+        sourceId: child,
+      },
+    }),
+    { currentThreadId: threadId },
+  ).commsEntries;
+  expect(unlabeled).toMatchObject({
+    summary: "completed.",
+    summaryNeedsTitle: true,
+    senderTitle: null,
+    senderThreadId: child,
+    senderLinkedInText: true,
+  });
+});
+
+it("summarizes a ten-child result batch with no duplicate buttons or scraped prose IDs", () => {
+  const env = EnvironmentId.make("env-1");
+  const text = Array.from({ length: 10 }, (_, index) => {
+    const id = ThreadId.make(`mcp:launch:child-${index + 1}`);
+    const label = `[Build #${index + 1}] Worker · v${index + 1}`;
+    const link = formatThreadLink({ environmentId: env, threadId: id }, label);
+    return `${link} completed.\n\n> Thread pool check passed for item ${index + 1}.\n> - **All green**`;
+  }).join("\n\n");
+  const [entry] = partition(
+    rows({
+      ...wake,
+      text,
+      envelope: {
+        origin: "system_event",
+        eventType: "event_bus.batch",
+        sourceId: threadId,
+        summary: "10 coalesced orchestration events",
+      },
+    }),
+    { currentThreadId: threadId },
+  ).commsEntries;
+  expect(entry).toMatchObject({
+    hasChildResults: true,
+    isBatchEvent: true,
+    senderThreadId: null,
+    senderTitle: null,
+    senderLinkedInText: false,
+    mentionedThreadIds: [],
+  });
+  expect(entry!.summary).toContain("[Build #1] Worker · v1 completed.");
+  expect(entry!.summary).toContain("[Build #2] Worker · v2 completed.");
+  expect(entry!.summary).not.toContain("deva-thread://");
+  const sections = parseCommsBodySections(text, true);
+  expect(sections).toHaveLength(10);
+  expect(sections[0]).toMatchObject({
+    kind: "child_result",
+    title: "[Build #1] Worker · v1",
+    status: "completed.",
+  });
+  expect(sections[9]).toMatchObject({
+    kind: "child_result",
+    title: "[Build #10] Worker · v10",
+    status: "completed.",
+  });
+});
+
+it("splits child heading from an oversized or pipe-heavy answer and keeps code fences intact", () => {
+  const env = EnvironmentId.make("env-1");
+  const heading = `${formatThreadLink({ environmentId: env, threadId: child }, "[PR #42] Fix · a_b")} completed.`;
+  const pipes = `${heading}\n\n${"|".repeat(520)}`;
+  const [pipeSection] = parseCommsBodySections(pipes, false);
+  expect(pipeSection).toMatchObject({
+    kind: "child_result",
+    heading,
+    reasons: null,
+    answer: "|".repeat(520),
+    title: "[PR #42] Fix · a_b",
+  });
+
+  const bigBatch = Array.from({ length: 10 }, (_, index) => {
+    const id = ThreadId.make(`mcp:launch:big-${index + 1}`);
+    const link = formatThreadLink({ environmentId: env, threadId: id }, `Worker ${index + 1}`);
+    return `${link} completed.\n\n> ${"Line of **formatted** output with `code`.\n> ".repeat(35)}`;
+  }).join("\n\n");
+  expect(bigBatch.length).toBeGreaterThan(10_000);
+  const sections = parseCommsBodySections(bigBatch, true);
+  expect(sections).toHaveLength(10);
+  for (const section of sections) {
+    expect(section.kind).toBe("child_result");
+    if (section.kind === "child_result") {
+      expect(section.heading.length).toBeLessThan(120);
+      expect((section.answer ?? "").length).toBeLessThan(2500);
+    }
+  }
+
+  const fenced = [
+    `${formatThreadLink({ environmentId: env, threadId: child }, "Build")} completed.`,
+    "",
+    "```md",
+    "",
+    "[Example](deva-thread://v2/env-1/other) completed.",
+    "```",
+  ].join("\n");
+  const fencedSections = parseCommsBodySections(fenced, false);
+  expect(fencedSections).toHaveLength(1);
+  expect(fencedSections[0]).toMatchObject({
+    kind: "child_result",
+    answer: "```md\n\n[Example](deva-thread://v2/env-1/other) completed.\n```",
+  });
+});
+
+it("keeps legacy events unchanged even when their text contains a thread link", () => {
+  const env = EnvironmentId.make("env-1");
+  const childA = ThreadId.make("mcp:launch:child-a");
+  const childB = ThreadId.make("mcp:launch:child-b");
+  const linkB = formatThreadLink({ environmentId: env, threadId: childB }, "Other child");
+  const text = `Thread ${childA} run r1 failed: blocked by ${linkB}. [thread.failed]`;
+  const [entry] = partition(
+    rows({
+      ...wake,
+      text,
+      envelope: { origin: "system_event", eventType: "thread.failed", sourceId: childA },
+    }),
+    { currentThreadId: threadId },
+  ).commsEntries;
+  expect(entry).toMatchObject({
+    hasChildResults: false,
+    senderThreadId: childA,
+    senderLinkedInText: false,
+    mentionedThreadIds: [],
+  });
+});
+
+it("splits mixed batches symmetrically in either order and keeps legacy buttons only for unlinked threads", () => {
+  const env = EnvironmentId.make("env-1");
+  const linked = ThreadId.make("mcp:launch:linked");
+  const legacy = ThreadId.make("mcp:launch:legacy");
+  const legacyLine = `Build settled (${legacy}) at 2026-12-20T10:00:00.000Z. [thread.settled]`;
+  const childBlock = `${formatThreadLink({ environmentId: env, threadId: linked }, "Test: Core")} completed.\n\n> All checks passed.`;
+
+  const legacyFirst = `${legacyLine}\n\n${childBlock}`;
+  const childFirst = `${childBlock}\n\n${legacyLine}`;
+  for (const text of [legacyFirst, childFirst]) {
+    const [entry] = partition(
+      rows({
+        ...wake,
+        text,
+        envelope: {
+          origin: "system_event",
+          eventType: "event_bus.batch",
+          sourceId: threadId,
+          summary: "2 coalesced orchestration events",
+        },
+      }),
+      { currentThreadId: threadId },
+    ).commsEntries;
+    expect(entry).toMatchObject({
+      hasChildResults: true,
+      senderThreadId: null,
+      senderLinkedInText: false,
+      mentionedThreadIds: [legacy],
+    });
+  }
+  expect(parseCommsBodySections(legacyFirst, true).map((section) => section.kind)).toEqual([
+    "plain",
+    "child_result",
+  ]);
+  expect(parseCommsBodySections(childFirst, true).map((section) => section.kind)).toEqual([
+    "child_result",
+    "plain",
+  ]);
+});
+
+it("partitions 300 child-result entries with escaped brackets and underscores without Markdown parsing", () => {
+  const env = EnvironmentId.make("env-1");
+  const items = rows(
+    ...Array.from({ length: 300 }, (_, index) => {
+      const id = ThreadId.make(`mcp:launch:perf-${index}`);
+      const title = `[PR #${index}] Fix · parser_core_${index}`;
+      const link = formatThreadLink({ environmentId: env, threadId: id }, title);
+      return {
+        ...wake,
+        id: TurnItemId.make(`ti-${index}`),
+        messageId: MessageId.make(`msg-${index}`),
+        runId: RunId.make(`run-${index}`),
+        text: `${link} completed.\n\n- **Done** item ${index}`,
+        envelope: {
+          origin: "system_event" as const,
+          eventType: "thread.run_completed",
+          sourceId: id,
+        },
+      };
+    }),
+  );
+  const result = partition(items, { currentThreadId: threadId });
+  expect(result.commsEntries).toHaveLength(300);
+  expect(result.commsEntries[0]?.summary).toBe("[PR #0] Fix · parser_core_0 completed.");
+  expect(result.commsEntries[299]?.summary).toBe("[PR #299] Fix · parser_core_299 completed.");
+  expect(result.commsEntries[299]?.hasChildResults).toBe(true);
+});
+
+it("preserves escaped numeric entity text without throwing RangeError", () => {
+  const env = EnvironmentId.make("env-1");
+  const childA = ThreadId.make("mcp:launch:entity-huge");
+  const childB = ThreadId.make("mcp:launch:entity-bracket");
+  const linkA = formatThreadLink({ environmentId: env, threadId: childA }, "Fix &#99999999; crash");
+  const linkB = formatThreadLink({ environmentId: env, threadId: childB }, "Literal &#91; tag");
+  const { commsEntries } = partition(
+    rows(
+      {
+        ...wake,
+        id: TurnItemId.make("ti-ent-1"),
+        messageId: MessageId.make("msg-ent-1"),
+        runId: RunId.make("run-ent-1"),
+        text: `${linkA} completed.\n\nDone.`,
+        envelope: {
+          origin: "system_event",
+          eventType: "thread.run_completed",
+          sourceId: childA,
+        },
+      },
+      {
+        ...wake,
+        id: TurnItemId.make("ti-ent-2"),
+        messageId: MessageId.make("msg-ent-2"),
+        runId: RunId.make("run-ent-2"),
+        text: `${linkB} completed.\n\nDone.`,
+        envelope: {
+          origin: "system_event",
+          eventType: "thread.run_completed",
+          sourceId: childB,
+        },
+      },
+    ),
+    { currentThreadId: threadId },
+  );
+  expect(commsEntries[0]?.summary).toBe("Fix &#99999999; crash completed.");
+  expect(commsEntries[0]?.senderTitle).toBe("Fix &#99999999; crash");
+  expect(commsEntries[1]?.summary).toBe("Literal &#91; tag completed.");
+  expect(commsEntries[1]?.senderTitle).toBe("Literal &#91; tag");
+});
+
+it("keeps legacy batch buttons when a multiline legacy block contains a heading-shaped line", () => {
+  const env = EnvironmentId.make("env-1");
+  const childA = ThreadId.make("mcp:launch:blocked-a");
+  const childB = ThreadId.make("mcp:launch:other-b");
+  const nestedLine = `${formatThreadLink({ environmentId: env, threadId: childB }, "Other")} completed.`;
+  const text = `Thread ${childA} needs approval:\n${nestedLine}\nReference (${childB})`;
+  const [entry] = partition(
+    rows({
+      ...wake,
+      text,
+      envelope: {
+        origin: "system_event",
+        eventType: "event_bus.batch",
+        sourceId: threadId,
+      },
+    }),
+    { currentThreadId: threadId },
+  ).commsEntries;
+  expect(entry).toMatchObject({
+    hasChildResults: false,
+    senderThreadId: childA,
+    senderLinkedInText: false,
+    mentionedThreadIds: [childB],
+  });
+});
+
+it("does not rewrite peer message summaries that look like child-result headings", () => {
+  const env = EnvironmentId.make("env-1");
+  const peerId = ThreadId.make("mcp:launch:peer-1");
+  const link = formatThreadLink({ environmentId: env, threadId: peerId }, "Peer Worker");
+  const text = `${link} completed.`;
+  const [entry] = partition(
+    rows({
+      ...wake,
+      text,
+      envelope: {
+        origin: "inter_thread",
+        relation: "peer",
+        senderThreadId: peerId,
+        senderTitle: "Peer Worker",
+      },
+    }),
+    { currentThreadId: threadId, hasMoreHistory: true },
+  ).commsEntries;
+  expect(entry?.hasChildResults).toBe(false);
+  expect(entry?.summary).toBe(text);
+});
+
+it("preserves legacy bus batch buttons when a blank line precedes a heading-shaped line", () => {
+  const env = EnvironmentId.make("env-1");
+  const childA = ThreadId.make("mcp:launch:legacy-a");
+  const childB = ThreadId.make("mcp:launch:unrelated-b");
+  const childC = ThreadId.make("mcp:launch:legacy-c");
+  const headingLine = `${formatThreadLink({ environmentId: env, threadId: childB }, "Unrelated")} completed.`;
+  const text = [
+    "2 orchestration bus events arrived:",
+    `- Thread ${childA} needs approval:`,
+    "",
+    headingLine,
+    `- Build settled (${childC}) at 2026-12-20T10:00:00.000Z. [thread.settled]`,
+  ].join("\n");
+  const [entry] = partition(
+    rows({
+      ...wake,
+      text,
+      envelope: {
+        origin: "system_event",
+        eventType: "event_bus.batch",
+        sourceId: threadId,
+      },
+    }),
+    { currentThreadId: threadId },
+  ).commsEntries;
+  expect(entry).toMatchObject({
+    hasChildResults: false,
+    senderThreadId: childA,
+    senderLinkedInText: false,
+    mentionedThreadIds: [childC],
+  });
+});
+
+it("keeps human titles starting with Run:, Thread:, or MCP: while filtering opaque IDs", () => {
+  const env = EnvironmentId.make("env-1");
+  const titles = ["Run: Integration tests", "Thread: Review [PR #42]", "MCP: Tools"];
+  const items = rows(
+    ...titles.map((title, index) => {
+      const id = ThreadId.make(`mcp:launch:titled-${index}`);
+      const link = formatThreadLink({ environmentId: env, threadId: id }, title);
+      return {
+        ...wake,
+        id: TurnItemId.make(`ti-title-${index}`),
+        messageId: MessageId.make(`msg-title-${index}`),
+        runId: RunId.make(`run-title-${index}`),
+        text: `${link} completed.\n\nDone.`,
+        envelope: {
+          origin: "system_event" as const,
+          eventType: "thread.run_completed",
+          sourceId: id,
+        },
+      };
+    }),
+  );
+  const { commsEntries } = partition(items, { currentThreadId: threadId });
+  expect(commsEntries.map((entry) => entry.senderTitle)).toEqual(titles);
+  expect(commsEntries.map((entry) => entry.summary)).toEqual(
+    titles.map((title) => `${title} completed.`),
+  );
 });
