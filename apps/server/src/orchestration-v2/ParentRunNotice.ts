@@ -390,6 +390,22 @@ export const make = Effect.gen(function* () {
     return rows.map((row) => row.threadId);
   });
 
+  /** True when another open thread works in this folder. */
+  const sharesFolder = Effect.fn("ParentRunNotice.sharesFolder")(function* (
+    threadId: ThreadId,
+    folder: string,
+  ) {
+    // The expression matches the index on the work folder.
+    const rows = yield* sql`
+      SELECT 1 FROM orchestration_v2_projection_threads
+      WHERE deleted_at IS NULL AND archived_at IS NULL AND thread_id <> ${threadId}
+        AND (CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.worktreePath') END) = ${folder}
+        AND json_extract(payload_json, '$.settledOverride') IS NOT 'settled'
+      LIMIT 1
+    `;
+    return rows.length > 0;
+  });
+
   const refusedSend = Effect.fn("ParentRunNotice.refusedSend")(function* (
     threadId: ThreadId,
     runId: RunId,
@@ -520,6 +536,7 @@ export const make = Effect.gen(function* () {
     noticeParents,
     parentUsedResult,
     openChildren,
+    sharesFolder,
     refusedSend,
     drainedThreadWaits,
     openWaitTargets,

@@ -317,6 +317,10 @@ export type ProjectionSettlementCandidate = Pick<
     readonly latestResumingMessageAt: DateTime.Utc | null;
     /** A queued run, an enabled bound task or an open pull request of its own keeps a used result. */
     readonly holdsUsedResult?: boolean;
+    /** An agent started the thread and sent its last request. Schedules and wakes do not count. */
+    readonly drivenByAgent?: boolean;
+    /** The last end of any run. A queued run that somebody cancelled can end before an older one. */
+    readonly lastRunEndedAtMs?: number;
   };
 
 const epochMillis = (value: DateTime.Utc | null | undefined) =>
@@ -1750,6 +1754,8 @@ type SettlementThreadRow = Pick<
 > & {
   readonly latest_resuming_message_at: string | null;
   readonly has_later_work: number;
+  readonly driven_by_agent: number;
+  readonly last_run_ended_at: string | null;
 };
 
 type ShellItemCountRow = {
@@ -12563,6 +12569,34 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       return { providerThreadsByThreadId, pendingTurnItemsByThreadId };
     });
 
+    // The order of the runs decides, because a queued message that joins another run gets a new time.
+    // A request of a person in the last asked run counts, also when an agent wrote to that run too.
+    // A message of an agent whose run never started asked nothing.
+    const drivenByAgent = sql`(
+      ${indexedField("$.createdBy")} = 'agent' AND COALESCE((
+        SELECT MIN(json_extract(request.payload_json, '$.createdBy') = 'agent')
+        FROM orchestration_v2_projection_runs asked
+        CROSS JOIN orchestration_v2_projection_messages request ON request.run_id = asked.run_id
+        WHERE asked.thread_id = t.thread_id AND request.role = 'user'
+          AND (
+            json_extract(asked.payload_json, '$.startedAt') IS NOT NULL
+            OR json_extract(request.payload_json, '$.createdBy') = 'user'
+          )
+          AND json_extract(request.payload_json, '$.scheduledTaskId') IS NULL
+          AND (
+            json_extract(request.payload_json, '$.createdBy') = 'user'
+            OR (
+              json_extract(request.payload_json, '$.createdBy') = 'agent'
+              AND json_extract(request.payload_json, '$.creationSource') = 'mcp'
+            )
+          )
+          AND NOT ${isIdleCompactionMessage("request")}
+        GROUP BY asked.ordinal
+        ORDER BY asked.ordinal DESC
+        LIMIT 1
+      ), 0)
+    )`;
+
     const getSettlementCandidates: ProjectionStoreV2Shape["getSettlementCandidates"] = (threadId) =>
       sql
         .withTransaction(
@@ -12606,7 +12640,12 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   SELECT 1 FROM orchestration_v2_projection_runs queued
                   WHERE queued.thread_id = t.thread_id AND queued.status = 'queued'
                 )
-              ) AS has_later_work
+              ) AS has_later_work,
+              ${drivenByAgent} AS driven_by_agent,
+              (
+                SELECT MAX(ended.completed_at) FROM orchestration_v2_projection_runs ended
+                WHERE ended.thread_id = t.thread_id AND NOT ${isSilentShellRun("ended")}
+              ) AS last_run_ended_at
             FROM orchestration_v2_projection_threads t
             LEFT JOIN orchestration_v2_projection_runs r ON r.run_id = (
               SELECT latest.run_id FROM orchestration_v2_projection_runs latest
@@ -12774,6 +12813,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                       ? null
                       : DateTime.makeUnsafe(row.latest_resuming_message_at),
                   holdsUsedResult: row.has_later_work === 1 || ownsOpenPullRequest(thread),
+                  drivenByAgent: row.driven_by_agent === 1,
+                  lastRunEndedAtMs: Date.parse(row.last_run_ended_at ?? ""),
                   activityRunStatus: null,
                   activityRunStartedAt: null,
                   pendingRuntimeRequest: null,

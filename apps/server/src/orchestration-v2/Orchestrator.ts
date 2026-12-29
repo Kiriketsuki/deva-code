@@ -19026,10 +19026,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             cause: `Thread ${command.threadId} changed before automatic settlement.`,
           });
         }
-        // A used result settles its child only while it is the last one, for the same parent. The
-        // candidate read skips a silent compaction, as the sweep does.
+        // A used result or a quiet hour settles a child only while its run is the last one, for the
+        // same parent. The candidate read skips a silent compaction, as the sweep does.
         const [candidate] =
-          command.settledByThreadId === undefined
+          command.expectedLatestRunId === undefined
             ? []
             : yield* projectionStore
                 .getSettlementCandidates(command.threadId)
@@ -19039,10 +19039,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           thread.pinnedAt != null ||
           thread.groupPinnedAt != null ||
           effectiveThreadSettlePolicy(thread) !== "auto" ||
-          (command.settledByThreadId !== undefined &&
+          (command.expectedLatestRunId !== undefined &&
             (candidate?.latestRunId !== command.expectedLatestRunId ||
-              candidate?.holdsUsedResult !== false ||
-              resolveParentThreadId(thread) !== command.settledByThreadId))
+              candidate?.holdsUsedResult !== false)) ||
+          (command.settledByThreadId !== undefined &&
+            resolveParentThreadId(thread) !== command.settledByThreadId)
         ) {
           return yield* new OrchestratorDispatchError({
             commandId: command.commandId,
@@ -19077,7 +19078,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           });
         }
         if (
-          (isDelegatedAppThread(thread) || command.settledByThreadId !== undefined) &&
+          (isDelegatedAppThread(thread) || command.expectedLatestRunId !== undefined) &&
           latest?.status === "failed" &&
           latest.providerInstanceId === thread.providerInstanceId
         ) {
@@ -19141,15 +19142,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             cause: `Thread ${command.threadId} has a queued run that may still start.`,
           });
         }
+        // A quiet hour names no parent, because it can change until this lock. It gets no wake.
+        const settledByThreadId =
+          command.settledByThreadId ??
+          (command.expectedLatestRunId === undefined ? null : resolveParentThreadId(thread));
         yield* dispatchThreadMutation(
           {
             type: "thread.settle",
             commandId: command.commandId,
             threadId: command.threadId,
             ...(command.settledAt === undefined ? {} : { settledAt: command.settledAt }),
-            ...(command.settledByThreadId === undefined
-              ? {}
-              : { settledByThreadId: command.settledByThreadId }),
+            ...(settledByThreadId === null ? {} : { settledByThreadId }),
           },
           events,
           effects,

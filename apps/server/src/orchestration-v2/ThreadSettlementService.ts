@@ -62,6 +62,9 @@ import { QUIET_AFTER_MS, QUIET_SYNC_INTERVAL_MS } from "./PullRequestSyncReactor
 type SettlementPullRequest = Pick<ThreadPullRequestSnapshot, "state" | "closedAt" | "mergedAt">;
 
 const DAY_MS = 24 * 60 * 60 * 1_000;
+const QUIET_SETTLE_AFTER_MS = 60 * 60 * 1_000;
+/** Git reads a whole work folder, so a held thread waits this long for its next check. */
+const QUIET_RECHECK_MS = 15 * 60 * 1_000;
 const SETTLE_SCRIPT_SLOT_TIMEOUT = "5 minutes";
 
 function toMillis(value: DateTime.Utc | null | undefined): number | null {
@@ -85,6 +88,19 @@ function threadActivityAtMs(thread: ProjectionStore.ProjectionSettlementCandidat
       toMillis(thread.latestRunStartedAt),
       toMillis(thread.latestRunCompletedAt),
     ]) ?? DateTime.toEpochMillis(thread.createdAt)
+  );
+}
+
+/** The time from which a thread is quiet. A snooze that ended starts it again. */
+function quietSinceMs(
+  thread: ProjectionStore.ProjectionSettlementCandidate,
+  nowMs: number,
+): number {
+  const activityAtMs = threadActivityAtMs(thread);
+  const snoozedUntilMs = toMillis(thread.snoozedUntil);
+  const timerWakeAtMs = snoozedUntilMs !== null && snoozedUntilMs <= nowMs ? snoozedUntilMs : null;
+  return (
+    latestMillis([activityAtMs, toMillis(thread.lastSnoozeWakeAt), timerWakeAtMs]) ?? activityAtMs
   );
 }
 
@@ -298,11 +314,7 @@ export function resolveAutoSettlementAt(input: {
     thread.branchPullRequest != null;
   if (input.autoSettleKeepPullRequests === true && hasPullRequest) return null;
   if (input.autoSettleAfterDays === null) return null;
-  const snoozedUntilMs = toMillis(thread.snoozedUntil);
-  const timerWakeAtMs =
-    snoozedUntilMs !== null && snoozedUntilMs <= input.nowMs ? snoozedUntilMs : null;
-  const inactivityAtMs =
-    latestMillis([activityAtMs, toMillis(thread.lastSnoozeWakeAt), timerWakeAtMs]) ?? activityAtMs;
+  const inactivityAtMs = quietSinceMs(thread, input.nowMs);
   return inactivityAtMs < input.nowMs - input.autoSettleAfterDays * DAY_MS
     ? DateTime.makeUnsafe(inactivityAtMs)
     : null;
@@ -383,6 +395,8 @@ export const make = Effect.gen(function* () {
   });
   const terminals = yield* TerminalManager.TerminalManager;
   const parentRunNotice = yield* ParentRunNotice.make;
+  // The last check of each quiet thread, so that git and the terminals are not asked each minute.
+  const quietChecks = new Map<ThreadId, { readonly runId: RunId; readonly atMs: number }>();
   const queues = yield* Effect.serviceOption(CoordinatorQueueService.CoordinatorQueueService);
   const closeEndedHelpers = (endedId?: ThreadId) =>
     Option.isNone(queues)
@@ -396,6 +410,13 @@ export const make = Effect.gen(function* () {
   // its thread then or never, so a guard lifted later or a restart does not settle it.
   const completedRunIds = new Map<ThreadId, RunId>();
 
+  const hasChangedFiles = Effect.fn("ThreadSettlementServiceV2.hasChangedFiles")(function* (
+    cwd: string,
+  ) {
+    yield* git.invalidateStatus(cwd);
+    return (yield* git.localStatus({ cwd }, { includeBranchChanges: false })).hasWorkingTreeChanges;
+  });
+
   /** True when a settle script could remove changed files, also after the last thread left. */
   const settleScriptThreatensChanges = Effect.fn(
     "ThreadSettlementServiceV2.settleScriptThreatensChanges",
@@ -406,8 +427,7 @@ export const make = Effect.gen(function* () {
     if (project === undefined || !(yield* fileSystem.exists(cwd))) return false;
     const scripts = resolveProjectScripts(yield* settingsService.getSettings, project);
     if (settleProjectScript(scripts) === null) return false;
-    yield* git.invalidateStatus(cwd);
-    return (yield* git.localStatus({ cwd }, { includeBranchChanges: false })).hasWorkingTreeChanges;
+    return yield* hasChangedFiles(cwd);
   });
 
   /**
@@ -435,6 +455,60 @@ export const make = Effect.gen(function* () {
       ),
   );
 
+  /** True when the thread of an agent had one quiet hour and its next check is due. */
+  const hourIsOver = (thread: ProjectionStore.ProjectionSettlementCandidate, nowMs: number) => {
+    const last = quietChecks.get(thread.id);
+    return (
+      thread.drivenByAgent === true &&
+      thread.holdsUsedResult === false &&
+      nowMs - (thread.lastRunEndedAtMs ?? nowMs) >= QUIET_SETTLE_AFTER_MS &&
+      thread.status !== "rolled_back" &&
+      // A settle ends the provider session and with it each command and monitor that still runs.
+      !thread.pendingBackgroundTasks?.length &&
+      !isDelegatedAppThread(thread) &&
+      !isSnoozed(thread, nowMs) &&
+      nowMs - quietSinceMs(thread, nowMs) >= QUIET_SETTLE_AFTER_MS &&
+      (last?.runId !== thread.latestRunId || nowMs - last.atMs >= QUIET_RECHECK_MS)
+    );
+  };
+
+  /**
+   * Settles a thread after its quiet hour, or returns nothing. The last open thread of a work folder
+   * keeps changed files. The slow check comes first, so the others are fresh at the settle.
+   */
+  const settleAfterHour = Effect.fnUntraced(
+    function* (thread: ProjectionStore.ProjectionSettlementCandidate, nowMs: number) {
+      const { id, latestRunId, worktreePath: folder } = thread;
+      if (latestRunId === null) return [];
+      // Stored first, so a failed check or a refused settle also waits for the next check.
+      quietChecks.set(id, { runId: latestRunId, atMs: nowMs });
+      const isShared = folder === null ? null : parentRunNotice.sharesFolder(id, folder);
+      const wasShared = isShared !== null && (yield* isShared);
+      if (folder !== null && !wasShared && (yield* fileSystem.exists(folder))) {
+        if (yield* hasChangedFiles(folder)) return [];
+      }
+      if (yield* terminals.hasActiveSubprocess({ threadId: id })) return [];
+      // The other thread can leave the folder during the look at the terminal.
+      if (wasShared && !(yield* isShared)) return [];
+      yield* orchestrator.dispatch({
+        type: "thread.auto-settle",
+        commandId: CommandId.make(`server:auto-settle:${id}:${yield* random.uuidV4()}`),
+        threadId: id,
+        snapshotAt: thread.updatedAt,
+        expectedLatestRunId: latestRunId,
+      });
+      return [id];
+    },
+    (effect, { id }) =>
+      effect.pipe(
+        Effect.catch((cause) =>
+          Effect.logWarning("settling a quiet child failed", { threadId: id, cause }).pipe(
+            Effect.as([]),
+          ),
+        ),
+      ),
+  );
+
   const sweep = Effect.fn("ThreadSettlementServiceV2.sweep")(function* (
     mergedPullRequest: PullRequestService.PullRequestMergeEvent | null,
     threadId?: ThreadId,
@@ -458,13 +532,28 @@ export const make = Effect.gen(function* () {
       concurrency: 8,
     });
     const usedResults = new Map(used.flat());
+    // Only the sweep of each minute, which runs alone, so two sweeps never count each other's threads.
+    const rested =
+      mergedPullRequest === null && threadId === undefined
+        ? settleable.filter((thread) => !usedResults.has(thread.id) && hourIsOver(thread, nowMs))
+        : [];
+    const settledByHour = new Set(
+      (yield* Effect.forEach(
+        Map.groupBy(rested, ({ id, worktreePath }) => worktreePath ?? `no-folder:${id}`).values(),
+        // One after the other, so two threads never count each other as the open one of a folder.
+        (group) => Effect.forEach(group, (thread) => settleAfterHour(thread, nowMs)),
+        { concurrency: 8 },
+      )).flat(2),
+    );
     const settlesWithoutTimer = (thread: ProjectionStore.ProjectionSettlementCandidate) =>
       isDelegatedAppThread(thread) ||
       usedResults.has(thread.id) ||
       (thread.latestRunQuiet === true && thread.latestRunId === completedRunId);
     // Merge events resweep all candidates because unlinked threads settle through branch lookup.
     const candidates = settleable.filter(
-      (thread) => automaticSettlementEnabled || settlesWithoutTimer(thread),
+      (thread) =>
+        !settledByHour.has(thread.id) &&
+        (automaticSettlementEnabled || settlesWithoutTimer(thread)),
     );
 
     // Runs per candidate thread, thousands per sweep on busy servers; the sweep owns the span.
