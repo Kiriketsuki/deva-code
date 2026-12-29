@@ -2,6 +2,7 @@ import {
   isAwayDigestEmpty,
   type createAwayNotificationsEnvironmentAtoms,
 } from "@deva/client-runtime/state/away-notifications";
+import { hasConstitutionProposal } from "@deva/client-runtime/state/constitution-proposal";
 import {
   isQueueResultStale,
   openThreadQuestions,
@@ -47,6 +48,7 @@ import {
   DialogFooter,
 } from "../ui/dialog";
 import { Input } from "../ui/input";
+import { ConstitutionProposalEntry } from "./ConstitutionProposalEntry";
 import { DecisionCard } from "./DecisionCard";
 import {
   MergeApprovalNeedsYouCard,
@@ -323,6 +325,9 @@ type DigestRequestProps = {
 };
 
 function DigestRequest(props: DigestRequestProps) {
+  if (hasConstitutionProposal(props.item)) {
+    return <ConstitutionProposalEntry {...props} item={props.item} />;
+  }
   if (hasCompleteMergeApproval(props.item)) {
     return <DigestMergeRequest {...props} item={props.item} />;
   }

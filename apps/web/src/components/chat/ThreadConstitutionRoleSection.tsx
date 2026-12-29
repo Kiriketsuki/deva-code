@@ -7,6 +7,7 @@ import type { ConstitutionDraft } from "@deva/client-runtime/state/thread-consti
 import type { EnvironmentId } from "@deva/contracts";
 import { T, useGT } from "gt-react";
 import { CopyPlusIcon, RefreshCwIcon, ShieldAlertIcon, XIcon } from "lucide-react";
+import type { ReactNode } from "react";
 
 import { useTemplateEditorDialog } from "../settings/TemplateEditorDialog";
 import { useRoleLocks } from "../settings/useRoleLocks";
@@ -24,6 +25,7 @@ export function ThreadConstitutionRoleSection({
   draft,
   canEdit,
   busy,
+  tune,
 }: {
   readonly environmentId: EnvironmentId;
   readonly picker: RolePicker;
@@ -31,6 +33,7 @@ export function ThreadConstitutionRoleSection({
   readonly canEdit: boolean;
   /** True while a write runs or before the Constitution loads. */
   readonly busy: boolean;
+  readonly tune?: ReactNode;
 }) {
   const gt = useGT();
   const { settings, toolsTemplate, disabledReason, failure } = picker;
@@ -126,6 +129,7 @@ export function ThreadConstitutionRoleSection({
             : gt`${{ count }} tools, from ${{ name: toolsTemplate.name }}`}
         </Button>
       </div>
+      {tune}
       {canEdit && locks.lockedReason === undefined ? (
         <div>
           <Button

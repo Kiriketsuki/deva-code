@@ -1,4 +1,5 @@
 import { scopeThreadRef } from "@deva/client-runtime/environment";
+import { hasConstitutionProposal } from "@deva/client-runtime/state/constitution-proposal";
 import { openThreadQuestions } from "@deva/client-runtime/state/coordinator-queues";
 import { hasCompleteMergeApproval } from "@deva/client-runtime/state/merge-approval-card";
 import type { CoordinatorNeedsYouItem, EnvironmentId, ScopedThreadRef } from "@deva/contracts";
@@ -7,6 +8,7 @@ import { AlertTriangleIcon, ArrowUpRightIcon, CheckIcon, XIcon } from "lucide-re
 
 import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
+import { ConstitutionProposalEntry } from "./ConstitutionProposalEntry";
 import { MergeApprovalNeedsYouCard } from "./MergeApprovalNeedsYouCard";
 import { QuestionForm } from "./QuestionForm";
 import { SteerStatusRow } from "./SteerStatusRow";
@@ -27,6 +29,9 @@ type DecisionCardProps = {
 
 export function DecisionCard(props: DecisionCardProps) {
   const { environmentId, item, showThreadLink = false, onOpenThread, onNavigateAway } = props;
+  if (hasConstitutionProposal(item)) {
+    return <ConstitutionProposalEntry {...{ environmentId, item, onNavigateAway }} />;
+  }
   if (hasCompleteMergeApproval(item)) {
     return (
       <MergeApprovalNeedsYouCard

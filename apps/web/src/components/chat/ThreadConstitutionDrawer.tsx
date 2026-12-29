@@ -121,6 +121,7 @@ import { ThreadConstitutionPromptSection } from "./ThreadConstitutionPromptSecti
 import { ThreadGovernanceFields } from "./ThreadGovernanceFields";
 import { RolePromptQuestion, type RolePicker } from "./RolePicker";
 import { ThreadConstitutionRoleSection } from "./ThreadConstitutionRoleSection";
+import { TuneWithAgent } from "./TuneWithAgent";
 
 export interface ThreadConstitutionDrawerProps {
   readonly open: boolean;
@@ -129,6 +130,7 @@ export interface ThreadConstitutionDrawerProps {
   readonly threadId: ThreadId;
   /** The role choice of the thread. It has its own write, so it is no part of the draft. */
   readonly role: RolePicker;
+  readonly onOpenThread: (threadId: ThreadId) => void;
   readonly workspaceCwd?: string | undefined;
   /** Revision from the thread shell summary, used to refresh when updated externally (e.g. MCP). */
   readonly shellRevision?: number | undefined;
@@ -171,6 +173,7 @@ export function ThreadConstitutionDrawer({
   environmentId,
   threadId,
   role,
+  onOpenThread,
   workspaceCwd,
   shellRevision,
   constitutionEnvironment = threadConstitutionEnvironment,
@@ -216,7 +219,10 @@ export function ThreadConstitutionDrawer({
       : shellSummary?.customRoleId,
     settings?.threadCustomRoles,
   );
-  const canEdit = useAtomValue(constitutionEnvironment.update.permissionAtom(environmentId));
+  // The server refuses each change on a helper thread, so it cannot get other rights.
+  const isHelper = shellSummary?.tunesThreadId !== undefined;
+  const permitted = useAtomValue(constitutionEnvironment.update.permissionAtom(environmentId));
+  const canEdit = permitted && !isHelper;
   const canSync = useAtomValue(constitutionEnvironment.syncDefault.permissionAtom(environmentId));
 
   const getConstitution = useAtomCommand(constitutionEnvironment.get, { reportFailure: false });
@@ -679,10 +685,17 @@ export function ThreadConstitutionDrawer({
                     <T>Read-only access</T>
                   </AlertTitle>
                   <AlertDescription>
-                    <T>
-                      You do not have permission to edit this thread&apos;s role or Instructions
-                      (THREAD.md).
-                    </T>
+                    {isHelper ? (
+                      <T>
+                        This thread helps with the Constitution of another thread. Nobody can change
+                        its own Constitution.
+                      </T>
+                    ) : (
+                      <T>
+                        You do not have permission to edit this thread&apos;s role or Instructions
+                        (THREAD.md).
+                      </T>
+                    )}
                   </AlertDescription>
                 </Alert>
               ) : null}
@@ -787,6 +800,19 @@ export function ThreadConstitutionDrawer({
                     draft={draft}
                     canEdit={canEdit}
                     busy={!canWrite || saving}
+                    tune={
+                      <TuneWithAgent
+                        key={threadKey}
+                        {...threadRef}
+                        constitutionEnvironment={constitutionEnvironment}
+                        serverEnvironment={serverEnvironment}
+                        onOpenHelper={(helperId) => {
+                          if (shownVisitRef.current !== visit) return;
+                          handleOpenChange(false);
+                          onOpenThread(helperId);
+                        }}
+                      />
+                    }
                   />
                   <Separator />
                   <section className="flex flex-col gap-2">
@@ -962,7 +988,7 @@ export function ThreadConstitutionDrawer({
                     currentDefault={currentDefault}
                     defaultChanged={defaultChanged}
                     canEdit={canWrite}
-                    canSync={canSync && cachedConstitution !== null}
+                    canSync={canSync && !isHelper && cachedConstitution !== null}
                     syncBlocked={promptDirty}
                     busy={saving}
                     onSync={handleSyncDefault}

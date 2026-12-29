@@ -725,6 +725,28 @@ describe("Thread constitution UI", () => {
     await expect.element(page.getByRole("button", { name: "Revert" })).toBeDisabled();
   });
 
+  it("is read-only on a helper thread, which the server never lets a person change", async () => {
+    using env = await createConstitutionHarness({
+      initial: makeConstitution({ threadRole: "answerer", tunesThreadId: ThreadId.make("target") }),
+      shell: {
+        id: THREAD_ID,
+        environmentId: ENVIRONMENT_ID,
+        constitutionSummary: { revision: 1, tunesThreadId: ThreadId.make("target") },
+      } as unknown as EnvironmentThreadShell,
+    });
+    await using _screen = await renderDrawer(env);
+    await expect
+      .element(page.getByText(/^This thread helps with the Constitution of another thread/))
+      .toBeVisible();
+    await expect
+      .element(page.getByRole("textbox", { name: "Instructions (THREAD.md)" }))
+      .toBeDisabled();
+    await expect
+      .element(page.getByRole("button", { name: "Change the role" }))
+      .not.toBeInTheDocument();
+    await expect.element(page.getByRole("button", { name: "Save" })).toBeDisabled();
+  });
+
   it("shows the stored prompt snapshot on an unchanged role and the default prompt at once after a role switch", async () => {
     const updates: Array<ThreadConstitutionUpdateInput> = [];
     const storedPrompt = "Stored worker prompt snapshot for benchmarking.";
@@ -2971,7 +2993,7 @@ describe("Thread constitution UI", () => {
     } as unknown as EnvironmentThreadShell;
     using env = await createConstitutionHarness({
       shell: staleShell,
-      serverConfig: { environment: {} } as unknown as ServerConfig,
+      serverConfig: { environment: { capabilities: {} } } as unknown as ServerConfig,
       onGet: () => Effect.never,
     });
     env.registry.set(

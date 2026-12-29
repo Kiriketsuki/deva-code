@@ -10,6 +10,7 @@ import type {
 import { diffArrays } from "diff";
 import { Atom, type AtomRegistry } from "effect/reactivity";
 import emojiRegex from "emoji-regex";
+import { msg } from "gt-i18n";
 
 import { scopedThreadKey, scopeThreadRef } from "../environment/scoped.ts";
 import { isCoordinatorQueueConflictError } from "./coordinatorQueueItems.ts";
@@ -186,6 +187,58 @@ export const constitutionProposalVersion = (item: CoordinatorNeedsYouItem): stri
 const holdsWords = (item: CoordinatorNeedsYouItem, words: string) =>
   item.chosenOptionId === "change" && item.humanNote?.trim() === words.trim();
 
+/** The lines that a card shows before the person opens more, and the most that one step adds. */
+export const PROPOSAL_FOLDED_LINES = 30;
+export const PROPOSAL_LINE_STEP = 200;
+
+/** The lines of one version. A card keeps them, because the time limit can change a second try. */
+export function compareConstitutionProposal(item: ConstitutionProposalItem) {
+  const { promptSnapshot, threadDoc } = item.constitutionProposal;
+  return {
+    version: constitutionProposalVersion(item),
+    prompt: promptSnapshot ? constitutionChange(promptSnapshot.before, promptSnapshot.after) : null,
+    doc: threadDoc ? constitutionChange(threadDoc.before, threadDoc.after) : null,
+  };
+}
+
+export function constitutionProposalHeading({ constitutionProposal }: ConstitutionProposalItem) {
+  const { promptSnapshot, threadDoc, targetTitle: title } = constitutionProposal;
+  if (promptSnapshot && threadDoc) return msg`New role prompt and rules for ${{ title }}`;
+  return promptSnapshot ? msg`New role prompt for ${{ title }}` : msg`New rules for ${{ title }}`;
+}
+
+/** How a closed proposal ended. `continues`: the helper still works on a next proposal. */
+export function constitutionProposalResult(item: ConstitutionProposalItem) {
+  const title = item.constitutionProposal.targetTitle;
+  switch (item.chosenOptionId) {
+    case "apply":
+      return { result: msg("Applied"), reason: msg`${{ title }} has the new text.` };
+    case "change":
+      return {
+        result: msg("You asked for a change"),
+        reason: msg("Nothing was saved. The helper makes a new proposal."),
+        continues: true,
+      };
+    case "discard":
+      return { result: msg("Discarded"), reason: msg("Nothing was saved.") };
+    case "outdated":
+      return {
+        result: msg("Not applied"),
+        reason: msg(
+          "The Constitution changed after this proposal, so nothing was saved. The helper makes a new proposal.",
+        ),
+        continues: true,
+      };
+    default:
+      return {
+        result: msg("Ended"),
+        reason: msg(
+          "Nobody applied this proposal in time, or one of the threads closed. Nothing was saved.",
+        ),
+      };
+  }
+}
+
 /**
  * Words that the server did not take, for a closed card. Its own card shows them, and so does the
  * last proposal of the helper, because some places show only that one.
@@ -222,12 +275,16 @@ export async function answerConstitutionProposal<E>(
     registry.update(work, (current) => ({ ...current, ...next }));
   const words = registry.get(work).words.trim();
   if (choice === "change" && words === "") return;
-  const sent = () => registry.get(work).words.trim() === words;
+  // The next card can already hold the same words again, and nobody sent those.
+  const sent = (now: ConstitutionProposalWork) =>
+    now.wordsCard === item.id && now.words.trim() === words;
   const finish = (closed: CoordinatorNeedsYouItem) =>
     change({
       command: null,
       ...(hasConstitutionProposal(closed) ? { closed } : {}),
-      ...(holdsWords(closed, words) && sent() ? { words: "", editing: false } : {}),
+      ...(holdsWords(closed, words) && sent(registry.get(work))
+        ? { words: "", editing: false }
+        : {}),
     });
 
   await runExclusive(

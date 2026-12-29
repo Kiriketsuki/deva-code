@@ -16,7 +16,8 @@ import {
   type ThreadConstitutionDrawerProps,
 } from "./ThreadConstitutionDrawer";
 
-type Props = Omit<ThreadConstitutionDrawerProps, "role"> & {
+type Props = Omit<ThreadConstitutionDrawerProps, "role" | "onOpenThread"> & {
+  readonly onOpenThread?: ThreadConstitutionDrawerProps["onOpenThread"];
   readonly setToolOverrides?: RoleChoiceContext["setToolOverrides"];
 };
 
@@ -49,5 +50,5 @@ export function TestConstitutionDrawer({ setToolOverrides, ...props }: Props) {
       return result;
     },
   });
-  return <ThreadConstitutionDrawer {...props} role={role} />;
+  return <ThreadConstitutionDrawer onOpenThread={() => {}} {...props} role={role} />;
 }

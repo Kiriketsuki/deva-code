@@ -1,11 +1,15 @@
 import { errorDisplayMessage } from "@deva/client-runtime/errors";
 import {
   answerConstitutionProposal,
-  constitutionChange,
+  compareConstitutionProposal,
+  constitutionProposalHeading,
+  constitutionProposalResult,
   constitutionProposalVersion,
   constitutionProposalWorkAtom,
   currentConstitutionProposal,
   hasConstitutionProposal,
+  PROPOSAL_FOLDED_LINES,
+  PROPOSAL_LINE_STEP,
   unsentConstitutionWords,
   type ConstitutionChange,
   type ConstitutionChangeLine,
@@ -43,21 +47,9 @@ import {
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useQueueItemsLocked, useSpokenOnce } from "./useQueueItemCommand";
 
-const FOLDED_LINES = 30;
-/** Bounds the lines that one tap mounts. */
-const LINE_STEP = 200;
 const END_TOLERANCE = 8;
 /** Above this text size the buttons need the height of the change, so all of it scrolls. */
 const PINNED_MAX_FONT_SCALE = 1.3;
-
-const compareTexts = (item: ConstitutionProposalItem) => {
-  const { promptSnapshot, threadDoc } = item.constitutionProposal;
-  return {
-    version: constitutionProposalVersion(item),
-    prompt: promptSnapshot && constitutionChange(promptSnapshot.before, promptSnapshot.after),
-    doc: threadDoc && constitutionChange(threadDoc.before, threadDoc.after),
-  };
-};
 
 /** Ties one press of one button to the proposal on which it began. */
 function usePressOn(version: string) {
@@ -158,26 +150,12 @@ function ClosedProposal(props: {
   readonly onOpenTarget?: (() => void) | undefined;
 }) {
   const gt = useGT();
+  const m = useMessages();
   const { chosenOptionId, humanNote, constitutionProposal } = props.item;
   const title = constitutionProposal.targetTitle;
-  const [result, reason] =
-    chosenOptionId === "apply"
-      ? [gt`Applied`, gt`${{ title }} has the new text.`]
-      : chosenOptionId === "change"
-        ? [gt`You asked for a change`, gt`Nothing was saved. The helper makes a new proposal.`]
-        : chosenOptionId === "discard"
-          ? [gt`Discarded`, gt`Nothing was saved.`]
-          : chosenOptionId === "outdated"
-            ? [
-                gt`Not applied`,
-                gt`The Constitution changed after this proposal, so nothing was saved. The helper makes a new proposal.`,
-              ]
-            : [
-                gt`Ended`,
-                gt`Nobody applied this proposal in time, or one of the threads closed. Nothing was saved.`,
-              ];
-  // The helper still works, so the person stays here for its next proposal.
-  const continues = chosenOptionId === "change" || chosenOptionId === "outdated";
+  const copy = constitutionProposalResult(props.item);
+  const result = m(copy.result);
+  const reason = m(copy.reason);
   useSpokenOnce(`${props.item.id}:closed`, [result, reason].join(". "));
   return (
     <>
@@ -219,7 +197,7 @@ function ClosedProposal(props: {
           </Text>
         </View>
       ) : null}
-      {props.onOpenTarget && !continues ? (
+      {props.onOpenTarget && !copy.continues ? (
         <Button
           size="large"
           tone="text"
@@ -289,18 +267,16 @@ function ProposalCard({
   const offline = isQueueResultStale(result, connectedSince);
   const proposal = item.constitutionProposal;
 
-  // The time limit can give another result at a second try, so one version keeps its first one.
-  const [kept, setKept] = useState(() => compareTexts(item));
-  const compared = kept.version === version ? kept : compareTexts(item);
+  const [kept, setKept] = useState(() => compareConstitutionProposal(item));
+  const compared = kept.version === version ? kept : compareConstitutionProposal(item);
   if (compared !== kept) setKept(compared);
-  const promptChange = compared.prompt ?? null;
-  const docChange = compared.doc ?? null;
+  const { prompt: promptChange, doc: docChange } = compared;
   const promptLines = promptChange?.lines.length ?? 0;
   const total = promptLines + (docChange?.lines.length ?? 0);
 
   const [firstVersion] = useState(version);
-  const [opened, setOpened] = useState({ version, lines: FOLDED_LINES });
-  const shown = Math.min(total, opened.version === version ? opened.lines : FOLDED_LINES);
+  const [opened, setOpened] = useState({ version, lines: PROPOSAL_FOLDED_LINES });
+  const shown = Math.min(total, opened.version === version ? opened.lines : PROPOSAL_FOLDED_LINES);
   const left = total - shown;
   const newer = open && version !== firstVersion;
 
@@ -424,12 +400,8 @@ function ProposalCard({
 
   const title = proposal.targetTitle;
   const both = promptChange !== null && docChange !== null;
-  const heading = both
-    ? gt`New role prompt and rules for ${{ title }}`
-    : promptChange
-      ? gt`New role prompt for ${{ title }}`
-      : gt`New rules for ${{ title }}`;
-  const step = Math.min(left, LINE_STEP);
+  const heading = m(constitutionProposalHeading(item));
+  const step = Math.min(left, PROPOSAL_LINE_STEP);
   const body = (
     <>
       {newer ? (
