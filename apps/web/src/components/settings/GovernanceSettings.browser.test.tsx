@@ -1,6 +1,7 @@
 import "~/index.css";
 
 import {
+  AuthSettingsWriteScope,
   buildMainMergeGrant,
   DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
@@ -8,23 +9,83 @@ import {
   NonNegativeInt,
   resolveMainMergeGrant,
   ThreadId,
+  type AuthEnvironmentScope,
+  type AuthSessionState,
+  type ServerSettings,
+  type ServerSettingsPatch,
   type ThreadConstitution,
 } from "@deva/contracts";
 import type { OwnerMergeRuleThreadCandidate } from "@deva/client-runtime/state/merge-rules";
+import { applyServerSettingsPatch } from "@deva/shared/serverSettings";
 import { RegistryContext } from "@effect/atom-react";
 import * as Effect from "effect/Effect";
-import { Atom, AtomRegistry } from "effect/reactivity";
+import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { useState } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import { render } from "../../../test/render";
+import { appAtomRegistry } from "../../rpc/atomRegistry";
 import type { EnvironmentPresentation } from "../../state/environments";
+import { serverEnvironment } from "../../state/server";
+import { environmentSession } from "../../state/session";
 import { threadGovernanceEnvironment } from "../../state/threadGovernance";
 import { GovernanceSettings, KillSwitchControl, OwnerMergeRulesList } from "./GovernanceSettings";
-import { resolveScopedSettingsTargets, selectScopedSettingsEnvironments } from "./scopedSettings";
+import {
+  pendingScopedWritesAtom,
+  resolveScopedSettingsTargets,
+  selectScopedSettingsEnvironments,
+} from "./scopedSettings";
 import { resolveSettingsScope, type SettingsScopeSearch } from "./settingsScope";
 import { SettingsScopeContext } from "./SettingsScopeContext";
+
+function makeSessionState(scopes: ReadonlyArray<AuthEnvironmentScope>): AuthSessionState {
+  return {
+    authenticated: true,
+    auth: {
+      policy: "remote-reachable",
+      bootstrapMethods: [],
+      sessionMethods: [],
+      sessionCookieName: "t3_session",
+    },
+    scopes,
+  };
+}
+
+function makeRegistryWithSessions(
+  sessions: ReadonlyArray<readonly [EnvironmentId, ReadonlyArray<AuthEnvironmentScope>]>,
+) {
+  const atoms = sessions.map(
+    ([environmentId, scopes]) =>
+      [
+        environmentSession.sessionStateAtom(environmentId),
+        AsyncResult.success(makeSessionState(scopes)),
+      ] as const,
+  );
+  const registry = AtomRegistry.make({
+    initialValues: atoms.map(([atom, value]) =>
+      Atom.initialValue(atom, value, { skipInitialRun: true }),
+    ),
+  });
+  const unmounts = atoms.map(([atom]) => registry.mount(atom));
+  const sessionAtoms = new Set<unknown>(atoms.map(([atom]) => atom));
+  const originalGet = appAtomRegistry.get.bind(appAtomRegistry);
+  const getSpy = vi
+    .spyOn(appAtomRegistry, "get")
+    .mockImplementation(((atom: Atom.Atom<unknown>) =>
+      sessionAtoms.has(atom)
+        ? registry.get(atom)
+        : originalGet(atom)) as typeof appAtomRegistry.get);
+  return {
+    registry,
+    dispose() {
+      getSpy[Symbol.dispose]();
+      for (const unmount of unmounts) unmount();
+      appAtomRegistry.set(pendingScopedWritesAtom, []);
+      registry.dispose();
+    },
+  };
+}
 
 const FORBIDDEN_MERGE_WORDS =
   /\b(?:governance|governed|policy|policies|grant|grants|granted|kill switch)\b/i;
@@ -78,6 +139,7 @@ function makeScopeEnvironment(input: {
   readonly environmentId: EnvironmentId;
   readonly label: string;
   readonly phase: "offline" | "connecting" | "connected";
+  readonly settings?: Partial<ServerSettings> | undefined;
 }): EnvironmentPresentation {
   return {
     environmentId: input.environmentId,
@@ -91,7 +153,7 @@ function makeScopeEnvironment(input: {
     serverConfig:
       input.phase === "connected"
         ? ({
-            settings: DEFAULT_SERVER_SETTINGS,
+            settings: { ...DEFAULT_SERVER_SETTINGS, ...input.settings },
             environment: { databaseMigration: 175, platform: { machine: "server" } },
           } as EnvironmentPresentation["serverConfig"])
         : null,
@@ -632,6 +694,160 @@ describe("Settings merge rules", () => {
       await expect.element(screen.getByText("Paused")).toBeVisible();
     } finally {
       registry.dispose();
+    }
+  });
+
+  it("changes Local merge guard on only the named machine when All environments is selected with two writable machines", async () => {
+    const { registry, dispose } = makeRegistryWithSessions([
+      [ENV_LOCAL, [AuthSettingsWriteScope]],
+      [ENV_REMOTE, [AuthSettingsWriteScope]],
+    ]);
+    const settingsByEnv = new Map<EnvironmentId, ServerSettings>([
+      [ENV_LOCAL, { ...DEFAULT_SERVER_SETTINGS, governanceLocalShellGuardEnabled: true }],
+      [ENV_REMOTE, { ...DEFAULT_SERVER_SETTINGS, governanceLocalShellGuardEnabled: true }],
+    ]);
+    const writeCalls: Array<{
+      readonly environmentId: EnvironmentId;
+      readonly patch: ServerSettingsPatch;
+    }> = [];
+    using _updateSpy = vi
+      .spyOn(serverEnvironment.updateSettings, "run")
+      .mockImplementation((_registry, request) => {
+        writeCalls.push({ environmentId: request.environmentId, patch: request.input.patch });
+        const current = settingsByEnv.get(request.environmentId) ?? DEFAULT_SERVER_SETTINGS;
+        const next = applyServerSettingsPatch(current, request.input.patch);
+        settingsByEnv.set(request.environmentId, next);
+        return Effect.succeed(next);
+      });
+
+    const buildEnvs = () => [
+      makeScopeEnvironment({
+        environmentId: ENV_LOCAL,
+        label: "Office",
+        phase: "connected",
+        settings: settingsByEnv.get(ENV_LOCAL),
+      }),
+      makeScopeEnvironment({
+        environmentId: ENV_REMOTE,
+        label: "Remote",
+        phase: "connected",
+        settings: settingsByEnv.get(ENV_REMOTE),
+      }),
+    ];
+
+    try {
+      await using screen = await render(
+        <RegistryContext.Provider value={registry}>
+          <SettingsScopeContext value={makeSettingsScopeValue(buildEnvs(), {})}>
+            <GovernanceSettings />
+          </SettingsScopeContext>
+        </RegistryContext.Provider>,
+      );
+
+      await expect.element(screen.getByText("Changes here apply to Office only.")).toBeVisible();
+      const guardSwitch = screen.getByRole("switch", { name: "Local merge guard" });
+      await expect.element(guardSwitch).toBeChecked();
+      await userEvent.click(guardSwitch);
+
+      await expect
+        .poll(() => writeCalls)
+        .toEqual([
+          {
+            environmentId: ENV_LOCAL,
+            patch: { governanceLocalShellGuardEnabled: false },
+          },
+        ]);
+      expect(settingsByEnv.get(ENV_LOCAL)?.governanceLocalShellGuardEnabled).toBe(false);
+      expect(settingsByEnv.get(ENV_REMOTE)?.governanceLocalShellGuardEnabled).toBe(true);
+
+      await screen.rerender(
+        <RegistryContext.Provider value={registry}>
+          <SettingsScopeContext value={makeSettingsScopeValue(buildEnvs(), {})}>
+            <GovernanceSettings />
+          </SettingsScopeContext>
+        </RegistryContext.Provider>,
+      );
+      await expect.element(guardSwitch).not.toBeChecked();
+      expect(screen.container.textContent).not.toContain("Mixed across selected environments");
+
+      await screen.rerender(
+        <RegistryContext.Provider value={registry}>
+          <SettingsScopeContext
+            value={makeSettingsScopeValue(buildEnvs(), { machine: ENV_REMOTE })}
+          >
+            <GovernanceSettings />
+          </SettingsScopeContext>
+        </RegistryContext.Provider>,
+      );
+      await expect.element(guardSwitch).toBeChecked();
+    } finally {
+      dispose();
+    }
+  });
+
+  it("keeps Local merge guard writable for the named machine when another machine in All environments is read-only", async () => {
+    const { registry, dispose } = makeRegistryWithSessions([
+      [ENV_LOCAL, [AuthSettingsWriteScope]],
+      [ENV_REMOTE, []],
+    ]);
+    const settingsByEnv = new Map<EnvironmentId, ServerSettings>([
+      [ENV_LOCAL, { ...DEFAULT_SERVER_SETTINGS, governanceLocalShellGuardEnabled: false }],
+      [ENV_REMOTE, { ...DEFAULT_SERVER_SETTINGS, governanceLocalShellGuardEnabled: true }],
+    ]);
+    const writeCalls: Array<{
+      readonly environmentId: EnvironmentId;
+      readonly patch: ServerSettingsPatch;
+    }> = [];
+    using _updateSpy = vi
+      .spyOn(serverEnvironment.updateSettings, "run")
+      .mockImplementation((_registry, request) => {
+        writeCalls.push({ environmentId: request.environmentId, patch: request.input.patch });
+        const current = settingsByEnv.get(request.environmentId) ?? DEFAULT_SERVER_SETTINGS;
+        const next = applyServerSettingsPatch(current, request.input.patch);
+        settingsByEnv.set(request.environmentId, next);
+        return Effect.succeed(next);
+      });
+
+    const envs = [
+      makeScopeEnvironment({
+        environmentId: ENV_LOCAL,
+        label: "Office",
+        phase: "connected",
+        settings: settingsByEnv.get(ENV_LOCAL),
+      }),
+      makeScopeEnvironment({
+        environmentId: ENV_REMOTE,
+        label: "Remote",
+        phase: "connected",
+        settings: settingsByEnv.get(ENV_REMOTE),
+      }),
+    ];
+
+    try {
+      await using screen = await render(
+        <RegistryContext.Provider value={registry}>
+          <SettingsScopeContext value={makeSettingsScopeValue(envs, {})}>
+            <GovernanceSettings />
+          </SettingsScopeContext>
+        </RegistryContext.Provider>,
+      );
+
+      const guardSwitch = screen.getByRole("switch", { name: "Local merge guard" });
+      await expect.element(guardSwitch).not.toBeChecked();
+      await userEvent.click(guardSwitch);
+
+      await expect
+        .poll(() => writeCalls)
+        .toEqual([
+          {
+            environmentId: ENV_LOCAL,
+            patch: { governanceLocalShellGuardEnabled: true },
+          },
+        ]);
+      expect(settingsByEnv.get(ENV_LOCAL)?.governanceLocalShellGuardEnabled).toBe(true);
+      expect(settingsByEnv.get(ENV_REMOTE)?.governanceLocalShellGuardEnabled).toBe(true);
+    } finally {
+      dispose();
     }
   });
 });
