@@ -149,7 +149,7 @@ export function ThreadScreenBinding({
   const store = useContext(ThreadScreenContext)!;
   // oxlint-disable-next-line deva/no-unreasoned-state-sync -- publishes the route's thread screen props to the external store the outlet reads
   useLayoutEffect(() => {
-    store.publish({ props, header });
+    store.publish({ props: { ...props, headerInFlow: header != null }, header });
   });
   return null;
 }

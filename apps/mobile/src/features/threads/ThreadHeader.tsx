@@ -1,4 +1,11 @@
-import { answererAction } from "@deva/client-runtime/state/thread-constitution";
+import { composerRoleLabel, draftTemplateId } from "@deva/client-runtime/state/constitution-role";
+import { useComposerDraftSettings } from "../../state/use-composer-drafts";
+import { ThreadHeaderActions } from "./ThreadHeaderActions";
+import type { ThreadConstitutionRouteParams } from "./thread-settings-routes";
+import {
+  answererAction,
+  resolveThreadConstitutionSummary,
+} from "@deva/client-runtime/state/thread-constitution";
 import { threadConstitutionEnvironment } from "../../state/threadConstitution";
 import { useOpenLinkedThread } from "./useOpenLinkedThread";
 import { useNavigation } from "@react-navigation/native";
@@ -21,7 +28,8 @@ import {
 import {
   resolveParentThreadId,
   AuthOrchestrationOperateScope,
-  DEFAULT_ENVIRONMENT_TEMPLATE_ID,
+  AuthOrchestrationReadScope,
+  DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
 } from "@deva/contracts";
 import { resolveEffectiveEnvironmentTemplate } from "@deva/shared/environmentTemplates";
@@ -64,7 +72,7 @@ export function ThreadHeader(props: {
   readonly gitControls: ThreadGitControlsProps;
   readonly activityMenu?: AppBarMenu | null;
   readonly onReturnToThread?: () => void;
-  readonly draft?: boolean;
+  readonly constitution: ThreadConstitutionRouteParams | null;
   readonly hasThreadCwd: boolean;
   readonly cwd: string | null;
   readonly inspectorMode: ThreadInspectorMode | null;
@@ -83,7 +91,7 @@ export function ThreadHeader(props: {
   );
   const serverConfig = useAtomValue(serverEnvironment.configValueAtom(environmentId));
   const denied = useEnvironmentScopeDenied(environmentId, AuthOrchestrationOperateScope);
-  const thread = !denied && serverConfig ? props.thread : undefined;
+  const thread = !denied && serverConfig && !props.constitution?.queued ? props.thread : undefined;
   const { canChange, changePriority } = useChangePriority(environmentId);
   const triage = useThreadListActions();
   const [customFor, setCustomFor] = useState<string | null>(null);
@@ -178,7 +186,7 @@ export function ThreadHeader(props: {
     titleMenu.push({ id, ...action, onPress: () => void triage[id](thread) });
   }
   const threadId = props.thread?.id;
-  if (threadId && !props.draft)
+  if (threadId && !props.constitution?.queued)
     titleMenu.push({
       id: "standing-authority",
       title: gt`Decision authority`,
@@ -252,27 +260,12 @@ export function ThreadHeader(props: {
       : (gitMenu ?? props.activityMenu);
   const menus = [threadMenu, terminalMenu].filter((menu): menu is AppBarMenu => menu != null);
 
-  const activeTemplate =
-    props.thread && serverConfig
-      ? resolveEffectiveEnvironmentTemplate(
-          serverConfig.settings,
-          props.thread.projectId,
-          props.thread.source.toolOverrides,
-        )
-      : null;
-  const headerSubtitle =
-    !props.subtitleAccent &&
-    activeTemplate !== null &&
-    activeTemplate.id !== DEFAULT_ENVIRONMENT_TEMPLATE_ID
-      ? [props.subtitle, activeTemplate.name].filter(Boolean).join(" · ")
-      : props.subtitle;
-
   const bar = (
     <>
       <AppBar
         title={props.title}
         titleMenu={{ items: titleMenu, paneWidth: panes.contentPaneWidth }}
-        subtitle={headerSubtitle}
+        subtitle={props.subtitle}
         subtitleAccent={props.subtitleAccent}
         onBackToList={goBack}
         backInSplitView={
@@ -284,11 +277,24 @@ export function ThreadHeader(props: {
               }
             : undefined
         }
-        actions={actions}
-        menus={menus}
         hideBottomBorder
       />
-      {props.thread && !props.draft && (
+      {props.constitution ? (
+        <ThreadRoleActions
+          constitution={props.constitution}
+          thread={props.thread}
+          actions={actions}
+          menus={menus}
+        />
+      ) : (
+        <ThreadHeaderActions
+          target={null}
+          actions={actions}
+          menus={menus}
+          width={panes.contentPaneWidth}
+        />
+      )}
+      {props.thread && !props.constitution?.queued && (
         <View className="flex-row flex-wrap items-center">
           <InheritedPolicyPill environmentId={environmentId} threadId={props.thread.id} />
           <View className="px-4">
@@ -309,5 +315,60 @@ export function ThreadHeader(props: {
         />
       </View>
     </>
+  );
+}
+
+export function ThreadRoleActions(props: {
+  readonly constitution: ThreadConstitutionRouteParams;
+  readonly thread?: EnvironmentThreadShell | undefined;
+  readonly actions?: readonly AppBarAction[];
+  readonly menus?: readonly AppBarMenu[];
+}) {
+  const m = useMessages();
+  const { panes } = useWorkspacePaneState();
+  const { draftKey, queued, projectId } = props.constitution;
+  const local = useComposerDraftSettings(draftKey ?? null);
+  const settings = useAtomValue(
+    serverEnvironment.settingsValueAtom(props.constitution.environmentId),
+  );
+  const cached = useAtomValue(threadConstitutionEnvironment.cachedAtom(props.constitution));
+  const denied = useEnvironmentScopeDenied(
+    props.constitution.environmentId,
+    AuthOrchestrationReadScope,
+  );
+  const templateId = draftKey ? draftTemplateId(local.templateId, settings) : null;
+  const template = resolveEffectiveEnvironmentTemplate(
+    settings ?? DEFAULT_SERVER_SETTINGS,
+    props.thread?.projectId ?? projectId ?? null,
+    queued
+      ? queued.toolOverrides
+      : draftKey
+        ? templateId
+          ? { templateId }
+          : undefined
+        : props.thread?.source.toolOverrides,
+  );
+  const role = composerRoleLabel(
+    template,
+    draftKey
+      ? local.constitution
+      : queued
+        ? queued.constitution
+        : resolveThreadConstitutionSummary(cached, props.thread?.constitutionSummary),
+    !!draftKey || !!queued,
+    settings,
+    m,
+  );
+
+  // An offline thread can still open the sheet and retry. Respect an explicit denial.
+  const canOpen = draftKey || queued || !denied;
+  return (
+    <ThreadHeaderActions
+      target={canOpen ? props.constitution : null}
+      role={canOpen ? role : null}
+      actions={props.actions ?? []}
+      menus={props.menus ?? []}
+      width={panes.contentPaneWidth}
+    />
   );
 }

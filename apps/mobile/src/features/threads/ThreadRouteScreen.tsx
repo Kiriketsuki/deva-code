@@ -176,6 +176,7 @@ import {
   threadUnavailableReason,
   type ThreadUnavailableReason,
 } from "./thread-route-hydration";
+import { ThreadHeaderActions } from "./ThreadHeaderActions";
 import { ThreadHeader } from "./ThreadHeader";
 import { resumeThread } from "@deva/client-runtime/state/resume-thread";
 import {
@@ -232,12 +233,15 @@ function ThreadRouteFallbackLayout(props: {
     <ThreadScreenFallback
       header={
         inspectorHeaderShown ? undefined : (
-          <AppBar
-            title={gt`Thread`}
-            {...(props.subtitle === undefined ? {} : { subtitle: props.subtitle })}
-            onBackToList={goBack}
-            hideBottomBorder
-          />
+          <>
+            <AppBar
+              title={gt`Thread`}
+              {...(props.subtitle === undefined ? {} : { subtitle: props.subtitle })}
+              onBackToList={goBack}
+              hideBottomBorder
+            />
+            <ThreadHeaderActions target={null} />
+          </>
         )
       }
     >
@@ -1638,18 +1642,6 @@ function ThreadRouteContent(
     props.inspectorPresentation ? null : selectedThreadDetailRef,
   );
   const activityItems: AppBarMenuItem[] = [];
-  if (selectedThread && selectedThreadCreation === null) {
-    activityItems.push({
-      id: "thread-constitution",
-      title: gt`Constitution`,
-      icon: "doc.text",
-      onPress: () =>
-        navigation.navigate("ThreadConstitution", {
-          environmentId: selectedThread.environmentId,
-          threadId: selectedThread.id,
-        }),
-    });
-  }
   if (coordination && coordination.totalActiveChildCount > 0 && !props.inspectorPresentation) {
     const items: AppBarMenuItem[] = coordination.activeChildren.map((child) => ({
       id: `descendant-${child.threadKey}`,
@@ -1806,6 +1798,19 @@ function ThreadRouteContent(
           props.inspectorPresentation ? null : (
             <ThreadRouteHeader
               {...(selectedThreadListed ? { thread: selectedThread } : {})}
+              constitution={{
+                environmentId: selectedThread.environmentId,
+                threadId: selectedThread.id,
+                ...(selectedThreadCreation
+                  ? {
+                      projectId: selectedThread.projectId,
+                      queued: {
+                        constitution: selectedThreadCreation.message.creation?.constitution,
+                        toolOverrides: selectedThreadCreation.message.toolOverrides,
+                      },
+                    }
+                  : {}),
+              }}
               title={selectedThread.title}
               project={selectedThreadProject}
               statusLabel={threadStatusLabel ?? descendantStatus}
