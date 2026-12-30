@@ -352,7 +352,8 @@ function setup(
 
 describe("ThreadPersistentPromptCard", () => {
   it("uses one name throughout the phone catalogue", () => {
-    expect(JSON.stringify(catalogue)).not.toMatch(/\btemplates?\b/i);
+    // A pull request template is a repository file. Roles use the name Constitution.
+    expect(JSON.stringify(catalogue)).not.toMatch(/(?<!pull request )\btemplates?\b/i);
   });
   it("names Owner once and describes the job", async () => {
     using screen = setup({ ...original, threadRole: "owner" });

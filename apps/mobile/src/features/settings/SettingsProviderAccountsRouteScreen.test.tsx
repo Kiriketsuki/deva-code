@@ -26,6 +26,8 @@ const { Children, mocks } = vi.hoisted(() => ({
     allowed: true,
     providers: new Map<string, unknown[]>(),
     mutate: null as unknown,
+    config: null as unknown,
+    listeners: new Set<() => void>(),
   },
 }));
 
@@ -34,27 +36,40 @@ vi.mock("react-native", () => ({
   Platform: { OS: "ios" },
   View: Children,
   ScrollView: Children,
-  Pressable: ({ accessibilityLabel }: { accessibilityLabel?: string }) => (
-    <button aria-label={accessibilityLabel} />
-  ),
+  Pressable: ButtonStub,
   TextInput: () => null,
   useWindowDimensions: () => ({ fontScale: 1 }),
 }));
 vi.mock("react-native-keyboard-controller", () => ({ KeyboardAvoidingView: Children }));
 vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ bottom: 0 }) }));
 vi.mock("@effect/atom-react", async () => {
-  const { createContext } = await import("react");
+  const { createContext, useSyncExternalStore } = await import("react");
   return {
     RegistryContext: createContext({ get: () => null }),
-    useAtomValue: (atom: unknown) =>
-      atom === "settings" ? mocks.allowed : atom === "initial" ? null : mocks.providers,
+    useAtomValue: (atom: unknown) => {
+      const currentConfig = useSyncExternalStore(
+        (listener) => {
+          mocks.listeners.add(listener);
+          return () => mocks.listeners.delete(listener);
+        },
+        () => mocks.config,
+      );
+      return atom === "config"
+        ? currentConfig
+        : atom === "settings"
+          ? mocks.allowed
+          : atom === "initial"
+            ? null
+            : mocks.providers;
+    },
   };
 });
 vi.mock("../../state/presentation", () => ({ environmentPresentations: {} }));
 vi.mock("../../state/query", () => ({ useEnvironmentQuery: () => ({}) }));
 vi.mock("../../state/server", () => ({
   serverEnvironment: {
-    configValueAtom: () => null,
+    configValueAtom: () => "config",
+    listTextGeneratorModels: { permissionAtom: () => "settings" },
     updateSettings: { permissionAtom: () => "settings" },
   },
 }));
@@ -118,6 +133,7 @@ function ButtonStub({ label, accessibilityLabel, disabled, children, onPress }: 
 }
 vi.mock("../../components/ui/Button", () => ({ Button: ButtonStub }));
 vi.mock("../../components/ui/ControlPill", () => ({ ControlPill: ButtonStub }));
+vi.mock("../../components/ui/ListChoiceRow", () => ({ ListChoiceRow: ButtonStub }));
 vi.mock("../../components/ui/ListActionRow", () => ({ ListActionRow: ButtonStub }));
 vi.mock("../../components/ui/RowPressable", () => ({ RowPressable: ButtonStub }));
 vi.mock("../../components/ui/ThemedSwitch", () => ({
@@ -224,6 +240,7 @@ const type = (label: string, text: string) =>
 
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  mocks.config = null;
   mocks.allowed = true;
   mocks.readOnly = false;
   mocks.mutate = vi.fn<Mutate>(async () => AsyncResult.success({}));
@@ -237,6 +254,173 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
+it("drops the generator form when the computer starts limiting provider drivers", async () => {
+  configure([]);
+  const current = {
+    environment: { serverVersion: "0.56.0", capabilities: { textGeneratorUpdates: true } },
+    settings: DEFAULT_SERVER_SETTINGS,
+  };
+  mocks.config = current;
+  await show();
+  await press("Text generators on Laptop");
+  await press("Add generator");
+  await type("API key", TYPED);
+  mocks.config = {
+    ...current,
+    managedPolicy: {
+      organization: "Office",
+      lockedSettings: [],
+      limits: { providers: { allowedDrivers: [] } },
+    },
+  };
+  act(() => {
+    for (const notify of mocks.listeners) notify();
+  });
+  expect(element.textContent).toContain("Managed by Office");
+  expect(element.querySelector('[aria-label="Connect"]')).toBeNull();
+  expect(element.querySelector('[aria-label="Add generator"]')).toBeNull();
+  mocks.config = current;
+  act(() => {
+    for (const notify of mocks.listeners) notify();
+  });
+  await press("Add generator");
+  expect(labelled<HTMLInputElement>("API key").value).toBe("");
+  expect(mocks.mutate).not.toHaveBeenCalled();
+});
+
+it("offers generator key sources only when the computer enables secret providers", async () => {
+  configure([]);
+  const current = {
+    environment: { serverVersion: "0.56.0", capabilities: { textGeneratorUpdates: true } },
+    settings: { ...DEFAULT_SERVER_SETTINGS, secretProviders: { app: { label: "Office" } } },
+    secretReferences: true,
+  };
+  mocks.config = { ...current, featureFlags: { secretProviders: false } };
+  await show();
+  await press("Text generators on Laptop");
+  await press("Add generator");
+  expect(element.querySelector('[aria-label="Office"]')).toBeNull();
+  mocks.config = { ...current, featureFlags: { secretProviders: true } };
+  act(() => {
+    for (const notify of mocks.listeners) notify();
+  });
+  await press("Office");
+  labelled("Secret reference");
+});
+
+it("confirms removal of the first generator and waits for the computer to drop it", async () => {
+  configure([]);
+  const environment = { serverVersion: "0.56.0", capabilities: { textGeneratorUpdates: true } };
+  mocks.config = {
+    environment,
+    settings: {
+      ...DEFAULT_SERVER_SETTINGS,
+      textGenerators: {
+        app: {
+          kind: "openaiCompatible",
+          enabled: true,
+          label: "Office",
+          baseUrl: "https://app.invalid",
+          apiKey: "",
+        },
+      },
+    },
+  };
+  await show();
+  await press("Text generators on Laptop");
+  await press("Remove");
+  expect(mocks.mutate).not.toHaveBeenCalled();
+  await press("Remove");
+  expect(mocks.mutate).toHaveBeenCalledExactlyOnceWith({
+    environmentId: "env",
+    input: { patch: { textGenerators: { app: null } } },
+  });
+  expect(element.textContent).not.toContain("Saved");
+  mocks.config = { environment, settings: DEFAULT_SERVER_SETTINGS };
+  act(() => {
+    for (const notify of mocks.listeners) notify();
+  });
+  expect(element.textContent).toContain("Saved");
+});
+it("does not confirm a replacement key when the reply omits the generator", async () => {
+  configure([]);
+  mocks.config = {
+    environment: { serverVersion: "0.56.0", capabilities: { textGeneratorUpdates: true } },
+    settings: {
+      ...DEFAULT_SERVER_SETTINGS,
+      textGenerators: {
+        app: {
+          kind: "openaiCompatible",
+          enabled: true,
+          label: "Office",
+          baseUrl: "https://app.invalid",
+          apiKey: config.apiKey,
+        },
+      },
+    },
+  };
+  mocks.mutate = vi.fn().mockResolvedValue(AsyncResult.success(DEFAULT_SERVER_SETTINGS));
+  await show();
+  await press("Text generators on Laptop");
+  await press("Edit");
+  await type("API key", TYPED);
+  await press("Connect");
+  await press("Save");
+  expect(mocks.mutate).toHaveBeenLastCalledWith({
+    environmentId: "env",
+    input: {
+      patch: { textGenerators: { app: { update: expect.objectContaining({ apiKey: TYPED }) } } },
+    },
+  });
+  expect(element.textContent).toContain("Could not save");
+  expect(element.textContent).not.toContain(TYPED);
+  expect(element.textContent).not.toContain("Saved");
+});
+it("checks the new generator before saving and discards the check when its address changes", async () => {
+  configure([]);
+  mocks.config = {
+    environment: { serverVersion: "0.56.0", capabilities: { textGeneratorUpdates: true } },
+    settings: DEFAULT_SERVER_SETTINGS,
+  };
+  await show();
+  await press("Text generators on Laptop");
+  await press("Add generator");
+  await press("Custom (OpenAI-compatible)");
+  await type("Base URL", "https://app.invalid");
+  await press("Connect");
+  expect(mocks.mutate).toHaveBeenCalledExactlyOnceWith({
+    environmentId: "env",
+    input: {
+      id: "custom",
+      config: {
+        kind: "openaiCompatible",
+        baseUrl: "https://app.invalid",
+        enabled: true,
+        apiKey: "",
+      },
+    },
+  });
+  await type("Base URL", "https://app.invalid/api");
+  expect(element.querySelector('[aria-label="Save"]')).toBeNull();
+  await press("Connect");
+  await press("Save");
+  expect(mocks.mutate).toHaveBeenLastCalledWith({
+    environmentId: "env",
+    input: {
+      patch: {
+        textGenerators: {
+          custom: {
+            kind: "openaiCompatible",
+            baseUrl: "https://app.invalid/api",
+            enabled: true,
+            apiKey: "",
+          },
+        },
+      },
+    },
+  });
+  expect(element.textContent).not.toContain("Saved");
+});
 it("saves the edited variables with the rest of the instance unchanged", async () => {
   configure([savedSecret, { name: "OLD", value: "1", sensitive: false }]);
   await show();
