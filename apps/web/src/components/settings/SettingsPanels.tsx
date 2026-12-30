@@ -2373,6 +2373,14 @@ export function ThreadsSettingsPanel() {
         />
       </SettingsSection>
 
+      <SettingsSection
+        id="governance"
+        title={gt`Merge rules`}
+        description={gt`Rules for main merges and local merge commands.`}
+      >
+        <GovernanceSettings />
+      </SettingsSection>
+
       {hasServerTargets ? (
         <SettingsSection id="auto-settle" title={gt`Settlement`}>
           <SettingsRow
@@ -2473,14 +2481,6 @@ export function ThreadsSettingsPanel() {
           ) : null}
         </SettingsSection>
       ) : null}
-
-      <SettingsSection
-        id="governance"
-        title={gt`Merge rules`}
-        description={gt`Rules for main merges and local merge commands.`}
-      >
-        <GovernanceSettings />
-      </SettingsSection>
 
       <SettingsSection id="text-generation" title={gt`Text generation`}>
         <SettingsRow

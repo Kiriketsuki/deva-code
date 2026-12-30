@@ -2423,7 +2423,7 @@ describe("Thread constitution UI", () => {
     expect(calls).toEqual(["decide", "execute"]);
   });
 
-  const actions = ["approve", "switch", "already autonomous", "lost ownership"];
+  const actions = ["approve", "view_rules"] as const;
   describe("with merge replies out of order", () => {
     const first = makePendingApproval("first-request", `${REQUEST_URL_PREFIX}81`);
     const second = makePendingApproval("second-request", `${REQUEST_URL_PREFIX}82`);
@@ -2713,22 +2713,14 @@ describe("Thread constitution UI", () => {
     };
     const calls: unknown[] = [];
     const owner = makeConstitution({ threadRole: "owner" });
-    const autonomous = {
-      ...owner,
-      mainMergeGrant: buildMainMergeGrant("autonomous", {
-        updatedAt: owner.updatedAt,
-        updatedBy: "user",
-      }),
-    };
-    let current = owner;
     using env = await createConstitutionHarness({
       canEdit: true,
       initial: owner,
-      onGet: () => Effect.sync(() => ({ constitution: current })),
+      onGet: () => Effect.succeed({ constitution: owner }),
       onUpdate: (input) =>
         Effect.sync(() => {
           calls.push(input);
-          return { constitution: autonomous };
+          return { constitution: owner };
         }),
       governance: {
         [WS_METHODS.governanceApprovalsList]: () =>
@@ -2762,49 +2754,120 @@ describe("Thread constitution UI", () => {
     await expect.element(screen.getByText("Line limit exceeded.")).toBeVisible();
     await expect
       .element(screen.getByRole("button", { name: "Switch to Autonomous" }))
-      .toBeVisible();
+      .not.toBeInTheDocument();
+    await expect.element(screen.getByRole("button", { name: "View merge rules" })).toBeVisible();
     guardNow += 600;
-    if (action === "already autonomous") {
-      current = autonomous;
-    } else if (action === "lost ownership") {
-      current = makeConstitution({ threadRole: "worker" });
-    }
-    await screen
-      .getByRole("button", {
-        name:
-          action === "approve" ? "Approve and merge #65 into main, web" : "Switch to Autonomous",
-      })
-      .click();
-    if (action === "lost ownership") {
-      await expect
-        .element(screen.getByRole("alert"))
-        .toHaveTextContent(
-          "This thread is no longer an Owner. Only an Owner can switch to Autonomous.",
-        );
+    if (action === "view_rules") {
+      using navigateSpy = vi
+        .spyOn(screen.router!, "navigate")
+        .mockResolvedValue(undefined as never);
+      await screen.getByRole("button", { name: "View merge rules" }).click();
       expect(calls).toEqual([]);
+      expect(env.registry.get(pendingThreadConstitutionOpenAtom)).toMatchObject({
+        ref: scopeThreadRef(ENVIRONMENT_ID, THREAD_ID),
+        focusSection: "main-merges",
+      });
+      expect(navigateSpy).toHaveBeenCalledExactlyOnceWith({
+        to: "/$environmentId/$threadId",
+        params: { environmentId: ENVIRONMENT_ID, threadId: THREAD_ID },
+      });
       return;
     }
+    await screen.getByRole("button", { name: "Approve and merge #65 into main, web" }).click();
     await expect.element(screen.getByText("Line limit exceeded.")).not.toBeInTheDocument();
     const merge = { threadId: THREAD_ID, prUrl: request.prUrl, headSha: request.headSha };
-    if (action === "approve") {
-      expect(calls).toEqual([
-        { approvalId: request.id, decision: "approved" },
-        { ...merge, approvalId: request.id },
-      ]);
-    } else {
-      expect(calls).toEqual([
-        ...(action === "switch"
-          ? [
-              {
-                threadId: THREAD_ID,
-                expectedRevision: owner.revision,
-                mainMergeGrant: { preset: "autonomous" },
-              },
-            ]
-          : []),
-        { ...merge, enforceOwnerPolicy: true },
-      ]);
-    }
+    expect(calls).toEqual([
+      { approvalId: request.id, decision: "approved" },
+      { ...merge, approvalId: request.id },
+    ]);
+  });
+
+  it("places Decision authority and Settle policy below Instructions, saves Settle policy immediately, and marks immediate controls", async () => {
+    const settleCalls: Array<{ readonly threadId: ThreadId; readonly settlePolicy: string }> = [];
+    const owner = makeConstitution({
+      threadRole: "owner",
+      promptSnapshot: GOVERNANCE_ROLE_DEFAULT_PROMPTS.owner,
+    });
+    const serverConfig = {
+      settings: { governanceMainAutoMergePaused: false, threadCustomRoles: [] },
+      environment: {
+        databaseMigration: 175,
+        capabilities: { threadSettlePolicy: true },
+      },
+    } as unknown as ServerConfig;
+    const settlePolicyCommand = {
+      label: "set-settle-policy",
+      permissionAtom: () => Atom.make(true),
+      run: (
+        _registry: unknown,
+        request: { readonly input: { readonly threadId: ThreadId; readonly settlePolicy: string } },
+      ) => {
+        settleCalls.push(request.input);
+        return Effect.succeed({ ok: true });
+      },
+    };
+    using env = await createConstitutionHarness({
+      canEdit: true,
+      initial: owner,
+      serverConfig,
+      shell: {
+        id: THREAD_ID,
+        environmentId: ENVIRONMENT_ID,
+        hierarchyRole: "owner",
+        settlePolicy: null,
+        autoSettleDisabledAt: null,
+        constitutionSummary: {
+          threadRole: "owner",
+          revision: 1,
+          promptRevision: 1,
+          hasThreadDoc: true,
+        },
+      } as unknown as EnvironmentThreadShell,
+    });
+    await using _screen = await render(
+      <RegistryContext.Provider value={env.registry}>
+        <ToastProvider timeout={0}>
+          <ThreadConstitutionDrawer
+            open
+            onOpenChange={() => {}}
+            environmentId={ENVIRONMENT_ID}
+            threadId={THREAD_ID}
+            constitutionEnvironment={env.constitutionEnvironment}
+            governanceEnvironment={env.governanceEnvironment}
+            serverEnvironment={env.serverEnvironment}
+            settlePolicyCommand={settlePolicyCommand as never}
+            roleSettings={{}}
+          />
+        </ToastProvider>
+      </RegistryContext.Provider>,
+    );
+
+    const instructionsEl = page
+      .getByRole("textbox", { name: "Instructions (THREAD.md)" })
+      .element();
+    const decisionEl = page.getByRole("group", { name: "Decision authority" }).element();
+    const settleEl = page.getByRole("group", { name: "Settle policy" }).element();
+    expect(
+      instructionsEl.compareDocumentPosition(decisionEl) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      decisionEl.compareDocumentPosition(settleEl) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+
+    // Role, Settle policy, and Main merges preset each label immediate saves.
+    expect(
+      [...document.querySelectorAll("*")].filter(
+        (node) => node.childElementCount === 0 && node.textContent === "Saves immediately",
+      ).length,
+    ).toBe(3);
+
+    await page
+      .getByRole("group", { name: "Settle policy" })
+      .getByRole("button", { name: "Explicit only" })
+      .click();
+    await expect
+      .poll(() => settleCalls)
+      .toEqual([{ threadId: THREAD_ID, settlePolicy: "explicit" }]);
   });
 
   it("announces a live main merge with a one-click Revert and skips integration merges", async () => {
@@ -2972,7 +3035,7 @@ describe("Thread constitution UI", () => {
     await expect.element(panel.getByText("Loading merge rule…")).toBeVisible();
 
     const navigateSpy = vi.spyOn(screen.router!, "navigate");
-    await panel.getByRole("button", { name: "Merge rules", exact: true }).click();
+    await panel.getByRole("button", { name: "Open computer settings", exact: true }).click();
     expect(onOpenChange).toHaveBeenCalledWith(false);
     expect(navigateSpy).toHaveBeenCalledWith({
       to: "/settings/threads",

@@ -210,10 +210,17 @@ export interface MergeApprovalCardModel {
   readonly declineDisabled: boolean;
   readonly showOpenMergeRules: boolean;
   readonly openMergeRulesDisabled: boolean;
+  readonly showViewMergeRules: boolean;
+  readonly viewMergeRulesDisabled: boolean;
   readonly showOpenPr: boolean;
   readonly showSwitchAutonomous: boolean;
   readonly switchAutonomousDisabled: boolean;
   readonly showDismissNotice: boolean;
+}
+
+export interface ViewMergeRulesRoleSource {
+  readonly threadRole: string;
+  readonly revision: number;
 }
 
 export interface BuildMergeApprovalCardModelInput {
@@ -221,6 +228,8 @@ export interface BuildMergeApprovalCardModelInput {
   readonly inFlight?: MergeApprovalInFlightEntry | null | undefined;
   readonly canDecide: boolean;
   readonly canSwitchAutonomous?: boolean | undefined;
+  readonly constitution?: ViewMergeRulesRoleSource | null | undefined;
+  readonly constitutionSummary?: ViewMergeRulesRoleSource | null | undefined;
   readonly offline?: boolean | undefined;
   readonly localError?: string | null | undefined;
   readonly closedOutcome?: MergeApprovalClosedOutcome | null | undefined;
@@ -357,11 +366,45 @@ export function shortCommitSha(headSha: string): string {
   return headSha.trim().slice(0, 7);
 }
 
-/** Shows "Open Merge rules" only from `lastErrorCode`, never from `causes` or error text. */
+const NON_OWNER_VIEW_MERGE_RULES_CAUSES: ReadonlySet<MergeBlockCauseCode> = new Set([
+  "orch_no_owner_approval",
+  "capping_owner_approval",
+]);
+
+/** Shows "Open computer settings" only from `lastErrorCode`, never from `causes` or error text. */
 export function showsOpenMergeRulesAction(
   lastErrorCode: MergeBlockCauseCode | null | undefined,
 ): boolean {
   return lastErrorCode != null && MERGE_RULES_BLOCK_CAUSE_CODES.has(lastErrorCode);
+}
+
+/**
+ * Shows "View merge rules" only when the card's thread is a confirmed Owner in the newest
+ * Constitution or summary the client has, and no Orch or capping-Owner cause applies.
+ */
+export function showsViewMergeRulesAction(input: {
+  readonly constitution?: ViewMergeRulesRoleSource | null | undefined;
+  readonly constitutionSummary?: ViewMergeRulesRoleSource | null | undefined;
+  readonly causes?:
+    | ReadonlyArray<MergeBlockCauseCode | { readonly code: MergeBlockCauseCode }>
+    | null
+    | undefined;
+}): boolean {
+  if (
+    input.causes?.some((cause) =>
+      NON_OWNER_VIEW_MERGE_RULES_CAUSES.has(typeof cause === "string" ? cause : cause.code),
+    )
+  ) {
+    return false;
+  }
+  const { constitution, constitutionSummary } = input;
+  const newest =
+    constitution != null && constitutionSummary != null
+      ? constitutionSummary.revision > constitution.revision
+        ? constitutionSummary
+        : constitution
+      : (constitution ?? constitutionSummary ?? null);
+  return newest?.threadRole === "owner";
 }
 
 export function extractConflictReason(error: unknown): string | null {
@@ -433,6 +476,11 @@ export function buildMergeApprovalCardModel(
   const primaryAction: "approve_merge" | "try_again" =
     effectiveErrorText !== null ? "try_again" : "approve_merge";
   const showSwitchAutonomous = input.canSwitchAutonomous !== undefined;
+  const showViewMergeRules = showsViewMergeRulesAction({
+    constitution: input.constitution,
+    constitutionSummary: input.constitutionSummary,
+    causes: details.causes,
+  });
   const keepMergeRulesSlot =
     effectiveErrorText !== null && showsOpenMergeRulesAction(effectiveErrorCode);
 
@@ -456,6 +504,8 @@ export function buildMergeApprovalCardModel(
       declineDisabled: true,
       showOpenMergeRules: keepMergeRulesSlot,
       openMergeRulesDisabled: true,
+      showViewMergeRules,
+      viewMergeRulesDisabled: true,
       showOpenPr: canOpenPr,
       showSwitchAutonomous,
       switchAutonomousDisabled: true,
@@ -481,6 +531,8 @@ export function buildMergeApprovalCardModel(
       declineDisabled: true,
       showOpenMergeRules: keepMergeRulesSlot,
       openMergeRulesDisabled: true,
+      showViewMergeRules,
+      viewMergeRulesDisabled: true,
       showOpenPr: canOpenPr,
       showSwitchAutonomous,
       switchAutonomousDisabled: true,
@@ -523,6 +575,8 @@ export function buildMergeApprovalCardModel(
       declineDisabled: true,
       showOpenMergeRules: false,
       openMergeRulesDisabled: true,
+      showViewMergeRules: false,
+      viewMergeRulesDisabled: true,
       showOpenPr: canOpenPr,
       showSwitchAutonomous: false,
       switchAutonomousDisabled: true,
@@ -548,6 +602,8 @@ export function buildMergeApprovalCardModel(
       declineDisabled: true,
       showOpenMergeRules: keepMergeRulesSlot,
       openMergeRulesDisabled: false,
+      showViewMergeRules,
+      viewMergeRulesDisabled: false,
       showOpenPr: canOpenPr,
       showSwitchAutonomous,
       switchAutonomousDisabled: true,
@@ -574,6 +630,8 @@ export function buildMergeApprovalCardModel(
     declineDisabled: readOnly,
     showOpenMergeRules: isNotMerged && showsOpenMergeRulesAction(effectiveErrorCode),
     openMergeRulesDisabled: false,
+    showViewMergeRules,
+    viewMergeRulesDisabled: false,
     showOpenPr: canOpenPr,
     showSwitchAutonomous,
     switchAutonomousDisabled: input.canSwitchAutonomous !== true,

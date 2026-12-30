@@ -167,16 +167,14 @@ function ProposalCard({
   const [asked, setAsked] = useState(() => ({ item, ...compareConstitutionProposal(item) }));
   const { version, prompt, doc } = asked;
   const newer = open && constitutionProposalVersion(item) !== version;
-  const rows = [
-    ...(prompt && doc ? [{ heading: gt`Role prompt` }] : []),
-    ...(prompt?.lines ?? []),
-    ...(prompt && doc ? [{ heading: gt`Rules for this thread` }] : []),
-    ...(doc?.lines ?? []),
-  ];
+  const docLines = doc?.lines ?? [];
+  const promptLines = prompt?.lines ?? [];
+  const both = Boolean(doc && prompt);
+  const totalLines = docLines.length + promptLines.length;
   const [opened, setOpened] = useState({ version, lines: PROPOSAL_FOLDED_LINES });
   const unfolded = opened.version === version ? opened.lines : PROPOSAL_FOLDED_LINES;
-  const shown = Math.min(rows.length, unfolded);
-  const left = rows.length - shown;
+  const shown = Math.min(totalLines, unfolded);
+  const left = totalLines - shown;
   const step = Math.min(left, PROPOSAL_LINE_STEP);
   const linesKey = `${version}:${shown}`;
   // A card can get lower later, so only a scroll of the person stays true.
@@ -252,7 +250,14 @@ function ProposalCard({
         compact ? "max-h-[30dvh]" : "max-h-[60dvh]",
       )}
     >
-      <h3 className="wrap-anywhere font-medium text-sm leading-snug">{heading}</h3>
+      <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
+        <h3 className="wrap-anywhere font-medium text-sm leading-snug">{heading}</h3>
+        {!closed && !both && (doc || prompt) ? (
+          <h4 className="font-medium text-muted-foreground text-xs">
+            {doc ? gt`Instructions (THREAD.md)` : gt`Role prompt`}
+          </h4>
+        ) : null}
+      </div>
       {/* It stays mounted, so a screen reader hears each new note and the result. */}
       <div role="status" className="flex flex-col items-start gap-1 wrap-anywhere empty:-mt-2.5">
         {closed ? (
@@ -319,16 +324,26 @@ function ProposalCard({
             onFit={setFit}
             onEnd={setEnd}
           >
-            {rows.slice(0, shown).map((row, index) =>
-              "heading" in row ? (
-                <h4 key={row.heading} className="px-3 py-1.5 font-medium">
-                  {row.heading}
-                </h4>
-              ) : (
-                // oxlint-disable-next-line react/no-array-index-key -- equal lines repeat, and a change never moves one
-                <ChangeLine key={index} line={row} />
-              ),
-            )}
+            {doc ? (
+              <>
+                {both ? (
+                  <h4 className="px-3 py-1.5 font-medium">{gt`Instructions (THREAD.md)`}</h4>
+                ) : null}
+                {docLines.slice(0, Math.min(shown, docLines.length)).map((line, index) => (
+                  // oxlint-disable-next-line react/no-array-index-key -- equal lines repeat, and a change never moves one
+                  <ChangeLine key={`doc:${index}`} line={line} />
+                ))}
+              </>
+            ) : null}
+            {prompt && (!doc || shown > docLines.length) ? (
+              <>
+                {both ? <h4 className="px-3 py-1.5 font-medium">{gt`Role prompt`}</h4> : null}
+                {promptLines.slice(0, shown - docLines.length).map((line, index) => (
+                  // oxlint-disable-next-line react/no-array-index-key -- equal lines repeat, and a change never moves one
+                  <ChangeLine key={`prompt:${index}`} line={line} />
+                ))}
+              </>
+            ) : null}
           </ChangeBox>
           {left > 0 ? (
             <Button

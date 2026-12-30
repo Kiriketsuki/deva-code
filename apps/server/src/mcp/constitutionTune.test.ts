@@ -292,6 +292,7 @@ it.layer(makeTestLayer())("Constitution helper", (it) => {
       const before = yield* constitutionOf(target);
       const card = yield* propose(helper, target);
       assert.deepEqual(yield* constitutionOf(target), before);
+      assert.equal(card.title, "New Constitution for Owner: apply");
       assert.lengthOf(card.options, 0);
       assert.deepEqual(card.constitutionProposal, {
         targetThreadId: target,

@@ -20,7 +20,7 @@ import type {
   EnvironmentId,
   ScopedThreadRef,
 } from "@deva/contracts";
-import { RegistryContext, useAtomValue } from "@effect/atom-react";
+import { RegistryContext, useAtomSet, useAtomValue } from "@effect/atom-react";
 import { useRouter } from "@tanstack/react-router";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { part, plural, T, useGT, useMessages } from "gt-react";
@@ -51,8 +51,14 @@ import { toastManager } from "~/components/ui/toast";
 import { observeResize } from "~/lib/observeResize";
 import { useOpenPrLink } from "~/lib/openPullRequestLink";
 import { CoordinatorQueuesRuntimeContext } from "~/state/coordinatorQueues";
-import { readThreadShell } from "~/state/entities";
+import { readThreadShell, useQuietThreadShellSelector } from "~/state/entities";
+import {
+  createPendingThreadConstitutionOpen,
+  pendingThreadConstitutionOpenAtom,
+  threadConstitutionEnvironment,
+} from "~/state/threadConstitution";
 import { useAtomCommand } from "~/state/use-atom-command";
+import { buildThreadRouteParams } from "~/threadRoutes";
 
 const NO_RESOLVED_SNAPSHOT_ATOM = Atom.make<
   AsyncResult.AsyncResult<CoordinatorQueueSnapshot, unknown>
@@ -95,10 +101,6 @@ export interface MergeApprovalNeedsYouCardProps {
   readonly onOpenThread?: ((threadRef: ScopedThreadRef) => void) | undefined;
   readonly onNavigateAway?: (() => void) | undefined;
   readonly onResult?: ((feedback: WebMergeApprovalFeedback) => void) | undefined;
-  readonly switchAutonomous?: {
-    readonly enabled: boolean;
-    readonly onPress: () => Promise<void>;
-  };
   /** Used on the chat card when connected to a server older than PR 397. */
   readonly legacyActions?: {
     readonly canApprove: boolean;
@@ -108,6 +110,7 @@ export interface MergeApprovalNeedsYouCardProps {
   };
   readonly trackClosedNotice?: boolean;
   readonly layoutGuard?: MergeActionTapGuard | undefined;
+  readonly constitution?: typeof threadConstitutionEnvironment | undefined;
 }
 
 export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps) {
@@ -123,18 +126,24 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
     onOpenThread,
     onNavigateAway,
     onResult,
-    switchAutonomous,
     legacyActions,
     trackClosedNotice = false,
     layoutGuard,
+    constitution = threadConstitutionEnvironment,
   } = props;
   const gt = useGT();
   const messages = useMessages();
   const router = useRouter();
   const registry = useContext(RegistryContext);
+  const setPendingConstitutionOpen = useAtomSet(pendingThreadConstitutionOpenAtom);
   const { environment: queues } = use(CoordinatorQueuesRuntimeContext);
   const threadRef = scopeThreadRef(environmentId, item.threadId);
   const openPrLink = useOpenPrLink(threadRef);
+  const cachedConstitution = useAtomValue(constitution.cachedAtom(threadRef));
+  const constitutionSummary = useQuietThreadShellSelector(
+    threadRef,
+    (shell) => shell?.constitutionSummary ?? null,
+  );
 
   const canResolve = useAtomValue(queues.resolveNeedsYou.permissionAtom(environmentId));
   const resolveNeedsYou = useAtomCommand(queues.resolveNeedsYou, { reportFailure: false });
@@ -195,7 +204,8 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
     item: effectiveItem,
     inFlight,
     canDecide,
-    canSwitchAutonomous: switchAutonomous ? switchAutonomous.enabled : undefined,
+    constitution: cachedConstitution,
+    constitutionSummary,
     offline,
     localError,
     closedOutcome,
@@ -324,35 +334,20 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
     }
   };
 
-  const runSwitchAutonomous = async () => {
-    if (!switchAutonomous || !switchAutonomous.enabled) return;
-    if (!allowActionPress()) return;
-    setLocalErrorState(null);
-    const outcome = await executeMergeApprovalCustomAction({
-      registry,
-      environmentId,
-      item: completeItem,
-      action: "autonomous",
-      execute: switchAutonomous.onPress,
-      fallbackError: gt`Could not complete the merge request.`,
-    });
-    if (outcome.kind === "succeeded") {
-      onResult?.(outcome.feedback);
-    } else if (outcome.kind === "failed") {
-      setLocalErrorState({
-        text: outcome.cause,
-        prefixNotMerged: false,
-        forUpdatedAt: effectiveItem.updatedAt,
-        forLastError: serverLastError,
-      });
-    }
-  };
-
   const openMergeRules = () => {
     void router.navigate({
       to: "/settings/threads",
       hash: "governance",
       search: { machine: environmentId },
+    });
+    onNavigateAway?.();
+  };
+
+  const viewMergeRules = () => {
+    setPendingConstitutionOpen(createPendingThreadConstitutionOpen(threadRef, "main-merges"));
+    void router.navigate({
+      to: "/$environmentId/$threadId",
+      params: buildThreadRouteParams(threadRef),
     });
     onNavigateAway?.();
   };
@@ -557,66 +552,30 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
         </p>
       ) : null}
 
-      <div className="flex flex-col gap-2 pt-1 sm:pointer-fine:flex-row sm:pointer-fine:flex-wrap sm:pointer-fine:items-center sm:pointer-fine:pt-0.5">
-        {model.primaryAction !== null ? (
-          <div className="flex flex-col gap-2 sm:pointer-fine:contents">
-            <Button
-              size="touch-lg"
-              variant="default"
-              aria-label={primaryA11yLabel}
-              disabled={primaryDisabled}
-              onPointerDown={beginActionPress}
-              onPointerCancel={cancelActionPress}
-              onBlur={cancelActionPress}
-              onKeyDown={handleActionKeyDown}
-              onClick={() => void runDecision("approve")}
-            >
-              {model.primaryBusy ? <Spinner className="size-3.5" /> : null}
-              {primaryLabel}
-            </Button>
-
-            {model.showOpenMergeRules ? (
+      <div className="flex flex-col gap-3 pt-1 sm:pointer-fine:flex-row sm:pointer-fine:flex-wrap sm:pointer-fine:items-center sm:pointer-fine:gap-2 sm:pointer-fine:pt-0.5">
+        {model.primaryAction !== null || model.showDecline ? (
+          <div className="flex flex-col gap-4 sm:pointer-fine:flex-row sm:pointer-fine:flex-wrap sm:pointer-fine:items-center sm:pointer-fine:gap-2">
+            {model.primaryAction !== null ? (
               <Button
                 size="touch-lg"
-                variant="outline"
-                disabled={model.openMergeRulesDisabled}
-                onClick={openMergeRules}
-              >
-                <Settings2Icon aria-hidden="true" />
-                <T>Open Merge rules</T>
-              </Button>
-            ) : null}
-
-            {model.showSwitchAutonomous ? (
-              <Button
-                size="touch-lg"
-                variant="outline"
-                disabled={model.switchAutonomousDisabled}
+                variant="default"
+                aria-label={primaryA11yLabel}
+                disabled={primaryDisabled}
                 onPointerDown={beginActionPress}
                 onPointerCancel={cancelActionPress}
                 onBlur={cancelActionPress}
                 onKeyDown={handleActionKeyDown}
-                onClick={() => void runSwitchAutonomous()}
+                onClick={() => void runDecision("approve")}
               >
-                <T>Switch to Autonomous</T>
+                {model.primaryBusy ? <Spinner className="size-3.5" /> : null}
+                {primaryLabel}
               </Button>
             ) : null}
-          </div>
-        ) : null}
 
-        {model.showDecline || model.showOpenPr || model.showDismissNotice ? (
-          <div
-            className={
-              model.primaryAction !== null
-                ? "mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-border/70 pt-3 sm:pointer-fine:contents"
-                : "flex flex-wrap items-center justify-between gap-2 pt-1 sm:pointer-fine:contents"
-            }
-          >
             {model.showDecline ? (
               <Button
                 size="touch-lg"
                 variant="destructive-outline"
-                className="sm:pointer-fine:ms-2"
                 aria-label={declineA11yLabel}
                 disabled={declineDisabled}
                 onPointerDown={beginActionPress}
@@ -629,12 +588,47 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
                 {declineLabel}
               </Button>
             ) : null}
+          </div>
+        ) : null}
+
+        {model.showOpenMergeRules ||
+        model.showViewMergeRules ||
+        model.showOpenPr ||
+        (model.showDismissNotice && onDismissNotice) ? (
+          <div
+            className={
+              model.primaryAction !== null || model.showDecline
+                ? "flex flex-wrap items-center justify-end gap-1 border-t border-border/70 pt-2 sm:pointer-fine:ms-auto sm:pointer-fine:border-t-0 sm:pointer-fine:pt-0"
+                : "ms-auto flex flex-wrap items-center justify-end gap-1"
+            }
+          >
+            {model.showOpenMergeRules ? (
+              <Button
+                size="touch-lg"
+                variant="ghost-muted"
+                disabled={model.openMergeRulesDisabled}
+                onClick={openMergeRules}
+              >
+                <Settings2Icon aria-hidden="true" />
+                <T>Open computer settings</T>
+              </Button>
+            ) : null}
+
+            {model.showViewMergeRules ? (
+              <Button
+                size="touch-lg"
+                variant="ghost-muted"
+                disabled={model.viewMergeRulesDisabled}
+                onClick={viewMergeRules}
+              >
+                <T>View merge rules</T>
+              </Button>
+            ) : null}
 
             {model.showOpenPr ? (
               <Button
                 size="touch-lg"
                 variant="ghost-muted"
-                className="ms-auto"
                 aria-label={openPrA11yLabel}
                 onClick={(event) => {
                   const handledInApp = openPrLink(event, model.prUrl, threadRef);

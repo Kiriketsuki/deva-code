@@ -324,7 +324,7 @@ const proposeConstitution = Effect.fn("mcp.proposeConstitution")(function* (
   yield* queues
     .addNeedsYou({
       threadId: helperId,
-      title: `New rules for ${target.title}`,
+      title: `New Constitution for ${target.title}`,
       summary: "Nothing changes until you apply it. Update the app if you do not see the change.",
       category: "other",
       dedupeKey: "constitution-proposal",

@@ -51,7 +51,7 @@ const ENV = EnvironmentId.make("env-tune");
 const HELPER = ThreadId.make("helper");
 const TARGET = ThreadId.make("target");
 const HELPER_REF = scopeThreadRef(ENV, HELPER);
-const HEADING = "New rules for Owner: Shop";
+const HEADING = "New Constitution for Owner: Shop";
 const numbered = (count: number, name = "Rule") =>
   Array.from({ length: count }, (_, index) => `${name} ${index + 1}`).join("\n");
 const SHORT = { before: "Ask first.\nMerge now.", after: "Ask first.\nMerge when it is clean." };
@@ -601,5 +601,62 @@ describe("TuneWithAgent", () => {
     expect(view.onOpenHelper).not.toHaveBeenCalled();
     expect(view.run).toHaveBeenCalledOnce();
     await expect.element(button("Tune with an agent")).toBeEnabled();
+  });
+
+  it("uses New Constitution heading for prompt-only and two-part proposals and puts Instructions (THREAD.md) before Role prompt", async () => {
+    const twoPart = proposal({
+      constitutionProposal: {
+        targetThreadId: TARGET,
+        targetTitle: "Owner: Shop",
+        baseRevision: NonNegativeInt.make(3),
+        promptSnapshot: { before: "You lead.", after: "You lead and verify." },
+        threadDoc: SHORT,
+      },
+    });
+    await using _view = await setup(twoPart);
+    await expect.element(page.getByRole("heading", { name: HEADING })).toBeVisible();
+    const text = box().element().textContent ?? "";
+    expect(text).toContain("Instructions (THREAD.md)");
+    expect(text).toContain("Role prompt");
+    expect(text).not.toContain("Rules for this thread");
+    expect(text.indexOf("Instructions (THREAD.md)")).toBeLessThan(text.indexOf("Role prompt"));
+  });
+
+  it("shows Instructions (THREAD.md) for document-only and Role prompt for prompt-only proposals", async () => {
+    const docOnly = proposal({
+      id: CoordinatorNeedsYouId.make("card-doc-only"),
+      constitutionProposal: {
+        targetThreadId: TARGET,
+        targetTitle: "Owner: Shop",
+        baseRevision: NonNegativeInt.make(4),
+        threadDoc: SHORT,
+      },
+    });
+    {
+      await using _docView = await setup(docOnly);
+      await expect.element(page.getByRole("heading", { name: HEADING })).toBeVisible();
+      await expect
+        .element(page.getByRole("heading", { name: "Instructions (THREAD.md)" }))
+        .toBeVisible();
+      await expect
+        .element(page.getByRole("heading", { name: "Role prompt" }))
+        .not.toBeInTheDocument();
+    }
+
+    const promptOnly = proposal({
+      id: CoordinatorNeedsYouId.make("card-prompt-only"),
+      constitutionProposal: {
+        targetThreadId: TARGET,
+        targetTitle: "Owner: Shop",
+        baseRevision: NonNegativeInt.make(5),
+        promptSnapshot: { before: "You lead.", after: "You lead carefully." },
+      },
+    });
+    await using _promptView = await setup(promptOnly);
+    await expect.element(page.getByRole("heading", { name: HEADING })).toBeVisible();
+    await expect.element(page.getByRole("heading", { name: "Role prompt" })).toBeVisible();
+    await expect
+      .element(page.getByRole("heading", { name: "Instructions (THREAD.md)" }))
+      .not.toBeInTheDocument();
   });
 });

@@ -4,7 +4,7 @@ import { Atom } from "effect/reactivity";
 
 import { connectionAtomRuntime } from "../connection/runtime";
 
-export type ThreadConstitutionFocusSection = "main-merges";
+export type ThreadConstitutionFocusSection = "main-merges" | "settle-policy";
 
 export interface PendingThreadConstitutionOpen {
   readonly requestId: number;
