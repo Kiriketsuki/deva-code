@@ -49,6 +49,7 @@ const QUIET_TURNS = 16;
 
 export interface StoryOptions extends Pick<
   ProviderReplayHarness.ProviderReplayLayerOptions,
+  | "databaseLayer"
   | "threadGroupsEnabled"
   | "continueThreadsAfterServerUpdate"
   | "responseStreamingMode"
@@ -111,7 +112,7 @@ const run = Effect.fn("Story.run")(function* (
       )
     : undefined;
 
-  const layerDatabase = SqlitePersistence.layerMemory;
+  const layerDatabase = harnessOptions.databaseLayer ?? SqlitePersistence.layerMemory;
   const runtime = yield* Layer.build(
     Layer.merge(
       layerDatabase,

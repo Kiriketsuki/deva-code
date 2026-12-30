@@ -51,6 +51,7 @@ import { ThreadViewers } from "./ThreadViewers.ts";
 import { makeTurnUsageCheckpoints } from "./turnUsageCheckpoints.ts";
 import { shouldPrepareBackgroundCompaction } from "./BackgroundCompaction.ts";
 import * as DelegateLaunches from "./DelegateLaunches.ts";
+import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
 import * as IdAllocator from "@deva/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@deva/provider-core/server/ProviderAdapter";
@@ -72,7 +73,7 @@ import * as RunFinalizationService from "./RunFinalizationService.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import * as ThreadConstitutionService from "./ThreadConstitutionService.ts";
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
-import { userFacingDatabaseErrorMessage } from "./UserFacingErrors.ts";
+import { isRecoverableDatabaseError, userFacingDatabaseErrorMessage } from "./UserFacingErrors.ts";
 
 export interface ProviderEventRoutingState {
   readonly ownedThreadIds: ReadonlySet<ThreadId>;
@@ -793,6 +794,7 @@ export const layer: Layer.Layer<
   Effect.gen(function* () {
     const scope = yield* Effect.scope;
     const launches = yield* DelegateLaunches.DelegateLaunches;
+    const effectOutbox = yield* Effect.serviceOption(EffectOutbox.EffectOutboxV2);
     const checkpointService = yield* CheckpointService.CheckpointServiceV2;
     const viewers = yield* ThreadViewers;
     const eventSink = yield* EventSink.EventSinkV2;
@@ -848,6 +850,12 @@ export const layer: Layer.Layer<
         readonly lostToolCalls?: ReadonlyArray<OrchestrationV2TurnItem>;
         readonly restoredHandoffs?: ReadonlyArray<OrchestrationV2ContextHandoff>;
         readonly terminal: ProviderTerminalEvent;
+        readonly notice?: {
+          readonly title: string;
+          readonly message: string;
+          readonly ordinal: number;
+        };
+        readonly effects?: ReadonlyArray<EffectOutbox.PendingOrchestrationEffectV2>;
         readonly completedAt?: DateTime.Utc;
         readonly failureItemPersisted: boolean;
         readonly refreshAfterTurn: Effect.Effect<void>;
@@ -999,6 +1007,7 @@ export const layer: Layer.Layer<
                 scopeId: input.checkpointScope.id,
               },
             },
+            ...(input.effects ?? []),
           ],
           events: [
             ...cascadedSubagentEvents,
@@ -1089,6 +1098,40 @@ export const layer: Layer.Layer<
                   },
                 ]
               : []),
+            ...(input.notice === undefined
+              ? []
+              : [
+                  {
+                    id: yield* allocateEventId(),
+                    type: "turn-item.updated" as const,
+                    threadId: input.run.threadId,
+                    runId: input.run.id,
+                    nodeId: input.rootNode.id,
+                    providerInstanceId: input.run.providerInstanceId,
+                    occurredAt: completedAt,
+                    payload: {
+                      id: idAllocator.derive.runSignalTurnItem({
+                        runId: input.run.id,
+                        signal: "server-recovery",
+                      }),
+                      threadId: input.run.threadId,
+                      runId: input.run.id,
+                      nodeId: input.rootNode.id,
+                      providerThreadId: input.providerThread.id,
+                      providerTurnId: null,
+                      nativeItemRef: null,
+                      parentItemId: null,
+                      ordinal: input.notice.ordinal,
+                      status: "completed" as const,
+                      title: input.notice.title,
+                      startedAt: completedAt,
+                      completedAt,
+                      updatedAt: completedAt,
+                      type: "system_notice" as const,
+                      message: input.notice.message,
+                    },
+                  },
+                ]),
             ...(input.terminal.status === "failed" && !input.failureItemPersisted
               ? [
                   {
@@ -1333,19 +1376,54 @@ export const layer: Layer.Layer<
           attemptId: input.attempt.id,
           providerThreadId: input.providerThread.id,
         };
+        // Track root terminal receipt as events arrive so a buffered completion behind a failing
+        // snapshot never continues, while clearing superseded evidence on an in-attempt retry.
+        let observedRootProviderTurnId = input.attempt.providerTurnId;
+        let observedTerminalEvent: ProviderTerminalEvent | null = null;
+        let observedTerminalProviderTurn: OrchestrationV2ProviderTurn | null = null;
+        const observeIncomingEvent = (event: ProviderAdapter.ProviderAdapterEvent) => {
+          if (
+            event.type === "provider_turn.updated" &&
+            event.providerTurn.runAttemptId === input.attempt.id &&
+            event.providerTurn.providerThreadId === input.providerThread.id
+          ) {
+            if (isTerminalProviderTurnStatus(event.providerTurn.status)) {
+              if (
+                observedRootProviderTurnId === null ||
+                event.providerTurn.id === observedRootProviderTurnId
+              ) {
+                observedRootProviderTurnId = event.providerTurn.id;
+                observedTerminalProviderTurn = event.providerTurn;
+              }
+            } else {
+              observedRootProviderTurnId = event.providerTurn.id;
+              observedTerminalProviderTurn = null;
+              observedTerminalEvent = null;
+            }
+          } else if (
+            event.type === "turn.terminal" &&
+            event.providerTurnId === observedRootProviderTurnId
+          ) {
+            observedTerminalEvent = event;
+          }
+        };
+        const multiThreadSnapshotFilter = input.session.providerSession.capabilities.sessions
+          .supportsMultipleProviderThreadsPerSession
+          ? makeProviderSnapshotFilter(
+              routeIdentity,
+              input.relatedThreadIds,
+              input.attempt.providerTurnId,
+            )
+          : undefined;
         const eventSubscription =
           input.session.subscribeEvents === undefined
             ? { events: input.session.events, close: Effect.void }
-            : yield* input.session.subscribeEvents(
-                input.session.providerSession.capabilities.sessions
-                  .supportsMultipleProviderThreadsPerSession
-                  ? makeProviderSnapshotFilter(
-                      routeIdentity,
-                      input.relatedThreadIds,
-                      input.attempt.providerTurnId,
-                    )
-                  : undefined,
-              );
+            : yield* input.session.subscribeEvents((event) => {
+                observeIncomingEvent(event);
+                return multiThreadSnapshotFilter === undefined
+                  ? true
+                  : multiThreadSnapshotFilter(event);
+              });
         const inheritedBackgroundTurnItems = yield* (
           input.loadInheritedBackgroundTurnItems?.() ?? Effect.succeed([])
         ).pipe(
@@ -2246,6 +2324,11 @@ export const layer: Layer.Layer<
           .consumeProviderEvents(
             // Image reads happen here, before an event can join the shared provider commit.
             eventSubscription.events.pipe(
+              Stream.tap((event) =>
+                Effect.sync(() => {
+                  observeIncomingEvent(event);
+                }),
+              ),
               Stream.mapEffect(withMessageMediaSizes),
               Stream.merge(Stream.fromQueue(idleFlushTicks), { haltStrategy: "left" }),
             ),
@@ -2382,15 +2465,25 @@ export const layer: Layer.Layer<
                     return;
                   }
                   const providerThread = yield* Ref.get(latestProviderThread);
-                  const terminal = yield* Ref.get(terminalEvent);
+                  const terminal = (yield* Ref.get(terminalEvent)) ?? observedTerminalEvent;
                   const pendingTurn = flushingUsage ?? usage.finish()?.providerTurn;
+                  const terminalTurnSnapshot =
+                    observedTerminalProviderTurn ?? pendingTurn ?? rootProviderTurn;
+                  const effectiveRootProviderTurnId =
+                    routing.rootProviderTurnId ?? observedRootProviderTurnId;
+                  const turnAlreadyFinished =
+                    terminal !== null ||
+                    observedTerminalProviderTurn !== null ||
+                    routing.rootTurnEnded ||
+                    (rootProviderTurn !== null &&
+                      isTerminalProviderTurnStatus(rootProviderTurn.status));
                   // Stop background work too; the failed consumer cannot persist terminal events.
-                  const abandonedProviderTurn =
-                    routing.rootProviderTurnId !== null && !routing.rootTurnEnded
+                  const interruptOutcome =
+                    effectiveRootProviderTurnId !== null && !turnAlreadyFinished
                       ? yield* input.session
                           .interruptTurn({
                             providerThread,
-                            providerTurnId: routing.rootProviderTurnId,
+                            providerTurnId: effectiveRootProviderTurnId,
                             requestRuntimeRestart: true,
                           })
                           .pipe(
@@ -2403,30 +2496,41 @@ export const layer: Layer.Layer<
                                 { runId: input.run.id, cause: interruptCause },
                               ).pipe(Effect.as(false)),
                             ),
-                            Effect.map((interrupted) => {
-                              // Replay even a snapshot that superseded held counters before its
-                              // write failed. A failed interrupt must leave a live turn retryable.
-                              if (
-                                !interrupted ||
-                                rootProviderTurn === null ||
-                                isTerminalProviderTurnStatus(rootProviderTurn.status)
-                              ) {
-                                return rootProviderTurn;
-                              }
-                              return {
-                                ...rootProviderTurn,
-                                status: "interrupted" as const,
-                                completedAt,
-                              };
-                            }),
                           )
-                      : terminal && pendingTurn?.id === terminal.providerTurnId
-                        ? {
-                            ...pendingTurn,
-                            status: terminal.status,
+                      : false;
+                  // Continue automatically only when the old turn confirmed stop and had not finished.
+                  const continueAfterDatabaseError =
+                    interruptOutcome &&
+                    !turnAlreadyFinished &&
+                    effectiveRootProviderTurnId !== null &&
+                    isRecoverableDatabaseError(squashed);
+                  const abandonedProviderTurn =
+                    effectiveRootProviderTurnId !== null && !turnAlreadyFinished
+                      ? !interruptOutcome ||
+                        rootProviderTurn === null ||
+                        isTerminalProviderTurnStatus(rootProviderTurn.status)
+                        ? rootProviderTurn
+                        : {
+                            ...rootProviderTurn,
+                            status: continueAfterDatabaseError
+                              ? ("cancelled" as const)
+                              : ("interrupted" as const),
                             completedAt,
-                            ...(terminal.promptDropped ? { promptDropped: true as const } : {}),
                           }
+                      : (terminal !== null &&
+                            terminalTurnSnapshot?.id === terminal.providerTurnId) ||
+                          observedTerminalProviderTurn !== null
+                        ? terminalTurnSnapshot === null
+                          ? null
+                          : {
+                              ...terminalTurnSnapshot,
+                              status:
+                                terminal?.status ??
+                                observedTerminalProviderTurn?.status ??
+                                "completed",
+                              completedAt,
+                              ...(terminal?.promptDropped ? { promptDropped: true as const } : {}),
+                            }
                         : null;
                   const latestItemOrdinal = yield* Ref.get(latestTurnItemOrdinal);
                   const openSubagents = yield* Ref.get(openRunOwnedSubagents);
@@ -2449,8 +2553,10 @@ export const layer: Layer.Layer<
                       )
                     : [];
                   let nextRetryWarningAt = completedAt;
-                  const writeFailedRun = (snapshot: typeof abandonedProviderTurn) =>
-                    writeFinalRunEvents({
+                  const writeFailedRun = Effect.fn("RunExecutionService.writeFailedRun")(function* (
+                    snapshot: typeof abandonedProviderTurn,
+                  ) {
+                    const base = {
                       run: input.run,
                       rootNode: input.rootNode,
                       checkpointScope: input.checkpointScope,
@@ -2458,31 +2564,101 @@ export const layer: Layer.Layer<
                       attempt: input.attempt,
                       writeIfRunCurrent: {
                         activeAttemptId: input.attempt.id,
-                        expectedStatus: "running",
+                        expectedStatus: "running" as const,
                       },
                       openRunOwnedSubagents: openSubagents,
                       ...(snapshot === null ? {} : { abandonedProviderTurn: snapshot }),
-                      ...(recoveredHandoffs === undefined
-                        ? {}
-                        : { restoredHandoffs: recoveredHandoffs }),
                       lostToolCalls,
                       completedAt,
-                      terminal: {
-                        ...makeFailedTerminalEvent(
-                          makeProviderFailure({
-                            cause: squashed,
-                            message:
-                              knownProviderFailureMessage(squashed) ??
-                              userFacingDatabaseErrorMessage(squashed),
-                            class: "unknown",
-                          }),
-                          latestItemOrdinal + 1,
-                        ),
-                        ...(droppedPrompt ? { promptDropped: true as const } : {}),
-                      },
                       failureItemPersisted: false,
                       refreshAfterTurn,
+                    };
+                    if (!continueAfterDatabaseError) {
+                      return yield* writeFinalRunEvents({
+                        ...base,
+                        ...(recoveredHandoffs === undefined
+                          ? {}
+                          : { restoredHandoffs: recoveredHandoffs }),
+                        terminal: {
+                          ...makeFailedTerminalEvent(
+                            makeProviderFailure({
+                              cause: squashed,
+                              message:
+                                knownProviderFailureMessage(squashed) ??
+                                userFacingDatabaseErrorMessage(squashed),
+                              class: "unknown",
+                            }),
+                            latestItemOrdinal + 1,
+                          ),
+                          ...(droppedPrompt ? { promptDropped: true as const } : {}),
+                        },
+                      });
+                    }
+                    const continueAfterRestart = yield* serverSettings.getSettings.pipe(
+                      Effect.map(
+                        (settings) =>
+                          resolveProjectSettings(settings, input.appThread.projectId).settings
+                            .continueThreadsAfterServerUpdate,
+                      ),
+                      Effect.catchIf(
+                        (settingsError) => !isRecoverableDatabaseError(settingsError),
+                        () => Effect.succeed(false),
+                      ),
+                    );
+                    let processLossCount = 1;
+                    if (
+                      continueAfterRestart &&
+                      input.run.restartContinuationOfRunId !== undefined &&
+                      Option.isSome(effectOutbox)
+                    ) {
+                      const previous = yield* effectOutbox.value.get(
+                        `effect:restart-continuation:${input.run.restartContinuationOfRunId}`,
+                      );
+                      if (
+                        Option.isSome(previous) &&
+                        previous.value.request.type === "provider-runtime.continue"
+                      ) {
+                        processLossCount += previous.value.request.processLossCount ?? 0;
+                      }
+                    }
+                    return yield* writeFinalRunEvents({
+                      ...base,
+                      terminal: {
+                        type: "turn.terminal",
+                        driver: input.providerThread.driver,
+                        providerThreadId: input.providerThread.id,
+                        providerTurnId: effectiveRootProviderTurnId ?? failedProviderTurnId,
+                        runOrdinal: input.run.ordinal,
+                        status: "cancelled",
+                        failure: null,
+                        threadDisposition: "reusable",
+                      },
+                      notice: {
+                        title: "Database error interrupted turn",
+                        message:
+                          userFacingDatabaseErrorMessage(squashed) ??
+                          "Cancelled because the server could not read or write its database.",
+                        ordinal: latestItemOrdinal + 1,
+                      },
+                      effects: continueAfterRestart
+                        ? [
+                            {
+                              id: `effect:restart-continuation:${input.run.id}`,
+                              commandId: CommandId.make(
+                                `command:database-error-continuation:${input.run.id}`,
+                              ),
+                              threadId: input.run.threadId,
+                              request: {
+                                type: "provider-runtime.continue",
+                                sourceRunId: input.run.id,
+                                processLossCount,
+                                cause: "database_error",
+                              },
+                            },
+                          ]
+                        : [],
                     });
+                  });
                   yield* writeFailedRun(abandonedProviderTurn).pipe(
                     // A unique violation repeats on every retry, and the turn snapshot is the one
                     // row keyed by provider data: settle without it, and stop if that still collides.

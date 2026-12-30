@@ -1,4 +1,11 @@
 import { assert, describe, it } from "@effect/vitest";
+import type * as Duration from "effect/Duration";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as SqlError from "effect/sql/SqlError";
+
+import * as SqlitePersistence from "../src/persistence/Sqlite.ts";
 import { Provider, Story, Thread } from "../testkit/story/Story.ts";
 
 describe("Spec: Server Restart Continuation & Recovery", () => {
@@ -329,6 +336,369 @@ describe("Regressions: Restart Continuation", () => {
         Story.advance("1 second"),
         Story.reconcile("startup"),
         Story.runs(t1, ["cancelled", "cancelled", "completed"]),
+      );
+    },
+  );
+});
+
+describe("Regressions: Database Error Recovery (#608)", () => {
+  const makeSqlError = (errcode: number, message = "disk I/O error") =>
+    new SqlError.SqlError({
+      reason: SqlError.classifySqliteError(Object.assign(new Error(message), { errcode })),
+    });
+
+  const makeFaultyDb = () => {
+    let remaining = 0;
+    let errcode = 10;
+    let delayedFail: { readonly delay: Duration.Input; readonly errcode: number } | null = null;
+    let readFault: {
+      readonly pattern: RegExp;
+      remaining: number;
+      readonly errcode: number;
+    } | null = null;
+    const arm = (count: number, code = 10) => {
+      remaining = count;
+      errcode = code;
+    };
+    const armDelayedFailure = (delay: Duration.Input, code = 10) => {
+      delayedFail = { delay, errcode: code };
+    };
+    const armReadFailure = (pattern: RegExp, count: number, code = 10) => {
+      readFault = { pattern, remaining: count, errcode: code };
+    };
+    const databaseLayer = Layer.effect(
+      SqlClient.SqlClient,
+      Effect.gen(function* () {
+        const base = yield* SqlClient.SqlClient;
+        const wrappedTag = (...args: Parameters<SqlClient.SqlClient>) => {
+          const first = args[0];
+          const queryText = Array.isArray(first) ? first.join(" ") : "";
+          if (readFault !== null && readFault.remaining > 0 && readFault.pattern.test(queryText)) {
+            readFault.remaining -= 1;
+            const code = readFault.errcode;
+            const failed = Effect.fail(
+              makeSqlError(code),
+            ) as unknown as ReturnType<SqlClient.SqlClient>;
+            return failed;
+          }
+          return base(...args);
+        };
+        return Object.assign(wrappedTag, base, {
+          withTransaction: <R, E, A>(effect: Effect.Effect<A, E, R>) =>
+            Effect.suspend(() => {
+              if (delayedFail !== null) {
+                const current = delayedFail;
+                delayedFail = null;
+                return Effect.sleep(current.delay).pipe(
+                  Effect.andThen(Effect.fail(makeSqlError(current.errcode))),
+                );
+              }
+              if (remaining > 0) {
+                remaining -= 1;
+                return Effect.fail(makeSqlError(errcode));
+              }
+              return base.withTransaction(effect);
+            }),
+        });
+      }),
+    ).pipe(Layer.provide(SqlitePersistence.layerMemory));
+    return {
+      arm,
+      armDelayedFailure,
+      armReadFailure,
+      databaseLayer,
+    };
+  };
+
+  it.effect(
+    "[#608] continues a turn once after transient SQLITE_IOERR without a server restart and survives retries",
+    () => {
+      const db = makeFaultyDb();
+      const story = Story.make({
+        name: "ioerr-no-restart",
+        continueThreadsAfterServerUpdate: true,
+        databaseLayer: db.databaseLayer,
+      });
+      const t1 = Thread.ref("ioerr-auto");
+      return story(
+        Story.runningTurn(t1, "build release"),
+        // Fail both the streaming write and the first terminalization attempt, then recover.
+        Story.projection(t1, () => db.arm(2, 10)),
+        Story.emit(
+          Provider.noWait(
+            Provider.assistantSnapshot(t1, { id: "chunk-1", text: "working...", streaming: false }),
+          ),
+        ),
+        Story.call(Provider.interruptTurn, { threadId: t1, requestRuntimeRestart: true }),
+        Story.succeed(Provider.interruptTurn),
+        Story.advance("1 second"),
+        Story.turnStarts(t1, /server error[\s\S]*Continue where you left off/),
+        Story.emit(Provider.turnCompleted(t1)),
+        Story.runs(t1, ["cancelled", "completed"]),
+        // A later restart must never replay the completed turn.
+        Story.reconcile("startup"),
+        Story.runs(t1, ["cancelled", "completed"]),
+        Story.projection(t1, (p) => {
+          const notice = p.turnItems.find(
+            (item) => item.type === "system_notice" && item.runId === p.runs[0]?.id,
+          );
+          assert.isDefined(notice);
+          if (notice.type === "system_notice") {
+            assert.include(notice.message, "SQLITE_IOERR");
+          }
+        }),
+      );
+    },
+  );
+
+  it.effect(
+    "[#608] respects continueThreadsAfterServerUpdate=false and notifies delegated parent",
+    () => {
+      const db = makeFaultyDb();
+      const story = Story.make({
+        name: "ioerr-disabled",
+        continueThreadsAfterServerUpdate: false,
+        databaseLayer: db.databaseLayer,
+      });
+      const parent = Thread.ref("ioerr-disabled-parent");
+      const child = Thread.ref("ioerr-disabled-child");
+      return story(
+        Story.runningTurn(parent, "delegate build"),
+        Story.when(Thread.delegate(parent, "build app", { as: child, completionWake: "always" })),
+        Story.turnStarts(child, /build app/),
+        Story.emit(Provider.turnCompleted(parent)),
+
+        Story.projection(child, () => db.arm(1, 10)),
+        Story.emit(
+          Provider.noWait(
+            Provider.assistantSnapshot(child, { id: "child-1", text: "step 1", streaming: false }),
+          ),
+        ),
+        Story.call(Provider.interruptTurn, { threadId: child, requestRuntimeRestart: true }),
+        Story.succeed(Provider.interruptTurn),
+        // Continuation is disabled, so the child stays cancelled and wakes its parent.
+        Story.turnStarts(parent),
+        Story.emit(Provider.turnCompleted(parent)),
+        Story.runs(child, ["cancelled"]),
+      );
+    },
+  );
+
+  it.effect(
+    "[#608] fails the turn and notifies the parent when stopping the old agent fails after SQLITE_IOERR",
+    () => {
+      const db = makeFaultyDb();
+      const story = Story.make({
+        name: "ioerr-stop-failed",
+        continueThreadsAfterServerUpdate: true,
+        databaseLayer: db.databaseLayer,
+      });
+      const parent = Thread.ref("ioerr-stop-failed-parent");
+      const child = Thread.ref("ioerr-stop-failed-child");
+      return story(
+        Story.runningTurn(parent, "delegate deploy"),
+        Story.when(Thread.delegate(parent, "run deploy", { as: child, completionWake: "always" })),
+        Story.turnStarts(child, /run deploy/),
+        Story.emit(Provider.turnCompleted(parent)),
+
+        Story.projection(child, () => db.arm(1, 10)),
+        Story.emit(
+          Provider.noWait(
+            Provider.assistantSnapshot(child, { id: "dep-1", text: "deploying", streaming: false }),
+          ),
+        ),
+        // Old agent did not confirm stop -> never start a second turn; fail and notify parent.
+        Story.call(Provider.interruptTurn, { threadId: child, requestRuntimeRestart: true }),
+        Story.fail(Provider.interruptTurn, Provider.interruptError("deploy still running")),
+        Story.turnStarts(parent),
+        Story.emit(Provider.turnCompleted(parent)),
+        Story.runs(child, ["failed"]),
+        Story.reconcile("startup"),
+        Story.runs(child, ["failed"]),
+      );
+    },
+  );
+
+  it.effect(
+    "[#608] never restarts a turn whose provider terminal already arrived before SQLITE_IOERR",
+    () => {
+      const db = makeFaultyDb();
+      const story = Story.make({
+        name: "ioerr-after-terminal",
+        continueThreadsAfterServerUpdate: true,
+        databaseLayer: db.databaseLayer,
+      });
+      const t1 = Thread.ref("ioerr-finished");
+      return story(
+        Story.runningTurn(t1, "run deploy"),
+        Story.projection(t1, () => db.arm(1, 10)),
+        Story.emit(Provider.noWait(Provider.turnCompleted(t1))),
+        Story.runs(t1, ["failed"]),
+        Story.reconcile("startup"),
+        Story.runs(t1, ["failed"]),
+      );
+    },
+  );
+
+  it.effect(
+    "[#608] never restarts a turn when completion arrives behind a blocked snapshot that fails with SQLITE_IOERR",
+    () => {
+      const db = makeFaultyDb();
+      const story = Story.make({
+        name: "ioerr-buffered-terminal",
+        continueThreadsAfterServerUpdate: true,
+        databaseLayer: db.databaseLayer,
+      });
+      const t1 = Thread.ref("ioerr-buffered-terminal");
+      return story(
+        Story.runningTurn(t1, "deploy service"),
+        Story.projection(t1, () => db.armDelayedFailure("100 millis", 10)),
+        Story.emit(
+          Provider.noWait(
+            Provider.assistantSnapshot(t1, { id: "blk-1", text: "deploying...", streaming: false }),
+          ),
+        ),
+        // Provider completes while the earlier snapshot is still blocked on SQLite.
+        Story.emit(Provider.noWait(Provider.turnCompleted(t1))),
+        Story.advance("100 millis"),
+        Story.runs(t1, ["failed"]),
+        Story.reconcile("startup"),
+        Story.runs(t1, ["failed"]),
+      );
+    },
+  );
+
+  it.effect("[#608] does not continue non-recoverable SQLITE_CORRUPT failures", () => {
+    const db = makeFaultyDb();
+    const story = Story.make({
+      name: "ioerr-corrupt",
+      continueThreadsAfterServerUpdate: true,
+      databaseLayer: db.databaseLayer,
+    });
+    const t1 = Thread.ref("corrupt-db");
+    return story(
+      Story.runningTurn(t1, "write state"),
+      Story.projection(t1, () => db.arm(1, 11)),
+      Story.emit(
+        Provider.noWait(
+          Provider.assistantSnapshot(t1, { id: "corrupt-1", text: "data", streaming: false }),
+        ),
+      ),
+      Story.call(Provider.interruptTurn, { threadId: t1, requestRuntimeRestart: true }),
+      Story.succeed(Provider.interruptTurn),
+      Story.runs(t1, ["failed"]),
+      Story.reconcile("startup"),
+      Story.runs(t1, ["failed"]),
+    );
+  });
+
+  it.effect("[#608] preserves normal user Stop behavior and never continues a stopped turn", () => {
+    const db = makeFaultyDb();
+    const story = Story.make({
+      name: "ioerr-normal-stop",
+      continueThreadsAfterServerUpdate: true,
+      databaseLayer: db.databaseLayer,
+    });
+    const t1 = Thread.ref("ioerr-normal-stop");
+    return story(
+      Story.runningTurn(t1, "long task"),
+      Story.when(Thread.steer(t1, "user steer before stop")),
+      Story.call(Provider.steerTurn, { threadId: t1, text: "user steer before stop" }),
+      Story.succeed(Provider.steerTurn),
+      Story.emit(Provider.steerUpdated(t1, { status: "pending" })),
+
+      Story.when(Thread.stop(t1)),
+      Story.call(Provider.interruptTurn, { threadId: t1 }),
+      Story.succeed(Provider.interruptTurn),
+      Story.emit(Provider.turnCompleted(t1)),
+      Story.runs(t1, ["interrupted"]),
+      Story.projection(t1, (p) => {
+        assert.isTrue(
+          p.turnItems.some(
+            (item) =>
+              item.type === "system_notice" && item.title === "Steer delivery not confirmed",
+          ),
+        );
+      }),
+    );
+  });
+
+  it.effect(
+    "[#608] retries continuation dispatch instead of rejecting it permanently after a transient planning read error",
+    () => {
+      const db = makeFaultyDb();
+      const story = Story.make({
+        name: "ioerr-continuation-plan-retry",
+        continueThreadsAfterServerUpdate: true,
+        databaseLayer: db.databaseLayer,
+      });
+      const t1 = Thread.ref("ioerr-plan-retry");
+      return story(
+        Story.runningTurn(t1, "build release"),
+        Story.projection(t1, () => db.arm(1, 10)),
+        Story.emit(
+          Provider.noWait(
+            Provider.assistantSnapshot(t1, { id: "pr-1", text: "working", streaming: false }),
+          ),
+        ),
+        Story.call(Provider.interruptTurn, { threadId: t1, requestRuntimeRestart: true }),
+        // Fail one projection read while continuation dispatch plans, before the next write succeeds.
+        Story.projection(t1, () => db.armReadFailure(/orchestration_v2_projection_runs/, 1, 10)),
+        Story.succeed(Provider.interruptTurn),
+        Story.advance("1 second"),
+        Story.turnStarts(t1, /Continue where you left off/),
+        Story.emit(Provider.turnCompleted(t1)),
+        Story.runs(t1, ["cancelled", "completed"]),
+      );
+    },
+  );
+
+  it.effect(
+    "[#608] caps repeated database-error continuations at 3 and notifies the parent when stopped",
+    () => {
+      const db = makeFaultyDb();
+      const story = Story.make({
+        name: "ioerr-cap",
+        continueThreadsAfterServerUpdate: true,
+        databaseLayer: db.databaseLayer,
+      });
+      const parent = Thread.ref("ioerr-cap-parent");
+      const child = Thread.ref("ioerr-cap-child");
+      const triggerIoErr = (id: string) => [
+        Story.projection(child, () => db.arm(1, 10)),
+        Story.emit(
+          Provider.noWait(
+            Provider.assistantSnapshot(child, { id, text: "working", streaming: false }),
+          ),
+        ),
+        Story.call(Provider.interruptTurn, { threadId: child, requestRuntimeRestart: true }),
+        Story.succeed(Provider.interruptTurn),
+      ];
+      return story(
+        Story.runningTurn(parent, "delegate worker"),
+        Story.when(Thread.delegate(parent, "flaky work", { as: child, completionWake: "always" })),
+        Story.turnStarts(child, /flaky work/),
+        Story.emit(Provider.turnCompleted(parent)),
+
+        // Three continuations run across 8-minute gaps; the 4th hits the process-loss cap.
+        Story.advance("8 minutes"),
+        ...triggerIoErr("cap-1"),
+        Story.turnStarts(child, /Continue where you left off/),
+
+        Story.advance("8 minutes"),
+        ...triggerIoErr("cap-2"),
+        Story.turnStarts(child, /Continue where you left off/),
+
+        Story.advance("8 minutes"),
+        ...triggerIoErr("cap-3"),
+        Story.turnStarts(child, /Continue where you left off/),
+
+        Story.advance("8 minutes"),
+        ...triggerIoErr("cap-4"),
+        // Cap reached -> child stops and wakes its parent instead of looping forever.
+        Story.turnStarts(parent),
+        Story.emit(Provider.turnCompleted(parent)),
+        Story.runs(child, ["cancelled", "cancelled", "cancelled", "cancelled"]),
       );
     },
   );

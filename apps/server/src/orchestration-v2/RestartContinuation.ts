@@ -21,6 +21,7 @@ import type {
 import * as ServerSettings from "../serverSettings.ts";
 import { isNativeMaintenanceCommand } from "./CommandPolicy.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
+import { isRecoverableDatabaseError } from "./UserFacingErrors.ts";
 import {
   type BackgroundWorkLossCause,
   awaitingProviderThreadId,
@@ -34,6 +35,7 @@ import {
   neverStarted,
   restartCancelledBackgroundWorkNote,
   restartContinuationNote,
+  SERVER_FAILURE_INTERRUPT_NOTE,
 } from "./RestartBackgroundNote.ts";
 
 const CONTINUE_PROMPT =
@@ -256,7 +258,12 @@ export const continueRestartedRun = Effect.fn("RestartContinuation.continueResta
     const skip = (reason: string) =>
       Effect.logInfo("orchestration-v2.restart-continuation.skipped", { ...ids, reason });
     const settings = yield* ServerSettings.ServerSettingsService;
-    const enabled = yield* settings.getSettings.pipe(Effect.orElseSucceed(() => null));
+    const enabled = yield* settings.getSettings.pipe(
+      Effect.catchIf(
+        (error) => !isRecoverableDatabaseError(error),
+        () => Effect.succeed(null),
+      ),
+    );
     if (!enabled) return yield* skip("settings-unavailable");
     const threads = yield* ThreadManagementService.ThreadManagementService;
     const messageId = MessageId.make(`message:restart-continuation:${input.sourceRunId}`);
@@ -337,13 +344,17 @@ export const continueRestartedRun = Effect.fn("RestartContinuation.continueResta
     const noteText =
       note.work.length === 0
         ? undefined
-        : restartCancelledBackgroundWorkNote(note.work, input.cause);
+        : restartCancelledBackgroundWorkNote(note.work, input.cause ?? "server_restart");
+    const continuePrompt =
+      input.cause === "database_error"
+        ? `${SERVER_FAILURE_INTERRUPT_NOTE}\n\n${CONTINUE_PROMPT}`
+        : CONTINUE_PROMPT;
     const text =
       noteText === undefined
-        ? CONTINUE_PROMPT
+        ? continuePrompt
         : note.settled
           ? noteText
-          : `${noteText}\n\n${CONTINUE_PROMPT}`;
+          : `${noteText}\n\n${continuePrompt}`;
     yield* threads
       .dispatch({
         type: "message.dispatch",
@@ -357,9 +368,11 @@ export const continueRestartedRun = Effect.fn("RestartContinuation.continueResta
           summary:
             input.cause === "provider_exit"
               ? "The agent runtime exited and stopped background work"
-              : note.settled
-                ? "Deva Code restarted and stopped background work"
-                : "Deva Code restarted and resumed this turn",
+              : input.cause === "database_error"
+                ? "Deva Code resumed this turn after a database error"
+                : note.settled
+                  ? "Deva Code restarted and stopped background work"
+                  : "Deva Code restarted and resumed this turn",
           detail: text,
         },
         attachments: [],
