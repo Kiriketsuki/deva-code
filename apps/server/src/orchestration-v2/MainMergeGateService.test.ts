@@ -768,7 +768,7 @@ describe("Autonomous merge rules", () => {
     missing: [],
   };
   const allow = { passing: merge, failed: merge, running: merge, missing: merge };
-  const checkOnly = { passing: merge, failed: ask, running: wait, missing: ask };
+  const checkOnly = { passing: merge, failed: wait, running: wait, missing: ask };
   const waitForBranch = { passing: wait, failed: wait, running: wait, missing: wait };
   const askForDraft = { passing: ask, failed: ask, running: ask, missing: ask };
   const states = [
@@ -823,13 +823,13 @@ describe("not-ready classification", () => {
   const red = { ...success, conclusion: "failure", startedAt: "2026-12-19T09:00:00Z" };
   const cases = [
     { name: "a pending first run", checks: [pendingRun], notReady: true },
-    { name: "a red first run and a pending rerun", checks: [red, pendingRun], notReady: false },
+    { name: "a red first run and a pending rerun", checks: [red, pendingRun], notReady: true },
     {
       name: "a green first run and a pending rerun",
       checks: [success, pendingRun],
       notReady: true,
     },
-    { name: "a red run", checks: [{ ...success, conclusion: "failure" }], notReady: false },
+    { name: "a red run", checks: [{ ...success, conclusion: "failure" }], notReady: true },
   ];
   it.effect.each(cases)("classes $name for a Standard Owner", ({ checks, notReady }) => {
     const value = setup(({ forge }) => {
@@ -858,4 +858,171 @@ describe("not-ready classification", () => {
       }),
     );
   });
+
+  it.effect("a failed check combined with a rule needing a person stays a policy failure", () => {
+    const value = setup(({ forge }) => {
+      forge.checks = [{ ...success, conclusion: "failure" }];
+    });
+    return run(
+      value,
+      Effect.gen(function* () {
+        for (const patch of [
+          { maxChangedLines: 10 },
+          { maxAutoMergesPerDay: 0 },
+          { protectedPaths: ["src/**"] },
+        ]) {
+          const result = yield* evaluate(value, {
+            grant: resolveMainMergeGrant({ preset: "autonomous", ...patch }, STAMP),
+          });
+          assert.isFalse(result.passed);
+          assert.deepStrictEqual(result.notReadyReasons, []);
+          assert.isTrue(result.causes.some((cause) => cause.code === "check_failed"));
+          assert.isAtLeast(result.reasons.length, 2);
+        }
+        const humanOnly = yield* evaluate(value, { grant: grantOf("human_only") });
+        assert.isFalse(humanOnly.passed);
+        assert.deepStrictEqual(humanOnly.notReadyReasons, []);
+      }),
+    );
+  });
+
+  it.effect("a blocked PR never hides line limit, daily limit, or open review threads", () => {
+    const value = setup(({ forge }) => {
+      forge.pr = {
+        ...forge.pr,
+        mergeableState: "blocked",
+        additions: 20,
+        deletions: 4,
+        openReviewThreads: 1,
+      };
+      forge.checks = [{ ...success, conclusion: "failure" }];
+    });
+    return run(
+      value,
+      Effect.gen(function* () {
+        const lineLimit = yield* evaluate(value, {
+          grant: resolveMainMergeGrant({ preset: "autonomous", maxChangedLines: 10 }, STAMP),
+        });
+        assert.isFalse(lineLimit.passed);
+        assert.deepStrictEqual(lineLimit.notReadyReasons, []);
+        assert.isTrue(lineLimit.causes.some((cause) => cause.code === "check_failed"));
+        assert.isTrue(lineLimit.causes.some((cause) => cause.code === "line_limit_exceeded"));
+
+        const dailyLimit = yield* evaluate(value, {
+          grant: resolveMainMergeGrant({ preset: "autonomous", maxAutoMergesPerDay: 0 }, STAMP),
+        });
+        assert.isFalse(dailyLimit.passed);
+        assert.deepStrictEqual(dailyLimit.notReadyReasons, []);
+        assert.isTrue(dailyLimit.causes.some((cause) => cause.code === "check_failed"));
+        assert.isTrue(
+          dailyLimit.causes.some((cause) => cause.code === "daily_merge_limit_reached"),
+        );
+
+        const threads = yield* evaluate(value, { grant: grantOf("standard") });
+        assert.isFalse(threads.passed);
+        assert.deepStrictEqual(threads.notReadyReasons, []);
+        assert.isTrue(threads.causes.some((cause) => cause.code === "open_review_threads"));
+      }),
+    );
+  });
+
+  it.effect(
+    "Standard and Strict check-policy failures beat failed checks regardless of required-check order",
+    () => {
+      const value = setup(({ forge }) => {
+        forge.checks = [{ ...success, name: "ci", conclusion: "failure" }];
+      });
+      return run(
+        value,
+        Effect.gen(function* () {
+          for (const requiredCheckNames of [
+            ["ci", "other"],
+            ["other", "ci"],
+          ]) {
+            value.forge.protection.main = { ...value.forge.protection.main!, requiredCheckNames };
+            value.forge.checks = [{ ...success, name: "ci", conclusion: "failure" }];
+            const missing = yield* evaluate(value, { grant: grantOf("standard") });
+            assert.isFalse(missing.passed);
+            assert.deepStrictEqual(missing.notReadyReasons, []);
+            assert.strictEqual(missing.causes[0]?.code, "required_check_missing");
+            assert.include(missing.reasons[0] ?? "", 'check "ci"');
+
+            value.forge.checks = [
+              { ...success, name: "ci", conclusion: "failure" },
+              { ...success, name: "other", appId: 999 },
+            ];
+            const spoofed = yield* evaluate(value, { grant: grantOf("strict") });
+            assert.isFalse(spoofed.passed);
+            assert.deepStrictEqual(spoofed.notReadyReasons, []);
+            assert.strictEqual(spoofed.causes[0]?.code, "check_untrusted_source");
+            assert.include(spoofed.reasons[0] ?? "", 'check "ci"');
+          }
+        }),
+      );
+    },
+  );
+
+  it.effect(
+    "Standard and Strict treat unstable consistently: failed check is not ready, green checks stay refused",
+    () => {
+      const value = setup(({ forge }) => {
+        forge.pr = { ...forge.pr, mergeableState: "unstable" };
+        forge.checks = [{ ...success, conclusion: "failure" }];
+      });
+      return run(
+        value,
+        Effect.gen(function* () {
+          for (const preset of ["standard", "strict"] as const) {
+            value.forge.checks = [{ ...success, conclusion: "failure" }];
+            const failedResult = yield* evaluate(value, { grant: grantOf(preset) });
+            assert.isFalse(failedResult.passed);
+            assert.isAbove(failedResult.notReadyReasons.length, 0);
+            assert.strictEqual(failedResult.causes[0]?.code, "check_first_run_failed");
+
+            value.forge.checks = [success];
+            const disagreeResult = yield* evaluate(value, { grant: grantOf(preset) });
+            assert.isFalse(disagreeResult.passed);
+            assert.deepStrictEqual(disagreeResult.notReadyReasons, []);
+            assert.strictEqual(disagreeResult.causes[0]?.code, "pr_not_mergeable");
+          }
+        }),
+      );
+    },
+  );
+
+  it.effect(
+    "a failed check preserves a stored NO GO review refusal and does not bypass missing review approval",
+    () => {
+      const value = setup(({ reviewer }) => {
+        reviewer.payload = () => ({
+          verdict: "NO GO",
+          headSha: HEAD_SHA,
+          testQualityOk: true,
+          findings: ["Needs fixes."],
+        });
+      });
+      return run(
+        value,
+        Effect.gen(function* () {
+          const grant = resolveMainMergeGrant(
+            { preset: "autonomous", requireReviewApproval: true },
+            STAMP,
+          );
+          // First run with passing checks records the NO GO verdict in SQLite.
+          const first = yield* evaluate(value, { grant });
+          assert.isFalse(first.passed);
+          assert.deepStrictEqual(first.notReadyReasons, []);
+          assert.isTrue(first.causes.some((cause) => cause.code === "review_rejected"));
+
+          // Now CI fails on the same commit: stored NO GO must stay visible and force a policy refusal.
+          value.forge.checks = [{ ...success, conclusion: "failure" }];
+          const second = yield* evaluate(value, { grant });
+          assert.isFalse(second.passed);
+          assert.deepStrictEqual(second.notReadyReasons, []);
+          assert.isTrue(second.causes.some((cause) => cause.code === "check_failed"));
+          assert.isTrue(second.causes.some((cause) => cause.code === "review_commit_locked"));
+        }),
+      );
+    },
+  );
 });

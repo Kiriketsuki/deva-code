@@ -17,9 +17,9 @@ import type {
 import { type MergeBlockCauseArgs, renderMergeBlockCause } from "./mergeBlockCauses.ts";
 
 /**
- * A gate result with its failure class. A failure marked `notReady` waits on GitHub state that no
- * human approval can repair, so the server opens no approval for it. Every other failure is a
- * policy failure that a person can waive.
+ * A gate result with its failure class. A failure marked `notReady` blocks the merge without
+ * opening a human approval card by default, such as GitHub state that still settles or a failed
+ * check the thread can repair. Every other failure is a policy failure that a person can waive.
  */
 export interface GateInvariantResult extends MainMergeInvariantResult {
   readonly notReady?: true;
@@ -176,15 +176,19 @@ export function evaluateCurrentChecks(
   const invariant = "first_run_green_checks";
   const { runs, statuses } = currentChecks(checks);
   if (!runs.length) return fail(invariant, "checks_missing");
-  for (const name of required)
-    if (!runs.some((run) => run.name === name))
-      return fail(invariant, "required_check_missing", { name });
   const current = [...runs, ...statuses];
   const isPending = (check: GovernanceCheck) =>
     check.status !== "completed" || check.conclusion === "pending";
-  // A finished red check is a policy failure, so it wins over a check that still runs.
+  // A finished red check wins over a check that still runs, so the thread learns the failing check at once.
   const failed = current.find((check) => !isPending(check) && !passesCheck(check));
-  if (failed) return fail(invariant, "check_failed", { name: failed.name });
+  const missingName = required.find((name) => !runs.some((run) => run.name === name));
+  if (missingName !== undefined) {
+    const missing = fail(invariant, "required_check_missing", { name: missingName });
+    if (failed === undefined) return missing;
+    const failedRendered = renderMergeBlockCause("check_failed", { name: failed.name });
+    return { ...missing, reason: `${missing.reason} ${failedRendered.message}` };
+  }
+  if (failed) return notReady(invariant, "check_failed", { name: failed.name });
   const pending = current.find(isPending);
   if (pending) return notReady(invariant, "check_pending", { name: pending.name });
   return pass(invariant, `All ${runs.length} checks passed.`);
@@ -204,6 +208,11 @@ export function evaluateFirstRunGreenChecks(input: {
     return fail(invariant, "no_required_checks");
   }
   const allowed = new Set(input.allowedAppIds);
+  let policyFailure: GateInvariantResult | null = null;
+  let failedCheck: {
+    readonly code: "check_first_run_failed" | "check_run_failed";
+    readonly name: string;
+  } | null = null;
   let pendingName: string | null = null;
   for (const name of input.requiredCheckNames) {
     const named = input.checks.filter((check) => check.name === name);
@@ -212,19 +221,33 @@ export function evaluateFirstRunGreenChecks(input: {
         check.kind === "commit_status" || check.appId === null || !allowed.has(check.appId),
     );
     if (spoofed.length > 0) {
-      return fail(invariant, "check_untrusted_source", { name });
+      policyFailure ??= fail(invariant, "check_untrusted_source", { name });
+      continue;
     }
     const runs = named.toSorted((a, b) => (a.startedAt ?? "").localeCompare(b.startedAt ?? ""));
-    if (runs.length === 0) return fail(invariant, "required_check_missing", { name });
+    if (runs.length === 0) {
+      policyFailure ??= fail(invariant, "required_check_missing", { name });
+      continue;
+    }
     const done = (run: GovernanceCheck) => run.status === "completed";
     if (done(runs[0]!) && runs[0]!.conclusion !== "success") {
-      return fail(invariant, "check_first_run_failed", { name });
+      failedCheck ??= { code: "check_first_run_failed", name };
+      continue;
     }
     if (runs.some((run) => done(run) && run.conclusion !== "success")) {
-      return fail(invariant, "check_run_failed", { name });
+      failedCheck ??= { code: "check_run_failed", name };
+      continue;
     }
     // A run that still goes cannot hide a red run, because every finished run passed above.
     if (pendingName === null && !runs.every(done)) pendingName = name;
+  }
+  if (policyFailure !== null) {
+    if (failedCheck === null) return policyFailure;
+    const failedRendered = renderMergeBlockCause(failedCheck.code, { name: failedCheck.name });
+    return { ...policyFailure, reason: `${policyFailure.reason} ${failedRendered.message}` };
+  }
+  if (failedCheck !== null) {
+    return notReady(invariant, failedCheck.code, { name: failedCheck.name });
   }
   if (pendingName !== null) {
     return notReady(invariant, "check_pending", { name: pendingName });
@@ -341,6 +364,7 @@ export function evaluateHygiene(input: {
   readonly maxChangedLines: number | null;
   readonly autonomous?: boolean;
   readonly requireCleanMergeable?: boolean;
+  readonly deferUnstableToChecks?: boolean;
   readonly mergesToday: number;
   readonly maxAutoMergesPerDay: number | null;
 }): GateInvariantResult {
@@ -348,14 +372,15 @@ export function evaluateHygiene(input: {
   const changedLines = input.pr.additions + input.pr.deletions;
   if (input.pr.state === "merged") return fail(invariant, "pr_already_merged");
   if (input.pr.state !== "open") return fail(invariant, "pr_closed");
+  let readinessFailure: GateInvariantResult | null = null;
+  let mergeablePolicyFailure: GateInvariantResult | null = null;
   if (!input.autonomous || input.requireCleanMergeable) {
     const state = input.pr.mergeableState;
     if (input.pr.isDraft || state === "draft") return fail(invariant, "pr_draft");
-    // GitHub uses unstable for failed and running checks. The Autonomous CI rule decides both.
-    if (
-      state !== "clean" &&
-      !(input.autonomous && (state === "has_hooks" || state === "unstable"))
-    ) {
+    // GitHub uses unstable for failed and running checks. The checks rule decides both.
+    const deferUnstable =
+      state === "unstable" && (input.deferUnstableToChecks ?? input.autonomous === true);
+    if (state !== "clean" && !(input.autonomous && state === "has_hooks") && !deferUnstable) {
       switch (state) {
         case "unknown":
           return notReady(invariant, "pr_mergeability_unknown");
@@ -364,9 +389,11 @@ export function evaluateHygiene(input: {
         case "dirty":
           return notReady(invariant, "pr_has_conflicts");
         case "blocked":
-          return notReady(invariant, "pr_blocked_by_github");
+          readinessFailure = notReady(invariant, "pr_blocked_by_github");
+          break;
         default:
-          return fail(invariant, "pr_not_mergeable", { state });
+          mergeablePolicyFailure = fail(invariant, "pr_not_mergeable", { state });
+          break;
       }
     }
   }
@@ -382,6 +409,8 @@ export function evaluateHygiene(input: {
   if (input.maxAutoMergesPerDay !== null && input.mergesToday >= input.maxAutoMergesPerDay) {
     return fail(invariant, "daily_merge_limit_reached", { max: input.maxAutoMergesPerDay });
   }
+  if (mergeablePolicyFailure !== null) return mergeablePolicyFailure;
+  if (readinessFailure !== null) return readinessFailure;
   return pass(invariant, "The pull request meets the selected merge limits.");
 }
 

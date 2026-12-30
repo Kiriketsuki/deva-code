@@ -372,11 +372,12 @@ const GovernanceMergeAuthorizeTool = Tool.make("deva_governance_merge_authorize"
 const GovernanceMergeExecuteTool = Tool.make("deva_governance_merge_execute", {
   ...governanceTool,
   description:
-    "Merge a pull request pinned to `headSha` when Merge rules allow it. Pass `approvalId` once Stakeholder Owners approve. If the user must decide, Deva Code adds the Needs You card. Add no card yourself.",
+    "Merge a PR pinned to `headSha` under Merge rules. Pass `approvalId` once Stakeholder Owners approve. Pass `requestApprovalReason` only when checks cannot run at all (for example no CI minutes), never for a fixable failure. Deva Code opens Needs You cards itself. Add none.",
   parameters: Schema.Struct({
     prUrl: TrimmedNonEmptyString,
     headSha: TrimmedNonEmptyString,
     approvalId: Schema.optional(TrimmedNonEmptyString),
+    requestApprovalReason: Schema.optional(TrimmedNonEmptyString),
   }),
   success: GovernanceMergeExecuteResult,
 })

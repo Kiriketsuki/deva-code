@@ -910,6 +910,9 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
           prUrl: input.prUrl,
           headSha: input.headSha,
           ...(input.approvalId === undefined ? {} : { approvalId: input.approvalId }),
+          ...(input.requestApprovalReason === undefined
+            ? {}
+            : { requestApprovalReason: input.requestApprovalReason }),
         })
         .pipe(Effect.mapError(governanceFailure));
     }),
