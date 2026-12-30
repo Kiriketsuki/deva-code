@@ -225,12 +225,12 @@ export function restartContinuationRun(
   const session = projection.providerSessions.find(
     (candidate) => candidate.id === providerThread.providerSessionId,
   );
-  // Adapters remain ready during turns; only stopped or failed sessions rule out liveness.
+  // Settled runs need a live session; a running turn can outlive a shared session's error record.
   if (
     session === undefined ||
     session.providerInstanceId !== run.providerInstanceId ||
     session.driver !== providerThread.driver ||
-    (!preparedContinuation && (session.status === "stopped" || session.status === "error"))
+    (settled && (session.status === "stopped" || session.status === "error"))
   )
     return;
   if (settled) return hasOpenAwaitedWork(projection, providerThread) ? run : undefined;

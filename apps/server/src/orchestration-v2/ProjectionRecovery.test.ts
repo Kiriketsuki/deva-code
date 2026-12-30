@@ -13,6 +13,7 @@ import {
   ProviderSessionId,
   ProviderThreadId,
   ProviderTurnId,
+  RunAttemptId,
   RunId,
   RuntimeRequestId,
   ThreadId,
@@ -1376,4 +1377,243 @@ it.effect("startup ends the provider turn of a native child root it cancels", ()
       "a root startup recovery cancelled left its provider turn running",
     );
   }).pipe(Effect.provide(layerRecoveryTest)),
+);
+
+it.effect.each(["error", "stopped"] as const)(
+  "continues running turns on a %s shared session while keeping settled turns gated on live sessions",
+  (sessionStatus) =>
+    Effect.gen(function* () {
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const recovery = yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService;
+      const sql = yield* SqlClient.SqlClient;
+      const now = yield* DateTime.now;
+      const providerSessionId = ProviderSessionId.make(`session:shared:${sessionStatus}`);
+      const runningThread = yield* createThread(`shared-${sessionStatus}-running`);
+      const settledThread = yield* createThread(`shared-${sessionStatus}-settled`);
+      const waitingThread = yield* createThread(`shared-${sessionStatus}-waiting`);
+      const failedThread = yield* createThread(`shared-${sessionStatus}-failed`);
+
+      for (const threadId of [runningThread, settledThread, waitingThread, failedThread]) {
+        yield* projections.apply({
+          id: EventId.make(`event:${threadId}:session`),
+          type: "provider-session.attached",
+          threadId,
+          driver,
+          providerInstanceId,
+          occurredAt: now,
+          payload: {
+            id: providerSessionId,
+            driver,
+            providerInstanceId,
+            status: sessionStatus,
+            cwd: "/workspace",
+            model: modelSelection.model,
+            capabilities: CodexProviderCapabilities,
+            createdAt: now,
+            updatedAt: now,
+            lastError:
+              sessionStatus === "error" ? "The provider process exited with code 1." : null,
+          },
+        });
+      }
+
+      const runningProviderThreadId = ProviderThreadId.make(`pt:${runningThread}`);
+      const runningAttemptId = RunAttemptId.make(`attempt:${runningThread}:1`);
+      const runningNodeId = NodeId.make(`node:${runningThread}:1`);
+      const runningRunId = yield* createRun(runningThread, "running", {
+        providerThreadId: runningProviderThreadId,
+        activeAttemptId: runningAttemptId,
+        rootNodeId: runningNodeId,
+      });
+      yield* projections.apply({
+        id: EventId.make(`event:${runningThread}:attempt`),
+        type: "run-attempt.created",
+        threadId: runningThread,
+        runId: runningRunId,
+        driver,
+        providerInstanceId,
+        occurredAt: now,
+        payload: {
+          id: runningAttemptId,
+          runId: runningRunId,
+          attemptOrdinal: 1,
+          providerInstanceId,
+          providerThreadId: runningProviderThreadId,
+          rootNodeId: runningNodeId,
+          providerTurnId: ProviderTurnId.make(`turn:${runningThread}:1`),
+          reason: "initial",
+          status: "running",
+          startedAt: now,
+          completedAt: null,
+        },
+      });
+      yield* projections.apply({
+        id: EventId.make(`event:${runningThread}:pt`),
+        type: "provider-thread.updated",
+        threadId: runningThread,
+        driver,
+        providerInstanceId,
+        occurredAt: now,
+        payload: {
+          id: runningProviderThreadId,
+          appThreadId: runningThread,
+          ownerNodeId: null,
+          driver,
+          providerInstanceId,
+          providerSessionId,
+          nativeThreadRef: { driver, nativeId: `native:${runningThread}`, strength: "strong" },
+          nativeConversationHeadRef: null,
+          status: "active",
+          firstRunOrdinal: 1,
+          lastRunOrdinal: 1,
+          handoffIds: [],
+          forkedFrom: null,
+          createdAt: now,
+          updatedAt: now,
+        },
+      });
+      yield* projections.apply({
+        id: EventId.make(`event:${runningThread}:turn`),
+        type: "provider-turn.updated",
+        threadId: runningThread,
+        runId: runningRunId,
+        driver,
+        providerInstanceId,
+        occurredAt: now,
+        payload: {
+          id: ProviderTurnId.make(`turn:${runningThread}:1`),
+          providerThreadId: runningProviderThreadId,
+          nodeId: NodeId.make(`node:${runningThread}:1`),
+          runAttemptId: runningAttemptId,
+          nativeTurnRef: null,
+          ordinal: 1,
+          status: "running",
+          startedAt: now,
+          completedAt: null,
+        },
+      });
+
+      const settledProviderThreadId = ProviderThreadId.make(`pt:${settledThread}`);
+      yield* createRun(settledThread, "completed", { providerThreadId: settledProviderThreadId });
+      yield* projections.apply({
+        id: EventId.make(`event:${settledThread}:pt`),
+        type: "provider-thread.updated",
+        threadId: settledThread,
+        driver,
+        providerInstanceId,
+        occurredAt: now,
+        payload: {
+          id: settledProviderThreadId,
+          appThreadId: settledThread,
+          ownerNodeId: null,
+          driver,
+          providerInstanceId,
+          providerSessionId,
+          nativeThreadRef: { driver, nativeId: `native:${settledThread}`, strength: "strong" },
+          nativeConversationHeadRef: null,
+          status: "idle",
+          firstRunOrdinal: 1,
+          lastRunOrdinal: 1,
+          handoffIds: [],
+          forkedFrom: null,
+          createdAt: now,
+          updatedAt: now,
+          pendingBackgroundTasks: [
+            { taskId: "bg-stale", description: "Stale awaited subagent", kind: "subagent" },
+          ],
+        },
+      });
+
+      const waitingProviderThreadId = ProviderThreadId.make(`pt:${waitingThread}`);
+      yield* createRun(waitingThread, "waiting", { providerThreadId: waitingProviderThreadId });
+      yield* projections.apply({
+        id: EventId.make(`event:${waitingThread}:pt`),
+        type: "provider-thread.updated",
+        threadId: waitingThread,
+        driver,
+        providerInstanceId,
+        occurredAt: now,
+        payload: {
+          id: waitingProviderThreadId,
+          appThreadId: waitingThread,
+          ownerNodeId: null,
+          driver,
+          providerInstanceId,
+          providerSessionId,
+          nativeThreadRef: { driver, nativeId: `native:${waitingThread}`, strength: "strong" },
+          nativeConversationHeadRef: null,
+          status: "idle",
+          firstRunOrdinal: 1,
+          lastRunOrdinal: 1,
+          handoffIds: [],
+          forkedFrom: null,
+          createdAt: now,
+          updatedAt: now,
+          pendingBackgroundTasks: [
+            { taskId: "bg-waiting", description: "Stale waiting subagent", kind: "subagent" },
+          ],
+        },
+      });
+
+      const failedProviderThreadId = ProviderThreadId.make(`pt:${failedThread}`);
+      yield* createRun(failedThread, "failed", {
+        providerThreadId: failedProviderThreadId,
+        completedAt: now,
+      });
+      yield* projections.apply({
+        id: EventId.make(`event:${failedThread}:pt`),
+        type: "provider-thread.updated",
+        threadId: failedThread,
+        driver,
+        providerInstanceId,
+        occurredAt: now,
+        payload: {
+          id: failedProviderThreadId,
+          appThreadId: failedThread,
+          ownerNodeId: null,
+          driver,
+          providerInstanceId,
+          providerSessionId,
+          nativeThreadRef: { driver, nativeId: `native:${failedThread}`, strength: "strong" },
+          nativeConversationHeadRef: null,
+          status: "idle",
+          firstRunOrdinal: 1,
+          lastRunOrdinal: 1,
+          handoffIds: [],
+          forkedFrom: null,
+          createdAt: now,
+          updatedAt: now,
+        },
+      });
+
+      assert.deepEqual(yield* projections.getRecoveryThreadIds("restart-continuations"), [
+        runningThread,
+      ]);
+      assert.equal(
+        restartContinuationRun(yield* projections.getRuntimeRecoveryProjection(runningThread), now)
+          ?.id,
+        runningRunId,
+      );
+      assert.isUndefined(
+        restartContinuationRun(yield* projections.getRuntimeRecoveryProjection(settledThread), now),
+      );
+      assert.isUndefined(
+        restartContinuationRun(yield* projections.getRuntimeRecoveryProjection(waitingThread), now),
+      );
+      assert.isUndefined(
+        restartContinuationRun(yield* projections.getRuntimeRecoveryProjection(failedThread), now),
+      );
+
+      yield* recovery.prepareForShutdown;
+      yield* recovery.reconcile("shutdown");
+      yield* recovery.reconcile("startup");
+
+      const effects = yield* sql<{ readonly thread_id: string; readonly effect_id: string }>`
+        SELECT thread_id, effect_id FROM orchestration_v2_effect_outbox
+        WHERE thread_id IN (${runningThread}, ${settledThread}, ${waitingThread}, ${failedThread})
+      `;
+      assert.deepEqual(effects, [
+        { thread_id: runningThread, effect_id: `effect:restart-continuation:${runningRunId}` },
+      ]);
+    }).pipe(Effect.provide(layerRecoveryTest)),
 );

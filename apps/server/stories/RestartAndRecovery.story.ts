@@ -1,6 +1,10 @@
+import { ProviderInstanceId, type ThreadId } from "@deva/contracts";
 import { assert, describe, it } from "@effect/vitest";
+import * as Deferred from "effect/Deferred";
 import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlError from "effect/sql/SqlError";
@@ -701,5 +705,211 @@ describe("Regressions: Database Error Recovery (#608)", () => {
         Story.runs(child, ["cancelled", "cancelled", "cancelled", "cancelled"]),
       );
     },
+  );
+});
+
+describe("Regressions: Shared Session Error Before Restart (#617)", () => {
+  it.effect(
+    "[#617] continues running threads on an errored shared session after restart, keeps failed turns failed, and never wakes settled turns",
+    () =>
+      Effect.gen(function* () {
+        const baseSql = yield* SqlClient.SqlClient;
+        let server1Alive = true;
+        const freezeAfterKill = Layer.succeed(
+          SqlClient.SqlClient,
+          Object.assign(
+            (...args: Parameters<SqlClient.SqlClient>) =>
+              server1Alive
+                ? baseSql(...args)
+                : (Effect.interrupt as unknown as ReturnType<SqlClient.SqlClient>),
+            baseSql,
+            {
+              withTransaction: <R, E, A>(effect: Effect.Effect<A, E, R>) =>
+                Effect.suspend(() =>
+                  server1Alive ? baseSql.withTransaction(effect) : Effect.interrupt,
+                ),
+            },
+          ),
+        );
+        const providers = {
+          codex: { driver: "codex" },
+          other: {
+            driver: "claudeAgent",
+            capabilities: { sessions: { supportsMultipleProviderThreadsPerSession: false } },
+          },
+        } as const;
+        const otherModel = {
+          instanceId: ProviderInstanceId.make("other"),
+          model: "other-model",
+        };
+        const parent = Thread.ref("shared-err-parent");
+        const g1 = Thread.ref("shared-err-g1");
+        const t1 = Thread.ref("shared-err-t1");
+        const t2 = Thread.ref("shared-err-t2");
+        const t3 = Thread.ref("shared-err-t3");
+        const t4 = Thread.ref("shared-err-t4");
+        const settled = Thread.ref("shared-err-settled");
+        let sharedSessionId: string | undefined;
+        let t4ThreadId: ThreadId | undefined;
+        const readyToKill = yield* Deferred.make<void>();
+
+        const server1 = Story.make({
+          name: "shared-session-error-before-restart",
+          continueThreadsAfterServerUpdate: true,
+          databaseLayer: freezeAfterKill,
+          providers,
+        });
+        const server1Fiber = yield* Effect.forkScoped(
+          server1(
+            // A settled thread on the same shared session with stale open awaited background work.
+            Story.runningTurn(settled, "finished task"),
+            Story.emit(
+              Provider.backgroundTasks(settled, [
+                { taskId: "stale-subagent", description: "Stale awaited work", kind: "subagent" },
+              ]),
+            ),
+            Story.emit(Provider.turnCompleted(settled)),
+
+            // Non-Codex parent delegates t4 onto the shared Codex session; g1 runs on another provider.
+            Story.when(
+              Thread.create(parent, { modelSelection: otherModel }),
+              Thread.send(parent, "delegate work", { modelSelection: otherModel }),
+            ),
+            Story.turnStarts(parent, /delegate work/),
+            Story.when(Thread.delegate(parent, "run task 4", { as: t4, completionWake: "always" })),
+            Story.turnStarts(t4, /run task 4/),
+
+            Story.when(
+              Thread.create(g1, { modelSelection: otherModel }),
+              Thread.send(g1, "other provider task", { modelSelection: otherModel }),
+            ),
+            Story.turnStarts(g1, /other provider task/),
+
+            // Three more active threads on the same shared Codex session.
+            Story.runningTurn(t1, "run task 1"),
+            Story.runningTurn(t2, "run task 2"),
+            Story.runningTurn(t3, "run task 3"),
+
+            Story.projection(t1, (p) => {
+              sharedSessionId = p.providerSessions[0]?.id;
+              assert.isDefined(sharedSessionId);
+            }),
+            Story.projection(t2, (p) => {
+              assert.equal(p.providerSessions[0]?.id, sharedSessionId);
+            }),
+            Story.projection(t3, (p) => {
+              assert.equal(p.providerSessions[0]?.id, sharedSessionId);
+            }),
+            Story.projection(t4, (p) => {
+              t4ThreadId = p.thread.id;
+              assert.equal(p.providerSessions[0]?.id, sharedSessionId);
+            }),
+            Story.projection(settled, (p) => {
+              assert.equal(p.providerSessions[0]?.id, sharedSessionId);
+            }),
+
+            // Shared process exits with code 1 -> provider-session.updated error lands for all threads.
+            // Only t4 finishes writing run.updated failed before the old server stops.
+            Story.emit(
+              Provider.streamFailed(t4, {
+                cause: "the provider process exited with code 1",
+              }),
+            ),
+            Story.call(Provider.interruptTurn, { threadId: t4, requestRuntimeRestart: true }),
+            Story.fail(Provider.interruptTurn, Provider.interruptError("process exited")),
+            Story.call(Provider.interruptTurn, { threadId: t1, requestRuntimeRestart: true }),
+            Story.call(Provider.interruptTurn, { threadId: t2, requestRuntimeRestart: true }),
+            Story.call(Provider.interruptTurn, { threadId: t3, requestRuntimeRestart: true }),
+            Story.call(Provider.steerTurn, { threadId: parent }),
+            Story.projection(t4, (p) => {
+              assert.equal(p.runs[0]?.status, "failed");
+              assert.equal(p.providerThreads[0]?.status, "idle");
+              server1Alive = false;
+              Deferred.doneUnsafe(readyToKill, Exit.void);
+            }),
+            // Park until the hard kill interrupts server1.
+            Story.call(Provider.startTurn, { threadId: settled }),
+          ),
+        );
+
+        yield* Deferred.await(readyToKill);
+        yield* Fiber.interrupt(server1Fiber);
+        assert.isDefined(t4ThreadId);
+
+        // New server boots against the exact persisted SQLite state.
+        const server2 = Story.make({
+          name: "shared-session-error-after-restart",
+          continueThreadsAfterServerUpdate: true,
+          databaseLayer: Layer.succeed(SqlClient.SqlClient, baseSql),
+          providers,
+        });
+        yield* server2(
+          Story.projection(t1, (p) => {
+            assert.equal(p.runs[0]?.status, "running");
+            assert.equal(p.providerThreads[0]?.status, "active");
+            assert.equal(p.providerTurns[0]?.status, "running");
+            assert.equal(p.providerSessions[0]?.status, "error");
+          }),
+          Story.projection(t2, (p) => {
+            assert.equal(p.runs[0]?.status, "running");
+            assert.equal(p.providerSessions[0]?.status, "error");
+          }),
+          Story.projection(t3, (p) => {
+            assert.equal(p.runs[0]?.status, "running");
+            assert.equal(p.providerSessions[0]?.status, "error");
+          }),
+          Story.projection(t4ThreadId, (p) => {
+            assert.equal(p.runs[0]?.status, "failed");
+            assert.equal(p.providerThreads[0]?.status, "idle");
+          }),
+          Story.projection(g1, (p) => {
+            assert.equal(p.runs[0]?.status, "running");
+            assert.equal(p.providerSessions[0]?.status, "ready");
+          }),
+
+          Story.projection(settled, (p) => {
+            assert.equal(p.runs[0]?.status, "completed");
+            assert.lengthOf(p.providerThreads[0]?.pendingBackgroundTasks ?? [], 1);
+          }),
+
+          // Startup recovery continues t1..t3, g1, and parent once; t4 stays failed; settled stays asleep.
+          Story.reconcile("startup"),
+          Story.turnStarts(parent),
+          Story.emit(Provider.turnCompleted(parent)),
+          Story.turnStarts(g1, /Continue where you left off/),
+          Story.emit(Provider.turnCompleted(g1)),
+          Story.turnStarts(t1, /Continue where you left off/),
+          Story.emit(Provider.turnCompleted(t1)),
+          Story.turnStarts(t2, /Continue where you left off/),
+          Story.emit(Provider.turnCompleted(t2)),
+          Story.turnStarts(t3, /Continue where you left off/),
+          Story.emit(Provider.turnCompleted(t3)),
+
+          Story.runs(parent, ["cancelled", "completed"]),
+          Story.runs(g1, ["cancelled", "completed"]),
+          Story.runs(t1, ["cancelled", "completed"]),
+          Story.runs(t2, ["cancelled", "completed"]),
+          Story.runs(t3, ["cancelled", "completed"]),
+          Story.runs(t4ThreadId, ["failed"]),
+          Story.runs(settled, ["completed"]),
+          Story.projection(parent, (p) => {
+            assert.equal(p.subagents[0]?.status, "failed");
+          }),
+          Story.projection(settled, (p) => {
+            assert.deepEqual(p.providerThreads[0]?.pendingBackgroundTasks ?? [], []);
+          }),
+
+          // A second restart starts nothing.
+          Story.advance("1 second"),
+          Story.reconcile("startup"),
+          Story.runs(parent, ["cancelled", "completed"]),
+          Story.runs(g1, ["cancelled", "completed"]),
+          Story.runs(t1, ["cancelled", "completed"]),
+          Story.runs(t2, ["cancelled", "completed"]),
+          Story.runs(t3, ["cancelled", "completed"]),
+          Story.runs(t4ThreadId, ["failed"]),
+          Story.runs(settled, ["completed"]),
+        );
+      }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
   );
 });
