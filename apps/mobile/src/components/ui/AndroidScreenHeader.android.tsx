@@ -1,5 +1,5 @@
 import { AppActivityIndicator } from "./AppActivityIndicator";
-import { Column, Text as NativeText, RNHostView } from "@expo/ui/jetpack-compose";
+import { Column, Text as NativeText } from "@expo/ui/jetpack-compose";
 import { useGT } from "gt-react-native";
 import { use, useState, type ReactNode } from "react";
 import { View } from "react-native";
@@ -95,12 +95,9 @@ export function AndroidScreenHeader(props: {
             </View>
           ) : undefined
         }
+        titleContent={props.titleContent}
         title={
-          props.titleContent ? (
-            <RNHostView matchContents={{ vertical: true }}>
-              <View collapsable={false}>{props.titleContent}</View>
-            </RNHostView>
-          ) : !props.subtitle ? (
+          !props.subtitle ? (
             <NativeText
               color={colors["--color-header-foreground"]}
               maxLines={1}

@@ -128,7 +128,15 @@ export function appendPendingThreadMessages(
       const pendingMessage = queuedMessages.find(
         (message) => message.creation !== undefined && message.messageId === entry.id,
       );
-      return pendingMessage ? { ...entry, pendingMessage, acknowledged: false } : entry;
+      if (!pendingMessage) return entry;
+      // Creation stays pending until the outbox catches up. The server copy already owns
+      // the same attachments under new IDs, so combining both would turn one photo into a collage.
+      const projected = entry.type === "message" && entry.message.attachments?.length;
+      return {
+        ...entry,
+        pendingMessage: projected ? { ...pendingMessage, attachments: [] } : pendingMessage,
+        acknowledged: false,
+      };
     }),
     ...queuedMessages
       .filter((message) => !deliveredIds.has(message.messageId))

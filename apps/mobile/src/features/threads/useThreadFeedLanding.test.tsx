@@ -6,7 +6,7 @@ import { useThreadFeedLanding } from "./useThreadFeedLanding";
 
 type LandingInput = Parameters<typeof useThreadFeedLanding>[0];
 
-function renderSteps(steps: ReadonlyArray<Partial<LandingInput>>, landAfter?: number) {
+function renderLandings(steps: ReadonlyArray<Partial<LandingInput>>, landAfter?: number) {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   using _globals = { [Symbol.dispose]: () => vi.unstubAllGlobals() };
   const root = createRoot(document.createElement("div"));
@@ -29,8 +29,12 @@ function renderSteps(steps: ReadonlyArray<Partial<LandingInput>>, landAfter?: nu
       ),
     );
     if (index === landAfter) act(() => landing?.land());
-    return landing?.settling;
+    return landing;
   });
+}
+
+function renderSteps(steps: ReadonlyArray<Partial<LandingInput>>, landAfter?: number) {
+  return renderLandings(steps, landAfter).map((landing) => landing?.settling);
 }
 
 const empty = { loadedRowCount: 0, shownRowCount: 0 };
@@ -39,6 +43,18 @@ const confirmed = { loadedRowCount: 1, shownRowCount: 3 };
 const history = { loadedRowCount: 40, shownRowCount: 40 };
 
 describe("useThreadFeedLanding", () => {
+  it("shows the creation message until the measured feed takes over, even on early confirmation", () => {
+    const opening = { ...confirmed, contentLive: false, creationMessageId: "first" };
+    const frames = renderLandings([opening, confirmed, confirmed], 2);
+    expect(frames.map((frame) => [frame?.openingMessageId, frame?.settling])).toEqual([
+      ["first", true],
+      ["first", true],
+      [undefined, false],
+    ]);
+    const switched = renderLandings([opening, { ...history, feedKey: "other" }]);
+    expect(switched[1]?.openingMessageId).toBeUndefined();
+  });
+
   // regression: #477 the first message of a thread disappeared when the server confirmed it
   it("keeps a sent first message on the screen when the server confirms it", () => {
     expect(renderSteps([empty, sent, confirmed])).toEqual([false, false, false]);

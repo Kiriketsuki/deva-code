@@ -173,8 +173,13 @@ export function FloatingWorkingControl(props: {
     props.status?.kind === "goal";
   const capsuleInteractive =
     statusInteractive || extensionStatus !== null || actions.length > 0 || hasQueue || hasAgents;
+  const inlineStart = Platform.OS === "android" && props.status?.kind === "preparing";
   const statusContent =
-    props.status !== null ? (
+    inlineStart && props.status ? (
+      <View style={{ maxWidth: labelWidth }}>
+        <FloatingStatusLabel status={props.status} onLayout={handleLabelLayout} />
+      </View>
+    ) : props.status !== null ? (
       <View
         pointerEvents={statusInteractive ? "box-none" : "none"}
         className="h-11 items-center justify-center overflow-hidden"
@@ -294,7 +299,9 @@ export function FloatingWorkingControl(props: {
       className="absolute left-0 right-0 z-20 items-center"
       style={[{ top: -CONTROL_OVERLAY_OFFSET }, liftStyle]}
       onLayout={(event) => setOverlayWidth(event.nativeEvent.layout.width)}
-      entering={useGlass || extensionOnly || reducedMotion ? undefined : CONTROL_ENTERING}
+      entering={
+        inlineStart || useGlass || extensionOnly || reducedMotion ? undefined : CONTROL_ENTERING
+      }
       // On Android the next control shows at once, so an old control that still fades would overlap it.
       exiting={
         useGlass || extensionOnly || reducedMotion || Platform.OS === "android"
@@ -504,6 +511,7 @@ function FloatingStatusLabel(props: {
   return (
     <StatusLabelRow
       key="preparing"
+      inline={Platform.OS === "android"}
       accessibilityLabel={props.status.label}
       className="gap-1.5"
       onLayout={props.onLayout}
@@ -529,6 +537,7 @@ function FloatingStatusLabel(props: {
 
 function StatusLabelRow(props: {
   readonly animated?: boolean;
+  readonly inline?: boolean;
   readonly accessibilityLabel?: string;
   readonly accessibilityHint?: string;
   readonly accessibilityRole?: "button";
@@ -543,7 +552,7 @@ function StatusLabelRow(props: {
   const rowClassName = `h-11 flex-row items-center px-4 ${props.className ?? ""}`;
   return (
     <Animated.View
-      className="absolute max-w-full"
+      className={props.inline ? "max-w-full" : "absolute max-w-full"}
       entering={swapsAtOnce ? undefined : LABEL_ENTERING}
       exiting={swapsAtOnce ? undefined : LABEL_EXITING}
       onLayout={props.onLayout}

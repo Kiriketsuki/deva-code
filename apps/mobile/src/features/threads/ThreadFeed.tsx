@@ -1,3 +1,4 @@
+import { agentPlainText } from "@deva/shared/agentMarkdown";
 import { LongPressable } from "../../components/ui/LongPressable";
 import type { CompactionApproachMarker } from "@deva/client-runtime/state/compaction-proximity";
 import { useAtomValue } from "@effect/atom-react";
@@ -217,6 +218,8 @@ import { copyTextWithHaptic, tryCopyTextWithHaptic } from "../../lib/copyTextWit
 import { downloadAndShareAttachment } from "../../lib/attachmentDownload";
 import type { AttachPreviewFile } from "../../lib/mediaActionsSource";
 import { splitMarkdownDetails } from "../../lib/markdownDetails";
+import { openingMessageBlocks } from "../../lib/markdownDocument";
+import { CodeBlockFrame } from "../../native/CodeBlockFrame";
 import { markdownReferenceDefinitions, withReferenceDefinitions } from "../../lib/markdownDocument";
 import { hasWideMarkdownBlock } from "../../lib/wideMarkdownBlocks";
 import {
@@ -634,10 +637,9 @@ function MessageImage(props: {
 }) {
   const imageStyle = useResolveClassNames(props.className);
   const [loadedSize, setSize] = useState<{ width: number; height: number } | null>(null);
-  // Until it loads, assume a handed-off image is a photo larger than the bubble's caps.
-  const size =
-    loadedSize ??
-    (props.handoff ? { width: props.handoff.aspectRatio * 4096, height: 4096 } : null);
+  // The composer and the feed can decode the same photo at different resolutions.
+  // Keep its first dimensions so the caption stays in place through confirmation.
+  const size = props.handoff ?? loadedSize;
   const contentFit = props.maxWidth === undefined ? "cover" : "contain";
   const displaySize =
     props.maxWidth !== undefined && size !== null
@@ -730,7 +732,8 @@ function MessageAttachmentImage(props: {
   return (
     <PresentationSource identifier={sourceIdentifier}>
       <MessageImage
-        key={props.attachmentId}
+        // Android can keep the visible bitmap when the server gives the same photo a new ID.
+        key={Platform.OS === "android" && handoff ? undefined : props.attachmentId}
         source={source}
         className={props.className}
         maxWidth={props.maxWidth}
@@ -738,10 +741,9 @@ function MessageAttachmentImage(props: {
         accessibilityLabel={gt`Open ${{ name: props.name }}`}
         {...handoffProps(handoff)}
         onPress={() => props.onPressPreview(withGallery({ ...previewSource, sourceIdentifier }))}
-        onLoad={(size) => {
+        onLoad={() => {
           retriedImage.current = false;
-          if (handoff)
-            props.onImageLoad?.({ uri: handoff.uri, aspectRatio: size.width / size.height });
+          if (handoff) props.onImageLoad?.(handoff);
         }}
         onError={() => {
           if (retriedImage.current) return;
@@ -1146,7 +1148,7 @@ function PendingMessageImage(props: {
       accessibilityLabel={gt`Open ${{ name: attachment.name }}`}
       {...handoffProps(handoff)}
       onLoad={(size) => {
-        if (uri) props.onImageLoad?.({ uri, aspectRatio: size.width / size.height });
+        if (uri) props.onImageLoad?.(handoff ?? { uri, width: size.width, height: size.height });
       }}
       onPress={() => {
         const source = composerImageGallery([attachment])[0];
@@ -1275,7 +1277,79 @@ function ThreadFeedScrollView(props: ComponentPropsWithRef<typeof Animated.Scrol
   );
 }
 
-function ThreadMediaVisibility(props: {
+// Android draws native Markdown after layout. Use a text node for the first frame.
+function OpeningMessageText(props: {
+  readonly text: string;
+  readonly style: NativeMarkdownTextStyle;
+}) {
+  const { color, fontFamily, fontSize, lineHeight } = props.style;
+  const display = replaceComposerContextReferences(props.text, (ref) => ref.label);
+  const text = composerFileLinksToPlainText(linkPastedSecretReferences(display).text);
+  const blocks = openingMessageBlocks(text);
+  return (
+    <View style={{ gap: 12 }}>
+      {blocks.map((block) =>
+        block.language === undefined ? (
+          <RNText key={block.start} style={{ color, fontFamily, fontSize, lineHeight }}>
+            {agentPlainText(block.text) || block.text}
+          </RNText>
+        ) : (
+          <CodeBlockFrame
+            key={block.start}
+            label={block.language}
+            textStyle={props.style}
+            actions={null}
+          >
+            <RNText
+              style={{
+                padding: 12,
+                color: props.style.codeColor,
+                fontFamily: props.style.monoFontFamily,
+                fontSize: fontSize * 0.9,
+                lineHeight,
+              }}
+            >
+              {block.text}
+            </RNText>
+          </CodeBlockFrame>
+        ),
+      )}
+    </View>
+  );
+}
+
+function OpeningThreadMessage(props: {
+  readonly row: GroupedThreadFeedRow;
+  readonly renderItem: (info: {
+    item: GroupedThreadFeedRow;
+    index: number;
+    preview: true;
+  }) => ReactNode;
+  readonly top: number;
+  readonly left: number;
+  readonly right: number;
+}) {
+  const { row, renderItem, ...insets } = props;
+  return (
+    <View
+      pointerEvents="none"
+      style={{ position: "absolute", ...insets, bottom: 0, overflow: "hidden" }}
+    >
+      {renderItem({ item: row, index: 0, preview: true })}
+    </View>
+  );
+}
+
+function ThreadMediaVisibility(
+  props: ComponentPropsWithRef<typeof ListMediaVisibility> & {
+    readonly preview?: boolean | undefined;
+  },
+) {
+  // The opening row sits outside LegendList and has no viewability subscription.
+  return props.preview ? props.children : <ListMediaVisibility {...props} />;
+}
+
+function ListMediaVisibility(props: {
   readonly rowId: string;
   readonly setRetainedRowId: Dispatch<SetStateAction<string | null>>;
   readonly children: ReactNode;
@@ -2179,7 +2253,7 @@ const AssistantMessageRow = memo(function AssistantMessageRow(props: AssistantMe
 });
 
 function renderFeedEntry(
-  info: { item: ThreadFeedRow; index: number },
+  info: { item: ThreadFeedRow; index: number; preview?: boolean },
   props: Pick<
     ThreadFeedProps,
     | "detailRef"
@@ -2845,8 +2919,8 @@ function renderFeedEntry(
                     <MarkdownImageAvailableWidthContext value={bubbleContentMaxWidth}>
                       <CollapsibleUserMessageBody
                         foldKey={
-                          // Linked titles can change the line count without updating the message.
-                          hasThreadLinks(renderedText)
+                          // A preview or a linked title can have a different line count for the same message.
+                          info.preview || hasThreadLinks(renderedText)
                             ? null
                             : `${props.environmentId}\0${message.id}\0${message.updatedAt}\0${renderedText.length}\0${message.context?.records.length ?? 0}`
                         }
@@ -2859,17 +2933,21 @@ function renderFeedEntry(
                         }
                         bubbleColor={userBubbleColor}
                       >
-                        <UserMessageContent
-                          text={renderedText}
-                          environmentId={props.environmentId}
-                          context={message.context}
-                          markdownStyles={styles}
-                          reviewCommentColors={props.reviewCommentColors}
-                          skills={props.skills}
-                          linkHandlers={props.markdownLinkHandlers}
-                          renderImage={props.renderMarkdownImage}
-                          onCancelPendingWorkRowCopy={props.onCancelPendingWorkRowCopy}
-                        />
+                        {info.preview ? (
+                          <OpeningMessageText text={renderedText} style={styles.nativeTextStyle} />
+                        ) : (
+                          <UserMessageContent
+                            text={renderedText}
+                            environmentId={props.environmentId}
+                            context={message.context}
+                            markdownStyles={styles}
+                            reviewCommentColors={props.reviewCommentColors}
+                            skills={props.skills}
+                            linkHandlers={props.markdownLinkHandlers}
+                            renderImage={props.renderMarkdownImage}
+                            onCancelPendingWorkRowCopy={props.onCancelPendingWorkRowCopy}
+                          />
+                        )}
                       </CollapsibleUserMessageBody>
                     </MarkdownImageAvailableWidthContext>
                   ) : null}
@@ -4370,7 +4448,12 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   );
   // LegendList reports ready, and shows its rows, while rows measured during its initial scroll can
   // still leave it hundreds of points short of the end; isAtEnd stays true through that.
-  const { settling, land } = useThreadFeedLanding({
+  const firstRow = presentedFeed[0];
+  const { settling, land, openingMessageId } = useThreadFeedLanding({
+    creationMessageId:
+      Platform.OS === "android" && firstRow?.type === "message" && firstRow.pendingMessage?.creation
+        ? firstRow.id
+        : undefined,
     feedKey: feedThreadKey,
     contentLive: props.contentLive,
     loadedRowCount: props.feed.length,
@@ -5071,7 +5154,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     reflowAnchorRef,
   ]);
 
-  const renderItem = (info: { item: GroupedThreadFeedRow; index: number }) => (
+  const renderItem = (info: { item: GroupedThreadFeedRow; index: number; preview?: boolean }) => (
     <DisclosureRow
       key={info.item.id}
       itemKey={info.item.id}
@@ -5090,7 +5173,11 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
         threadId={props.threadId}
         workspaceRoot={props.workspaceRoot}
       >
-        <ThreadMediaVisibility rowId={info.item.id} setRetainedRowId={setRetainedMediaRowId}>
+        <ThreadMediaVisibility
+          preview={info.preview}
+          rowId={info.item.id}
+          setRetainedRowId={setRetainedMediaRowId}
+        >
           {gapControls(info.item.id)}
           {info.item.type === "message" &&
           info.item.message.projectedItem?.item.type === "user_message" &&
@@ -5190,6 +5277,10 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     </DisclosureRow>
   );
 
+  const openingRow =
+    settling && openingMessageId
+      ? groupedFeed.find((row) => row.id === openingMessageId)
+      : undefined;
   if (props.contentPresentation.kind === "unavailable" && props.queuedMessages.length === 0) {
     return (
       <View style={{ flex: 1, marginLeft: contentLeftInset, marginRight: contentRightInset }}>
@@ -5212,6 +5303,8 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
             rows at their old offsets until their measurements came back. */}
         <View
           className="flex-1"
+          importantForAccessibility={openingRow ? "no-hide-descendants" : "auto"}
+          pointerEvents={openingRow ? "none" : "auto"}
           style={splitLayout && viewportWidth > 0 ? { width: viewportWidth } : undefined}
         >
           {perfProbe && !settling && props.feed.length > 0 ? (
@@ -5360,6 +5453,15 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
             }}
           />
         </View>
+        {openingRow ? (
+          <OpeningThreadMessage
+            row={openingRow}
+            renderItem={renderItem}
+            top={topContentInset + CHAT_LIST_ANCHOR_OFFSET}
+            left={contentHorizontalPadding + contentLeftInset}
+            right={contentHorizontalPadding + contentRightInset}
+          />
+        ) : null}
         {presentedFeed.length === 0 &&
         !props.worktreeSetup &&
         props.activeWorkStartedAt === null &&
