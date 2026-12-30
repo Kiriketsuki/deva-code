@@ -326,6 +326,39 @@ function createHarness(
 }
 
 describe("MergeApprovalNeedsYouCard (mobile)", () => {
+  it("opens the Owner's merge rules without changing the card or the Constitution", async () => {
+    const item = makeMergeItem();
+    using h = createHarness([item]);
+    await h.render(
+      <MergeApprovalNeedsYouCard
+        environmentId={ENV}
+        item={item}
+        queues={h.queues}
+        onOpenMergeRules={mocks.openMergeRules}
+        onOpenPullRequest={mocks.openPr}
+      />,
+    );
+    expect(h.buttonByText("Switch to Autonomous")).toBeUndefined();
+    expect(h.buttonByText("Approve and merge")).toBeDefined();
+    expect(h.buttonByText("Decline")).toBeDefined();
+    expect(h.buttons().map((button) => button.textContent)).toEqual([
+      "Approve and merge",
+      "Decline",
+      "View merge rules",
+      "Open PR",
+    ]);
+    const rules = h.buttonByText("View merge rules")!;
+    expect(rules.parentElement).toBe(h.buttonByText("Open PR")!.parentElement);
+    expect(rules.parentElement).not.toBe(h.buttonByText("Decline")!.parentElement);
+    expect(rules.className).toBe(h.buttonByText("Open PR")!.className);
+    await act(async () => rules.click());
+    expect(mocks.openMergeRules).toHaveBeenCalledExactlyOnceWith(item.threadId);
+    expect(mocks.constitutionUpdate).not.toHaveBeenCalled();
+    expect(mocks.executeMerge).not.toHaveBeenCalled();
+    expect(mocks.decideApproval).not.toHaveBeenCalled();
+    expect(mocks.resolveNeedsYou).not.toHaveBeenCalled();
+  });
+
   it("sends one call on tap and double tap, disables both buttons while running, and announces once", async () => {
     const item = makeMergeItem();
     using h = createHarness([item]);
@@ -448,7 +481,7 @@ describe("MergeApprovalNeedsYouCard (mobile)", () => {
     });
   });
 
-  it("shows failure cause, Try again, and Open Merge rules only from lastErrorCode", async () => {
+  it("shows failure cause, Try again, and Open computer settings only from lastErrorCode", async () => {
     const item = makeMergeItem();
     using h = createHarness([item]);
     mocks.resolveNeedsYou.mockReturnValue(
@@ -470,16 +503,16 @@ describe("MergeApprovalNeedsYouCard (mobile)", () => {
       />,
     );
 
-    // Local error before snapshot: shows cause and Try again, but no Open Merge rules yet.
+    // Local error before snapshot: shows cause and Try again, but no Open computer settings yet.
     h.advanceGuard(600);
     await act(async () => {
       h.buttonByText("Approve and merge")!.click();
     });
     expect(h.container.textContent).toContain("Not merged: Pause main merges is on.");
     expect(h.buttonByText("Try again")).toBeDefined();
-    expect(h.buttonByText("Open Merge rules")).toBeUndefined();
+    expect(h.buttonByText("Open computer settings")).toBeUndefined();
 
-    // New snapshot arrives with lastErrorCode: now Open Merge rules appears and navigates.
+    // New snapshot arrives with lastErrorCode: now Open computer settings appears and navigates.
     const paused = makeMergeItem({
       updatedAt: IsoDateTime.make("2026-12-24T10:01:00.000Z"),
       mergeApproval: {
@@ -495,7 +528,7 @@ describe("MergeApprovalNeedsYouCard (mobile)", () => {
         onOpenMergeRules={mocks.openMergeRules}
       />,
     );
-    const rulesBtn = h.buttonByText("Open Merge rules")!;
+    const rulesBtn = h.buttonByText("Open computer settings")!;
     expect(rulesBtn).toBeDefined();
     await act(async () => {
       rulesBtn.click();
@@ -1257,6 +1290,10 @@ describe("MergeApprovalNeedsYouCard (mobile)", () => {
     const snapB = Atom.make<AsyncResult.AsyncResult<CoordinatorQueueSnapshot, Error>>(
       AsyncResult.success(makeSnapshot(1, [itemB])),
     ).pipe(Atom.keepAlive);
+    for (const atom of [snapA, snapB]) {
+      const snapshot = h.registry.get(atom);
+      if (AsyncResult.isSuccess(snapshot)) h.registry.get(h.session)?.add(snapshot.value);
+    }
     const queuesByEnv = {
       ...h.queues!,
       threadSnapshotAtom: (env: EnvironmentId) => (env === envB ? snapB : snapA),
@@ -1295,7 +1332,16 @@ describe("MergeApprovalNeedsYouCard (mobile)", () => {
     );
 
     await act(async () => {
-      h.buttonByText("Open Merge rules")!.click();
+      h.buttonByText("View merge rules")!.click();
+    });
+    expect(mocks.navigate).toHaveBeenCalledExactlyOnceWith("ThreadConstitution", {
+      environmentId: ENV,
+      threadId: THREAD,
+      focusSection: "main-merges",
+    });
+    mocks.navigate.mockClear();
+    await act(async () => {
+      h.buttonByText("Open computer settings")!.click();
     });
     expect(mocks.navigate).toHaveBeenCalledExactlyOnceWith("SettingsGovernance", {
       environmentId: envB,

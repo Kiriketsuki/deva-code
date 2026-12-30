@@ -142,6 +142,7 @@ vi.mock("../../state/threadConstitution", () => ({
 }));
 vi.mock("../../state/entities", () => ({
   useThreadShells: () => mocks.threadShells,
+  useServerConfigs: () => new Map(mocks.targets.map((t) => [t.environmentId, t.serverConfig])),
 }));
 vi.mock("../../state/workspace", () => ({ useWorkspaceEnvironments: () => [] }));
 vi.mock("../../state/environments", async () => {
@@ -287,7 +288,29 @@ vi.mock("../../components/ui/ListActionRow", () => ({
     </button>
   ),
 }));
-vi.mock("../../components/ui/ListRow", () => ({ ListRow: () => null }));
+vi.mock("../../components/ui/ListRow", () => ({
+  ListRow: ({
+    label,
+    description,
+    onPress,
+    disabled,
+  }: {
+    label: string;
+    description?: string;
+    onPress: () => void;
+    disabled?: boolean;
+  }) => (
+    <button
+      data-action-row={label}
+      data-disclosure="true"
+      data-description={description}
+      disabled={disabled}
+      onClick={onPress}
+    >
+      {label}
+    </button>
+  ),
+}));
 vi.mock("../../components/ui/NumberField", () => ({
   NumberField: ({
     label,
@@ -500,6 +523,124 @@ describe("SettingsServerControlsRouteScreen", () => {
       input: { patch: { reviewGuidesEnabled: true } },
     });
     expect(container.textContent).not.toContain("Review guide model");
+  });
+  it("sets a computer default model and resets to automatic", async () => {
+    const local = mocks.targets[0]!;
+    Object.assign(local.serverConfig, {
+      providers: [
+        {
+          instanceId: "codex",
+          driver: "codex",
+          displayName: "Office",
+          enabled: true,
+          installed: true,
+          auth: { status: "authenticated" },
+          models: [{ slug: "small", name: "Small" }],
+        },
+      ],
+    });
+    act(() => root.render(<SettingsThreadsRouteScreen />));
+    await pressControl("Default model");
+    await pressControl("Office");
+    await pressControl("Small");
+    expect(mocks.updateSettings).toHaveBeenCalledExactlyOnceWith({
+      environmentId: "local",
+      input: {
+        patch: {
+          defaultModelSelection: expect.objectContaining({ instanceId: "codex", model: "small" }),
+        },
+      },
+    });
+    Object.assign(local.serverConfig.settings, {
+      defaultModelSelection: { instanceId: "codex", model: "small" },
+    });
+    act(() => root.render(<SettingsThreadsRouteScreen />));
+    await pressControl("Default model");
+    await pressControl("Reset to default");
+    expect(mocks.updateSettings).toHaveBeenLastCalledWith({
+      environmentId: "local",
+      input: { patch: { defaultModelSelection: null } },
+    });
+  });
+
+  it("offers only shared models and writes to the selected project checkouts", async () => {
+    mocks.projectSelected = true;
+    mocks.targets.push(environment("second", "Office"));
+    for (const [index, target] of mocks.targets.entries()) {
+      Object.assign(target.serverConfig, {
+        providers: [
+          {
+            instanceId: "codex",
+            driver: "codex",
+            displayName: "Office",
+            enabled: true,
+            installed: true,
+            auth: { status: "authenticated" },
+            models: [
+              { slug: "small", name: "Small" },
+              { slug: "large", name: "Large" },
+              { slug: "old", name: "Old" },
+            ],
+            updateRequiredModels: [{ slug: "old" }],
+          },
+        ],
+      });
+      if (index === 1)
+        Object.assign(target.serverConfig.settings, {
+          providerModelPreferences: { codex: { hiddenModels: ["large"] } },
+        });
+    }
+    act(() => root.render(<SettingsThreadsRouteScreen />));
+    await pressControl("Default model");
+    await pressControl("Office");
+    expect(container.textContent).not.toContain("Large");
+    expect(container.textContent).not.toContain("Old");
+    await pressControl("Small");
+    const override = {
+      defaultModelSelection: expect.objectContaining({ instanceId: "codex", model: "small" }),
+    };
+    expect(mocks.updateSettings).toHaveBeenCalledTimes(2);
+    for (const environmentId of ["local", "second"]) {
+      expect(mocks.updateSettings).toHaveBeenCalledWith({
+        environmentId,
+        input: {
+          patch: {
+            projectSettingsOverrides: {
+              project: override,
+              "second-checkout": override,
+            },
+          },
+        },
+      });
+    }
+  });
+  it("restores the computer model for just the project without clearing its other settings", async () => {
+    mocks.projectSelected = true;
+    const office = mocks.targets[0]!;
+    Object.assign(office.serverConfig, { providers: [] });
+    Object.assign(office.serverConfig.settings, {
+      projectSettingsOverrides: {
+        project: {
+          defaultModelSelection: { instanceId: "app", model: "small" },
+          defaultRuntimeMode: "full-access",
+        },
+        "second-checkout": { defaultModelSelection: null, defaultAutoPull: true },
+      },
+    });
+    act(() => root.render(<SettingsThreadsRouteScreen />));
+    await pressControl("Default model");
+    await pressControl("Use computer default");
+    expect(mocks.updateSettings).toHaveBeenCalledExactlyOnceWith({
+      environmentId: "local",
+      input: {
+        patch: {
+          projectSettingsOverrides: {
+            project: { defaultRuntimeMode: "full-access" },
+            "second-checkout": { defaultAutoPull: true },
+          },
+        },
+      },
+    });
   });
   it("offers text generators to writers but keeps review guides on capable agents", async () => {
     const office = environment("office", "Office");
@@ -756,13 +897,21 @@ describe("SettingsServerControlsRouteScreen", () => {
         return title === null ? [] : [title];
       });
 
-    it("opens Rules from the Threads page", () => {
-      act(() => root.render(<SettingsThreadsRouteScreen />));
-      const row = control('[data-action-row="Rules"]');
-      expect(row.dataset.description).toBe("Merge rules and local merge guard.");
-      act(() => row.click());
-      expect(mocks.navigate).toHaveBeenCalledExactlyOnceWith("SettingsGovernance");
-    });
+    it.each([true, false])(
+      "shows the machine state before Settlement and opens Merge rules (paused %s)",
+      (paused) => {
+        mocks.targets[0]!.serverConfig.settings.governanceMainAutoMergePaused = paused;
+        act(() => root.render(<SettingsThreadsRouteScreen />));
+        const row = control('[data-action-row="Merge rules"]');
+        expect(row.dataset.disclosure).toBe("true");
+        expect(control('[data-action-row="Default model"]').dataset.disclosure).toBe("true");
+        expect(row.dataset.description).toBe(paused ? "Paused on Local" : "Active on Local");
+        expect(row.closest("section")?.nextElementSibling).toBe(section("Settlement"));
+        expect(control('[data-action-row="Rules"]')).toBeNull();
+        act(() => row.click());
+        expect(mocks.navigate).toHaveBeenCalledExactlyOnceWith("SettingsGovernance");
+      },
+    );
 
     it("names the Rules screen, its sections and the selected machine", () => {
       mocks.targets = [environment("local", "Local"), environment("remote", "Remote")];
@@ -770,7 +919,7 @@ describe("SettingsServerControlsRouteScreen", () => {
 
       expect(
         container.querySelector("[data-screen-title]")?.getAttribute("data-screen-title"),
-      ).toBe("Rules");
+      ).toBe("Merge rules");
       expect(container.textContent).toContain("Changes here apply to Local only.");
       expect(sectionTitles()).toEqual(["Merge rules", "Owners"]);
       const mergeRules = section("Merge rules")!;
@@ -1297,6 +1446,8 @@ describe("SettingsServerControlsRouteScreen", () => {
 
     it.each([
       // Web names for the fields on this page.
+      "Default model",
+      "Model for new threads",
       "Rules",
       "Merge rules",
       "Local merge guard",

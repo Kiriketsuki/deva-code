@@ -9,7 +9,7 @@ import {
   hasCompleteMergeApproval,
   type MergeActionTapGuard,
 } from "@deva/client-runtime/state/merge-approval-card";
-import { needsYouQuestions } from "@deva/contracts";
+import { needsYouQuestions, type ThreadId } from "@deva/contracts";
 import { agentPlainText } from "@deva/shared/agentMarkdown";
 import { useGT, useMessages } from "gt-react-native";
 import { use } from "react";
@@ -38,7 +38,7 @@ type NeedsYouCardProps = {
   readonly entry: ScopedCoordinatorNeedsYouItem;
   readonly onOpenThread: OpenQueueThread | null;
   readonly onOpenPullRequest?: (url: string) => void;
-  readonly onOpenMergeRules?: () => void;
+  readonly onOpenMergeRules?: (ownerThreadId?: ThreadId) => void;
   readonly layoutGuard?: MergeActionTapGuard;
   readonly onUndelivered: () => void;
 };

@@ -2223,6 +2223,19 @@ it("blocks taps for 500 ms when a new merge arrives above a question and keeps M
   expect(screen.button("Approve and merge #430 into main, shop-app")).toBeUndefined();
 });
 
+it("opens the Owner rules from a queue without deciding the merge", async () => {
+  const item = mergeItem("m-view", 441, "2026-12-24T08:00:00.000Z");
+  using screen = setup({ needsYou: [item] });
+  await screen.render(screenFor("needs-you"));
+  await screen.press("View merge rules");
+  expect(mocks.navigate).toHaveBeenCalledExactlyOnceWith("ThreadConstitution", {
+    environmentId,
+    threadId: item.threadId,
+    focusSection: "main-merges",
+  });
+  expect(mocks.resolveNeedsYou).not.toHaveBeenCalled();
+});
+
 it("opens Merge rules for the card's machine when two machines have merge cards", async () => {
   const first = mergeItem("m-env-a", 441, "2026-12-24T08:00:00.000Z");
   const pausedBase = mergeItem("m-env-b", 442, "2026-12-24T09:00:00.000Z");
@@ -2239,7 +2252,7 @@ it("opens Merge rules for the card's machine when two machines have merge cards"
   screen.publish({ needsYou: [pausedOnOther] }, otherEnvironmentId);
 
   await screen.render(screenFor("needs-you"));
-  await screen.press("Open Merge rules");
+  await screen.press("Open computer settings");
   expect(mocks.navigate).toHaveBeenCalledExactlyOnceWith("SettingsGovernance", {
     environmentId: otherEnvironmentId,
   });

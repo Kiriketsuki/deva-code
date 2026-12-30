@@ -26,9 +26,7 @@ import {
   mainMergeRequestsAtom,
   type MainMergeAction,
 } from "@deva/client-runtime/state/thread-governance";
-import { runAtomCommand } from "@deva/client-runtime/state/runtime";
 import {
-  IsoDateTime,
   type CoordinatorQueueSnapshot,
   type EnvironmentId,
   type GovernanceMergeApproval,
@@ -64,7 +62,7 @@ async function runLegacyMergeAction(
   registry: AtomRegistry.AtomRegistry,
   environmentId: EnvironmentId,
   approval: GovernanceMergeApproval,
-  action: MainMergeAction,
+  action: Extract<MainMergeAction, "approve" | "decline">,
   governance: typeof threadGovernanceEnvironment,
   constitution: typeof threadConstitutionEnvironment,
   legacyAtom: Atom.Atom<ReadonlyArray<GovernanceMergeApproval>>,
@@ -82,7 +80,7 @@ async function runLegacyMergeAction(
   } catch (error) {
     if (isLegacyApprovalClosedError(error)) {
       clearLegacyApprovedUnmerged(registry, key);
-    } else if ((action === "approve" || action === "autonomous") && approvedInSession !== null) {
+    } else if (action === "approve" && approvedInSession !== null) {
       const cause = extractMergeApprovalErrorCause(error);
       recordLegacyApprovedUnmerged(registry, environmentId, approvedInSession, cause);
     }
@@ -90,24 +88,6 @@ async function runLegacyMergeAction(
   } finally {
     registry.refresh(legacyAtom);
   }
-}
-
-function toAutonomousApproval(item: MergeApprovalNeedsYouItem): GovernanceMergeApproval {
-  const details = item.mergeApproval;
-  return {
-    id: details.approvalId,
-    threadId: item.threadId,
-    prUrl: details.prUrl,
-    headSha: details.headSha,
-    baseRef: details.baseRef,
-    cappingOwnerThreadIds: [],
-    ownerDecisions: {},
-    status: "pending",
-    decidedByActor: null,
-    decisionNote: null,
-    createdAt: IsoDateTime.make(item.createdAt),
-    decidedAt: null,
-  };
 }
 
 export function GovernanceMergeApprovalCard({
@@ -135,7 +115,6 @@ export function GovernanceMergeApprovalCard({
   const canList = useAtomValue(governance.listApprovals.permissionAtom(environmentId));
   const canDecide = useAtomValue(governance.decideApproval.permissionAtom(environmentId));
   const canMerge = useAtomValue(governance.executeMerge.permissionAtom(environmentId));
-  const canEdit = useAtomValue(constitution.update.permissionAtom(environmentId));
   const owner = useAtomValue(constitution.cachedAtom({ environmentId, threadId }));
   const isOwner =
     threadRole === undefined || threadRole === "owner" || owner?.threadRole === "owner";
@@ -257,17 +236,6 @@ export function GovernanceMergeApprovalCard({
     setSeenQueueIds(next);
   }
 
-  // oxlint-disable-next-line deva/no-unreasoned-state-sync -- Loads Owner constitution once so "Switch to Autonomous" reflects the live preset.
-  useEffect(() => {
-    if (!isOwner || owner !== null || openQueueItems.length === 0) return;
-    void runAtomCommand(
-      registry,
-      constitution.get,
-      { environmentId, input: { threadId } },
-      { reportFailure: false },
-    );
-  }, [isOwner, owner, openQueueItems.length, registry, constitution.get, environmentId, threadId]);
-
   const openApprovalIds = new Set(openQueueItems.map((item) => item.mergeApproval.approvalId));
 
   // Fallback for servers older than PR 397: wait until the first queue snapshot has loaded.
@@ -354,7 +322,15 @@ export function GovernanceMergeApprovalCard({
         : { environmentId: String(environmentId), projectId: String(resolvedProjectId) },
     );
   };
-  const openMergeRules = () => {
+  const openMergeRules = (ownerThreadId?: ScopedThreadRef["threadId"]) => {
+    if (ownerThreadId) {
+      navigation.navigate("ThreadConstitution", {
+        environmentId,
+        threadId: ownerThreadId,
+        focusSection: "main-merges",
+      });
+      return;
+    }
     if (onOpenMergeRules) {
       onOpenMergeRules();
       return;
@@ -364,9 +340,6 @@ export function GovernanceMergeApprovalCard({
   const showResult = (feedback: MergeApprovalActionFeedback) => {
     setNotice(formatMergeApprovalFeedback(gt, feedback));
   };
-
-  const showAutonomous =
-    owner?.threadRole === "owner" && owner.mainMergeGrant?.preset !== "autonomous";
 
   if (
     openQueueItems.length === 0 &&
@@ -399,23 +372,6 @@ export function GovernanceMergeApprovalCard({
           onOpenPullRequest={(url) => openPr(url, item.projectId)}
           onOpenMergeRules={openMergeRules}
           onResult={showResult}
-          {...(showAutonomous
-            ? {
-                switchAutonomous: {
-                  enabled: canEdit && canMerge,
-                  onPress: async () => {
-                    await actOnMainMerge(
-                      registry,
-                      environmentId,
-                      toAutonomousApproval(item),
-                      "autonomous",
-                      governance,
-                      constitution,
-                    );
-                  },
-                },
-              }
-            : {})}
         />
       ))}
       {legacyItems.map(({ item, approval }) => (
@@ -453,23 +409,6 @@ export function GovernanceMergeApprovalCard({
                 legacyAtom,
               ),
           }}
-          {...(showAutonomous
-            ? {
-                switchAutonomous: {
-                  enabled: canEdit && canMerge,
-                  onPress: () =>
-                    runLegacyMergeAction(
-                      registry,
-                      environmentId,
-                      approval,
-                      "autonomous",
-                      governance,
-                      constitution,
-                      legacyAtom,
-                    ),
-                },
-              }
-            : {})}
         />
       ))}
       {visibleThreadNotices.map((entry) => (

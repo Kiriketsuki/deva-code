@@ -23,7 +23,6 @@ it("requires a decision for each difference between web and mobile settings", ()
   const web = settingKeys(NodePath.resolve(__dirname, "../../../../web/src/components/settings"));
   const mobile = settingKeys(__dirname);
   expect(web.filter((key) => !mobile.includes(key))).toEqual([
-    "defaultModelSelection",
     "disabledAgentMcpServers",
     "enableAgentBrowserAccess", // Web reset only.
     "fallbackModelSelection",
@@ -73,6 +72,7 @@ it("requires a decision for each difference between web and mobile settings", ()
   ]);
   // Losing both controls must not make the comparison pass.
   for (const key of [
+    "defaultModelSelection",
     "textGenerationModelSelection",
     "textGenerators",
     "sourceControlWritingStyle",

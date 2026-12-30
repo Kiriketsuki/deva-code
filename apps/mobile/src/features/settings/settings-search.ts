@@ -185,6 +185,8 @@ const SETTINGS_SEARCH_TERMS = {
     msg({ context: "settings search keyword" })`last project`,
   ],
   SettingsThreads: [
+    msg({ context: "settings search keyword" })`default model`,
+    msg({ context: "settings search keyword" })`model for new threads`,
     msg({ context: "settings search keyword" })`text generation model`,
     msg({ context: "settings search keyword" })`add project starts in`,
     msg({ context: "settings search keyword" })`add project base directory`,

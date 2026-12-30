@@ -504,8 +504,14 @@ function Queues(props: {
     const projectId = source.projectId ?? readThreadShell({ environmentId, threadId })?.projectId;
     void openPullRequest(url, projectId ? { environmentId, projectId } : null);
   };
-  const openMergeRules = (environmentId: EnvironmentId) =>
-    navigation.navigate("SettingsGovernance", { environmentId });
+  const openMergeRules = (environmentId: EnvironmentId, threadId?: ThreadId) =>
+    threadId
+      ? navigation.navigate("ThreadConstitution", {
+          environmentId,
+          threadId,
+          focusSection: "main-merges",
+        })
+      : navigation.navigate("SettingsGovernance", { environmentId });
   const rows: QueueRow[] =
     section === "needs-you"
       ? [
@@ -660,7 +666,7 @@ function Queues(props: {
                       ) : null
                     }
                     onOpenPullRequest={(url) => openMergePullRequest(row.entry, url)}
-                    onOpenMergeRules={() => openMergeRules(row.entry.environmentId)}
+                    onOpenMergeRules={(ownerId) => openMergeRules(row.entry.environmentId, ownerId)}
                     onResult={(feedback) => {
                       if (feedback.steerStatus === "failed") {
                         notify(rowKey(row), formatMergeApprovalFeedback(gt, feedback));
@@ -691,7 +697,7 @@ function Queues(props: {
                             },
                       );
                     }}
-                    onOpenMergeRules={() => openMergeRules(row.entry.environmentId)}
+                    onOpenMergeRules={(ownerId) => openMergeRules(row.entry.environmentId, ownerId)}
                     onUndelivered={onUndelivered}
                   />
                 ) : row.kind === "waiting-for" ? (

@@ -177,6 +177,7 @@ const AUTO_SETTLE_DEFAULT_DAYS = DEFAULT_SERVER_SETTINGS.sidebarAutoSettleAfterD
  * with the page's other project overrides, and their project override reset.
  */
 export function AutoSettleSettingsRows(props: {
+  readonly children: React.ReactNode;
   readonly write: (patch: ServerSettingsPatch) => void;
   readonly pending: boolean;
 }) {
@@ -204,7 +205,7 @@ export function AutoSettleSettingsRows(props: {
   const referenceSettings = reference?.settings ?? null;
 
   if (reference === null || referenceSettings === null) {
-    return null;
+    return props.children;
   }
 
   const writeToAll = (
@@ -303,6 +304,7 @@ export function AutoSettleSettingsRows(props: {
           </View>
         </SettingsSection>
       ) : null}
+      {props.children}
       <SettingsSection title={gt`Settlement`}>
         <SettingsSwitchRow
           icon="arrow.triangle.branch"

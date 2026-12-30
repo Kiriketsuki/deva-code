@@ -274,7 +274,7 @@ export function SettingsGovernanceRouteScreen({
           : gt`Selected machines are offline. Reconnect a machine to view or change Merge rules.`;
 
   return (
-    <SettingsScreen title={gt`Rules`} menus={[environmentMenu]}>
+    <SettingsScreen title={m(MERGE_RULES_COPY.mergeRulesTitle)} menus={[environmentMenu]}>
       <ScrollView
         contentInsetAdjustmentBehavior="automatic"
         showsVerticalScrollIndicator={false}

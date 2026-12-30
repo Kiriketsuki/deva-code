@@ -2,6 +2,7 @@ import {
   DEFAULT_SERVER_SETTINGS,
   isProviderCheckoutInvestigationCapable,
   type ModelSelection,
+  type ProjectId,
   type ServerConfig,
   type SourceControlWritingStyleMode,
   type ProviderInstanceId,
@@ -230,7 +231,22 @@ function ModelSetting({
   );
 }
 
-function ModelChoices({
+type ThreadModelSource = { readonly config: ServerConfig; readonly projectId: ProjectId | null };
+function sharedThreadModels(targets: readonly ThreadModelSource[]) {
+  const [first = [], ...others] = targets.map(({ config, projectId }) =>
+    buildModelOptions(config, null, undefined, projectId).filter(
+      (option) =>
+        !option.providerUpdateRequired?.updateRequiredModels?.some(
+          ({ slug }) => slug === option.slug,
+        ),
+    ),
+  );
+  const available = others.map((options) => new Set(options.map((option) => option.key)));
+  return first.filter((option) => available.every((keys) => keys.has(option.key)));
+}
+
+export function ModelChoices({
+  threadTargets,
   config,
   selection,
   review,
@@ -239,6 +255,7 @@ function ModelChoices({
   readonly config: ServerConfig;
   readonly selection: ModelSelection | null;
   readonly review: boolean;
+  readonly threadTargets?: readonly ThreadModelSource[];
   readonly choose: (next: ModelSelection) => void;
 }) {
   const gt = useGT();
@@ -254,12 +271,15 @@ function ModelChoices({
       )
       .map((p) => p.instanceId),
   );
-  const models = buildModelOptions(config, null, undefined, null).filter((m) =>
-    eligible.has(m.selection.instanceId),
-  );
-  const generators = review
-    ? []
-    : Object.entries(config.settings.textGenerators).filter(([, g]) => g.enabled);
+  const models = threadTargets
+    ? sharedThreadModels(threadTargets)
+    : buildModelOptions(config, null, undefined, null).filter((m) =>
+        eligible.has(m.selection.instanceId),
+      );
+  const generators =
+    review || threadTargets
+      ? []
+      : Object.entries(config.settings.textGenerators).filter(([, g]) => g.enabled);
   const current = models.find(
     (m) =>
       m.selection.instanceId === selection?.instanceId && m.selection.model === selection.model,
@@ -276,38 +296,45 @@ function ModelChoices({
   const query = filter.trim().toLowerCase();
   return (
     <>
-      {descriptors.map((d) =>
-        d.type === "boolean" ? (
-          <SettingsSwitchRow
-            key={d.id}
-            label={d.label}
-            value={d.currentValue ?? false}
-            onValueChange={(v) => change(d.id, v)}
-          />
-        ) : (
-          <View key={d.id}>
-            <ListActionRow
+      {(!threadTargets || threadTargets.length === 1) &&
+        descriptors.map((d) =>
+          d.type === "boolean" ? (
+            <SettingsSwitchRow
+              key={d.id}
               label={d.label}
-              detail={d.options.find((o) => o.id === d.currentValue)?.label}
-              onPress={() => setExpanded(expanded === d.id ? null : d.id)}
+              value={d.currentValue ?? false}
+              onValueChange={(v) => change(d.id, v)}
             />
-            {expanded === d.id
-              ? d.options
-                  .filter((o) => !d.promptInjectedValues?.includes(o.id))
-                  .map((o) => (
-                    <ListChoiceRow
-                      key={o.id}
-                      label={o.label}
-                      selected={o.id === d.currentValue}
-                      onPress={() => change(d.id, o.id)}
-                    />
-                  ))
-              : null}
-          </View>
-        ),
-      )}
+          ) : (
+            <View key={d.id}>
+              <ListActionRow
+                label={d.label}
+                detail={d.options.find((o) => o.id === d.currentValue)?.label}
+                onPress={() => setExpanded(expanded === d.id ? null : d.id)}
+              />
+              {expanded === d.id
+                ? d.options
+                    .filter((o) => !d.promptInjectedValues?.includes(o.id))
+                    .map((o) => (
+                      <ListChoiceRow
+                        key={o.id}
+                        label={o.label}
+                        selected={o.id === d.currentValue}
+                        onPress={() => change(d.id, o.id)}
+                      />
+                    ))
+                : null}
+            </View>
+          ),
+        )}
       {!models.length && !generators.length ? (
-        <SettingStatus text={gt`No text generation providers available.`} />
+        <SettingStatus
+          text={
+            threadTargets
+              ? gt`No model is available across this selection.`
+              : gt`No text generation providers available.`
+          }
+        />
       ) : null}
       {models.length > 8 || generators.length ? (
         <AppTextInput
