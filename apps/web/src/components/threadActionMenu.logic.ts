@@ -1,4 +1,3 @@
-import { THREAD_SETTLE_POLICIES } from "@deva/contracts";
 import { priorityChoices, priorityLabel } from "@deva/client-runtime/state/priority-quota";
 import { DIRECT_DELIVERY_COPY } from "@deva/client-runtime/state/thread-workflows";
 import type {
@@ -32,8 +31,6 @@ export type ThreadActionMenuId =
   | "settle"
   | "unsettle"
   | "settle-policy"
-  | `settle-policy:${ThreadSettlePolicy}`
-  | "settle-policy:protections"
   | "direct-delivery"
   | "template"
   | `template:${string}`
@@ -229,33 +226,7 @@ function settlePolicyLabel(policy: ThreadSettlePolicy, resolve: MessageResolver)
   }
 }
 
-function settlePolicyDetail(policy: ThreadSettlePolicyOverride, resolve: MessageResolver): string {
-  switch (policy) {
-    case "immune":
-      return resolve(msg("Stays open after merges and inactivity. Agents cannot settle it."));
-    case "explicit":
-      return resolve(msg("Settles only when someone settles it."));
-    case "auto":
-      return resolve(msg("Follows the auto-settle settings."));
-  }
-}
-
-const SETTLE_POLICY_BY_MENU_ID: Readonly<
-  Record<`settle-policy:${ThreadSettlePolicy}`, ThreadSettlePolicy>
-> = {
-  "settle-policy:inherit": "inherit",
-  "settle-policy:immune": "immune",
-  "settle-policy:explicit": "explicit",
-  "settle-policy:auto": "auto",
-};
-
-export function settlePolicyFromMenuId(
-  id: `settle-policy:${ThreadSettlePolicy}`,
-): ThreadSettlePolicy {
-  return SETTLE_POLICY_BY_MENU_ID[id];
-}
-
-/** Owner threads inherit Immune and Orch threads inherit Explicit only. Other roles inherit Auto. */
+/** Focuses Settle policy inside the thread's Constitution without writing from the menu. */
 function settlePolicyMenuItem(
   state: Pick<ThreadActionMenuState, "settlePolicy" | "roleSettlePolicy">,
   resolve: MessageResolver,
@@ -266,25 +237,6 @@ function settlePolicyMenuItem(
     label: resolve(msg("Settle policy")),
     icon: "timer",
     detail: settlePolicyLabel(effective, resolve),
-    children: [
-      ...THREAD_SETTLE_POLICIES.map((policy) => ({
-        id: `settle-policy:${policy}` as const,
-        label: settlePolicyLabel(policy, resolve),
-        detail:
-          policy === "inherit"
-            ? settlePolicyLabel(state.roleSettlePolicy, resolve)
-            : settlePolicyDetail(policy, resolve),
-        checked: policy === state.settlePolicy,
-      })),
-      {
-        id: "settle-policy:protections" as const,
-        label: resolve(
-          msg("Pins, open child threads, open waits and Needs You cards also keep it open."),
-        ),
-        disabled: true,
-        separatorBefore: true,
-      },
-    ],
   };
 }
 
@@ -297,6 +249,7 @@ export function threadActionRequiresOperate(action: ThreadActionMenuId): boolean
     "reveal-in-graph",
     "new-thread-on-branch",
     "project-settings",
+    "settle-policy",
     "mark-unread",
     "copy",
     "copy-path",

@@ -3,6 +3,7 @@ import {
   renderThreadConstitutionPrompt,
   resolveEffectiveAuthority,
   resolveMainMergeGrant,
+  roleDefaultSettlePolicy,
   THREAD_CONSTITUTION_CODEX_SECTION_MAX_BYTES,
   THREAD_CONSTITUTION_HARD_MAX_BYTES,
   THREAD_CONSTITUTION_SOFT_WARN_BYTES,
@@ -10,6 +11,7 @@ import {
   type MainMergeGrantInput,
   type ThreadConstitutionRevisionConflictError,
   type ThreadId,
+  type ThreadSettlePolicy,
 } from "@deva/contracts";
 import {
   resolveOwnerCustomRoleMergeStatus,
@@ -61,6 +63,7 @@ import {
   type ThreadConstitutionFocusSection,
 } from "~/state/threadConstitution";
 import { threadGovernanceEnvironment } from "~/state/threadGovernance";
+import { threadEnvironment as defaultThreadEnvironment } from "~/state/threads";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { buildThreadRouteParams } from "~/threadRoutes";
 import ChatMarkdown from "../ChatMarkdown";
@@ -140,6 +143,7 @@ export interface ThreadConstitutionDrawerProps {
   readonly serverEnvironment?:
     | Pick<typeof defaultServerEnvironment, "settingsValueAtom" | "configValueAtom">
     | undefined;
+  readonly settlePolicyCommand?: typeof defaultThreadEnvironment.setSettlePolicy | undefined;
   /** Optional settings override for isolated tests; defaults to the environment's settings. */
   readonly roleSettings?: ThreadRoleSettings | undefined;
   /** Optional machine pause override for isolated tests. */
@@ -179,6 +183,7 @@ export function ThreadConstitutionDrawer({
   constitutionEnvironment = threadConstitutionEnvironment,
   governanceEnvironment = threadGovernanceEnvironment,
   serverEnvironment = defaultServerEnvironment,
+  settlePolicyCommand = defaultThreadEnvironment.setSettlePolicy,
   roleSettings,
   machinePaused,
   focusSection,
@@ -196,7 +201,8 @@ export function ThreadConstitutionDrawer({
   const threadKey = scopedThreadKey(threadRef);
   const navigate = useNavigate();
   const cachedConstitution = useAtomValue(constitutionEnvironment.cachedAtom(threadRef));
-  const shellSummary = useQuietThreadShell(threadRef)?.constitutionSummary;
+  const threadShell = useQuietThreadShell(threadRef);
+  const shellSummary = threadShell?.constitutionSummary;
   const effectiveSummary =
     shellSummary ?? (shellRevision !== undefined ? { revision: shellRevision } : undefined);
   const freshSavedConstitution = selectFreshCachedConstitution(
@@ -224,6 +230,41 @@ export function ThreadConstitutionDrawer({
   const permitted = useAtomValue(constitutionEnvironment.update.permissionAtom(environmentId));
   const canEdit = permitted && !isHelper;
   const canSync = useAtomValue(constitutionEnvironment.syncDefault.permissionAtom(environmentId));
+  const supportsSettlePolicy =
+    environmentConfig?.environment.capabilities.threadSettlePolicy === true;
+  const canEditSettlePolicy = canEdit;
+  const savedSettlePolicy: ThreadSettlePolicy =
+    threadShell?.settlePolicy ??
+    (threadShell?.autoSettleDisabledAt == null ? "inherit" : "explicit");
+  const roleSettlePolicy = roleDefaultSettlePolicy(
+    threadShell?.hierarchyRole ??
+      (cachedConstitution?.threadRole === "owner" || cachedConstitution?.threadRole === "orch"
+        ? cachedConstitution.threadRole
+        : undefined),
+  );
+  const setSettlePolicy = useAtomCommand(settlePolicyCommand, { reportFailure: false });
+  const settlePolicyRef = useRef<HTMLElement>(null);
+  const [savingSettlePolicy, setSavingSettlePolicy] = useState(false);
+  const [pendingSettlePolicy, setPendingSettlePolicy] = useState<{
+    readonly threadKey: string;
+    readonly policy: ThreadSettlePolicy;
+  } | null>(null);
+  const [settlePolicyError, setSettlePolicyError] = useState<{
+    readonly threadKey: string;
+    readonly message: string;
+  } | null>(null);
+  const activePendingSettlePolicy =
+    pendingSettlePolicy !== null && pendingSettlePolicy.threadKey === threadKey
+      ? pendingSettlePolicy.policy
+      : null;
+  if (activePendingSettlePolicy !== null && activePendingSettlePolicy === savedSettlePolicy) {
+    setPendingSettlePolicy(null);
+  }
+  const settlePolicy = activePendingSettlePolicy ?? savedSettlePolicy;
+  const activeSettlePolicyError =
+    settlePolicyError !== null && settlePolicyError.threadKey === threadKey
+      ? settlePolicyError.message
+      : null;
 
   const getConstitution = useAtomCommand(constitutionEnvironment.get, { reportFailure: false });
   const updateConstitution = useAtomCommand(constitutionEnvironment.update, {
@@ -587,6 +628,36 @@ export function ThreadConstitutionDrawer({
     else setSaveError(errorMessage(error, fallback));
   };
 
+  // oxlint-disable-next-line deva/no-unreasoned-state-sync -- scrolls Settle policy into view when opened from the thread menu
+  useEffect(() => {
+    if (!open || loading || focusSection !== "settle-policy" || !supportsSettlePolicy) return;
+    settlePolicyRef.current?.scrollIntoView({ block: "start" });
+  }, [open, loading, focusSection, supportsSettlePolicy]);
+
+  const handleSettlePolicyChange = async (nextPolicy: ThreadSettlePolicy) => {
+    if (!canEditSettlePolicy || savingSettlePolicy) return;
+    const targetKey = threadKey;
+    setSavingSettlePolicy(true);
+    setSettlePolicyError(null);
+    const result = await setSettlePolicy({
+      environmentId,
+      input: { threadId, settlePolicy: nextPolicy },
+    });
+    setSavingSettlePolicy(false);
+    if (isAtomCommandInterrupted(result)) return;
+    if (result._tag === "Success") {
+      setPendingSettlePolicy({ threadKey: targetKey, policy: nextPolicy });
+      return;
+    }
+    setSettlePolicyError({
+      threadKey: targetKey,
+      message: errorMessage(
+        squashAtomCommandFailure(result),
+        gt`Failed to update the settle policy.`,
+      ),
+    });
+  };
+
   // The drawer stays mounted after a close, so the banner would outlive the visit.
   const handleOpenChange = (nextOpen: boolean) => {
     if (!nextOpen) {
@@ -922,6 +993,86 @@ export function ThreadConstitutionDrawer({
                       )}
                     </p>
                   </section>
+
+                  {supportsSettlePolicy ? (
+                    <section
+                      ref={settlePolicyRef}
+                      className="flex flex-col gap-2"
+                      aria-label={gt`Settle policy`}
+                      data-constitution-settle-policy
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <Label>
+                          <T>Settle policy</T>
+                        </Label>
+                        {canEditSettlePolicy ? (
+                          <span className="text-xs text-muted-foreground">
+                            <T>Saves immediately</T>
+                          </span>
+                        ) : null}
+                      </div>
+                      <div className="overflow-x-auto">
+                        <ToggleGroup
+                          aria-label={gt`Settle policy`}
+                          variant="segmented"
+                          orientation={narrow ? "vertical" : "horizontal"}
+                          disabled={!canEditSettlePolicy || savingSettlePolicy}
+                          value={[settlePolicy]}
+                          onValueChange={([value]) => {
+                            if (
+                              value === "inherit" ||
+                              value === "immune" ||
+                              value === "explicit" ||
+                              value === "auto"
+                            ) {
+                              if (value !== settlePolicy) void handleSettlePolicyChange(value);
+                            }
+                          }}
+                        >
+                          <Toggle value="inherit">
+                            <T>Inherit from role</T>
+                          </Toggle>
+                          <Toggle value="immune">
+                            <T context="thread settle policy">Immune</T>
+                          </Toggle>
+                          <Toggle value="explicit">
+                            <T context="thread settle policy">Explicit only</T>
+                          </Toggle>
+                          <Toggle value="auto">
+                            <T context="thread settle policy">Auto</T>
+                          </Toggle>
+                        </ToggleGroup>
+                      </div>
+                      <p className="text-xs text-muted-foreground">
+                        {settlePolicy === "inherit" ? (
+                          roleSettlePolicy === "immune" ? (
+                            <T>
+                              Inherits Immune from this role. Stays open after merges and
+                              inactivity. Agents cannot settle it.
+                            </T>
+                          ) : roleSettlePolicy === "explicit" ? (
+                            <T>
+                              Inherits Explicit only from this role. Settles only when someone
+                              settles it.
+                            </T>
+                          ) : (
+                            <T>Inherits Auto from this role. Follows the auto-settle settings.</T>
+                          )
+                        ) : settlePolicy === "immune" ? (
+                          <T>Stays open after merges and inactivity. Agents cannot settle it.</T>
+                        ) : settlePolicy === "explicit" ? (
+                          <T>Settles only when someone settles it.</T>
+                        ) : (
+                          <T>Follows the auto-settle settings.</T>
+                        )}
+                      </p>
+                      {activeSettlePolicyError !== null ? (
+                        <p className="text-xs text-destructive-foreground">
+                          {activeSettlePolicyError}
+                        </p>
+                      ) : null}
+                    </section>
+                  ) : null}
 
                   <ThreadConstitutionAuthoritySection
                     header={rendered.authorityHeader}

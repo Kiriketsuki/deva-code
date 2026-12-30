@@ -11,7 +11,6 @@ import {
   describeMainMergePreset,
   formatOwnerMergeRuleAccessibilityLabel,
   mainMergePresetLabel,
-  MERGE_RULES_COPY,
   MERGE_RULES_PRESETS,
   resolveOwnerMergeRule,
   type ServerPresetSupport,
@@ -430,7 +429,7 @@ export function OwnerMainMergePanel({
         {onOpenMergeRules ? (
           <div className="ml-auto">
             <Button size="xs" variant="ghost-muted" onClick={onOpenMergeRules}>
-              {m(MERGE_RULES_COPY.mergeRulesTitle)}
+              <T>Open computer settings</T>
             </Button>
           </div>
         ) : null}
@@ -464,9 +463,16 @@ export function OwnerMainMergePanel({
       </div>
 
       <div className="flex flex-col gap-1.5">
-        <Label>
-          <T>Main merges preset</T>
-        </Label>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <Label>
+            <T>Main merges preset</T>
+          </Label>
+          {canEditGrant ? (
+            <span className="text-xs text-muted-foreground">
+              <T>Saves immediately</T>
+            </span>
+          ) : null}
+        </div>
         <ToggleGroup
           aria-label={gt`Main merges preset`}
           variant="segmented"

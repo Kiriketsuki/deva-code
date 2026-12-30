@@ -5,7 +5,6 @@ import type { ContextMenuItem } from "@deva/contracts";
 import {
   buildSidebarThreadMenuItems,
   buildThreadActionMenuItems,
-  settlePolicyFromMenuId,
   type ThreadActionMenuState,
 } from "./threadActionMenu.logic";
 
@@ -62,7 +61,6 @@ describe("buildThreadActionMenuItems", () => {
             "unsnooze",
             "rename",
             "regenerate-title",
-            "settle-policy",
             "archive",
             "delete",
           ]
@@ -73,7 +71,6 @@ describe("buildThreadActionMenuItems", () => {
             "snooze",
             "rename",
             "regenerate-title",
-            "settle-policy",
             "archive",
             "delete",
           ];
@@ -99,20 +96,12 @@ describe("buildThreadActionMenuItems", () => {
 });
 
 describe("settle policy menu", () => {
-  it("checks the stored choice and shows what an Owner inherits", () => {
+  it("shows the effective policy as a focus link without direct write items", () => {
     const item = buildThreadActionMenuItems({ ...baseState, roleSettlePolicy: "immune" }).find(
       (entry) => entry.id === "settle-policy",
     );
     expect(item?.detail).toBe("Immune");
-    expect(item?.children?.map((child) => [child.id, child.checked === true])).toEqual([
-      ["settle-policy:inherit", true],
-      ["settle-policy:immune", false],
-      ["settle-policy:explicit", false],
-      ["settle-policy:auto", false],
-      ["settle-policy:protections", false],
-    ]);
-    expect(item?.children?.[0]?.detail).toBe("Immune");
-    expect(item?.children?.at(-1)?.disabled).toBe(true);
+    expect(item?.children).toBeUndefined();
   });
 
   it("shows an override over the role default", () => {
@@ -122,7 +111,7 @@ describe("settle policy menu", () => {
       roleSettlePolicy: "explicit",
     }).find((entry) => entry.id === "settle-policy");
     expect(item?.detail).toBe("Auto");
-    expect(item?.children?.find((child) => child.checked)?.id).toBe("settle-policy:auto");
+    expect(item?.children).toBeUndefined();
   });
 
   it("hides the menu when the server has no settle policies", () => {
@@ -131,13 +120,6 @@ describe("settle policy menu", () => {
       supports: { ...baseState.supports, settlePolicy: false },
     });
     expect(items.some((entry) => entry.id === "settle-policy")).toBe(false);
-  });
-
-  it("maps each menu id to its policy", () => {
-    expect(settlePolicyFromMenuId("settle-policy:inherit")).toBe("inherit");
-    expect(settlePolicyFromMenuId("settle-policy:immune")).toBe("immune");
-    expect(settlePolicyFromMenuId("settle-policy:explicit")).toBe("explicit");
-    expect(settlePolicyFromMenuId("settle-policy:auto")).toBe("auto");
   });
 });
 

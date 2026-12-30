@@ -67,23 +67,28 @@ export function ThreadConstitutionRoleSection({
           </p>
         </div>
         {canEdit ? (
-          <Menu>
-            <MenuTrigger
-              render={
-                <Button
-                  size="sm"
-                  variant="outline"
-                  aria-label={gt`Change the role`}
-                  disabled={busy || disabledReason !== undefined}
-                />
-              }
-            >
-              <T context="verb, opens the list of roles">Change</T>
-            </MenuTrigger>
-            <MenuPopup align="end">
-              <RoleMenuItems picker={picker} />
-            </MenuPopup>
-          </Menu>
+          <div className="flex shrink-0 flex-col items-end gap-1">
+            <Menu>
+              <MenuTrigger
+                render={
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    aria-label={gt`Change the role`}
+                    disabled={busy || disabledReason !== undefined}
+                  />
+                }
+              >
+                <T context="verb, opens the list of roles">Change</T>
+              </MenuTrigger>
+              <MenuPopup align="end">
+                <RoleMenuItems picker={picker} />
+              </MenuPopup>
+            </Menu>
+            <span className="text-2xs text-muted-foreground">
+              <T>Saves immediately</T>
+            </span>
+          </div>
         ) : null}
       </div>
       {canEdit && disabledReason ? (

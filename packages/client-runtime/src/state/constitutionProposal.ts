@@ -204,9 +204,7 @@ export function compareConstitutionProposal(item: ConstitutionProposalItem) {
 }
 
 export function constitutionProposalHeading({ constitutionProposal }: ConstitutionProposalItem) {
-  const { promptSnapshot, threadDoc, targetTitle: title } = constitutionProposal;
-  if (promptSnapshot && threadDoc) return msg`New role prompt and rules for ${{ title }}`;
-  return promptSnapshot ? msg`New role prompt for ${{ title }}` : msg`New rules for ${{ title }}`;
+  return msg`New Constitution for ${{ title: constitutionProposal.targetTitle }}`;
 }
 
 /** How a closed proposal ended. `continues`: the helper still works on a next proposal. */

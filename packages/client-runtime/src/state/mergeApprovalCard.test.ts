@@ -43,6 +43,7 @@ import {
   mergeApprovalFromLegacy,
   mergeApprovalInFlightAtom,
   mergeApprovalLockKey,
+  showsViewMergeRulesAction,
   mergeApprovalOutcomesAtom,
   mergeApprovalsInFlightAtom,
   nowForMergeGuard,
@@ -1580,5 +1581,96 @@ describe("shared in-flight lock, connection loss, and notices", () => {
       fallbackError: "Fallback.",
     });
     expect(notReady).toEqual({ kind: "failed", cause: "Checks are still running." });
+  });
+});
+
+describe("showsViewMergeRulesAction", () => {
+  it("shows only for a confirmed Owner from the newest Constitution or summary and never for Orch or capping-Owner causes", () => {
+    expect(
+      showsViewMergeRulesAction({
+        constitution: { threadRole: "owner", revision: 2 },
+        causes: undefined,
+      }),
+    ).toBe(true);
+    expect(
+      showsViewMergeRulesAction({
+        constitutionSummary: { threadRole: "owner", revision: 1 },
+        causes: ["human_only_rule"],
+      }),
+    ).toBe(true);
+    expect(
+      showsViewMergeRulesAction({
+        constitution: { threadRole: "owner", revision: 2 },
+        constitutionSummary: { threadRole: "orch", revision: 3 },
+      }),
+    ).toBe(false);
+    expect(
+      showsViewMergeRulesAction({
+        constitution: { threadRole: "owner", revision: 3 },
+        constitutionSummary: { threadRole: "orch", revision: 2 },
+      }),
+    ).toBe(true);
+    expect(
+      showsViewMergeRulesAction({
+        constitution: { threadRole: "orch", revision: 2 },
+        constitutionSummary: { threadRole: "owner", revision: 1 },
+      }),
+    ).toBe(false);
+    expect(showsViewMergeRulesAction({ constitution: null, constitutionSummary: null })).toBe(
+      false,
+    );
+    expect(
+      showsViewMergeRulesAction({
+        constitution: { threadRole: "none", revision: 1 },
+      }),
+    ).toBe(false);
+    expect(
+      showsViewMergeRulesAction({
+        constitution: { threadRole: "owner", revision: 2 },
+        causes: ["orch_no_owner_approval"],
+      }),
+    ).toBe(false);
+    expect(
+      showsViewMergeRulesAction({
+        constitution: { threadRole: "owner", revision: 2 },
+        causes: ["capping_owner_approval"],
+      }),
+    ).toBe(false);
+  });
+
+  it("keeps Open computer settings independent of View merge rules in buildMergeApprovalCardModel", () => {
+    const item = makeMergeItem({
+      mergeApproval: {
+        baseRef: "main",
+        reasons: ["This Owner requires approval."],
+        lastError: "Pause main merges is on.",
+        lastErrorCode: "main_merges_paused",
+      },
+    });
+    const unknownRoleModel = buildMergeApprovalCardModel({
+      item,
+      canDecide: true,
+    });
+    expect(unknownRoleModel?.showViewMergeRules).toBe(false);
+    expect(unknownRoleModel?.showOpenMergeRules).toBe(true);
+
+    const ownerModel = buildMergeApprovalCardModel({
+      item,
+      canDecide: true,
+      constitutionSummary: { threadRole: "owner", revision: 1 },
+    });
+    expect(ownerModel?.showViewMergeRules).toBe(true);
+    expect(ownerModel?.showOpenMergeRules).toBe(true);
+
+    const orchCauseModel = buildMergeApprovalCardModel({
+      item: makeMergeItem({
+        mergeApproval: {
+          causes: [{ code: "orch_no_owner_approval", kind: "user_must_decide" }],
+        },
+      }),
+      canDecide: true,
+      constitutionSummary: { threadRole: "owner", revision: 1 },
+    });
+    expect(orchCauseModel?.showViewMergeRules).toBe(false);
   });
 });

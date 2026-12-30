@@ -309,7 +309,7 @@ const saves = (item: CoordinatorNeedsYouItem) => Effect.succeed({ items: [item],
 describe("ConstitutionProposalCard", () => {
   it("shows each changed line with a sign and with words for the screen reader", async () => {
     using card = await setup();
-    expect(card.text()).toContain("New rules for Owner: Shop");
+    expect(card.text()).toContain("New Constitution for Owner: Shop");
     expect(card.text()).toContain("Instructions (THREAD.md)");
     expect(card.text()).toContain("\u2212Merge now.");
     expect(card.text()).toContain("+Merge when it is clean.");
@@ -328,7 +328,7 @@ describe("ConstitutionProposalCard", () => {
     };
     using card = await setup(proposalItem({}, texts));
     const text = card.text();
-    expect(text).toContain("New role prompt and rules for Owner: Shop");
+    expect(text).toContain("New Constitution for Owner: Shop");
     expect(text.indexOf("Role prompt")).toBeLessThan(text.indexOf("You lead and ask."));
     expect(text).toContain("Instructions (THREAD.md)");
     expect(text).toContain("Role prompt");

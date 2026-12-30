@@ -44,7 +44,6 @@ import {
   buildThreadActionMenuItems,
   canMarkLatestRunUnread,
   isThreadTriageAction,
-  settlePolicyFromMenuId,
   threadActionRequiresOperate,
   type ThreadActionMenuId,
   type ThreadActionMenuState,
@@ -75,6 +74,10 @@ import {
 import { useAtomCommand } from "../state/use-atom-command";
 import { environmentServerConfigsAtom } from "../state/server";
 import { appAtomRegistry } from "../rpc/atomRegistry";
+import {
+  createPendingThreadConstitutionOpen,
+  pendingThreadConstitutionOpenAtom,
+} from "../state/threadConstitution";
 import { threadEnvironment } from "../state/threads";
 import { threadTriagePermitted, useOrchestrationCommand } from "../state/use-orchestration-command";
 import { readEnvironmentScope } from "../state/session";
@@ -146,7 +149,6 @@ export function useThreadActionMenu(input: {
     unsnoozeThread,
     pinThread,
     confirmAndUnpinThread,
-    setThreadSettlePolicy,
     archiveThread,
     deleteThread,
     markThreadUnread,
@@ -570,14 +572,17 @@ export function useThreadActionMenu(input: {
           );
           return;
         }
-        case "settle-policy:inherit":
-        case "settle-policy:immune":
-        case "settle-policy:explicit":
-        case "settle-policy:auto": {
-          const settlePolicy = settlePolicyFromMenuId(action);
-          await reportFailure(m(msg("Failed to update the settle policy")), () =>
-            setThreadSettlePolicy(threadRef, settlePolicy),
+        case "settle-policy": {
+          appAtomRegistry.set(
+            pendingThreadConstitutionOpenAtom,
+            createPendingThreadConstitutionOpen(threadRef, "settle-policy"),
           );
+          if (!isOpenThread) {
+            void router.navigate({
+              to: "/$environmentId/$threadId",
+              params: buildThreadRouteParams(threadRef),
+            });
+          }
           return;
         }
         case "direct-delivery": {

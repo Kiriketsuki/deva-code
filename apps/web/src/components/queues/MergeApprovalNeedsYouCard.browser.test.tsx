@@ -30,6 +30,10 @@ import "~/index.css";
 import { awayCardAtom } from "~/state/awayNotifications";
 import { CoordinatorQueuesRuntimeContext } from "~/state/coordinatorQueues";
 import {
+  pendingThreadConstitutionOpenAtom,
+  threadConstitutionEnvironment,
+} from "~/state/threadConstitution";
+import {
   createFixtureSnapshot,
   createPanelTestHarness,
 } from "../../../test/coordinatorQueuesHarness";
@@ -299,7 +303,7 @@ describe("MergeApprovalNeedsYouCard (web)", () => {
     await expect.element(screen.getByText("Not merged: Pause main merges is on.")).toBeVisible();
     await expect.element(screen.getByRole("button", { name: /Try again/ })).toBeEnabled();
     await expect
-      .element(screen.getByRole("button", { name: "Open Merge rules" }))
+      .element(screen.getByRole("button", { name: "Open computer settings" }))
       .not.toBeInTheDocument();
 
     // Snapshot arrives with lastErrorCode -> Open Merge rules appears and navigates to settings.
@@ -312,7 +316,7 @@ describe("MergeApprovalNeedsYouCard (web)", () => {
       },
     });
     harness.publish(makeSnapshot(threadId, seq, [pausedItem]));
-    const rulesBtn = screen.getByRole("button", { name: "Open Merge rules" });
+    const rulesBtn = screen.getByRole("button", { name: "Open computer settings" });
     await expect.element(rulesBtn).toBeVisible();
     await userEvent.click(rulesBtn);
     expect(navigateSpy).toHaveBeenCalledWith({
@@ -993,7 +997,9 @@ describe("MergeApprovalNeedsYouCard (web)", () => {
         </RegistryContext>,
       );
 
-      await expect.element(screen.getByRole("button", { name: "Open Merge rules" })).toBeVisible();
+      await expect
+        .element(screen.getByRole("button", { name: "Open computer settings" }))
+        .toBeVisible();
       const card = screen.container.querySelector(
         '[data-slot="merge-approval-card"][data-approval-id="appr-shrink"]',
       ) as HTMLElement;
@@ -1012,7 +1018,7 @@ describe("MergeApprovalNeedsYouCard (web)", () => {
       seq += 1;
       harness.publish(makeSnapshot(threadId, seq, [cleared]));
       await expect
-        .element(screen.getByRole("button", { name: "Open Merge rules" }))
+        .element(screen.getByRole("button", { name: "Open computer settings" }))
         .not.toBeInTheDocument();
       await vi.waitFor(() => {
         expect(card.style.minHeight).toBe("");
@@ -1101,7 +1107,9 @@ describe("MergeApprovalNeedsYouCard (web)", () => {
 
     // Fresh tap after 500 ms runs and triggers a cause that makes the card grow taller.
     await userEvent.click(approveBtn);
-    await expect.element(screen.getByRole("button", { name: "Open Merge rules" })).toBeVisible();
+    await expect
+      .element(screen.getByRole("button", { name: "Open computer settings" }))
+      .toBeVisible();
     expect(harness.resolveCalls).toHaveLength(1);
 
     // Card grew taller: Try again ignores an immediate tap inside 500 ms, then runs after 500 ms.
@@ -1190,7 +1198,9 @@ describe("MergeApprovalNeedsYouCard (web)", () => {
     harness.publish(makeSnapshot(threadId, seq, [pausedItem]));
     harness.publishResolved(makeSnapshot(threadId, seq, [pausedItem]));
     gate.resolve();
-    await expect.element(screen.getByRole("button", { name: "Open Merge rules" })).toBeVisible();
+    await expect
+      .element(screen.getByRole("button", { name: "Open computer settings" }))
+      .toBeVisible();
 
     // Later merged on another device: card shows the server note, NEVER "Not merged".
     seq += 1;
@@ -1511,11 +1521,106 @@ describe("MergeApprovalNeedsYouCard (web)", () => {
     );
     using navigateSpy = vi.spyOn(screen.router!, "navigate").mockResolvedValue(undefined as never);
 
-    await userEvent.click(screen.getByRole("button", { name: "Open Merge rules" }));
+    await userEvent.click(screen.getByRole("button", { name: "Open computer settings" }));
     expect(navigateSpy).toHaveBeenCalledExactlyOnceWith({
       to: "/settings/threads",
       hash: "governance",
       search: { machine: envB },
     });
+  });
+
+  it("shows View merge rules instead of Switch to Autonomous and opens that Owner's rules without writing", async () => {
+    using _clock = useAutoGuardClock();
+    const envId = EnvironmentId.make("env-web-view-rules");
+    const threadId = ThreadId.make("thread-web-view-rules");
+    const threadRef: ScopedThreadRef = { environmentId: envId, threadId };
+    const item = makeMergeItem(threadId, {
+      mergeApproval: { approvalId: "appr-view-rules", prNumber: NonNegativeInt.make(488) },
+    });
+    using harness = createPanelTestHarness({ environmentId: envId, threadId });
+    harness.registry.set(threadConstitutionEnvironment.cachedAtom(threadRef), {
+      threadId,
+      threadRole: "owner",
+      stakeholders: [],
+      mainMergeGrant: null,
+      standingAuthority: "ask-first",
+      promptSnapshot: "",
+      promptRevision: NonNegativeInt.make(0),
+      promptSourceHash: "",
+      threadDoc: "",
+      revision: NonNegativeInt.make(1),
+      updatedAt: IsoDateTime.make("2026-12-24T08:00:00.000Z"),
+    });
+
+    await using screen = await render(
+      <RegistryContext value={harness.registry}>
+        <CoordinatorQueuesRuntimeContext value={harness.runtimeValue}>
+          <MergeApprovalNeedsYouCard environmentId={envId} item={item} />
+        </CoordinatorQueuesRuntimeContext>
+      </RegistryContext>,
+    );
+    using navigateSpy = vi.spyOn(screen.router!, "navigate").mockResolvedValue(undefined as never);
+
+    await expect
+      .element(screen.getByRole("button", { name: "Switch to Autonomous" }))
+      .not.toBeInTheDocument();
+    const approveEl = screen.getByRole("button", { name: /Approve and merge/ }).element();
+    const declineEl = screen.getByRole("button", { name: /Decline/ }).element();
+    const viewRulesBtn = screen.getByRole("button", { name: "View merge rules" });
+    const openPrEl = screen.getByRole("button", { name: /Open PR/ }).element();
+    await expect.element(viewRulesBtn).toBeVisible();
+    const viewRulesEl = viewRulesBtn.element();
+    expect(
+      approveEl.compareDocumentPosition(declineEl) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      declineEl.compareDocumentPosition(viewRulesEl) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      viewRulesEl.compareDocumentPosition(openPrEl) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    await userEvent.click(viewRulesBtn);
+
+    expect(harness.resolveCalls).toHaveLength(0);
+    expect(harness.registry.get(pendingThreadConstitutionOpenAtom)).toMatchObject({
+      ref: { environmentId: envId, threadId },
+      focusSection: "main-merges",
+    });
+    expect(navigateSpy).toHaveBeenCalledExactlyOnceWith({
+      to: "/$environmentId/$threadId",
+      params: { environmentId: envId, threadId },
+    });
+  });
+
+  it("hides View merge rules for unknown or Orch threads while keeping Open computer settings independent", async () => {
+    using _clock = useAutoGuardClock();
+    const envId = EnvironmentId.make("env-web-hide-rules");
+    const threadId = ThreadId.make("thread-web-hide-rules");
+    const item = makeMergeItem(threadId, {
+      mergeApproval: {
+        approvalId: "appr-hide-rules",
+        prNumber: NonNegativeInt.make(489),
+        baseRef: "main",
+        reasons: ["This Owner requires approval."],
+        lastError: "Pause main merges is on.",
+        lastErrorCode: "main_merges_paused",
+      },
+    });
+    using harness = createPanelTestHarness({ environmentId: envId, threadId });
+
+    await using screen = await render(
+      <RegistryContext value={harness.registry}>
+        <CoordinatorQueuesRuntimeContext value={harness.runtimeValue}>
+          <MergeApprovalNeedsYouCard environmentId={envId} item={item} />
+        </CoordinatorQueuesRuntimeContext>
+      </RegistryContext>,
+    );
+
+    await expect
+      .element(screen.getByRole("button", { name: "View merge rules" }))
+      .not.toBeInTheDocument();
+    await expect
+      .element(screen.getByRole("button", { name: "Open computer settings" }))
+      .toBeVisible();
   });
 });
