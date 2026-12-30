@@ -2,6 +2,9 @@ import { T, useGT, useMessages, Var } from "gt-react-native";
 import { errorDisplayMessage } from "@deva/client-runtime/errors";
 import { DraftEnvironmentControl } from "./DraftEnvironmentControl";
 import { NativeScrollEdgeEffectsContext } from "../../native/NativeScrollViewMarker";
+import { ThreadRoleActions } from "./ThreadHeader";
+import type { ThreadConstitutionRouteParams } from "./thread-settings-routes";
+import { ThreadHeaderActions } from "./ThreadHeaderActions";
 import { DraftThreadHeader } from "./DraftThreadHeader";
 import { useComposerAttachmentActions } from "../../state/use-composer-attachment-actions";
 import { useWorkspaceBackNavigation } from "../layout/workspace/useAndroidWorkspaceNavigation";
@@ -1031,7 +1034,22 @@ export function NewTaskDraftScreen(props: {
 
   if (!flow.selectedModel) {
     return (
-      <ThreadScreenFallback header={<AppBar title={gt`New thread`} onBack={goBack} />}>
+      <ThreadScreenFallback
+        header={
+          <DraftFallbackHeader
+            target={
+              flow.draftKey
+                ? {
+                    environmentId: selectedProject.environmentId,
+                    threadId: ThreadId.make(creationMetadata.threadId),
+                    draftKey: flow.draftKey,
+                    projectId: selectedProject.id,
+                  }
+                : null
+            }
+          />
+        }
+      >
         <KeyboardStickyView pointerEvents="box-none" style={{ flex: 1 }}>
           <View pointerEvents="box-none" className="flex-1 justify-end gap-3 p-4">
             {environmentControl}
@@ -1083,7 +1101,12 @@ export function NewTaskDraftScreen(props: {
       <ThreadScreenBinding
         environmentId={selectedProject.environmentId}
         header={
-          <DraftThreadHeader thread={thread} project={selectedProject} cwd={flow.workspaceCwd} />
+          <DraftThreadHeader
+            draftKey={flow.draftKey}
+            thread={thread}
+            project={selectedProject}
+            cwd={flow.workspaceCwd}
+          />
         }
         draftMode={{
           content: heroViewport,
@@ -1157,6 +1180,21 @@ export function NewTaskDraftScreen(props: {
         onSubmitUserInput={async () => {}}
         onDismissUserInput={async () => {}}
       />
+    </>
+  );
+}
+
+export function DraftFallbackHeader({
+  target,
+}: {
+  readonly target: ThreadConstitutionRouteParams | null;
+}) {
+  const gt = useGT();
+  const goBack = useWorkspaceBackNavigation();
+  return (
+    <>
+      <AppBar title={gt`New thread`} onBack={goBack} hideBottomBorder />
+      {target ? <ThreadRoleActions constitution={target} /> : <ThreadHeaderActions target={null} />}
     </>
   );
 }

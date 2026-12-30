@@ -25,14 +25,14 @@ vi.mock("./ThreadDetailScreen", () => ({
 }));
 
 function Controller(props: {
-  readonly title: string;
+  readonly title: string | null;
   readonly feed: ReadonlyArray<string>;
   readonly onSendMessage: () => string;
   readonly threadId?: string;
 }) {
   return (
     <ThreadScreenBinding
-      header={<h1>{props.title}</h1>}
+      header={props.title === null ? null : <h1>{props.title}</h1>}
       {...({
         selectedThread: { environmentId: "env", id: props.threadId ?? "a" },
         selectedThreadFeed: props.feed,
@@ -49,7 +49,7 @@ describe("ThreadScreenHost", () => {
     const container = document.createElement("div");
     const root = createRoot(container);
     using _root = { [Symbol.dispose]: () => act(() => root.unmount()) };
-    const render = (title: string, feed: ReadonlyArray<string>, reply: string) =>
+    const render = (title: string | null, feed: ReadonlyArray<string>, reply: string) =>
       act(() =>
         root.render(
           <ThreadScreenHost>
@@ -77,6 +77,11 @@ describe("ThreadScreenHost", () => {
     expect(screen.renders).toBe(2);
     expect(screen.props?.selectedThreadFeed).not.toBe(firstFeed);
     expect(screen.props?.selectedThreadFeed).toEqual(["a", "b", "c"]);
+    expect(screen.props?.headerInFlow).toBe(true);
+
+    // The inspector provides its own header and still needs native content insets.
+    render(null, ["a", "b", "c"], "second");
+    expect(screen.props?.headerInFlow).toBe(false);
   });
 
   it("keeps a handler taken on one thread bound to that thread", () => {

@@ -15,6 +15,7 @@ import { useVcsActionState } from "../../state/use-vcs-action-state";
 import { ThreadHeader } from "./ThreadHeader";
 
 export function DraftThreadHeader(props: {
+  readonly draftKey: string | null;
   readonly thread: EnvironmentThreadShell;
   readonly project: EnvironmentProject;
   readonly cwd: string | null;
@@ -46,7 +47,16 @@ export function DraftThreadHeader(props: {
     Dialog.alert(gt`Available after the first message`, gt`This action needs a saved thread.`);
   return (
     <ThreadHeader
-      draft
+      constitution={
+        props.draftKey
+          ? {
+              environmentId,
+              threadId: props.thread.id,
+              draftKey: props.draftKey,
+              projectId: props.project.id,
+            }
+          : null
+      }
       title={gt`New thread`}
       subtitle=""
       hasThreadCwd={props.cwd !== null}

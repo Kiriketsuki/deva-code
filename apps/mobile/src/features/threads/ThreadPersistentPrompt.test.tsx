@@ -93,17 +93,24 @@ vi.mock("react-native", () => ({
     accessibilityLabel,
     accessibilityRole,
     className,
+    style,
     onLayout,
   }: {
     children?: ReactNode;
     accessibilityLabel?: string;
     accessibilityRole?: string;
     className?: string;
+    style?: { marginTop?: number };
     onLayout?: (event: { nativeEvent: { layout: { y: number } } }) => void;
   }) => {
     if (onLayout) commands.onLayout = onLayout;
     return (
-      <div role={accessibilityRole} aria-label={accessibilityLabel} className={className}>
+      <div
+        role={accessibilityRole}
+        aria-label={accessibilityLabel}
+        className={className}
+        data-overlap={style?.marginTop}
+      >
         {children}
       </div>
     );
@@ -251,6 +258,7 @@ vi.mock("../settings/settings-environment-filter", () => ({
 /* oxlint-enable deva/no-mock-soup-in-tests */
 
 import { computeMainMergesScrollY, ThreadConstitutionSheet } from "./ThreadConstitutionSheet";
+import { ThreadHeaderActions } from "./ThreadHeaderActions";
 import { ThreadPersistentPromptCard } from "./ThreadPersistentPromptCard";
 
 const settings = Atom.make<ServerSettings | null>(null);
@@ -745,6 +753,52 @@ describe("ThreadConstitutionSheet", () => {
       expect(commands.scrollTo).toHaveBeenCalledExactlyOnceWith({ y: 37, animated: true });
     }
   });
+  it("clears the native title even while the draft is preparing", async () => {
+    using screen = setup(original);
+    for (const overlap of [96, 0]) {
+      commands.barOverlap = overlap;
+      await screen.render(<ThreadHeaderActions target={null} />);
+      const button = screen.container.querySelector("button")!;
+      expect(button.disabled).toBe(true);
+      expect(button.parentElement?.dataset.overlap).toBe(String(overlap));
+    }
+  });
+
+  it("keeps Constitution first and opens the right saved, draft or queued thread", async () => {
+    using screen = setup(original);
+    const files = vi.fn();
+    const actions = [{ icon: "folder" as const, accessibilityLabel: "Files", onPress: files }];
+    const menus = [{ icon: "terminal" as const, title: "Terminal", items: [] }];
+    for (const target of [
+      params,
+      { ...params, draftKey: "draft" },
+      { ...params, queued: {} },
+      null,
+    ]) {
+      commands.navigate.mockClear();
+      const role = target === params ? "Owner" : null;
+      await screen.render(
+        <ThreadHeaderActions
+          target={target}
+          role={role}
+          actions={actions}
+          menus={menus}
+          width={role ? 390 : 320}
+        />,
+      );
+      const first = screen.container.querySelector("button")!;
+      expect(first.textContent).toContain("Constitution");
+      if (role) expect(first.textContent).toContain(role);
+      expect(screen.named("Files")).toBeDefined();
+      expect(screen.named("Terminal")).toBeDefined();
+      await act(async () => first.click());
+      if (target)
+        expect(commands.navigate).toHaveBeenCalledExactlyOnceWith("ThreadConstitution", target);
+      else expect(first.disabled).toBe(true);
+      expect(files).not.toHaveBeenCalled();
+    }
+  });
+
   it("names the editor, its document field and the separate Role prompt", async () => {
     using screen = setup({ ...original, promptSnapshot: "Review every change." });
     await screen.sheet();

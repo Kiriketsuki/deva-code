@@ -59,9 +59,15 @@ vi.mock("../layout/workspace/useAndroidWorkspaceNavigation", () => ({
   useWorkspaceBackNavigation: () => () => undefined,
 }));
 vi.mock("./ThreadScreenHost", () => ({
-  ThreadScreenFallback: ({ children }: { children: ReactNode }) => <>{children}</>,
+  ThreadScreenFallback: ({ children, header }: { children: ReactNode; header: ReactNode }) => (
+    <>
+      {header}
+      {children}
+    </>
+  ),
 }));
 vi.mock("./NewTaskDraftScreen", () => ({
+  DraftFallbackHeader: () => <p>Preparing header</p>,
   NewTaskDraftScreen: (props: { initialProjectRef: { branch?: string | null } }) => {
     harness.draftProjectRefs.push(props.initialProjectRef);
     return <p>draft on {props.initialProjectRef.branch}</p>;
@@ -128,6 +134,7 @@ it("hands the draft screen the same project ref across re-renders", async () => 
       />,
     ),
   );
+  expect(container.textContent).toContain("Preparing header");
   await vi.waitFor(() => expect(container.textContent).toBe("draft on other"));
 
   // The draft screen re-applies its route project when this identity changes,
