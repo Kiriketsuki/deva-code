@@ -54,12 +54,7 @@ import {
   resolveThreadWorkingStartedAt,
   workingDurationShownMs,
 } from "@deva/client-runtime/state/models";
-import {
-  type EnvironmentId,
-  type EnvironmentMachineKind,
-  type ThreadGroup,
-  type ThreadSettlePolicy,
-} from "@deva/contracts";
+import { type EnvironmentId, type EnvironmentMachineKind, type ThreadGroup } from "@deva/contracts";
 import { toServerClock } from "@deva/client-runtime/clock";
 import type { SnoozePresetSetting } from "@deva/contracts/settings";
 import { canMarkThreadUnread } from "@deva/client-runtime/state/thread-selection";
@@ -106,11 +101,7 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { Menu } from "../../components/ui/Menu";
 import { EnvironmentMachineSymbol } from "../../components/EnvironmentMachineSymbol";
 import { ThreadGroupTint } from "./ThreadGroupEditSheet";
-import {
-  buildSettlePolicyMenuAction,
-  selectedThreadSettlePolicy,
-  settlePolicyFromMenuEvent,
-} from "./threadSettlePolicyMenu";
+import { buildSettlePolicyMenuAction, selectedThreadSettlePolicy } from "./threadSettlePolicyMenu";
 import { ProjectFavicon } from "../../components/ProjectFavicon";
 import { groupIconFallbacks } from "@deva/client-runtime/state/project-grouping";
 import type {
@@ -1335,10 +1326,6 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
   readonly onArchiveThread: (thread: EnvironmentThreadShell) => void;
   readonly onPinThread: (thread: EnvironmentThreadShell) => void;
   readonly onUnpinThread: (thread: EnvironmentThreadShell) => void;
-  readonly onSetThreadSettlePolicy: (
-    thread: EnvironmentThreadShell,
-    settlePolicy: ThreadSettlePolicy,
-  ) => void;
   readonly settlementSupported: boolean;
   readonly snoozeSupported: boolean;
   readonly snoozePresets: ReadonlyArray<SnoozePresetSetting> | undefined;
@@ -1395,7 +1382,6 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     onArchiveThread,
     onPinThread,
     onUnpinThread,
-    onSetThreadSettlePolicy,
     onMoveThread,
     onStartMultiSelect,
     onToggleMultiSelect,
@@ -1902,10 +1888,6 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
   const handleUnsettle = useCallback(() => onUnsettleThread(thread), [onUnsettleThread, thread]);
   const handlePin = useCallback(() => onPinThread(thread), [onPinThread, thread]);
   const handleUnpin = useCallback(() => onUnpinThread(thread), [onUnpinThread, thread]);
-  const handleSetSettlePolicy = useCallback(
-    (settlePolicy: ThreadSettlePolicy) => onSetThreadSettlePolicy(thread, settlePolicy),
-    [onSetThreadSettlePolicy, thread],
-  );
   const handleMoveUp = useCallback(() => onMoveThread?.(thread, "up"), [onMoveThread, thread]);
   const handleMoveDown = useCallback(() => onMoveThread?.(thread, "down"), [onMoveThread, thread]);
   const handleArchive = useCallback(() => onArchiveThread(thread), [onArchiveThread, thread]);
@@ -2341,8 +2323,13 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
       if (nativeEvent.event === "unpin") handleUnpin();
       if (nativeEvent.event === "pin-in-group") setThreadGroupPinned(thread, true, m);
       if (nativeEvent.event === "unpin-in-group") setThreadGroupPinned(thread, false, m);
-      const settlePolicy = settlePolicyFromMenuEvent(nativeEvent.event);
-      if (settlePolicy !== null) handleSetSettlePolicy(settlePolicy);
+      if (nativeEvent.event === "settle-policy") {
+        navigation.navigate("ThreadConstitution", {
+          environmentId: thread.environmentId,
+          threadId: thread.id,
+          focusSection: "settle-policy",
+        });
+      }
       if (nativeEvent.event === "arrange") appAtomRegistry.set(threadArrangementOpenAtom, true);
       if (nativeEvent.event === "move-up") handleMoveUp();
       if (nativeEvent.event === "move-down") handleMoveDown();
@@ -2424,7 +2411,6 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
       handlePin,
       handleSettle,
       handleSnooze,
-      handleSetSettlePolicy,
       handleUnpin,
       handleUnsettle,
       handleUnsnooze,

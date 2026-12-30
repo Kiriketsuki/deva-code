@@ -24,6 +24,7 @@ const commands = vi.hoisted(() => ({
   get: vi.fn(),
   update: vi.fn(),
   tools: vi.fn(),
+  policy: vi.fn(),
   alert: vi.fn(),
   choose: vi.fn(),
   draft: vi.fn(),
@@ -188,6 +189,7 @@ vi.mock("../../state/session", () => ({
 vi.mock("../../state/threads", () => ({
   threadEnvironment: {
     setToolOverrides: { run: commands.tools },
+    setSettlePolicy: { run: commands.policy },
   },
 }));
 vi.mock("../../state/use-thread-detail", () => ({ useQuietThreadStructure: () => null }));
@@ -253,7 +255,10 @@ import { ThreadPersistentPromptCard } from "./ThreadPersistentPromptCard";
 
 const settings = Atom.make<ServerSettings | null>(null);
 const serverConfigAtom = Atom.make<{
-  readonly environment: { readonly databaseMigration?: number | null };
+  readonly environment: {
+    readonly databaseMigration?: number | null;
+    readonly capabilities?: { threadSettlePolicy: boolean };
+  };
 } | null>(null);
 const cached = Atom.make<ThreadConstitution | null>(null);
 const permission = Atom.make(true).pipe(Atom.keepAlive);
@@ -277,7 +282,10 @@ function setup(
   canEdit = true,
   initialSettings: ServerSettings | null = DEFAULT_SERVER_SETTINGS,
   initialServerConfig: {
-    readonly environment: { readonly databaseMigration?: number | null };
+    readonly environment: {
+      readonly databaseMigration?: number | null;
+      readonly capabilities?: { threadSettlePolicy: boolean };
+    };
   } | null = { environment: { databaseMigration: 175 } },
 ) {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -296,6 +304,7 @@ function setup(
   commands.alert.mockReset();
   commands.choose.mockReset();
   commands.tools.mockReset().mockReturnValue(Effect.void);
+  commands.policy.mockReset().mockReturnValue(Effect.void);
   commands.local.mockReset().mockReturnValue({});
   commands.draft.mockReset();
   commands.navigate.mockReset();
@@ -333,8 +342,9 @@ function setup(
       summary?: ThreadConstitutionSummary,
       template: import("@deva/contracts").EnvironmentTemplate = BUILTIN_ENVIRONMENT_TEMPLATES.default,
     ) => render(<ThreadPersistentPromptCard {...params} summary={summary} template={template} />),
-    sheet: (focusSection?: "main-merges") =>
-      render(<ThreadConstitutionSheet route={{ params: { ...params, focusSection } }} />),
+    sheet: (
+      focusSection?: import("./thread-settings-routes").ThreadConstitutionRouteParams["focusSection"],
+    ) => render(<ThreadConstitutionSheet route={{ params: { ...params, focusSection } }} />),
     press: (label: string) => act(async () => button(label)!.click()),
     edit: (text: string) =>
       act(() => {
@@ -454,7 +464,7 @@ describe("ThreadConstitutionSheet", () => {
   it("keeps text when returning to the model list and reopening the page", async () => {
     using screen = setup(original);
     await screen.sheet();
-    await screen.tap("Edit Rules for this thread");
+    await screen.tap("Edit Instructions (THREAD.md)");
     screen.edit("Keep this text");
     await screen.leave();
     await screen.sheet();
@@ -739,9 +749,118 @@ describe("ThreadConstitutionSheet", () => {
     using screen = setup({ ...original, promptSnapshot: "Review every change." });
     await screen.sheet();
     expect(screen.container.textContent).toContain("Worker");
-    expect(screen.container.textContent).toContain("Rules for this thread");
+    expect(screen.container.textContent).toContain("Instructions (THREAD.md)");
     expect(screen.container.textContent).toContain("Role prompt");
     expect(screen.container.textContent).toContain("Review every change.");
+    expect(screen.container.textContent).toMatch(
+      /Instructions .*Settle policy.*Decision authority.*Role prompt/s,
+    );
+  });
+
+  it("keeps the long Instructions warning off the separate policy write", async () => {
+    using screen = setup(
+      { ...original, threadDoc: "Keep this instruction. ".repeat(1_000) },
+      true,
+      DEFAULT_SERVER_SETTINGS,
+      {
+        environment: { capabilities: { threadSettlePolicy: true } },
+      },
+    );
+    commands.shell.mockReturnValue({ hierarchyRole: "owner" });
+    await screen.sheet();
+    expect(screen.container.textContent).toContain("exceeds the byte limit");
+    await screen.tap("Settle policy, Immune from Owner");
+    expect(screen.container.textContent).not.toContain("exceeds the byte limit");
+    expect(screen.container.textContent).toContain("Saves immediately");
+  });
+
+  it("keeps an authority edit with the document and saves only the thread policy immediately", async () => {
+    using screen = setup(original, true, DEFAULT_SERVER_SETTINGS, {
+      environment: { capabilities: { threadSettlePolicy: true } },
+    });
+    commands.shell.mockReturnValue({ hierarchyRole: "owner", group: { id: "group" } });
+    await screen.sheet();
+    await screen.tap("Edit Instructions (THREAD.md)");
+    screen.edit("Keep this draft");
+    await screen.tap("Back");
+    await screen.tap("Decision authority, Ask first");
+    await screen.tap("Act on routine and log, Handle routine work and record each choice.");
+    await screen.tap("Back");
+    await screen.tap("Settle policy, Immune from Owner");
+    expect(screen.button("Save")).toBeUndefined();
+    expect(screen.container.textContent).toContain("Saves immediately");
+    expect(screen.named("Inherit from role, Immune from Owner")?.getAttribute("aria-checked")).toBe(
+      "true",
+    );
+    const choices = [...screen.container.querySelectorAll('[role="radio"]')];
+    expect(choices.map((row) => row.getAttribute("aria-label")?.split(",")[0])).toEqual([
+      "Inherit from role",
+      "Immune",
+      "Explicit only",
+      "Auto",
+    ]);
+    expect(screen.container.textContent).toContain(
+      "Pins, open child threads, open waits and Needs You cards also keep it open.",
+    );
+    await screen.tap("Inherit from role, Immune from Owner");
+    expect(commands.policy).not.toHaveBeenCalled();
+    await screen.tap("Explicit only, Settles only when someone settles it.");
+    expect(commands.policy).toHaveBeenCalledExactlyOnceWith(expect.anything(), {
+      environmentId: params.environmentId,
+      input: { threadId: params.threadId, settlePolicy: "explicit" },
+    });
+    expect(commands.update).not.toHaveBeenCalled();
+    await screen.tap("Back");
+    await screen.press("Save");
+    expect(commands.update).toHaveBeenCalledExactlyOnceWith(expect.anything(), {
+      environmentId: params.environmentId,
+      input: {
+        threadId: params.threadId,
+        expectedRevision: original.revision,
+        standingAuthority: "act-and-log",
+        threadDoc: "Keep this draft",
+      },
+    });
+  });
+
+  it("resets only the chosen thread to its role default and reports a failed write", async () => {
+    using screen = setup(original, true, DEFAULT_SERVER_SETTINGS, {
+      environment: { capabilities: { threadSettlePolicy: true } },
+    });
+    commands.shell.mockReturnValue({ hierarchyRole: "orch", settlePolicy: "auto" });
+    await screen.sheet("settle-policy");
+    expect(
+      screen.named("Auto, Follows the auto-settle settings.")?.getAttribute("aria-checked"),
+    ).toBe("true");
+    commands.policy.mockReturnValueOnce(Effect.fail("offline"));
+    await screen.tap("Inherit from role, Explicit only from Orchestrator");
+    expect(commands.alert).toHaveBeenCalledWith(
+      "Could not update the settle policy",
+      expect.any(String),
+    );
+    await screen.tap("Inherit from role, Explicit only from Orchestrator");
+    expect(commands.policy).toHaveBeenCalledTimes(2);
+    expect(commands.policy).toHaveBeenLastCalledWith(expect.anything(), {
+      environmentId: params.environmentId,
+      input: { threadId: params.threadId, settlePolicy: "inherit" },
+    });
+    expect(commands.update).not.toHaveBeenCalled();
+  });
+
+  it("opens either shortcut without a write and blocks a read-only or unsupported change", async () => {
+    using screen = setup({ ...original, standingAuthority: "autonomous" }, false);
+    commands.shell.mockReturnValue({ hierarchyRole: "orch" });
+    await screen.sheet("decision-authority");
+    const selected = screen.container.querySelector<HTMLButtonElement>(
+      '[role="radio"][aria-checked="true"]',
+    );
+    expect(selected?.textContent).toContain("Decide within limits");
+    expect(selected?.disabled).toBe(true);
+    await screen.sheet("settle-policy");
+    expect(screen.container.textContent).toContain("does not support per-thread settle policies");
+    expect(screen.container.querySelector('[role="radio"]')).toBeNull();
+    expect(commands.policy).not.toHaveBeenCalled();
+    expect(commands.update).not.toHaveBeenCalled();
   });
 
   it("shows a text that a person applied elsewhere, and keeps own edits", async () => {
@@ -800,7 +919,7 @@ describe("ThreadConstitutionSheet", () => {
     using screen = setup(original);
     commands.update.mockReturnValue(Effect.fail({ reason: "offline" }));
     await screen.sheet();
-    await screen.tap("Edit Rules for this thread");
+    await screen.tap("Edit Instructions (THREAD.md)");
     screen.edit("Unsent changes");
     await screen.press("Save");
     expect(screen.container.textContent).toContain("Could not save the Constitution.");
@@ -811,7 +930,7 @@ describe("ThreadConstitutionSheet", () => {
     using screen = setup(original);
     await screen.sheet();
     expect(screen.button("Save")?.disabled).toBe(true);
-    await screen.tap("Edit Rules for this thread");
+    await screen.tap("Edit Instructions (THREAD.md)");
     screen.edit(latest.threadDoc);
     await screen.press("Save");
     expect(commands.update).toHaveBeenCalledWith(expect.anything(), {
@@ -829,7 +948,7 @@ describe("ThreadConstitutionSheet", () => {
   it("rebases after a conflict, preserves edits on reload and clears the conflict on Revert", async () => {
     using screen = setup(original);
     await screen.sheet();
-    await screen.tap("Edit Rules for this thread");
+    await screen.tap("Edit Instructions (THREAD.md)");
     screen.edit("Unsent changes");
     commands.get.mockReturnValue(screen.respond(latest));
     commands.update.mockReturnValueOnce(
@@ -884,7 +1003,7 @@ describe("ThreadConstitutionSheet", () => {
       Effect.promise(() => pending.promise).pipe(Effect.andThen(Effect.fail("offline"))),
     );
     await screen.sheet();
-    await screen.tap("Edit Rules for this thread");
+    await screen.tap("Edit Instructions (THREAD.md)");
     screen.edit("Keep me");
     await screen.press("Save");
     await screen.leave();
@@ -1169,7 +1288,7 @@ describe("ThreadConstitutionSheet", () => {
   it("leaves the project role open when writing rules before settings load", async () => {
     using screen = setup(null, true, null);
     await screen.newSheet();
-    await screen.tap("Edit Rules for this thread");
+    await screen.tap("Edit Instructions (THREAD.md)");
     screen.edit("Rules");
     expect(commands.draft).toHaveBeenCalledWith("draft", { constitution: { threadDoc: "Rules" } });
   });
@@ -1219,7 +1338,7 @@ describe("ThreadConstitutionSheet", () => {
   });
   it.each([
     ["Role prompt", "promptSnapshot"],
-    ["Rules for this thread", "threadDoc"],
+    ["Instructions (THREAD.md)", "threadDoc"],
   ])("persists %s in the composer before Back", async (name, field) => {
     using screen = setup(null);
     await screen.newSheet();
@@ -1262,8 +1381,8 @@ describe("ThreadConstitutionSheet", () => {
     await measure(60);
     expect(screen.button("Show more")).toBeUndefined();
     await measure(600);
-    await screen.tap("Show more, Rules for this thread");
-    await screen.tap("Show less, Rules for this thread");
+    await screen.tap("Show more, Instructions (THREAD.md)");
+    await screen.tap("Show less, Instructions (THREAD.md)");
 
     // The cover starts at the last line that ends inside the fold, and fades over a tall block.
     const cover = () => screen.container.querySelector<HTMLButtonElement>("button.absolute");
@@ -1282,9 +1401,9 @@ describe("ThreadConstitutionSheet", () => {
     await act(async () => cover()!.click());
     expect(commands.openLink).not.toHaveBeenCalled();
     expect(cover()).toBeNull();
-    expect(screen.named("Show less, Rules for this thread")).toBeDefined();
+    expect(screen.named("Show less, Instructions (THREAD.md)")).toBeDefined();
 
-    await screen.tap("Edit Rules for this thread");
+    await screen.tap("Edit Instructions (THREAD.md)");
     expect(screen.container.querySelector("textarea")!.value).toBe(threadDoc);
     expect(screen.button("Save")?.disabled).toBe(true);
   });

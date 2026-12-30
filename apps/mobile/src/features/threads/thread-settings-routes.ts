@@ -14,7 +14,7 @@ export type ThreadConstitutionRouteParams = ScopedThreadRef & {
     | undefined;
   readonly draftKey?: string;
   readonly projectId?: ProjectId | null;
-  readonly focusSection?: "main-merges" | undefined;
+  readonly focusSection?: "main-merges" | "decision-authority" | "settle-policy" | undefined;
 };
 
 export type ThreadSettingsPickerRoutes = {

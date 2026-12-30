@@ -47,6 +47,13 @@ import { threadEnvironment } from "../../state/threads";
 import * as Dialog from "../../components/ui/Dialog";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { TemplatePicker, TemplatePickerRow } from "../settings/TemplatePicker";
+import {
+  ConstitutionChoices,
+  decisionChoices,
+  inheritedPolicyLabel,
+  SettlePolicyChoices,
+} from "./ConstitutionChoices";
+import { policyTitle, selectedThreadSettlePolicy } from "./threadSettlePolicyMenu";
 import { ConstitutionText } from "./ConstitutionText";
 import { TuneWithAgent } from "./TuneWithAgent";
 import { RoleIdentity } from "./ThreadPersistentPromptCard";
@@ -205,9 +212,9 @@ function ConstitutionEditor({
   const [work, setWork] = useAtom(workingCopy(key));
   const { write } = useAtomValue(roleWriter(key));
   const { saving = false, edits, choice, failure } = work;
-  const [page, setPage] = useState<"home" | "prompt" | "doc" | "tools" | "merge" | "roles">(
-    focusSection ? "merge" : "home",
-  );
+  const [page, setPage] = useState<
+    "home" | "prompt" | "doc" | "tools" | "merge" | "roles" | "decision-authority" | "settle-policy"
+  >(focusSection === "main-merges" ? "merge" : (focusSection ?? "home"));
   const [reloadIndex, setReloadIndex] = useState(0);
   const [loadedIndex, setLoadedIndex] = useState<number | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
@@ -314,7 +321,9 @@ function ConstitutionEditor({
       constitution: { ...input, ...patch },
     });
   };
-  const change = (patch: Pick<ThreadConstitutionInput, "threadDoc" | "promptSnapshot">) => {
+  const change = (
+    patch: Pick<ThreadConstitutionInput, "threadDoc" | "promptSnapshot" | "standingAuthority">,
+  ) => {
     if (draftKey) return saveDraft(patch);
     if (editable && original)
       setWork({
@@ -366,21 +375,34 @@ function ConstitutionEditor({
   const known = normalizeGovernanceRoleId(draft.threadRole);
   const { canWrite, canMerge, canSpawn } = constitutionPermissions(draft, customRole);
   const preview = { ...draft, ownerScope: draft.ownerScope ?? undefined, mainMergeGrant: grant };
-  const rendered = known
-    ? renderThreadConstitutionPrompt(preview, { customRole: customRole ?? null })
-    : null;
+  const editsConstitution = page !== "settle-policy";
+  const rendered =
+    editsConstitution && known
+      ? renderThreadConstitutionPrompt(preview, { customRole: customRole ?? null })
+      : null;
+  const decisions = decisionChoices(gt);
+  const authority = decisions.find(([value]) => value === draft.standingAuthority);
+  const policy =
+    shell && serverConfig?.environment.capabilities?.threadSettlePolicy
+      ? selectedThreadSettlePolicy(shell)
+      : null;
+  const inherited = inheritedPolicyLabel(gt, m, shell?.hierarchyRole);
   const title =
-    page === "roles"
-      ? gt`Choose a role`
-      : page === "merge"
-        ? gt`Merge rules`
-        : page === "tools"
-          ? gt`Tools and skills`
-          : page === "prompt"
-            ? gt`Role prompt`
-            : page === "doc"
-              ? gt`Rules for this thread`
-              : gt`Constitution`;
+    page === "settle-policy"
+      ? gt`Settle policy`
+      : page === "decision-authority"
+        ? gt`Decision authority`
+        : page === "roles"
+          ? gt`Choose a role`
+          : page === "merge"
+            ? gt`Merge rules`
+            : page === "tools"
+              ? gt`Tools and skills`
+              : page === "prompt"
+                ? gt`Role prompt`
+                : page === "doc"
+                  ? gt`Instructions (THREAD.md)`
+                  : gt`Constitution`;
   const close = () => (page === "home" || focusSection ? navigation.goBack() : setPage("home"));
   // Without this, Android Back leaves the whole sheet from an inner page.
   useHardwareBack(page !== "home" && !focusSection, () => {
@@ -537,7 +559,8 @@ function ConstitutionEditor({
       ]);
     } else replace();
   };
-  const showSave = canEdit && !draftKey && page !== "roles" && page !== "tools";
+  const showSave =
+    canEdit && !draftKey && page !== "roles" && page !== "tools" && editsConstitution;
   const confirm = {
     label: gt`Save`,
     disabled: !editable || !dirty || !!choice,
@@ -621,7 +644,7 @@ function ConstitutionEditor({
             className="text-sm text-danger-foreground"
           >{gt`Could not load the Constitution.`}</Text>
         ) : null}
-        {failure ? (
+        {failure && editsConstitution ? (
           <View className="gap-1">
             <Text accessibilityRole="alert" className="text-sm text-danger-foreground">
               {failure === "tools"
@@ -641,25 +664,27 @@ function ConstitutionEditor({
             ) : null}
           </View>
         ) : null}
-        {previous
-          .filter((entry) => entry.text !== draft.promptSnapshot)
-          .map((entry) => (
-            <View key={droppedPromptEditKey(entry)}>
-              <Text accessibilityRole="alert">{gt`Previous role prompt`}</Text>
-              <Text selectable>{entry.text}</Text>
-              <Button
-                label={gt`Dismiss`}
-                disabled={saving}
-                onPress={() =>
-                  setWork({
-                    ...work,
-                    previous: previous.filter((item) => item !== entry),
-                    edits: edits && original ? { ...edits, base: original, draft: rebased } : edits,
-                  })
-                }
-              />
-            </View>
-          ))}
+        {editsConstitution &&
+          previous
+            .filter((entry) => entry.text !== draft.promptSnapshot)
+            .map((entry) => (
+              <View key={droppedPromptEditKey(entry)}>
+                <Text accessibilityRole="alert">{gt`Previous role prompt`}</Text>
+                <Text selectable>{entry.text}</Text>
+                <Button
+                  label={gt`Dismiss`}
+                  disabled={saving}
+                  onPress={() =>
+                    setWork({
+                      ...work,
+                      previous: previous.filter((item) => item !== entry),
+                      edits:
+                        edits && original ? { ...edits, base: original, draft: rebased } : edits,
+                    })
+                  }
+                />
+              </View>
+            ))}
         {original ? (
           <>
             {rendered?.truncated ? (
@@ -731,6 +756,34 @@ function ConstitutionEditor({
                   </View>
                 </View>
                 <TextCard
+                  title={gt`Instructions (THREAD.md)`}
+                  value={draft.threadDoc}
+                  editable={canEdit}
+                  disabled={!editable || !!choice}
+                  open={() => setPage("doc")}
+                />
+                {!previewOnly ? (
+                  <View className="rounded-2xl bg-grouped-card">
+                    <TemplatePickerRow
+                      label={gt`Settle policy`}
+                      value={
+                        policy === null
+                          ? gt`Unavailable`
+                          : policy === "inherit"
+                            ? inherited
+                            : policyTitle(gt, policy)
+                      }
+                      onPress={() => setPage("settle-policy")}
+                    />
+                    <View className="mx-4 border-t border-border-subtle" />
+                    <TemplatePickerRow
+                      label={gt`Decision authority`}
+                      value={authority?.[1] ?? gt`Unavailable`}
+                      onPress={() => setPage("decision-authority")}
+                    />
+                  </View>
+                ) : null}
+                <TextCard
                   title={gt`Role prompt`}
                   value={draft.promptSnapshot}
                   editable={canEdit}
@@ -756,13 +809,6 @@ function ConstitutionEditor({
                     ) : null}
                   </View>
                 ) : null}
-                <TextCard
-                  title={gt`Rules for this thread`}
-                  value={draft.threadDoc}
-                  editable={canEdit}
-                  disabled={!editable || !!choice}
-                  open={() => setPage("doc")}
-                />
                 <View className="rounded-2xl bg-grouped-card">
                   <TemplatePickerRow
                     label={gt`Merge rules`}
@@ -812,6 +858,30 @@ function ConstitutionEditor({
                   </View>
                 ) : null}
               </>
+            ) : page === "decision-authority" ? (
+              <ConstitutionChoices
+                label={gt`Decision authority`}
+                options={decisions}
+                selected={draft.standingAuthority}
+                disabled={!editable || !!choice || previewOnly}
+                onSelect={(standingAuthority) => change({ standingAuthority })}
+              />
+            ) : page === "settle-policy" ? (
+              policy !== null ? (
+                <SettlePolicyChoices
+                  environmentId={environmentId}
+                  threadId={threadId}
+                  selected={policy}
+                  inherited={inherited}
+                  disabled={!editable || !operates}
+                />
+              ) : (
+                <Text>
+                  {serverConfig && !serverConfig.environment.capabilities?.threadSettlePolicy
+                    ? gt`This environment's server does not support per-thread settle policies yet. Update the server to use them.`
+                    : gt`Unavailable`}
+                </Text>
+              )
             ) : page === "tools" ? (
               <>
                 <Text className="font-t3-semibold">{gt`Deva toolkits`}</Text>
@@ -1001,7 +1071,7 @@ function ConstitutionEditor({
           </>
         ) : null}
         <View className="flex-row flex-wrap gap-2">
-          {!previewOnly && (loadFailed || dirty || failure) ? (
+          {!previewOnly && (loadFailed || (editsConstitution && (dirty || failure))) ? (
             <Button
               size="compact"
               label={gt`Reload`}
@@ -1009,7 +1079,7 @@ function ConstitutionEditor({
               onPress={() => setReloadIndex((index) => index + 1)}
             />
           ) : null}
-          {canEdit && (dirty || failure) ? (
+          {canEdit && editsConstitution && (dirty || failure) ? (
             <Button
               size="compact"
               label={gt`Revert`}

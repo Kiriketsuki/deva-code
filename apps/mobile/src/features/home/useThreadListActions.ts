@@ -5,7 +5,7 @@ import { mergeOverrideArmed } from "@deva/client-runtime/state/thread-governance
 import * as ThreadUndo from "@deva/client-runtime/state/thread-undo";
 import { showThreadUndoNotice } from "./thread-undo-notice";
 import { canSnooze } from "@deva/client-runtime/state/thread-settled";
-import { AuthOrchestrationOperateScope, type ThreadSettlePolicy } from "@deva/contracts";
+import { AuthOrchestrationOperateScope } from "@deva/contracts";
 import * as Cause from "effect/Cause";
 import * as Haptics from "expo-haptics";
 import { type M, useMessages, msg, part, plural } from "gt-react-native";
@@ -47,13 +47,6 @@ import { useStableCallback } from "../../lib/useStableCallback";
 
 function environmentConfigLoaded(environmentId: EnvironmentThreadShell["environmentId"]) {
   return appAtomRegistry.get(environmentServerConfigsAtom).has(environmentId);
-}
-
-function environmentSupportsSettlePolicy(environmentId: EnvironmentThreadShell["environmentId"]) {
-  return (
-    appAtomRegistry.get(environmentServerConfigsAtom).get(environmentId)?.environment.capabilities
-      .threadSettlePolicy === true
-  );
 }
 
 type ThreadListAction = "archive" | "unarchive" | "delete" | "settle" | "unsettle";
@@ -280,10 +273,6 @@ export function useThreadListActions(): {
   readonly unsettleThread: (thread: EnvironmentThreadShell) => Promise<boolean>;
   readonly pinThread: (thread: EnvironmentThreadShell) => Promise<boolean>;
   readonly unpinThread: (thread: EnvironmentThreadShell) => Promise<boolean>;
-  readonly setThreadSettlePolicy: (
-    thread: EnvironmentThreadShell,
-    settlePolicy: ThreadSettlePolicy,
-  ) => Promise<boolean>;
   readonly moveThread: (
     thread: EnvironmentThreadShell,
     direction: ThreadMoveDestination,
@@ -322,9 +311,6 @@ export function useThreadListActions(): {
   const pinMutation = useAtomCommand(threadEnvironment.pin, { reportFailure: false });
   const unpinMutation = useAtomCommand(threadEnvironment.unpin, { reportFailure: false });
   const markUnreadMutation = useAtomCommand(threadEnvironment.markUnread, { reportFailure: false });
-  const setSettlePolicyMutation = useAtomCommand(threadEnvironment.setSettlePolicy, {
-    reportFailure: false,
-  });
   const updateThreadMetadata = useAtomCommand(threadEnvironment.updateMetadata, {
     reportFailure: false,
   });
@@ -707,38 +693,6 @@ export function useThreadListActions(): {
       return false;
     }
     offerUndo(thread, "Unpinned", claim, plan, sequence);
-    return true;
-  };
-  const setThreadSettlePolicy = async (
-    thread: EnvironmentThreadShell,
-    settlePolicy: ThreadSettlePolicy,
-  ) => {
-    if (!environmentSupportsSettlePolicy(thread.environmentId)) {
-      Dialog.alert(
-        m(msg("Could not update the settle policy")),
-        m(
-          msg(
-            "This environment's server does not support per-thread settle policies yet. Update the server to use them.",
-          ),
-        ),
-      );
-      return false;
-    }
-    selectionHaptic();
-    const result = await setSettlePolicyMutation({
-      environmentId: thread.environmentId,
-      input: { threadId: thread.id, settlePolicy },
-    });
-    if (result._tag === "Failure") {
-      const error = Cause.squash(result.cause);
-      Dialog.alert(
-        m(msg("Could not update the settle policy")),
-        error instanceof Error && errorDisplayMessage(error, m) !== null
-          ? (errorDisplayMessage(error, m) ?? error.message)
-          : m(msg("The settle policy could not be changed.")),
-      );
-      return false;
-    }
     return true;
   };
   const regenerateThreadTitle = async (thread: EnvironmentThreadShell) => {
@@ -1771,10 +1725,6 @@ export function useThreadListActions(): {
     pinThread: useStableCallback((thread: EnvironmentThreadShell) => pinThread(liveThread(thread))),
     unpinThread: useStableCallback((thread: EnvironmentThreadShell) =>
       unpinThread(liveThread(thread)),
-    ),
-    setThreadSettlePolicy: useStableCallback(
-      (thread: EnvironmentThreadShell, settlePolicy: ThreadSettlePolicy) =>
-        setThreadSettlePolicy(liveThread(thread), settlePolicy),
     ),
     moveThread: useStableCallback(moveThread),
     renameThread: useStableCallback((thread: EnvironmentThreadShell) =>

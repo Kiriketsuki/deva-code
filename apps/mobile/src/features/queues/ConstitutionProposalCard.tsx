@@ -118,7 +118,7 @@ function ChangeLine({ line }: { readonly line: ConstitutionChangeLine }) {
 }
 
 function ChangeBlock(props: {
-  readonly heading: string | null;
+  readonly heading: string;
   readonly change: ConstitutionChange;
   readonly shown: number;
 }) {
@@ -126,11 +126,9 @@ function ChangeBlock(props: {
   if (props.shown <= 0) return null;
   return (
     <View className="gap-1.5">
-      {props.heading ? (
-        <Text accessibilityRole="header" textRole="footnote" className="font-t3-semibold">
-          {props.heading}
-        </Text>
-      ) : null}
+      <Text accessibilityRole="header" textRole="footnote" className="font-t3-semibold">
+        {props.heading}
+      </Text>
       {props.change.whole ? (
         <Text textRole="footnote" className="text-warning-foreground">
           {gt`The two texts are too long to compare. The card shows the whole old text, then the whole new text. They can be nearly the same.`}
@@ -299,8 +297,8 @@ function ProposalCard({
   const { version, prompt: promptChange, doc: docChange } = asked;
   const newer = open && version !== constitutionProposalVersion(item);
   const proposal = asked.item.constitutionProposal;
-  const promptLines = promptChange?.lines.length ?? 0;
-  const total = promptLines + (docChange?.lines.length ?? 0);
+  const docLines = docChange?.lines.length ?? 0;
+  const total = docLines + (promptChange?.lines.length ?? 0);
 
   const [opened, setOpened] = useState({ version, lines: PROPOSAL_FOLDED_LINES });
   const shown = Math.min(total, opened.version === version ? opened.lines : PROPOSAL_FOLDED_LINES);
@@ -442,24 +440,19 @@ function ProposalCard({
   };
 
   const title = proposal.targetTitle;
-  const both = promptChange !== null && docChange !== null;
   const heading = m(constitutionProposalHeading(open ? asked.item : item));
   const step = Math.min(left, PROPOSAL_LINE_STEP);
   const body = (
     <>
-      {promptChange ? (
-        <ChangeBlock
-          heading={both ? gt`Role prompt` : null}
-          change={promptChange}
-          shown={Math.min(shown, promptLines)}
-        />
-      ) : null}
       {docChange ? (
         <ChangeBlock
-          heading={both ? gt`Rules for this thread` : null}
+          heading={gt`Instructions (THREAD.md)`}
           change={docChange}
-          shown={shown - promptLines}
+          shown={Math.min(shown, docLines)}
         />
+      ) : null}
+      {promptChange ? (
+        <ChangeBlock heading={gt`Role prompt`} change={promptChange} shown={shown - docLines} />
       ) : null}
       {left > 0 ? (
         <Button

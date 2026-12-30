@@ -1,6 +1,5 @@
 import {
   roleDefaultSettlePolicy,
-  THREAD_SETTLE_POLICIES,
   type ThreadHierarchyRole,
   type ThreadSettlePolicy,
   type ThreadSettlePolicyOverride,
@@ -10,8 +9,6 @@ import type { useGT } from "gt-react-native";
 
 type Gt = ReturnType<typeof useGT>;
 
-const MENU_EVENT_PREFIX = "settle-policy:";
-
 /** The stored choice. The legacy auto-settle opt-out reads as Explicit only. */
 export function selectedThreadSettlePolicy(thread: {
   readonly settlePolicy?: ThreadSettlePolicyOverride | null | undefined;
@@ -20,13 +17,7 @@ export function selectedThreadSettlePolicy(thread: {
   return thread.settlePolicy ?? (thread.autoSettleDisabledAt == null ? "inherit" : "explicit");
 }
 
-export function settlePolicyFromMenuEvent(event: string): ThreadSettlePolicy | null {
-  if (!event.startsWith(MENU_EVENT_PREFIX)) return null;
-  const policy = event.slice(MENU_EVENT_PREFIX.length);
-  return THREAD_SETTLE_POLICIES.find((candidate) => candidate === policy) ?? null;
-}
-
-function policyTitle(gt: Gt, policy: ThreadSettlePolicy): string {
+export function policyTitle(gt: Gt, policy: ThreadSettlePolicy): string {
   switch (policy) {
     case "inherit":
       return gt`Inherit from role`;
@@ -39,7 +30,7 @@ function policyTitle(gt: Gt, policy: ThreadSettlePolicy): string {
   }
 }
 
-function policySubtitle(gt: Gt, policy: ThreadSettlePolicyOverride): string {
+export function policySubtitle(gt: Gt, policy: ThreadSettlePolicyOverride): string {
   switch (policy) {
     case "immune":
       return gt`Stays open after merges and inactivity. Agents cannot settle it.`;
@@ -63,18 +54,5 @@ export function buildSettlePolicyMenuAction(
     title: gt`Settle policy`,
     subtitle: policyTitle(gt, effective),
     image: "timer",
-    subactions: [
-      ...THREAD_SETTLE_POLICIES.map((policy): MenuAction => ({
-        id: `${MENU_EVENT_PREFIX}${policy}`,
-        title: policyTitle(gt, policy),
-        subtitle: policy === "inherit" ? policyTitle(gt, roleDefault) : policySubtitle(gt, policy),
-        state: policy === selected ? "on" : "off",
-      })),
-      {
-        id: "settle-policy-protections",
-        title: gt`Pins, open child threads, open waits and Needs You cards also keep it open.`,
-        attributes: { disabled: true },
-      },
-    ],
   };
 }
