@@ -531,7 +531,7 @@ export const layer = McpToolAccess.toLayer(CoordinatorQueuesToolkit, {
             return { options, questions, visualArtifact };
           });
           // Let reads cancel, but finish the database write before deciding whether to remove new files.
-          const item = yield* Effect.uninterruptibleMask((restore) =>
+          const { attachmentHint, ...item } = yield* Effect.uninterruptibleMask((restore) =>
             restore(readPictures).pipe(
               Effect.flatMap(({ options, questions, visualArtifact }) =>
                 service
@@ -543,6 +543,7 @@ export const layer = McpToolAccess.toLayer(CoordinatorQueuesToolkit, {
                     priority: input.priority,
                     options,
                     questions,
+                    links: input.links,
                     dedupeKey: input.dedupeKey,
                     allowCustomAnswer: input.allowCustomAnswer,
                     defaultTaken: input.defaultTaken,
@@ -560,7 +561,14 @@ export const layer = McpToolAccess.toLayer(CoordinatorQueuesToolkit, {
               ),
             ),
           );
-          return { item, guidance: OPEN_QUESTION_GUIDANCE };
+          const guidance = attachmentHint
+            ? [
+                OPEN_QUESTION_GUIDANCE,
+                attachmentHint,
+                "To update this open card, resend it with the returned dedupeKey. Otherwise no action is needed.",
+              ].join(" ")
+            : OPEN_QUESTION_GUIDANCE;
+          return { item, guidance };
         }),
     ),
   ),

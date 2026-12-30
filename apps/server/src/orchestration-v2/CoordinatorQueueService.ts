@@ -1,5 +1,8 @@
 import {
   canonicalJsonDigest,
+  CoordinatorCardLink,
+  cardLinkLabel,
+  MAX_CARD_LINKS,
   COORDINATOR_VISUAL_DIFF_MAX_LENGTH,
   CommandId,
   CoordinatorDecisionActor,
@@ -194,6 +197,7 @@ export interface AddNeedsYouInput {
   readonly summary: string;
   readonly category: CoordinatorNeedsYouCategory;
   readonly priority?: CoordinatorNeedsYouPriority | undefined;
+  readonly links?: readonly CoordinatorCardLink[] | undefined;
   readonly questions?: readonly CoordinatorNeedsYouQuestion[] | undefined;
   readonly dedupeKey?: string | undefined;
   readonly options?: ReadonlyArray<CoordinatorNeedsYouOption> | undefined;
@@ -278,7 +282,10 @@ export class CoordinatorQueueService extends Context.Service<
 
     readonly addNeedsYou: (
       input: AddNeedsYouInput,
-    ) => Effect.Effect<CoordinatorNeedsYouItem, CoordinatorQueueError>;
+    ) => Effect.Effect<
+      CoordinatorNeedsYouItem & { readonly attachmentHint?: string },
+      CoordinatorQueueError
+    >;
     readonly answerNeedsYouBatch: (
       input: CoordinatorQueuesAnswerNeedsYouBatchInput & { readonly maker: QueueMaker },
     ) => Effect.Effect<CoordinatorQueuesAnswerNeedsYouBatchResult, CoordinatorQueueError>;
@@ -338,6 +345,8 @@ const WaitRow = Schema.Struct({
   resolvedAt: Schema.NullOr(Schema.String),
 });
 
+const LinksJson = Schema.fromJsonString(Schema.Array(CoordinatorCardLink));
+const encodeLinks = Schema.encodeEffect(LinksJson);
 const QuestionsJson = Schema.fromJsonString(Schema.Array(CoordinatorNeedsYouQuestion));
 // Persist the first item id and order so a retry from any card reproduces the same message.
 const AnswersJson = Schema.fromJsonString(
@@ -362,6 +371,7 @@ const NeedsYouRow = Schema.Struct({
   category: CoordinatorNeedsYouCategory,
   priority: CoordinatorNeedsYouPriority,
   options: Schema.fromJsonString(Schema.Array(CoordinatorNeedsYouOption)),
+  links: Schema.NullOr(LinksJson),
   questions: Schema.NullOr(QuestionsJson),
   dedupeKey: Schema.NullOr(Schema.String),
   revision: Schema.Int,
@@ -450,6 +460,7 @@ const toNeedsYouItem = (row: typeof NeedsYouRow.Type): CoordinatorNeedsYouItem =
   category: row.category,
   priority: row.priority,
   options: row.options,
+  ...(row.links === null ? {} : { links: row.links }),
   ...(row.questions === null ? {} : { questions: row.questions }),
   dedupeKey: row.dedupeKey,
   revision: row.revision,
@@ -537,6 +548,80 @@ const decisionOverrideMessageId = (id: CoordinatorDecisionId, version: number) =
 
 const waitWakeCommandId = (id: CoordinatorWaitId) => CommandId.make(`coord:wait:${id}`);
 const waitWakeMessageId = (id: CoordinatorWaitId) => MessageId.make(`coord:wait:${id}`);
+
+// Match references to evidence, not topics like "Should we take a screenshot?" or "Edit app.ts?".
+function missingCardEvidence(input: AddNeedsYouInput) {
+  const pictures = new Set<string>();
+  const visual = input.visualArtifact;
+  if (visual?.kind === "image") pictures.add(visual.attachmentId);
+  const text = [input.title, input.summary, input.defaultTaken ?? ""];
+  const addOptions = (options: readonly CoordinatorNeedsYouOption[]) => {
+    for (const option of options) {
+      text.push(option.label, option.description ?? "");
+      if (option.image) pictures.add(option.image.attachmentId);
+    }
+  };
+  addOptions(input.options ?? []);
+  for (const question of input.questions ?? []) {
+    text.push(question.prompt);
+    if (question.image) pictures.add(question.image.attachmentId);
+    addOptions(question.options);
+  }
+
+  const named = new Set<string>();
+  const imageFiles = new Set<string>();
+  let refersToPicture = false;
+  const files = new Set(
+    input.links?.filter((link) => link.kind === "file").map((link) => link.target),
+  );
+  if (visual?.kind === "diff" && visual.filePath) files.add(visual.filePath);
+  for (const field of text) {
+    const line = field.replace(/[*\x60]/g, "");
+    for (const match of line.matchAll(
+      /\b(?:picture|image|screenshot|photo)s?\s+#?([a-z]|\d+)\b(?!\.\w)/gi,
+    )) {
+      if (/\b(?:docker|container|disk|base|vm)\s+$/i.test(line.slice(0, match.index))) continue;
+      // Lowercase "a" before a word is usually an article, as in "picture a new layout".
+      if (
+        (match[1] === "a" || match[1] === "I") &&
+        /^\s+(?!or\b|and\b)[a-z]/i.test(line.slice(match.index + match[0].length))
+      )
+        continue;
+      named.add(match[1]!.toLowerCase());
+      const next = /^\s*(?:or\b|and\b|vs\.?|\/)\s*([A-Z]|\d+)\b/.exec(
+        line.slice(match.index + match[0].length),
+      );
+      if (next) named.add(next[1]!.toLowerCase());
+    }
+    // "See the screenshot" points at evidence. "Should users see the photo?" asks about a feature.
+    refersToPicture ||=
+      /(?:^|[.!?:;(\n])\s*(?:please\s+)?see\s+(?:the\s+)?(?:image|picture|screenshot|photo)s?\b(?=\s*(?:$|[.,!?:;)]|for\b))/i.test(
+        line,
+      ) ||
+      /\b(?:attached|enclosed)\s+(?:image|picture|screenshot|photo)s?\b/i.test(line) ||
+      /\b(?:image|picture|screenshot|photo)s?\s+(?:(?:is |are )?attached|below|above|shown here)\b/i.test(
+        line,
+      ) ||
+      /!\[[^\]\n]*\]\(/.test(line);
+    for (const match of line.matchAll(
+      /\b(attached file|see file|see the file|attached|see|screenshot|picture|image)\s+['"]?([\w./-]+\.[a-z0-9]+)\b/gi,
+    )) {
+      const file = match[2]!;
+      if (/^v?\d+(?:\.\d+)+$/i.test(file)) continue;
+      if (/\.(png|jpe?g|gif|webp|svg|avif|bmp|heic)$/i.test(file)) imageFiles.add(file);
+      else if (
+        /^(?:attached|see (?:the )?file)/i.test(match[1]!) &&
+        !files.has(file) &&
+        ![...files].some((path) => path.endsWith("/" + file))
+      )
+        return "If the reader needs the file, add it to links with kind file and a workspace-relative target.";
+    }
+  }
+  if (pictures.size < Math.max(named.size, imageFiles.size, Number(refersToPicture))) {
+    return "If the reader needs the named pictures, attach each as a question or option image (attachmentId or absolute path) or an image visualArtifact.";
+  }
+  return null;
+}
 
 const invalid = (field: string, reason: string) =>
   new CoordinatorQueueValidationError({ field, reason });
@@ -705,6 +790,7 @@ const NEEDS_YOU_SELECT_COLUMNS = `
   category,
   priority,
   options_json AS "options",
+  links_json AS "links",
   questions_json AS "questions",
   dedupe_key AS "dedupeKey",
   revision,
@@ -954,6 +1040,9 @@ const make = Effect.gen(function* () {
       }
       return;
     }
+    if ((visualArtifact.caption?.length ?? 0) > 512 || (visualArtifact.alt?.length ?? 0) > 512) {
+      return yield* invalid("visualArtifact", "Limit caption and alt to 512 characters each.");
+    }
     if (!SAFE_IMAGE_FILE_EXTENSIONS.has(idExt) || !SAFE_IMAGE_FILE_EXTENSIONS.has(pathExt)) {
       return yield* new CoordinatorQueueValidationError({
         field: "visualArtifact.attachmentId",
@@ -1185,7 +1274,7 @@ const make = Effect.gen(function* () {
                   AND decision.status = 'active'
               )
               AND (
-                EXISTS (SELECT 1 FROM json_tree(options_json) WHERE key = 'image' AND type = 'object')
+                links_json IS NOT NULL OR EXISTS (SELECT 1 FROM json_tree(options_json) WHERE key = 'image' AND type = 'object')
                 OR EXISTS (SELECT 1 FROM json_tree(questions_json) WHERE key = 'image' AND type = 'object')
               )
             ))
@@ -1534,6 +1623,15 @@ const make = Effect.gen(function* () {
         hasVisual = true;
       }
     }
+    if (
+      input.links &&
+      (input.links.length > MAX_CARD_LINKS || input.links.some((link) => !cardLinkLabel(link)))
+    ) {
+      return yield* invalid(
+        "links",
+        "Use up to four targets of at most 256 characters each. Use HTTPS for pr or issue, a workspace-relative path for file, or a thread id for thread.",
+      );
+    }
     if (input.category === "ui" && !hasVisual) {
       return yield* invalid("visualArtifact", "UI questions need an image or HTML preview.");
     }
@@ -1541,6 +1639,11 @@ const make = Effect.gen(function* () {
     const dedupeKey =
       input.dedupeKey?.trim() ?? (input.id ? `id:${input.id}` : fallbackQuestionKey(input));
     if (!dedupeKey) return yield* invalid("dedupeKey", "Dedupe key must not be blank.");
+    const linksJson = input.links?.length
+      ? yield* encodeLinks([
+          ...new Map(input.links.map((link) => [link.kind + link.target, link])).values(),
+        ]).pipe(mapPersistenceError("addNeedsYou"))
+      : null;
     const questionsJson = questions
       ? yield* encodeQuestions(questions).pipe(mapPersistenceError("addNeedsYou"))
       : null;
@@ -1573,24 +1676,24 @@ const make = Effect.gen(function* () {
       const id = input.id ?? CoordinatorNeedsYouId.make(`needs-you:${yield* random.uuidV4()}`);
       const contentChanged = sql`(
         (title, summary, priority, options_json, questions_json, allow_custom_answer, default_taken, visual_artifact_json,
-         constitution_proposal_json)
+         links_json, constitution_proposal_json)
         IS NOT
         (excluded.title, excluded.summary, excluded.priority, excluded.options_json, excluded.questions_json,
          excluded.allow_custom_answer, excluded.default_taken, excluded.visual_artifact_json,
-         excluded.constitution_proposal_json)
+         excluded.links_json, excluded.constitution_proposal_json)
       )`;
       const inserted = yield* sql`
         INSERT INTO coordinator_needs_you_items (
           item_id, thread_id, project_id, title, summary, category, priority,
           questions_json, dedupe_key, options_json, allow_custom_answer, default_taken, visual_artifact_json,
-          constitution_proposal_json,
+          links_json, constitution_proposal_json,
           status, chosen_option_id, human_note, steer_status, steer_delivery,
           steer_run_id, steer_error, created_at, updated_at, resolved_at
         )
         VALUES (
           ${id}, ${input.threadId}, ${projectId}, ${title}, ${input.summary}, ${input.category}, ${priority},
           ${questionsJson}, ${dedupeKey}, ${optionsJson}, ${allowCustomAnswer}, ${defaultTaken}, ${visualArtifactJson},
-          ${proposalJson},
+          ${linksJson}, ${proposalJson},
           'open', NULL, NULL, 'none', NULL,
           NULL, NULL, ${now}, ${now}, NULL
         )
@@ -1600,7 +1703,7 @@ const make = Effect.gen(function* () {
           priority = excluded.priority, questions_json = excluded.questions_json,
           options_json = excluded.options_json, allow_custom_answer = excluded.allow_custom_answer,
           default_taken = excluded.default_taken, visual_artifact_json = excluded.visual_artifact_json,
-          constitution_proposal_json = excluded.constitution_proposal_json,
+          links_json = excluded.links_json, constitution_proposal_json = excluded.constitution_proposal_json,
           updated_at = excluded.updated_at, revision = revision + ${contentChanged}
         WHERE ${contentChanged} OR category IS NOT excluded.category
         RETURNING ${sql.unsafe(NEEDS_YOU_SELECT_COLUMNS)}
@@ -1628,7 +1731,18 @@ const make = Effect.gen(function* () {
           );
         }
       }
-      return { item: toNeedsYouItem(decoded), changed: inserted.length > 0 };
+      const item = toNeedsYouItem(decoded);
+      // Claim at most one hint per card, even across revisions, retries and server restarts.
+      const hint =
+        inserted.length && !input.constitutionProposal ? missingCardEvidence(input) : null;
+      if (hint) {
+        const sent = yield* sql`
+          UPDATE coordinator_needs_you_items SET attachment_hint_sent = 1
+          WHERE item_id = ${decoded.id} AND attachment_hint_sent = 0 RETURNING item_id
+        `;
+        if (sent.length) return { item: { ...item, attachmentHint: hint }, changed: true };
+      }
+      return { item, changed: inserted.length > 0 };
     });
 
     return yield* sql.withTransaction(write).pipe(

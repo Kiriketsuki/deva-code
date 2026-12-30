@@ -12,6 +12,10 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
+import { Atom } from "effect/reactivity";
+import { environmentThreadShells } from "~/state/threads";
+import type { useQuietThreadShell } from "~/state/entities";
+import { selectThreadRightPanelState, useRightPanelStore } from "~/rightPanelStore";
 import { CoordinatorQueuesRuntimeContext } from "~/state/coordinatorQueues";
 import {
   createFixtureSnapshot,
@@ -19,11 +23,67 @@ import {
   TARGET_THREAD_ID,
 } from "../../../test/coordinatorQueuesHarness";
 import { render } from "../../../test/render";
-import { AwayDigestDialog } from "./AwayNotificationsHost";
+import { awayCardAtom } from "~/state/awayNotifications";
+import { AwayNotificationsHost, AwayDigestDialog } from "./AwayNotificationsHost";
 import { CoordinatorQueuesPanel } from "./CoordinatorQueuesPanel";
 import { setCoordinatorQueuesSection } from "./coordinatorQueuesSectionStore";
 
 describe("CoordinatorQueuesPanel", () => {
+  it.each(["file", "thread", "side file"] as const)(
+    "opens the %s from an alert and closes only the dialog",
+    async (kind) => {
+      const environmentId = EnvironmentId.make("alert");
+      const threadId = ThreadId.make(kind === "side file" ? "unmounted-side" : "source");
+      const fixture = createFixtureSnapshot(threadId);
+      const target = kind !== "thread" ? "src/app.ts" : TARGET_THREAD_ID;
+      const item = {
+        ...fixture.needsYou[0]!,
+        links: [{ kind: kind === "side file" ? ("file" as const) : kind, target }],
+      };
+      using harness = createPanelTestHarness({
+        environmentId,
+        threadId,
+        snapshot: { ...fixture, needsYou: [item] },
+        initialValues: [
+          Atom.initialValue(
+            environmentThreadShells.quietThreadShellAtom({ environmentId, threadId }),
+            kind === "side file"
+              ? ({
+                  lineage: { sideChat: true, parentThreadId: ThreadId.make("parent") },
+                } as ReturnType<typeof useQuietThreadShell>)
+              : null,
+            { skipInitialRun: true },
+          ),
+        ],
+      });
+      harness.registry.set(awayCardAtom, { environmentId, threadId, needsYouId: item.id });
+      await using screen = await render(
+        <RegistryContext value={harness.registry}>
+          <CoordinatorQueuesRuntimeContext value={harness.runtimeValue}>
+            <AwayNotificationsHost />
+          </CoordinatorQueuesRuntimeContext>
+        </RegistryContext>,
+      );
+      using navigate = vi.spyOn(screen.router!, "navigate").mockResolvedValue(undefined as never);
+      await userEvent.click(page.getByRole("button", { name: target, exact: true }));
+      const panelThreadId = kind === "side file" ? ThreadId.make("parent") : threadId;
+      if (kind !== "thread") {
+        const panel = selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, {
+          environmentId,
+          threadId: panelThreadId,
+        });
+        expect(panel).toMatchObject({ isOpen: true, activeSurfaceId: "file:src/app.ts" });
+      }
+      expect(navigate).toHaveBeenCalledWith({
+        to: "/$environmentId/$threadId",
+        params: { environmentId, threadId: kind !== "thread" ? panelThreadId : TARGET_THREAD_ID },
+      });
+      expect(harness.registry.get(awayCardAtom)).toBeNull();
+      expect(harness.resolveCalls).toHaveLength(0);
+      expect(harness.dismissCalls).toHaveLength(0);
+    },
+  );
+
   it("compares pictures without changing the answer and keeps them in the decision ledger", async () => {
     const environmentId = EnvironmentId.make("env-layout");
     const threadId = ThreadId.make("thread-layout");

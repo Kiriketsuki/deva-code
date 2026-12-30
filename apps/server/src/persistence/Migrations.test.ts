@@ -301,15 +301,18 @@ describe("runMigrations", () => {
   it.effect("keeps old PR waits due and quiet until the first open result", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
-      assert.strictEqual(BUILD_MIGRATION_HEAD, 179);
-      assert.deepStrictEqual(migrationManifest.at(-1), [179, "PullRequestWaits"]);
+      assert.strictEqual(BUILD_MIGRATION_HEAD, 180);
+      assert.deepStrictEqual(migrationManifest.at(-1), [180, "QuestionLinks"]);
       yield* runMigrations({ toMigrationInclusive: 178 });
       yield* sql`
         INSERT INTO coordinator_wait_items (
           item_id, thread_id, label, kind, target_key, status, created_at, updated_at
         ) VALUES ('wait', 'thread', 'Merge', 'pr', 'sample-org/app#12', 'open', '2026-12-22', '2026-12-22')
       `;
-      assert.deepStrictEqual(yield* runMigrations(), [[179, "PullRequestWaits"]]);
+      assert.deepStrictEqual(yield* runMigrations(), [
+        [179, "PullRequestWaits"],
+        [180, "QuestionLinks"],
+      ]);
       assert.deepStrictEqual(
         yield* sql`SELECT status, wake_on_resolve, pr_armed, pr_check_after FROM coordinator_wait_items`,
         [{ status: "open", wake_on_resolve: 1, pr_armed: 0, pr_check_after: null }],

@@ -1,4 +1,9 @@
-import { useNavigation, useRoute, StackActions } from "@react-navigation/native";
+import {
+  useNavigation,
+  useRoute,
+  StackActions,
+  type NavigationAction,
+} from "@react-navigation/native";
 import { isStandaloneIssueLink, resolveIssueLinkTarget } from "@deva/client-runtime/issue-links";
 import {
   nativePullRequestDestination,
@@ -28,8 +33,12 @@ function takeLatestPress(): () => boolean {
 type PullRequestContext = { readonly environmentId: string; readonly projectId: string };
 
 // Avoid useRoute so layouts without route context can open any thread's pull requests.
-export function useNavigateToPullRequest(options?: { readonly replace?: boolean }) {
+export function useNavigateToPullRequest(options?: {
+  readonly replace?: boolean;
+  readonly dispatch?: ((action: NavigationAction) => void) | undefined;
+}) {
   const navigation = useNavigation();
+  const dispatch = options?.dispatch ?? navigation.dispatch;
   const projects = useProjects();
   const replace = options?.replace;
   const readPreview = useAtomQueryRunner(composerPullRequests.preview, {
@@ -81,8 +90,8 @@ export function useNavigateToPullRequest(options?: { readonly replace?: boolean 
               ? { navigationUrl: candidate.navigationUrl, navigationId: nextLinkNavigationId() }
               : {}),
           });
-          if (replace) navigation.dispatch(StackActions.replace("PullRequest", params));
-          else navigation.dispatch(StackActions.push("PullRequest", params));
+          if (replace) dispatch(StackActions.replace("PullRequest", params));
+          else dispatch(StackActions.push("PullRequest", params));
           return true;
         }
         // A dropped connection says nothing about what the link names; the browser knows.
@@ -97,16 +106,16 @@ export function useNavigateToPullRequest(options?: { readonly replace?: boolean 
         issueKey: issue.ref.key,
         url,
       };
-      if (replace) navigation.dispatch(StackActions.replace("Issue", issueParams));
-      else navigation.dispatch(StackActions.push("Issue", issueParams));
+      if (replace) dispatch(StackActions.replace("Issue", issueParams));
+      else dispatch(StackActions.push("Issue", issueParams));
       return true;
     }
     const params = withKnownPullRequestSummary({
       ...destination,
       ...(destination.navigationUrl ? { navigationId: nextLinkNavigationId() } : {}),
     });
-    if (replace) navigation.dispatch(StackActions.replace("PullRequest", params));
-    else navigation.dispatch(StackActions.push("PullRequest", params));
+    if (replace) dispatch(StackActions.replace("PullRequest", params));
+    else dispatch(StackActions.push("PullRequest", params));
     return true;
   };
 }

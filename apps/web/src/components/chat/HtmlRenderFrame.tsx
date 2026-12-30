@@ -39,6 +39,7 @@ export function HtmlRenderFrame(props: {
   readonly environmentId: EnvironmentId;
   readonly htmlRender: HtmlRenderReference;
   readonly threadRef: ScopedThreadRef | undefined;
+  readonly staticPreview?: boolean;
   readonly onFullscreenChange?: (fullscreen: boolean) => void;
 }) {
   const gt = useGT();
@@ -88,18 +89,28 @@ export function HtmlRenderFrame(props: {
     <div ref={observeBox} className="group/html-render relative" style={{ height }}>
       {src !== null ? (
         <>
-          <HtmlRenderDocument
-            src={src}
-            title={title}
-            threadRef={props.threadRef}
-            className="block size-full"
-            containScroll
-            onContentHeight={(height) => {
-              rememberContentHeight(attachmentId, height);
-              setContentHeight(height);
-            }}
-            onFullscreenChange={onFullscreenChange}
-          />
+          {props.staticPreview ? (
+            <iframe
+              inert
+              sandbox=""
+              className="pointer-events-none block size-full"
+              src={src}
+              title={title}
+            />
+          ) : (
+            <HtmlRenderDocument
+              src={src}
+              title={title}
+              threadRef={props.threadRef}
+              className="block size-full"
+              containScroll
+              onContentHeight={(height) => {
+                rememberContentHeight(attachmentId, height);
+                setContentHeight(height);
+              }}
+              onFullscreenChange={onFullscreenChange}
+            />
+          )}
           <div className="absolute end-2 top-2 flex gap-1 opacity-0 transition-opacity duration-150 focus-within:opacity-100 group-hover/html-render:opacity-100 pointer-coarse:opacity-100">
             <SharedTooltipTrigger
               render={

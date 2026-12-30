@@ -22,6 +22,7 @@ const NO_MODIFIER = { metaKey: false, ctrlKey: false } as const;
 export function useOpenLink(threadRef: ScopedThreadRef | null | undefined): (
   url: string,
   options?: {
+    readonly onPreviewOpened?: () => void;
     readonly event?: ResolveLinkTargetInput["event"];
     readonly threadRef?: ScopedThreadRef | undefined;
   },
@@ -41,6 +42,7 @@ export function useOpenLink(threadRef: ScopedThreadRef | null | undefined): (
       if (isAtomCommandInterrupted(result)) return;
       if (result._tag === "Success") {
         recordVisitForThread(targetThreadRef, url);
+        options.onPreviewOpened?.();
         return;
       }
       const failure = squashAtomCommandFailure(result);

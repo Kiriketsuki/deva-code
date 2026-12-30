@@ -1,3 +1,4 @@
+import { CardLinks } from "../queues/CardLinks";
 import { QUEUE_ACTION_BUSY_LABELS } from "@deva/client-runtime/state/queue-item-command";
 import { hasAgentMarkdown } from "@deva/shared/agentMarkdown";
 import type {
@@ -390,6 +391,7 @@ export function ThreadQuestionsCard(
             ) : page.item.summary && page.item.summary !== page.question.prompt ? (
               <AgentText look="summary" value={page.item.summary} thread={thread} />
             ) : null}
+            {page.item.links?.length ? <CardLinks links={page.item.links} thread={thread} /> : null}
             <QuestionOptions
               key={page.item.revision}
               question={page.question}

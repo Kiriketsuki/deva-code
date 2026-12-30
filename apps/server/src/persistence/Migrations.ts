@@ -500,6 +500,7 @@ const migrationEntries = [
   [177, "CompressedTurnItems", () => import("./Migrations/177_CompressedTurnItems.ts")],
   [178, "ChildResults", () => import("./Migrations/178_ChildResults.ts")],
   [179, "PullRequestWaits", () => import("./Migrations/179_PullRequestWaits.ts")],
+  [180, "QuestionLinks", () => import("./Migrations/180_QuestionLinks.ts")],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);

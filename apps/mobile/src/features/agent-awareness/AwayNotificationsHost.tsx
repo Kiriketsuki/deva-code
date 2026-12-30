@@ -1,3 +1,4 @@
+import { CardLinks, CardSheetNavigation } from "../queues/CardLinks";
 import { awayDigestCount } from "@deva/client-runtime/state/away-notifications";
 import { hasConstitutionProposal } from "@deva/client-runtime/state/constitution-proposal";
 import {
@@ -105,24 +106,34 @@ export function AwayAlertSubscriptions() {
 
 export function AwayNotificationsHost({ navigate }: { navigate: (href: string) => void }) {
   const [card, setCard] = useAtom(awayCardAtom);
-  const selected = useAtomValue(selectedDigestAtom);
+  const [selected, setSelected] = useAtom(selectedDigestAtom);
   const next = useAtomValue(pendingDigestsAtom).find((entry) => entry.key === selected);
   return (
     // This host is outside the navigator, and the media viewers in its cards read navigation.
     <NavigationContainerRefContext value={rootNavigationRef}>
       {/* Android mounts these in AndroidAlertHosts. */}
       {Platform.OS === "android" ? null : <AwayAlertSubscriptions />}
-      {card ? (
-        <CardSheet key={card.needsYouId} target={card} close={() => setCard(null)} />
-      ) : next ? (
-        <DigestSheet
-          key={next.key}
-          environmentId={next.environmentId}
-          offline={next.offline}
-          digest={next.digest}
-          navigate={navigate}
-        />
-      ) : null}
+      <CardSheetNavigation
+        value={(action) => {
+          whenRootNavigationReady(() => {
+            rootNavigationRef.dispatch(action);
+            if (card) setCard((current) => (current === card ? null : current));
+            else setSelected((current) => (current === selected ? null : current));
+          });
+        }}
+      >
+        {card ? (
+          <CardSheet key={card.needsYouId} target={card} close={() => setCard(null)} />
+        ) : next ? (
+          <DigestSheet
+            key={next.key}
+            environmentId={next.environmentId}
+            offline={next.offline}
+            digest={next.digest}
+            navigate={navigate}
+          />
+        ) : null}
+      </CardSheetNavigation>
     </NavigationContainerRefContext>
   );
 }
@@ -527,6 +538,9 @@ function StandardRequestCard({
           thread={{ environmentId, threadId: item.threadId }}
           surface="--color-grouped-card"
         />
+      ) : null}
+      {item.links?.length && answerable && !form ? (
+        <CardLinks links={item.links} thread={{ environmentId, threadId: item.threadId }} />
       ) : null}
       {item.visualArtifact && !(answerable && form) ? (
         <VisualArtifactPreview

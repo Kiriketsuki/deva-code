@@ -10,6 +10,7 @@ import {
 import { RegistryContext } from "@effect/atom-react";
 import * as Effect from "effect/Effect";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
+import { flushRootNavigationQueue } from "../../lib/rootNavigation";
 import { NavigationContext } from "@react-navigation/native";
 import { act, type ComponentProps, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
@@ -27,6 +28,10 @@ const harness = vi.hoisted(() => ({
   image: null as unknown,
   send: vi.fn(),
   resolve: vi.fn(),
+  openLink: vi.fn(),
+  ready: false,
+  routes: [] as { name: string; params: object }[],
+  workspace: false,
   viewer: vi.fn(),
   requests: vi.fn(),
   refresh: vi.fn(),
@@ -128,8 +133,17 @@ vi.mock("@react-navigation/native", async () => {
     NavigationContext,
     NavigationContainerRefContext,
     NavigationRouteContext: createContext(undefined),
-    StackActions: {},
-    createNavigationContainerRef: () => ({ isFocused: () => true, addListener: () => () => {} }),
+    StackActions: {
+      push: (name: string, params: object) => ({ type: "PUSH", payload: { name, params } }),
+    },
+    createNavigationContainerRef: () => ({
+      isFocused: () => true,
+      addListener: () => () => {},
+      isReady: () => harness.ready,
+      dispatch: (action: { payload: { name: string; params: object } }) => {
+        if (harness.ready) harness.routes.push(action.payload);
+      },
+    }),
     useNavigation: () => {
       const screen = use(NavigationContext);
       const navigation = screen ?? use(NavigationContainerRefContext);
@@ -160,6 +174,14 @@ vi.mock(
   "../settings/appearance/AppearancePreferencesProvider",
   async () => (await import("../threads/agentText.test-support")).settings,
 );
+vi.mock("../../native/useOpenPullRequest", () => ({
+  useNavigateToPullRequest: () => harness.openLink,
+}));
+vi.mock("../../state/entities", () => ({
+  useQuietThreadShell: () =>
+    harness.workspace ? { worktreePath: "app", projectId: "project" } : null,
+  useProject: () => null,
+}));
 vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
 vi.mock("../../components/ui/AppActivityIndicator", () => ({
   AppActivityIndicator: () => <i>loading</i>,
@@ -312,10 +334,14 @@ const diff = {
 } as const satisfies CoordinatorVisualArtifact;
 
 function setup() {
+  harness.ready = false;
+  harness.workspace = false;
+  harness.routes = [];
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   for (const spy of [
     harness.send,
     harness.resolve,
+    harness.openLink,
     harness.viewer,
     harness.requests,
     harness.refresh,
@@ -967,6 +993,57 @@ it("keeps merge actions off in alerts and digests until their thread answers", a
   });
   expect(screen.button("Approve and merge")).toBeUndefined();
   expect(screen.button("Decline")).toBeUndefined();
+});
+
+it.each(["alert", "digest"])(
+  "opens a file from a cold %s once the navigator is ready",
+  async (source) => {
+    using screen = setup();
+    harness.workspace = true;
+    const item: CoordinatorNeedsYouItem = {
+      ...awayItem(picture),
+      links: [{ kind: "file", target: "src/app.ts" }],
+    };
+    registry.set(snapshot, AsyncResult.success({ needsYou: [item] }));
+    if (source === "alert") openAwayCard({ environmentId, threadId, needsYouId: "card" });
+    else selectDigest([item]);
+    await screen.render(<AwayNotificationsHost navigate={() => {}} />);
+    await screen.press("src/app.ts");
+    expect(screen.button("Close sheet")).toBeDefined();
+    expect(harness.routes).toEqual([]);
+    harness.ready = true;
+    await act(async () => flushRootNavigationQueue());
+    expect(harness.routes).toEqual([
+      {
+        name: "ThreadFile",
+        params: { environmentId, threadId, cwd: "app", path: ["src", "app.ts"] },
+      },
+    ]);
+    expect(screen.button("Close sheet")).toBeUndefined();
+    expect(harness.send).not.toHaveBeenCalled();
+    expect(harness.resolve).not.toHaveBeenCalled();
+  },
+);
+
+it("keeps a sheet open for external destinations and reports a failed link", async () => {
+  using screen = setup();
+  const item: CoordinatorNeedsYouItem = {
+    ...awayItem(picture),
+    links: [{ kind: "issue", target: "https://example.org/issues/7" }],
+  };
+  registry.set(snapshot, AsyncResult.success({ needsYou: [item] }));
+  openAwayCard({ environmentId, threadId, needsYouId: "card" });
+  await screen.render(<AwayNotificationsHost navigate={() => {}} />);
+  harness.openLink.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+  await screen.press("example.org/issues/7");
+  expect(screen.text()).toContain("Could not open this address");
+  expect(screen.button("Close sheet")).toBeDefined();
+  await screen.press("example.org/issues/7");
+  expect(screen.text()).not.toContain("Could not open this address");
+  expect(harness.openLink).toHaveBeenCalledWith("https://example.org/issues/7", null);
+  expect(screen.button("Close sheet")).toBeDefined();
+  expect(harness.send).not.toHaveBeenCalled();
+  expect(harness.resolve).not.toHaveBeenCalled();
 });
 
 it("guards a direct alert answer and digest actions until their own data returns", async () => {

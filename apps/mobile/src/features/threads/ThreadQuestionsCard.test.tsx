@@ -23,6 +23,12 @@ const visualMounts = vi.hoisted(() => vi.fn());
 const inputFocus = vi.fn();
 type Children = { children: ReactNode };
 /* oxlint-disable deva/no-mock-soup-in-tests -- jsdom needs substitutes for native views and the device connection. The registry and command runner are real. */
+vi.mock("@react-navigation/native", () => ({ useNavigation: () => ({}) }));
+vi.mock("../../state/entities", () => ({
+  useQuietThreadShell: () => null,
+  useProject: () => null,
+}));
+vi.mock("../../native/useOpenPullRequest", () => ({ useNavigateToPullRequest: () => vi.fn() }));
 vi.mock("react-native", () => ({
   AccessibilityInfo: { announceForAccessibilityWithOptions: speech },
   View: ({ children }: Children) => <div>{children}</div>,
@@ -289,6 +295,7 @@ it("keeps one mounted visual above each question of its card, and none on anothe
   visualMounts.mockReset();
   const pictured = {
     ...multi,
+    links: [{ kind: "file", target: "src/app.ts" }],
     questions: [...multi.questions, { id: "when", prompt: "When?", options: [] }],
     visualArtifact: { kind: "image", attachmentId: "picture", mimeType: "image/png" },
   };
@@ -298,9 +305,11 @@ it("keeps one mounted visual above each question of its card, and none on anothe
   expect(order()).toMatch(/^pictureWhere\?/);
   await screen.press("Next");
   expect(order()).toMatch(/^pictureWhen\?/);
+  expect(screen.container.textContent).toContain("src/app.ts");
   expect(visualMounts).toHaveBeenCalledTimes(1);
   await screen.press("Next");
   expect(screen.container.textContent).toContain("Colour?");
+  expect(screen.container.textContent).not.toContain("src/app.ts");
   expect(screen.container.querySelector("figure")).toBeNull();
 });
 

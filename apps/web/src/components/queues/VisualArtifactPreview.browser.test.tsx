@@ -151,8 +151,10 @@ describe("VisualArtifactPreview", () => {
       expect(iframe?.getAttribute("src")).toContain("/api/assets/signed-token-1/layout.html");
 
       const sandbox = (iframe?.getAttribute("sandbox") ?? "").split(/\s+/).filter(Boolean);
-      expect(sandbox).toContain("allow-scripts");
-      expect(sandbox).toContain("allow-forms");
+      expect(iframe?.getAttribute("sandbox")).toBe("");
+      expect(iframe?.hasAttribute("inert")).toBe(true);
+      expect(sandbox).not.toContain("allow-scripts");
+      expect(sandbox).not.toContain("allow-forms");
       expect(sandbox).not.toContain("allow-same-origin");
       expect(sandbox).not.toContain("allow-top-navigation");
       expect(sandbox).not.toContain("allow-popups");

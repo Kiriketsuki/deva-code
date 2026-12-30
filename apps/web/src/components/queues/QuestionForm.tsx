@@ -1,3 +1,5 @@
+import { CardLinks } from "./CardLinks";
+import { VisualArtifactPreview } from "./VisualArtifactPreview";
 import { useAtom, useAtomValue } from "@effect/atom-react";
 import { scopedThreadKey } from "@deva/client-runtime/environment";
 import {
@@ -131,6 +133,16 @@ export function QuestionForm({
           const draft = drafts[index]!;
           return (
             <div key={item.id} className="flex flex-col gap-3">
+              {openInbox && item.visualArtifact ? (
+                <VisualArtifactPreview
+                  environmentId={environmentId}
+                  threadRef={threadRef}
+                  artifact={item.visualArtifact}
+                />
+              ) : null}
+              {openInbox && item.links?.length ? (
+                <CardLinks links={item.links} threadRef={threadRef} />
+              ) : null}
               {item.questions.map((question, i) => (
                 <QuestionFields
                   environmentId={environmentId}

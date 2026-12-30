@@ -1,3 +1,5 @@
+import { CardLinks } from "./CardLinks";
+import { VisualArtifactPreview } from "./VisualArtifactPreview";
 import {
   isAwayDigestEmpty,
   type createAwayNotificationsEnvironmentAtoms,
@@ -95,10 +97,24 @@ export function AwayNotificationsHost() {
   );
 }
 
+function useOpenAwayThread(environmentId: EnvironmentId, close: () => void) {
+  const router = useRouter();
+  return (threadId: ThreadId) => {
+    const ref = { environmentId, threadId };
+    const route = resolveThreadOpenRoute(ref, readThreadShell(ref), false);
+    void router.navigate({
+      to: "/$environmentId/$threadId",
+      params: buildThreadRouteParams(route),
+    });
+    close();
+  };
+}
+
 function AwayCardDialog({ target, onClose }: { target: CardTarget; onClose: () => void }) {
   const gt = useGT();
   const registry = useContext(RegistryContext);
   const { environment: queues, global: queuesGlobal } = use(CoordinatorQueuesRuntimeContext);
+  const openThread = useOpenAwayThread(target.environmentId, onClose);
   const outcomes = useAtomValue(mergeApprovalOutcomesAtom);
   const cardRef = useRef<HTMLDivElement | null>(null);
   const result = useAtomValue(
@@ -163,6 +179,7 @@ function AwayCardDialog({ target, onClose }: { target: CardTarget; onClose: () =
                   key={card.id}
                   environmentId={target.environmentId}
                   item={card}
+                  onOpenThread={(ref) => openThread(ref.threadId)}
                   onNavigateAway={onClose}
                 />
               )
@@ -189,22 +206,13 @@ export function AwayDigestDialog({
 }) {
   const gt = useGT();
   const messages = useMessages();
-  const router = useRouter();
   const [deferred, setDeferred] = useAtom(deferredDigestsAtom);
   const canAck = useAtomValue(runtime.ack.permissionAtom(environmentId));
   const ack = useAtomCommand(runtime.ack);
   const [pending, setPending] = useState(false);
   const later = () =>
     setDeferred((current) => new Map(current).set(environmentId, digest.digestId));
-  const openThread = (threadId: ThreadId) => {
-    const ref = { environmentId, threadId };
-    const route = resolveThreadOpenRoute(ref, readThreadShell(ref), false);
-    void router.navigate({
-      to: "/$environmentId/$threadId",
-      params: buildThreadRouteParams(route),
-    });
-    later();
-  };
+  const openThread = useOpenAwayThread(environmentId, later);
   const duration = formatElapsedDurationLabel(
     digest.windowStart,
     Date.parse(digest.windowEnd),
@@ -392,6 +400,20 @@ function StandardDigestRequest({ environmentId, item, openThread }: DigestReques
         <CardLine value={item.title} />
       </h4>
       <CardText value={item.summary} className="text-muted-foreground" />
+      {item.links?.length ? (
+        <CardLinks
+          links={item.links}
+          threadRef={{ environmentId, threadId: item.threadId }}
+          onOpenThread={(ref) => openThread(ref.threadId)}
+        />
+      ) : null}
+      {item.visualArtifact ? (
+        <VisualArtifactPreview
+          environmentId={environmentId}
+          threadRef={{ environmentId, threadId: item.threadId }}
+          artifact={item.visualArtifact}
+        />
+      ) : null}
       {state === "dismissed" ? null : state === "answered" ? (
         <p role="status">
           <T>Answered</T>
