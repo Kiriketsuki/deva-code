@@ -679,6 +679,27 @@ export function parseMarkdownDocument(markdown: string): Root {
   return parser.parse(normalizedMarkdown(markdown));
 }
 
+/** Keep code in its own frame while Android prepares the native Markdown view. */
+export function openingMessageBlocks(text: string) {
+  const blocks: Array<{ start: number; text: string; language?: string }> = [];
+  let start = 0;
+  if (/^ {0,3}(?:```|~~~)/m.test(text)) {
+    for (const node of parse(text).children) {
+      if (node.type !== "code") continue;
+      const from = node.position?.start.offset;
+      const to = node.position?.end.offset;
+      if (from === undefined || to === undefined) continue;
+      const before = text.slice(start, from).trimEnd();
+      if (before) blocks.push({ start, text: before });
+      blocks.push({ start: from, text: node.value, language: node.lang ?? "" });
+      start = to;
+    }
+  }
+  const rest = start === 0 ? text : text.slice(start).trimStart();
+  if (rest) blocks.push({ start, text: rest });
+  return blocks;
+}
+
 export function markdownForNativeRendering(markdown: string, fileLink?: RegExp): string {
   return transformNativeMarkdown(markdownForNativeParsing(markdown), fileLink, true, true);
 }

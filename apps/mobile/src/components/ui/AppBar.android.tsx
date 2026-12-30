@@ -156,6 +156,27 @@ function AppBarView(props: AppBarProps & { readonly searchState?: SearchState })
   }
 
   const titleMenu = props.titleMenu?.items;
+  const threadTitle = titleMenu ? (
+    <>
+      <View className="flex-row items-center gap-1.5">
+        <AppText textRole="title" numberOfLines={1} className="shrink text-header-foreground">
+          {props.title}
+        </AppText>
+        {titleMenu.length > 0 ? (
+          <SymbolView name="chevron.down" size={12} tintColorClassName="accent-icon-muted" />
+        ) : null}
+      </View>
+      {props.subtitle ? (
+        <AppText
+          textRole="label"
+          numberOfLines={1}
+          className={props.subtitleAccent ? "text-primary-text" : "text-foreground-muted"}
+        >
+          {props.subtitle}
+        </AppText>
+      ) : null}
+    </>
+  ) : null;
   const titleContent = titleMenu?.length ? (
     <AndroidAnchoredMenu
       // The popup retains its submenu until the available actions or their date change.
@@ -168,30 +189,10 @@ function AppBarView(props: AppBarProps & { readonly searchState?: SearchState })
       actions={menuActionsFromAppBarItems(titleMenu)}
       onPressAction={({ nativeEvent }) => selectMenuItem(titleMenu, nativeEvent.event)}
     >
-      <View className="flex-row items-center gap-1.5">
-        <AppText
-          textRole="title"
-          numberOfLines={1}
-          adjustsFontSizeToFit
-          minimumFontScale={0.75}
-          className="shrink text-header-foreground"
-        >
-          {props.title}
-        </AppText>
-        <SymbolView name="chevron.down" size={12} tintColorClassName="accent-icon-muted" />
-      </View>
-      {props.subtitle ? (
-        <AppText
-          textRole="label"
-          numberOfLines={1}
-          className={props.subtitleAccent ? "text-primary-text" : "text-foreground-muted"}
-        >
-          {props.subtitle}
-        </AppText>
-      ) : null}
+      {threadTitle}
     </AndroidAnchoredMenu>
   ) : (
-    props.titleContent
+    (threadTitle ?? props.titleContent)
   );
   const menuView = props.menus?.map((menu) => (
     <AndroidAnchoredMenu

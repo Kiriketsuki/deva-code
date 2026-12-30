@@ -15,7 +15,20 @@ vi.mock("@react-navigation/native", () => ({
   useIsFocused: () => useIsFocusedMock(),
 }));
 vi.mock("./AndroidScreenHeader.android", () => ({
-  AndroidScreenHeader: (props: { readonly title: string }) => <h1>{props.title}</h1>,
+  AndroidScreenHeader: (props: { readonly title: string; readonly titleContent?: ReactNode }) => (
+    <h1>{props.titleContent ?? props.title}</h1>
+  ),
+}));
+vi.mock("./AppText", () => ({
+  AppText: (props: {
+    readonly children?: ReactNode;
+    readonly adjustsFontSizeToFit?: boolean;
+    readonly numberOfLines?: number;
+  }) => (
+    <span data-lines={props.numberOfLines} data-shrink={!!props.adjustsFontSizeToFit}>
+      {props.children}
+    </span>
+  ),
 }));
 vi.mock("./WorkspaceAppBar.android", () => ({
   useHasWorkspaceAppBar: () => false,
@@ -71,6 +84,18 @@ it("renders a sheet bar without search outside a navigation container", () => {
   const container = render(<AppBar sheet title="Arrange threads" />);
 
   expect(container.textContent).toBe("Arrange threads");
+});
+
+it("keeps a long thread title at reading size while its menu loads", () => {
+  useIsFocusedMock.mockReturnValueOnce(true);
+  const title = "Compare the changes to both plans and explain the differences";
+  const container = render(
+    <AppBar title={title} subtitle="Sample" titleMenu={{ items: [], paneWidth: 360 }} />,
+  );
+  const line = container.querySelector("h1 span");
+  expect(line?.textContent).toBe(title);
+  expect(line?.getAttribute("data-lines")).toBe("1");
+  expect(line?.getAttribute("data-shrink")).toBe("false");
 });
 
 it("keeps the refresh button while searching in a bottom sheet", () => {

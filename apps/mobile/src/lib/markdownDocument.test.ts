@@ -2,11 +2,24 @@ import { markdownWithoutEmbeds } from "@deva/shared/agentMarkdown";
 import { describe, expect, it } from "vite-plus/test";
 
 import { ENRICHED_INLINE_FILE_LINK_REGEX } from "./enrichedLinkPresentation";
-import { markdownForNativeRendering, parseMarkdownDocument } from "./markdownDocument";
+import {
+  markdownForNativeRendering,
+  openingMessageBlocks,
+  parseMarkdownDocument,
+} from "./markdownDocument";
 import { hostileAgentTexts } from "../../../../packages/shared/src/agentMarkdownTexts.test-support";
 import { parseEnrichedMarkdown } from "./parseEnrichedMarkdown.test-support";
 const render = (markdown: string) =>
   markdownForNativeRendering(markdown, ENRICHED_INLINE_FILE_LINK_REGEX);
+
+it("keeps prose around a code block and preserves the code in the opening message", () => {
+  const text = "Explain\n\n~~~python\n    print('**')\n~~~\n\nplease";
+  expect(openingMessageBlocks(text)).toEqual([
+    { start: 0, text: "Explain" },
+    { start: text.indexOf("~~~"), text: "    print('**')", language: "python" },
+    { start: text.lastIndexOf("~~~") + 3, text: "please" },
+  ]);
+});
 
 describe("bare URLs", () => {
   it.each([

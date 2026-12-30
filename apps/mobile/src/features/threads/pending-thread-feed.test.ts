@@ -127,6 +127,39 @@ describe("pending timeline messages", () => {
     expect(accepted[0]?.acknowledged).toBe(true);
   });
 
+  it("shows one photo while the server copy and the creation prompt overlap", () => {
+    const photo = {
+      type: "image" as const,
+      name: "photo.png",
+      mimeType: "image/png",
+      sizeBytes: 3,
+    };
+    const uri = "data:image/png;base64,YWJj";
+    const queued = {
+      ...pending("photo"),
+      attachments: [{ ...photo, id: "draft", dataUrl: uri, previewUri: uri }],
+      creation: {
+        projectId: ProjectId.make("project"),
+        workspaceMode: "local" as const,
+        branch: "main",
+        worktreePath: null,
+      },
+    };
+    const first = appendAcceptedThreadMessages([], [], queued)[0];
+    if (first?.type !== "message") throw new Error("Expected a photo");
+    expect(first.pendingMessage?.attachments).toHaveLength(1);
+    const delivered = { ...photo, id: "uploaded" };
+    const [row] = appendAcceptedThreadMessages(
+      [{ ...first, message: { ...first.message, attachments: [delivered] } }],
+      [],
+      queued,
+    );
+    if (row?.type !== "message") throw new Error("Expected a photo");
+    expect(row.message.attachments).toEqual([delivered]);
+    expect(row.pendingMessage?.attachments).toHaveLength(0);
+    expect(queued.attachments).toHaveLength(1);
+  });
+
   it("keeps pending messages after newer agent activity in queue order", () => {
     const activity = {
       type: "thinking",
