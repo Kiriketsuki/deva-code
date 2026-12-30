@@ -7241,6 +7241,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 WHERE thread_id IN (SELECT thread_id FROM pending_work)
                 UNION ALL
                 SELECT thread_id FROM (${recoveryRuns})
+                WHERE status = 'running'
+                UNION ALL
+                SELECT thread_id FROM (${recoveryRuns})
                 WHERE status = 'starting'
                   AND CASE WHEN json_valid(payload_json)
                     THEN json_extract(payload_json, '$.restartContinuationOfRunId') IS NOT NULL
