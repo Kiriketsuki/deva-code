@@ -32,7 +32,7 @@ import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Switch } from "../ui/switch";
 import { SettingsRow } from "./settingsLayout";
-import { useSettingsScope } from "./SettingsScopeContext";
+import { SettingsScopeContext, useSettingsScope } from "./SettingsScopeContext";
 import { useSearchableSetting } from "./settingsSearch";
 import { useScopedSettings, useUpdateScopedSettings } from "./useScopedSettings";
 
@@ -58,7 +58,8 @@ function ruleBadgeVariant(
 
 export function GovernanceSettings({ governanceEnvironment }: GovernanceSettingsProps) {
   const gt = useGT();
-  const { environments, connectedEnvironments, environment, target } = useSettingsScope();
+  const settingsScope = useSettingsScope();
+  const { scope, environments, connectedEnvironments, environment, target } = settingsScope;
 
   if (target === null || environment === null) {
     const connecting =
@@ -82,8 +83,27 @@ export function GovernanceSettings({ governanceEnvironment }: GovernanceSettings
     return <p className="px-3 py-3 text-sm text-muted-foreground sm:px-4">{message}</p>;
   }
 
+  // Merge rules displays and writes one machine even when All environments is selected.
+  const singleMachineScope =
+    scope.kind === "all"
+      ? {
+          ...settingsScope,
+          scope: {
+            kind: "environment" as const,
+            environmentId: environment.environmentId,
+            label: environment.label,
+            members: [],
+            environmentIds: [environment.environmentId],
+          },
+          environments: [environment],
+          connectedEnvironments: [environment],
+          targets: [target],
+          target,
+        }
+      : settingsScope;
+
   return (
-    <>
+    <SettingsScopeContext value={singleMachineScope}>
       {connectedEnvironments.length > 1 ? (
         <p className="px-3 pt-2 text-xs text-muted-foreground sm:px-4">
           {gt`Changes here apply to ${{ environment: environment.label }} only.`}
@@ -101,7 +121,7 @@ export function GovernanceSettings({ governanceEnvironment }: GovernanceSettings
         serverPresetSupport={resolveServerPresetSupport(environment.serverConfig?.environment)}
         customRoles={target.settings.threadCustomRoles}
       />
-    </>
+    </SettingsScopeContext>
   );
 }
 

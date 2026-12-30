@@ -37,7 +37,7 @@ import {
   ShieldCheckIcon,
   XIcon,
 } from "lucide-react";
-import { useContext, useEffect, useId, useRef, useState } from "react";
+import { useContext, useEffect, useId, useRef, useState, type ReactNode } from "react";
 
 import { PullRequestGlyph } from "../pullRequest/pullRequestIcons";
 
@@ -75,6 +75,44 @@ function ruleBadgeVariant(
 function errorText(result: Parameters<typeof squashAtomCommandFailure>[0], fallback: string) {
   const error = squashAtomCommandFailure(result);
   return error instanceof Error ? error.message : fallback;
+}
+
+const PLAN_LIMIT_ISSUE_PREFIX = "The plan of this repository has no branch protection API.";
+
+type BranchProtectionState = "protected" | "unprotected" | "plan_unavailable" | "unknown";
+
+function resolveBranchProtectionState(
+  protection: GovernanceBranchProtectionCheckResult,
+): BranchProtectionState {
+  if (protection.status === "unknown") return "unknown";
+  if (
+    protection.status === "protected" ||
+    (protection.status === undefined && protection.protected)
+  ) {
+    return "protected";
+  }
+  if (protection.issues.some((issue) => issue.startsWith(PLAN_LIMIT_ISSUE_PREFIX))) {
+    return "plan_unavailable";
+  }
+  return "unprotected";
+}
+
+function ProtectionIssues({
+  issues,
+  fallback,
+}: {
+  readonly issues: ReadonlyArray<string>;
+  readonly fallback?: ReactNode;
+}) {
+  if (issues.length === 0) return fallback ?? null;
+  if (issues.length === 1) return <p>{issues[0]}</p>;
+  return (
+    <ul className="list-disc space-y-0.5 pl-4">
+      {issues.map((issue) => (
+        <li key={issue}>{issue}</li>
+      ))}
+    </ul>
+  );
 }
 
 const STATUS_ORDER: Readonly<Record<GovernanceMergeApproval["status"], number>> = {
@@ -139,7 +177,7 @@ export function OwnerMainMergePanel({
   canEditGrant,
   busy,
   onGrantChange,
-  baseRef = "main",
+  baseRef,
   governanceEnvironment = threadGovernanceEnvironment,
 }: OwnerMainMergePanelProps) {
   const gt = useGT();
@@ -149,6 +187,9 @@ export function OwnerMainMergePanel({
   const sectionRef = useRef<HTMLElement>(null);
   const preset = grant?.preset ?? "human_only";
   const requestIdPrefix = useId();
+  const trimmedBaseRef = baseRef?.trim();
+  const displayBaseRef = trimmedBaseRef ? trimmedBaseRef : null;
+  const checkedBaseRef = displayBaseRef ?? "main";
   const effectiveRule = resolveOwnerMergeRule(
     {
       ...(savedPreset !== undefined
@@ -210,12 +251,16 @@ export function OwnerMainMergePanel({
       void runAtomCommand(
         registry,
         governanceEnvironment.checkBranchProtection,
-        { environmentId, input: { threadId: ownerThreadId, baseRef } },
+        { environmentId, input: { threadId: ownerThreadId, baseRef: checkedBaseRef } },
         { reportFailure: false },
       ).then((result) => {
         if (cancelled || isAtomCommandInterrupted(result)) return;
-        if (result._tag === "Success") setProtection(result.value);
-        else setProtectionError(errorText(result, protectionFallback));
+        if (result._tag === "Success") {
+          setProtection(result.value);
+          setProtectionError(null);
+        } else {
+          setProtectionError(errorText(result, protectionFallback));
+        }
       });
     }
     if (canList) {
@@ -237,7 +282,7 @@ export function OwnerMainMergePanel({
   }, [
     environmentId,
     ownerThreadId,
-    baseRef,
+    checkedBaseRef,
     canCheck,
     canList,
     registry,
@@ -251,7 +296,7 @@ export function OwnerMainMergePanel({
     setChecking(true);
     const result = await checkProtection({
       environmentId,
-      input: { threadId: ownerThreadId, baseRef },
+      input: { threadId: ownerThreadId, baseRef: checkedBaseRef },
     });
     setChecking(false);
     if (isAtomCommandInterrupted(result)) return;
@@ -352,7 +397,20 @@ export function OwnerMainMergePanel({
   );
   const pendingCount = ownerApprovals.filter((approval) => approval.status === "pending").length;
   const approvedCount = ownerApprovals.length - pendingCount;
-  const unprotected = protection !== null && !protection.protected;
+  const protectionState = protection === null ? null : resolveBranchProtectionState(protection);
+  const recheckButton = (
+    <AlertAction>
+      <Button
+        size="xs"
+        variant="outline"
+        disabled={checking || !canCheck}
+        onClick={() => void recheck()}
+      >
+        <RefreshCwIcon aria-hidden />
+        <T>Check again</T>
+      </Button>
+    </AlertAction>
+  );
 
   return (
     <section
@@ -364,9 +422,11 @@ export function OwnerMainMergePanel({
       <div className="flex flex-wrap items-center gap-1.5 font-medium text-sm text-foreground">
         <PullRequestGlyph.merged aria-hidden className="size-3.5 text-muted-foreground" />
         <T>Main merges</T>
-        <Badge size="sm" variant="outline">
-          {baseRef}
-        </Badge>
+        {displayBaseRef ? (
+          <Badge size="sm" variant="outline">
+            {displayBaseRef}
+          </Badge>
+        ) : null}
         {onOpenMergeRules ? (
           <div className="ml-auto">
             <Button size="xs" variant="ghost-muted" onClick={onOpenMergeRules}>
@@ -524,49 +584,105 @@ export function OwnerMainMergePanel({
         </Alert>
       ) : null}
 
-      {unprotected ? (
-        <Alert variant="warning" size="compact" data-branch-protection-warning>
-          <ShieldAlertIcon aria-hidden />
+      {protection !== null && protectionState === "unknown" ? (
+        <Alert
+          variant="default"
+          size="compact"
+          data-branch-protection-status="unknown"
+          data-branch-protection-unknown
+        >
+          <InfoIcon aria-hidden />
           <AlertTitle>
-            <T>
-              <Var>{baseRef}</Var> has no GitHub branch protection
-            </T>
+            {displayBaseRef ? (
+              <T>
+                GitHub branch protection for <Var>{displayBaseRef}</Var> is unknown
+              </T>
+            ) : (
+              <T>GitHub branch protection is unknown</T>
+            )}
           </AlertTitle>
           <AlertDescription>
-            <T>
-              A shell token can merge around the local gates. Turn on branch protection with
-              required checks on GitHub.
-            </T>
+            <ProtectionIssues
+              issues={protection.issues}
+              fallback={<T>Could not check GitHub branch protection.</T>}
+            />
           </AlertDescription>
-          <AlertAction>
-            <Button
-              size="xs"
-              variant="outline"
-              disabled={checking || !canCheck}
-              onClick={() => void recheck()}
-            >
-              <RefreshCwIcon aria-hidden />
-              <T>Check again</T>
-            </Button>
-          </AlertAction>
+          {recheckButton}
+        </Alert>
+      ) : protection !== null && protectionState === "plan_unavailable" ? (
+        <Alert
+          variant="info"
+          size="compact"
+          data-branch-protection-status="plan_unavailable"
+          data-branch-protection-unavailable
+        >
+          <InfoIcon aria-hidden />
+          <AlertTitle>
+            {displayBaseRef ? (
+              <T>
+                GitHub branch protection is unavailable for <Var>{displayBaseRef}</Var>
+              </T>
+            ) : (
+              <T>GitHub branch protection is unavailable</T>
+            )}
+          </AlertTitle>
+          <AlertDescription>
+            <ProtectionIssues issues={protection.issues} />
+          </AlertDescription>
+          {recheckButton}
+        </Alert>
+      ) : protection !== null && protectionState === "unprotected" ? (
+        <Alert
+          variant="warning"
+          size="compact"
+          data-branch-protection-status="unprotected"
+          data-branch-protection-warning
+        >
+          <ShieldAlertIcon aria-hidden />
+          <AlertTitle>
+            {displayBaseRef ? (
+              <T>
+                <Var>{displayBaseRef}</Var> has no GitHub branch protection
+              </T>
+            ) : (
+              <T>No GitHub branch protection</T>
+            )}
+          </AlertTitle>
+          <AlertDescription>
+            <p>
+              <T>
+                A shell token can merge around the local gates. Turn on branch protection with
+                required checks on GitHub.
+              </T>
+            </p>
+            {protection.issues.length > 0 ? <ProtectionIssues issues={protection.issues} /> : null}
+          </AlertDescription>
+          {recheckButton}
         </Alert>
       ) : protection !== null ? (
-        <div
-          className="flex items-center gap-1.5 text-xs text-muted-foreground"
-          data-branch-protected
-        >
-          <ShieldCheckIcon aria-hidden className="size-3.5" />
-          <T>
-            <Var>{baseRef}</Var> has GitHub branch protection.
-          </T>
-        </div>
-      ) : null}
-      {protection !== null && protection.issues.length > 0 && !unprotected ? (
-        <ul className="list-disc pl-5 text-xs text-muted-foreground">
-          {protection.issues.map((issue) => (
-            <li key={issue}>{issue}</li>
-          ))}
-        </ul>
+        <>
+          <div
+            className="flex items-center gap-1.5 text-xs text-muted-foreground"
+            data-branch-protection-status="protected"
+            data-branch-protected
+          >
+            <ShieldCheckIcon aria-hidden className="size-3.5" />
+            {displayBaseRef ? (
+              <T>
+                <Var>{displayBaseRef}</Var> has GitHub branch protection.
+              </T>
+            ) : (
+              <T>GitHub branch protection is on.</T>
+            )}
+          </div>
+          {protection.issues.length > 0 ? (
+            <ul className="list-disc pl-5 text-xs text-muted-foreground">
+              {protection.issues.map((issue) => (
+                <li key={issue}>{issue}</li>
+              ))}
+            </ul>
+          ) : null}
+        </>
       ) : null}
       {protectionError !== null ? (
         <p className="text-xs text-destructive-foreground">{protectionError}</p>

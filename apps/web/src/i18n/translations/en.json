@@ -10567,6 +10567,24 @@
   "65eedc59d3072943": "The Owner can merge without human approval. Each merge targets the exact commit and appears in the audit log.",
   "230552c5c48d90f2": "Turn this off to allow merges without passing CI checks.",
   "9f5e0a0559fcb8e7": "These rules also protect sensitive files and prevent test coverage from falling. They do not prove the business logic is correct.",
+  "37c29fec1954d0ad": [
+    "GitHub branch protection for ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " is unknown"
+  ],
+  "9f158e59b3b92983": "GitHub branch protection is unknown",
+  "c221aaa2517f5a63": "Could not check GitHub branch protection.",
+  "4092a06a7b18662a": [
+    "GitHub branch protection is unavailable for ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "b7aa8511d33751b8": "GitHub branch protection is unavailable",
   "facee3f6d325164a": [
     {
       "i": 1,
@@ -10574,6 +10592,7 @@
     },
     " has no GitHub branch protection"
   ],
+  "547a6e591dd65877": "No GitHub branch protection",
   "78dfc807bd0741c2": "A shell token can merge around the local gates. Turn on branch protection with required checks on GitHub.",
   "cdda050d769e26c1": "Toggle thread details panel",
   "635f510f4af6bde9": ["Toggle thread details (", ["shortcut"], ")"],
@@ -13190,6 +13209,7 @@
     },
     " has GitHub branch protection."
   ],
+  "6ca380d90613542b": "GitHub branch protection is on.",
   "e25d5b509bfd5c0f": "Merge requests",
   "d09ef5a76f8d24ff": "No merge waits on this Owner.",
   "3fd2ba2286086234": "Approve",
