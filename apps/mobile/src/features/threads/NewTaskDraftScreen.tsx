@@ -20,7 +20,7 @@ import { useAtomValue } from "@effect/atom-react";
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
 import { pickableProjectGroups } from "@deva/client-runtime/state/project-grouping";
-import { settlePromise, squashAtomCommandFailure } from "@deva/client-runtime/state/runtime";
+import { settlePromise } from "@deva/client-runtime/state/runtime";
 import {
   CommonActions,
   StackActions,
@@ -710,11 +710,7 @@ export function NewTaskDraftScreen(props: {
     const queued = await settlePromise(() => enqueueThreadOutboxMessage(message));
     flow.setSubmitting(false);
     if (AsyncResult.isFailure(queued)) {
-      const error = squashAtomCommandFailure(queued);
-      Dialog.alert(
-        gt`Could not queue task`,
-        errorDisplayMessage(error, m) ?? gt`The task could not be saved to the outbox.`,
-      );
+      Dialog.alert(gt`Message not sent`, gt`Your text is still here. Tap Send again.`);
       return null;
     }
     promptInputRef.current?.blur();

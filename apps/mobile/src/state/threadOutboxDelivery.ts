@@ -246,7 +246,7 @@ class ThreadOutboxStorageError extends Schema.TaggedError<ThreadOutboxStorageErr
   },
 ) {
   override get message(): string {
-    return `Queued message ${this.messageId} could not ${this.operation.replaceAll("-", " ")}.`;
+    return "Could not update the local queue or draft.";
   }
 }
 

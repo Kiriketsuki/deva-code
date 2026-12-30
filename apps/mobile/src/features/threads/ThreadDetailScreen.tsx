@@ -1802,7 +1802,7 @@ function ThreadDetailBody(
         }
       : undefined,
     pendingHandoff: props.pendingHandoff,
-    statusLines,
+    statusLines: Platform.OS === "android" ? undefined : statusLines,
     footer: props.missingWorkspace ? (
       <MissingWorkspaceCard thread={props.selectedThread} workspace={props.missingWorkspace} />
     ) : null,
@@ -2068,6 +2068,19 @@ function ThreadDetailBody(
                         iconColor={themeVariables["--color-icon-subtle"]}
                         onClose={props.onCloseBackground}
                       />
+                    ) : null}
+                    {/* Android can place the feed footer behind the cost button in an empty conversation.
+                        Keep the lines in the same layout as the controls above the input. */}
+                    {Platform.OS === "android" && statusLines.length > 0 ? (
+                      <View className="px-4">
+                        {statusLines.map((line) => (
+                          <ThreadStatusLine
+                            key={line.key}
+                            line={line}
+                            iconColor={themeVariables["--color-icon-subtle"]}
+                          />
+                        ))}
+                      </View>
                     ) : null}
                     {props.feedbackSubmissions.map((submission) => (
                       <ComposerFeedback

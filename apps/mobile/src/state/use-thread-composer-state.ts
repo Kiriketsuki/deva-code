@@ -971,7 +971,7 @@ export function useThreadComposerState(input: {
         setKeepFullHistory(threadKey, false);
         scheduleUnusedComposerAttachmentCleanup(attachments);
       },
-      (error: unknown) => {
+      () => {
         // Restore with uncapped append; capped merge could drop attachments added during the failed write.
         void mergeComposerDraftContent(threadKey, {
           text,
@@ -982,7 +982,7 @@ export function useThreadComposerState(input: {
         if (freshContext) setFreshSessionPending(threadKey, true);
         setThreadComposerError(
           threadKey,
-          errorDisplayMessage(error, resolve) ?? resolve(msg("Failed to save the queued message.")),
+          resolve(msg("Message not sent. Your text is still here. Tap Send again.")),
         );
       },
     );

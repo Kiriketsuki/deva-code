@@ -1,4 +1,6 @@
 import { EnvironmentId, MessageId, ThreadId } from "@deva/contracts";
+import { markedTextEnglish, type MarkedText } from "@deva/client-runtime/errors";
+import { msg } from "gt-react-native";
 import * as Schema from "effect/Schema";
 import { Atom, type AtomRegistry } from "effect/reactivity";
 
@@ -26,8 +28,23 @@ export class ThreadOutboxManagerError extends Schema.TaggedError<ThreadOutboxMan
     cause: Schema.Defect(),
   },
 ) {
+  get i18nMessage(): MarkedText {
+    switch (this.operation) {
+      case "enqueue":
+        return [msg("Could not save the message on this device. Try again.")];
+      case "update":
+        return [msg("Could not save your changes. Check the queue and try again.")];
+      case "remove":
+      case "clear-environment-remove":
+        return [msg("Could not remove queued messages. Check the queue before you try again.")];
+      case "load":
+      case "clear-environment-load":
+        return [msg("Could not read the queue. Try again.")];
+    }
+  }
+
   override get message(): string {
-    return `Thread outbox operation ${this.operation} failed for environment ${this.environmentId ?? "unknown"}, thread ${this.threadId ?? "unknown"}, message ${this.messageId ?? "unknown"}.`;
+    return markedTextEnglish(this.i18nMessage);
   }
 }
 

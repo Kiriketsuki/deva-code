@@ -2,6 +2,7 @@ import { EnvironmentId, MessageId, ThreadId } from "@deva/contracts";
 import * as Schema from "effect/Schema";
 
 import { writeFileAtomically } from "../lib/atomic-file";
+import { outboxFileOperations, runOutboxFileOperation } from "./thread-outbox-diagnostics";
 import {
   decodeQueuedThreadMessage,
   encodeQueuedThreadMessage,
@@ -28,7 +29,7 @@ export async function flushThreadOutboxWrites(): Promise<void> {
 export class ThreadOutboxStorageError extends Schema.TaggedError<ThreadOutboxStorageError>()(
   "ThreadOutboxStorageError",
   {
-    operation: Schema.Literals(["load", "read-message", "write", "remove"]),
+    operation: Schema.Literals(outboxFileOperations),
     environmentId: Schema.NullOr(EnvironmentId),
     threadId: Schema.NullOr(ThreadId),
     messageId: Schema.NullOr(MessageId),
@@ -37,7 +38,7 @@ export class ThreadOutboxStorageError extends Schema.TaggedError<ThreadOutboxSto
   },
 ) {
   override get message(): string {
-    return `Thread outbox storage operation ${this.operation} failed for environment ${this.environmentId ?? "unknown"}, thread ${this.threadId ?? "unknown"}, message ${this.messageId ?? "unknown"}, file ${this.fileName ?? "unknown"}.`;
+    return "Could not access the local message queue.";
   }
 }
 
@@ -74,14 +75,19 @@ export const expoThreadOutboxStorage: ThreadOutboxStorage = {
     const errors: ThreadOutboxStorageError[] = [];
     try {
       const { File } = await import("expo-file-system");
-      const directory = await getOutboxDirectory();
-
-      for (const entry of directory.list()) {
+      const entries = await runOutboxFileOperation("load", async () =>
+        (await getOutboxDirectory()).list(),
+      );
+      for (const entry of entries) {
         if (!(entry instanceof File) || !entry.name.endsWith(".json")) {
           continue;
         }
         try {
-          messages.push(decodeQueuedThreadMessage(JSON.parse(await entry.text()) as unknown));
+          messages.push(
+            await runOutboxFileOperation("read-message", async () =>
+              decodeQueuedThreadMessage(JSON.parse(await entry.text()) as unknown),
+            ),
+          );
         } catch (cause) {
           errors.push(
             new ThreadOutboxStorageError({
@@ -109,14 +115,24 @@ export const expoThreadOutboxStorage: ThreadOutboxStorage = {
   },
   write: async (message) => {
     const fileName = messageFileName(message.messageId);
+    let contents: string | undefined;
     try {
       await trackInFlightWrite(
-        (async () => {
+        runOutboxFileOperation("write", async () => {
           const file = await getMessageFile(message.messageId);
-          await writeFileAtomically(file, JSON.stringify(encodeQueuedThreadMessage(message)));
-        })(),
+          contents ??= JSON.stringify(encodeQueuedThreadMessage(message));
+          await writeFileAtomically(file, contents);
+        }),
       );
     } catch (cause) {
+      // A move can succeed before the caller sees an error. A matching file already owns
+      // delivery on restart, so do not also return its contents to the composer.
+      if (contents !== undefined) {
+        const saved = await getMessageFile(message.messageId)
+          .then((file) => file.text())
+          .catch(() => null);
+        if (saved === contents) return;
+      }
       throw new ThreadOutboxStorageError({
         operation: "write",
         environmentId: message.environmentId,
@@ -130,10 +146,10 @@ export const expoThreadOutboxStorage: ThreadOutboxStorage = {
   remove: async (message) => {
     const fileName = messageFileName(message.messageId);
     try {
-      const file = await getMessageFile(message.messageId);
-      if (file.exists) {
-        file.delete();
-      }
+      await runOutboxFileOperation("remove", async () => {
+        const file = await getMessageFile(message.messageId);
+        if (file.exists) file.delete();
+      });
     } catch (cause) {
       throw new ThreadOutboxStorageError({
         operation: "remove",

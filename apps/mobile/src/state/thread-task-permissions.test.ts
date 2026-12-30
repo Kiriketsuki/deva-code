@@ -260,6 +260,7 @@ import { Alert } from "react-native";
 import { useThreadComposerState } from "./use-thread-composer-state";
 import { useSelectedThreadRequests } from "./use-selected-thread-requests";
 import { appAtomRegistry } from "./atom-registry";
+import { threadComposerErrorsAtom } from "./thread-composer-error";
 import {
   questionAttachmentDraftKey,
   questionAttachmentPreparationAtom,
@@ -631,8 +632,15 @@ describe("mobile task permissions", () => {
       state.enqueue.mockReturnValueOnce(save.promise);
       await useThreadComposerState(NO_SIDE_CHATS).onSendMessage();
       expect(appAtomRegistry.get(armed)).toBe(false);
-      save.reject(new Error("disk full"));
+      save.reject(new Error("Could not write message-1 for secondary:thread"));
       await vi.waitFor(() => expect(state.mergeDraft).toHaveBeenCalled());
+      expect(state.mergeDraft).toHaveBeenCalledWith(
+        "secondary:thread",
+        expect.objectContaining({ text: "Keep my draft" }),
+      );
+      expect(appAtomRegistry.get(threadComposerErrorsAtom)["secondary:thread"]?.message).toBe(
+        "Message not sent. Your text is still here. Tap Send again.",
+      );
       expect(appAtomRegistry.get(armed)).toBe(false);
     });
 
