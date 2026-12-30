@@ -1,4 +1,5 @@
 import { describe, expect, it } from "@effect/vitest";
+import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 
 import {
@@ -156,6 +157,33 @@ describe("orchestrationBus contracts", () => {
       expect(linesFor({ origin: "human", channel: "web" })).toEqual([]);
     });
 
+    it.each([9, 10, 1439, 1440])(
+      "shows the time and age reminder for a human after %i minutes",
+      (minutes) => {
+        const input = {
+          text: "Check the report",
+          messageId: "msg-delayed",
+          sentAt: DateTime.makeUnsafe(0),
+          waitedMs: minutes * 60_000,
+        };
+        const { promptText, prefixLength } = formatTurnMessageWithEnvelopeDetails({
+          ...input,
+          envelope: { origin: "human", channel: "mobile" },
+        });
+        expect(promptText.includes("sent_at: 1970-01-01T00:00:00.000Z")).toBe(minutes >= 10);
+        expect(promptText.includes("check whether this request still applies")).toBe(
+          minutes >= 1440,
+        );
+        expect(promptText.slice(prefixLength)).toBe(input.text + "\n</deva_body>");
+        expect(
+          formatTurnMessageWithEnvelope({
+            ...input,
+            envelope: { origin: "system_event", eventType: "scheduled_task" },
+          }),
+        ).not.toContain("sent_at:");
+      },
+    );
+
     it("renders deterministic boundary framing with human presence and accurate prefixLength", () => {
       const input = {
         text: "Please check the failing test.",
@@ -233,6 +261,8 @@ describe("orchestrationBus contracts", () => {
         envelope: { origin: "human", channel: "web" },
         presence: samplePresence,
         messageId: MessageId.make("msg-human-slash"),
+        sentAt: DateTime.makeUnsafe(0),
+        waitedMs: 600_000,
         boundaryNonce: "nonce-2",
       });
 
@@ -240,6 +270,7 @@ describe("orchestrationBus contracts", () => {
         result.promptText.startsWith("/review packages/contracts/src/orchestrationBus.ts"),
       ).toBe(true);
       expect(result.prefixLength).toBe(0);
+      expect(result.promptText).toContain("sent_at: 1970-01-01T00:00:00.000Z");
       expect(result.promptText).toContain("<deva_envelope id=");
       expect(result.promptText).toContain("origin: human (channel=web)");
       expect(result.promptText).toContain("human_presence: present");

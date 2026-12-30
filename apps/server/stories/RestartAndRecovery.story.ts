@@ -96,27 +96,112 @@ describe("Spec: Server Restart Continuation & Recovery", () => {
   );
 
   it.effect(
-    "continues a cut run ahead of queued follow-ups, leaving queued follow-ups held",
+    "continues a cut run before it sends each queued user message with its original time",
     () => {
       const t1 = Thread.ref("restart-queued");
       return autoContinueStory(
         Story.runningTurn(t1, "first task"),
-        Story.when(Thread.queue(t1, "queued follow-up")),
-        Story.runs(t1, ["running", "queued"]),
+        Story.when(Thread.queue(t1, "queued follow-up", { creationSource: "mobile" })),
+        Story.advance("1 minute"),
+        Story.when(Thread.queue(t1, "next")),
+        Story.runs(t1, ["running", "queued", "queued"]),
 
-        // Restart cancels run 1 and runs continuation FIRST while keeping the queued follow-up held.
         Story.reconcile("startup"),
         Story.turnStarts(t1),
-        Story.emit(Provider.turnCompleted(t1)),
-
         Story.projection(t1, (p) => {
           const queued = p.runs.find((r) => r.status === "queued");
           assert.isDefined(queued);
           assert.isTrue(queued.queueHeld);
         }),
+        Story.advance("2 days"),
+        Story.emit(Provider.turnCompleted(t1)),
+        Story.call(Provider.startTurn, {
+          threadId: t1,
+          text: "queued follow-up",
+          promptText:
+            /origin: human \(channel=mobile\)[^<]*sent_at: 1970-01-01T00:00:00\.000Z \(check whether this request still applies before acting\)/,
+        }),
+        Story.succeed(Provider.startTurn),
+        Story.emit(Provider.turnRunning(t1)),
+        Story.emit(Provider.turnCompleted(t1)),
+        Story.call(Provider.startTurn, {
+          threadId: t1,
+          text: "next",
+          promptText: /origin: human \(channel=web\)[^<]*sent_at: 1970-01-01T00:01:00\.000Z/,
+        }),
+        Story.succeed(Provider.startTurn),
+        Story.emit(Provider.turnRunning(t1)),
+        Story.emit(Provider.turnCompleted(t1)),
+        Story.runs(t1, ["cancelled", "completed", "completed", "completed"]),
       );
     },
   );
+
+  it.effect.each(["keep", "cancel"] as const)(
+    "a restart during a queued send lets the user %s that message without blocking the next one",
+    (action) => {
+      const t1 = Thread.ref("restart-during-send");
+      return noContinueStory(
+        Story.runningTurn(t1, "active"),
+        Story.when(Thread.queue(t1, "possibly delivered"), Thread.queue(t1, "still waiting")),
+        Story.emit(Provider.turnCompleted(t1)),
+        Story.call(Provider.startTurn, { threadId: t1, text: "possibly delivered" }),
+        Story.reconcile("startup", { abortInFlightCalls: true }),
+        Story.runs(t1, ["completed", "queued:held", "queued:held"]),
+        ...(action === "cancel" ? [Story.when(Thread.cancelQueued(t1))] : []),
+        Story.when(Thread.send(t1, "wake", { createdBy: "agent", creationSource: "server" })),
+        Story.turnStarts(t1, "wake"),
+        Story.emit(Provider.turnCompleted(t1)),
+        Story.turnStarts(t1, "still waiting"),
+        Story.emit(Provider.turnCompleted(t1)),
+        Story.runs(t1, [
+          "completed",
+          action === "cancel" ? "cancelled:held" : "queued:held",
+          "completed",
+          "completed",
+        ]),
+      );
+    },
+  );
+
+  it.effect("Stop protects a restarted queue even before the first turn starts", () => {
+    const t1 = Thread.ref("stop-before-first-turn");
+    return noContinueStory(
+      Story.when(Thread.create(t1)),
+      Story.when(Thread.send(t1, "possibly delivered")),
+      Story.call(Provider.startTurn, { threadId: t1, text: "possibly delivered" }),
+      Story.when(Thread.queue(t1, "still waiting")),
+      Story.reconcile("startup", { abortInFlightCalls: true }),
+      Story.runs(t1, ["queued:held", "queued:held"]),
+      Story.when(Thread.stop(t1)),
+      Story.when(Thread.send(t1, "wake", { createdBy: "agent", creationSource: "server" })),
+      Story.turnStarts(t1, "wake"),
+      Story.emit(Provider.turnCompleted(t1)),
+      Story.runs(t1, ["queued:held", "queued:held", "completed"]),
+    );
+  });
+
+  it.effect("sends a waiting user message after a restart resends an agent turn", () => {
+    const t1 = Thread.ref("restart-agent-send");
+    return autoContinueStory(
+      Story.when(Thread.create(t1)),
+      Story.when(
+        Thread.send(t1, "report", {
+          createdBy: "agent",
+          creationSource: "mcp",
+          senderThreadId: Thread.ref("sender"),
+        }),
+      ),
+      Story.call(Provider.startTurn, { threadId: t1, text: "report" }),
+      Story.when(Thread.queue(t1, "waiting")),
+      Story.reconcile("startup", { abortInFlightCalls: true }),
+      Story.turnStarts(t1, "report"),
+      Story.emit(Provider.turnCompleted(t1)),
+      Story.turnStarts(t1, "waiting"),
+      Story.emit(Provider.turnCompleted(t1)),
+      Story.runs(t1, ["completed", "completed"]),
+    );
+  });
 
   it.effect("does not continue a run the user already asked to stop before the restart", () => {
     const t1 = Thread.ref("restart-after-stop");

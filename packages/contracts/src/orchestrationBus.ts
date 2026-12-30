@@ -1,4 +1,5 @@
 import { sanitizeEnvelopeMetadata } from "./envelopeMetadata.ts";
+import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 
 import {
@@ -287,7 +288,8 @@ export interface FormatTurnMessageWithEnvelopeInput {
   readonly envelope: MessageEnvelope;
   readonly presence?: HumanPresenceSnapshot | ThreadHumanPresenceSnapshot | null | undefined;
   readonly messageId: MessageId | string;
-  /** How long the message waited in the queue. A message of a person never tells it. */
+  /** The server records the original time before a message waits in the queue. */
+  readonly sentAt?: DateTime.Utc | undefined;
   readonly waitedMs?: number | undefined;
   readonly inheritedPolicy?: InheritedHierarchyPolicy | "cleared" | undefined;
   readonly boundaryNonce?: string | undefined;
@@ -311,6 +313,11 @@ export function formatTurnMessageWithEnvelopeDetails(
   const waitedHours = waitedMinutes < 60 ? "" : `${Math.floor(waitedMinutes / 60)} h `;
   if (input.envelope.origin !== "human" && waitedMinutes >= 10)
     envelopeLines.push(`waited: ${waitedHours}${waitedMinutes % 60} min`);
+  if (input.envelope.origin === "human" && input.sentAt !== undefined && waitedMinutes >= 10) {
+    const hint =
+      waitedMinutes >= 24 * 60 ? " (check whether this request still applies before acting)" : "";
+    envelopeLines.push(`sent_at: ${DateTime.formatIso(input.sentAt)}${hint}`);
+  }
   if (input.inheritedPolicy === "cleared") envelopeLines.push("inherited_policy: cleared");
   else if (input.inheritedPolicy)
     envelopeLines.push(...renderInheritedPolicyLines(input.inheritedPolicy.entries).lines);
