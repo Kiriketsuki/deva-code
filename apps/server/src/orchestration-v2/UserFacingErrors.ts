@@ -1,4 +1,5 @@
 import { PROVIDER_DISPLAY_NAMES, type ProviderDriverKind } from "@deva/contracts";
+import * as Cause from "effect/Cause";
 import * as Predicate from "effect/Predicate";
 import * as SqlError from "effect/sql/SqlError";
 
@@ -11,6 +12,7 @@ const GENERIC_ERROR_PREFIXES = [
 const SQLITE_RECOVERY_MESSAGES: Readonly<Record<number, string>> = {
   5: "The Deva Code server database is busy (SQLITE_BUSY). Wait a moment, then retry. If this keeps happening, check for another Deva Code process using the same data directory on the server.",
   6: "The Deva Code server database is locked (SQLITE_LOCKED). Wait a moment, then retry. If this keeps happening, check the server logs for the process holding the database lock.",
+  7: "The Deva Code server ran out of memory while using its database (SQLITE_NOMEM). Retry once; if it still fails, free memory on the machine running the server and check the server logs.",
   8: "The Deva Code server database is read-only (SQLITE_READONLY). On the machine running the server, check that its data directory is writable and its disk is mounted read-write, then retry.",
   10: "The Deva Code server could not read or write its database (SQLITE_IOERR). On the machine running the server, check free disk space and disk health, then retry. If it still fails, check the server logs.",
   11: "The Deva Code server database appears damaged (SQLITE_CORRUPT). Preserve the server data directory and check the server logs before restoring a database backup.",
@@ -19,19 +21,71 @@ const SQLITE_RECOVERY_MESSAGES: Readonly<Record<number, string>> = {
   26: "The Deva Code server could not read its database file (SQLITE_NOTADB). Preserve the server data directory and check the configured database path and server logs before restoring a database backup.",
 };
 
+// Primary SQLite result codes that indicate a transient storage or resource failure
+// rather than a corrupt database, schema bug, or constraint violation.
+const RECOVERABLE_SQLITE_PRIMARY_CODES = new Set([5, 6, 7, 8, 10, 13, 14, 15]);
+const RECOVERABLE_SQL_ERROR_TAGS = new Set<SqlError.SqlError["reason"]["_tag"]>([
+  "LockTimeoutError",
+  "ConnectionError",
+  "DeadlockError",
+  "SerializationError",
+  "StatementTimeoutError",
+]);
+
+function sqlitePrimaryErrorCode(root: unknown): number | undefined {
+  let cause: unknown = root;
+  const seen = new Set<unknown>();
+  while (cause !== undefined && cause !== null && !seen.has(cause)) {
+    seen.add(cause);
+    if (Cause.isCause(cause)) {
+      cause = Cause.squash(cause);
+      continue;
+    }
+    if (!Predicate.isObject(cause)) return undefined;
+    // node:sqlite uses extended result codes; their low byte is the primary code.
+    const rawCode =
+      typeof cause.errcode === "number" && Number.isInteger(cause.errcode) && cause.errcode > 0
+        ? cause.errcode
+        : typeof cause.errno === "number" && Number.isInteger(cause.errno) && cause.errno > 0
+          ? cause.errno
+          : undefined;
+    if (rawCode !== undefined) return rawCode & 0xff;
+    cause = cause.cause;
+  }
+  return undefined;
+}
+
+function isRecoverableSqlError(error: SqlError.SqlError): boolean {
+  if (RECOVERABLE_SQL_ERROR_TAGS.has(error.reason._tag)) return true;
+  if (error.reason._tag !== "UnknownError") return false;
+  const code = sqlitePrimaryErrorCode(error.reason.cause) ?? sqlitePrimaryErrorCode(error.cause);
+  return code !== undefined && RECOVERABLE_SQLITE_PRIMARY_CODES.has(code);
+}
+
+/** True when a failure chain contains a recoverable SQLite I/O, lock, memory, or availability error. */
+export function isRecoverableDatabaseError(cause: unknown): boolean {
+  const seen = new Set<unknown>();
+  let value = cause;
+  while (value !== undefined && value !== null && !seen.has(value)) {
+    seen.add(value);
+    if (Cause.isCause(value)) {
+      value = Cause.squash(value);
+      continue;
+    }
+    if (!Predicate.isObject(value)) return false;
+    if (SqlError.isSqlError(value)) return isRecoverableSqlError(value);
+    value = value.cause;
+  }
+  return false;
+}
+
 function databaseErrorMessage(value: unknown): string | undefined {
   if (!SqlError.isSqlError(value)) return undefined;
 
-  let cause: unknown = value.cause;
-  const seen = new Set<unknown>();
-  while (Predicate.isObject(cause) && !seen.has(cause)) {
-    seen.add(cause);
-    // node:sqlite uses extended result codes; their low byte is the primary code.
-    if (typeof cause.errcode === "number" && Number.isInteger(cause.errcode) && cause.errcode > 0) {
-      const message = SQLITE_RECOVERY_MESSAGES[cause.errcode & 0xff];
-      if (message !== undefined) return message;
-    }
-    cause = cause.cause;
+  const code = sqlitePrimaryErrorCode(value.cause);
+  if (code !== undefined) {
+    const message = SQLITE_RECOVERY_MESSAGES[code];
+    if (message !== undefined) return message;
   }
 
   return "The Deva Code server could not complete this database request. Retry once; if it still fails, check the server logs for the database error.";

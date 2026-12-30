@@ -192,6 +192,7 @@ const layerRunExecutionServiceProvided = RunExecutionService.layer.pipe(
   Layer.provide(
     Layer.mergeAll(
       DelegateLaunches.layer,
+      EffectOutbox.layer,
       McpAppModelContext.layer,
       layerThreadConstitutionProvided,
       layerCheckpointServiceProvided,
