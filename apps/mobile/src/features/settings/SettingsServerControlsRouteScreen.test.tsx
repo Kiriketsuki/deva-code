@@ -374,6 +374,7 @@ import { SettingsGovernanceRouteScreen } from "./SettingsGovernanceRouteScreen";
 import {
   SettingsEnvironmentMaintenanceRouteScreen,
   SettingsThreadsRouteScreen,
+  SettingsEnvironmentSourceControlRouteScreen,
   SettingsWorktreesRouteScreen,
 } from "./SettingsServerControlsRouteScreen";
 import { filterSettingsSections } from "./settings-search";
@@ -469,6 +470,60 @@ describe("SettingsServerControlsRouteScreen", () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, text);
       field.dispatchEvent(new Event("input", { bubbles: true }));
     });
+  it("waits for the writing mode on the selected computer before it shows custom instructions", async () => {
+    mocks.targets.push(environment("office", "Office"));
+    act(() => root.render(<SettingsEnvironmentSourceControlRouteScreen />));
+    await pressControl("Commits & pull requests on Office");
+    await pressControl("Custom instructions");
+    expect(mocks.updateSettings).toHaveBeenCalledExactlyOnceWith({
+      environmentId: "office",
+      input: { patch: { sourceControlWritingStyle: { mode: "custom" } } },
+    });
+    expect(container.textContent).not.toContain("Saved");
+    const office = environment("office", "Office");
+    office.serverConfig.settings.sourceControlWritingStyle = {
+      ...DEFAULT_SERVER_SETTINGS.sourceControlWritingStyle,
+      mode: "custom",
+    };
+    mocks.targets = [mocks.targets[0]!, office];
+    publishSettings();
+    expect(container.textContent).toContain("Saved");
+    enter("Custom commit and pull request instructions", "  Keep it short  ");
+    await pressControl("Save");
+    expect(mocks.updateSettings).toHaveBeenLastCalledWith({
+      environmentId: "office",
+      input: { patch: { sourceControlWritingStyle: { customInstructions: "Keep it short" } } },
+    });
+    await pressControl("Review guides (beta)");
+    expect(mocks.updateSettings).toHaveBeenLastCalledWith({
+      environmentId: "office",
+      input: { patch: { reviewGuidesEnabled: true } },
+    });
+    expect(container.textContent).not.toContain("Review guide model");
+  });
+  it("offers text generators to writers but keeps review guides on capable agents", async () => {
+    const office = environment("office", "Office");
+    Object.assign(office.serverConfig, { providers: [] });
+    Object.assign(office.serverConfig.settings, {
+      reviewGuidesEnabled: true,
+      textGenerators: { app: { enabled: true, label: "Office writer" } },
+      sourceControlWriterModelSelection: { instanceId: "app", model: "small" },
+    });
+    mocks.targets = [office];
+    act(() => root.render(<SettingsEnvironmentSourceControlRouteScreen />));
+    await pressControl("Commits & pull requests on Office");
+    await pressControl("Review guide model");
+    expect(container.textContent).not.toContain("Office writer");
+    await pressControl("Cancel");
+    await pressControl("Source control writer model");
+    expect(container.textContent).toContain("Office writer");
+    await pressControl("Turn off");
+    expect(mocks.updateSettings).toHaveBeenCalledExactlyOnceWith({
+      environmentId: "office",
+      input: { patch: { sourceControlWriterModelSelection: null } },
+    });
+    expect(container.textContent).not.toContain("Saved");
+  });
   it("writes the idle mode to one computer and limits older switches to two modes", async () => {
     const remote = environment("remote", "Office");
     Object.assign(remote.serverConfig.settings, { idleCompaction: "onReturn" });

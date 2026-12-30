@@ -1,4 +1,8 @@
-import { AuthSettingsWriteScope, type ServerSettingsPatch } from "@deva/contracts";
+import {
+  AuthSettingsWriteScope,
+  type AuthEnvironmentScope,
+  type ServerSettingsPatch,
+} from "@deva/contracts";
 import { satisfiesSemverRange } from "@deva/shared/semver";
 import { useAtomValue } from "@effect/atom-react";
 import { serverEnvironment } from "../../state/server";
@@ -20,6 +24,7 @@ export type SettingsComputer = Computer & {
 };
 interface Props {
   readonly title: string;
+  readonly scope?: AuthEnvironmentScope;
   readonly children: (computer: SettingsComputer) => ReactNode;
 }
 
@@ -27,7 +32,7 @@ export function ComputerSettings(props: Props) {
   const { environments } = useEnvironments();
   const { selectedIds, selectedProjectKey } = useSettingsEnvironmentFilter();
   const shown = environments.filter((e) => !selectedIds || selectedIds.has(e.environmentId));
-  const permitted = useEnvironmentsWithScope(shown, AuthSettingsWriteScope);
+  const permitted = useEnvironmentsWithScope(shown, props.scope ?? AuthSettingsWriteScope);
   if (selectedProjectKey || !shown.length) return null;
   return (
     <SettingsSection title={props.title}>
@@ -112,6 +117,7 @@ export function ComputerText({
   path,
   value,
   patch,
+  placeholder,
   maximum,
   unavailable,
 }: {
@@ -121,6 +127,7 @@ export function ComputerText({
   readonly path: string;
   readonly value: string;
   readonly patch: (text: string) => ServerSettingsPatch;
+  readonly placeholder?: string;
   readonly maximum?: number;
   readonly unavailable?: string;
 }) {
@@ -157,6 +164,7 @@ export function ComputerText({
         <Text className="text-base text-foreground">{title}</Text>
         <Text className="text-sm text-foreground-muted">{help}</Text>
         <AppTextInput
+          placeholder={placeholder}
           value={text}
           accessibilityLabel={title}
           editable={!disabled}

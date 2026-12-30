@@ -68,11 +68,16 @@ describe("filterSettingsSections", () => {
         ["Server settings", ["Provider accounts", "Constitutions", "Source control & issues"]],
       ],
     },
+    {
+      query: "template",
+      expected: [["Server settings", ["Constitutions", "Source control & issues"]]],
+    },
+    { query: "review guide", expected: [["Server settings", ["Source control & issues"]]] },
+    { query: "text generators", expected: [["Server settings", ["Provider accounts"]]] },
     { query: "toolkits", expected: [["Server settings", ["Constitutions"]]] },
     ...[
       "allowlist",
       "role",
-      "template",
       "prompt",
       "permission",
       "constitution",

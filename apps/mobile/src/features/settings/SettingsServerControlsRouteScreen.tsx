@@ -40,6 +40,8 @@ import { SymbolView } from "../../components/ui/AppSymbol";
 import { SettingsSection } from "./components/SettingsSection";
 import { SettingsSwitchRow } from "./components/SettingsSwitchRow";
 import { IssueTrackerSection } from "./components/IssueTrackerSection";
+import { ServerPreferences } from "./ServerPreferences";
+import { WritingSettings } from "./WritingSettings";
 import { SourceControlProvidersSection } from "./components/SourceControlProvidersSection";
 import { SettingsProjectOverridesSection } from "./components/SettingsProjectOverridesSection";
 import { useSettingsEnvironmentFilter, type SettingsTarget } from "./settings-environment-filter";
@@ -328,7 +330,7 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
     targets.map((target) => target.environment.serverConfig.managedPolicy),
     m,
   );
-  const hasInlineEditor = props.page === "maintenance" || props.page === "threads";
+  const hasInlineEditor = props.page !== "worktrees";
   const disabledFor = (key: string) =>
     disabled ||
     managed(key) !== undefined ||
@@ -351,7 +353,16 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
         {props.page === "maintenance" && !projectSelected ? (
           <BackgroundActivitySection writable={writableEnvironments} />
         ) : null}
-        {props.page === "threads" && !projectSelected ? <ThreadComputerSettings /> : null}
+        {props.page === "threads" && !projectSelected ? (
+          <>
+            <ThreadComputerSettings />
+            <WritingSettings page="threads" />
+            <ServerPreferences field="addProjectBaseDirectory" />
+          </>
+        ) : null}
+        {props.page === "source-control" && !projectSelected ? (
+          <WritingSettings page="source-control" />
+        ) : null}
         {!hasConnectedSelection || reference === null ? (
           <Text className="px-2 text-base text-foreground-muted">
             {projectSelected

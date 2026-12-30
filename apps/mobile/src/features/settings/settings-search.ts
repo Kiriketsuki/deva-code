@@ -185,6 +185,9 @@ const SETTINGS_SEARCH_TERMS = {
     msg({ context: "settings search keyword" })`last project`,
   ],
   SettingsThreads: [
+    msg({ context: "settings search keyword" })`text generation model`,
+    msg({ context: "settings search keyword" })`add project starts in`,
+    msg({ context: "settings search keyword" })`add project base directory`,
     msg({ context: "settings search keyword" })`suggest next prompt`,
     msg({ context: "settings search keyword" })`thread title instructions`,
     msg({ context: "settings search keyword" })`keep threads with a PR`,
@@ -262,6 +265,7 @@ const SETTINGS_SEARCH_TERMS = {
     msg({ context: "settings search keyword" })`unarchive`,
   ],
   SettingsProviderAccounts: [
+    msg({ context: "settings search keyword" })`text generators`,
     msg({ context: "settings search keyword" })`automatically update provider CLIs`,
     msg({ context: "settings search keyword" })`automatic provider updates`,
     msg({ context: "settings search keyword" })`environment variables`,
@@ -284,6 +288,13 @@ const SETTINGS_SEARCH_TERMS = {
     msg({ context: "settings search keyword" })`enforcement`,
   ],
   SettingsEnvironmentSourceControl: [
+    msg({ context: "settings search keyword" })`review guides`,
+    msg({ context: "settings search keyword" })`review guide instructions`,
+    msg({ context: "settings search keyword" })`review guide model`,
+    msg({ context: "settings search keyword" })`commit and pull request writing`,
+    msg({ context: "settings search keyword" })`source control writer model`,
+    msg({ context: "settings search keyword" })`follow pull request templates`,
+    msg({ context: "settings search keyword" })`conventional commits`,
     "git",
     msg({ context: "settings search keyword" })`pull requests`,
     msg({ context: "settings search keyword" })`co-authors`,
@@ -327,6 +338,7 @@ const SETTINGS_SEARCH_TERMS = {
     msg({ context: "settings search keyword" })`external disk`,
   ],
   SettingsLabs: [
+    msg({ context: "settings search keyword" })`MCP gateway`,
     msg({ context: "settings search keyword" })`workflows`,
     msg({ context: "settings search keyword" })`skipped runs kept`,
     msg({ context: "settings search keyword" })`beta`,

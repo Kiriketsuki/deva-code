@@ -25,6 +25,7 @@ export interface Computer {
 
 interface Save<T> {
   readonly value: T;
+  readonly replacesSecret: boolean;
   readonly status: "saving" | "sent" | "unknown" | "failed" | "saved" | "matched";
 }
 
@@ -63,7 +64,7 @@ export function useComputerSetting<T>(
         ? gt`Managed by ${{ organization: policy.organization }}.`
         : (denial ?? (!allowed ? gt`This connection cannot change settings.` : null));
   const matches = ready && save && Equal.equals(save.value, value);
-  if (matches && (save.status === "sent" || save.status === "unknown"))
+  if (matches && (save.status === "sent" || (!save.replacesSecret && save.status === "unknown")))
     setSave({ ...save, status: save.status === "sent" ? "saved" : "matched" });
   if (ready && !matches && (save?.status === "saved" || save?.status === "matched")) setSave(null);
   const busy = save?.status === "saving";
@@ -74,7 +75,9 @@ export function useComputerSetting<T>(
       : save?.status === "sent"
         ? gt`Waiting for the computer to show the new value…`
         : save?.status === "saved"
-          ? gt({ context: "status, the setting is saved" })`Saved`
+          ? save.replacesSecret
+            ? gt`The computer accepted the key.`
+            : gt({ context: "status, the setting is saved" })`Saved`
           : save?.status === "unknown"
             ? gt`No answer. Check the current value before you save again.`
             : save?.status === "matched"
@@ -82,17 +85,29 @@ export function useComputerSetting<T>(
               : save?.status === "failed"
                 ? gt`Could not save this setting. Try again.`
                 : null);
-  async function submit(next: T, patch: ServerSettingsPatch) {
-    if (blocked || busy || pending.current || Equal.equals(next, value)) return;
+  async function submit(next: T, patch: ServerSettingsPatch, replacesSecret = false) {
+    if (blocked || busy || pending.current || (!replacesSecret && Equal.equals(next, value)))
+      return;
     pending.current = true;
-    setSave({ value: next, status: "saving" });
+    setSave({ value: next, replacesSecret, status: "saving" });
     const result = await update({ environmentId, input: { patch } });
     pending.current = false;
+    // A replacement key has the same mask as its predecessor. A removed generator can no
+    // longer accept it, even if the update command succeeded and the cached mask still matches.
+    const missingGenerator =
+      replacesSecret &&
+      result._tag === "Success" &&
+      Object.keys(patch.textGenerators ?? {}).some(
+        (id) => !Object.hasOwn(result.value.textGenerators, id),
+      );
     setSave({
       value: next,
+      replacesSecret,
       status:
         result._tag === "Success"
-          ? "sent"
+          ? missingGenerator
+            ? "failed"
+            : "sent"
           : isAtomCommandInterrupted(result) || isAtomCommandOutcomeUnknown(result)
             ? "unknown"
             : "failed",
