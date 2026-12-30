@@ -42,7 +42,7 @@ import { NativeScrollView } from "../../native/NativeScrollViewMarker";
 import { useNativeColumnLayoutMetrics } from "../../native/native-layout-metrics";
 import { NativePrimaryColumnContext } from "../../native/v5-workspace-context";
 import { useProjects } from "../../state/entities";
-import { issueEnvironment, useIssueList } from "../../state/issues";
+import { issueEnvironment, refreshIssueLists, useIssueList } from "../../state/issues";
 import { useDebouncedValue } from "../../state/queries";
 import { environmentPresentations } from "../../state/presentation";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -59,6 +59,7 @@ import { isSelectedIssueRow, issueParamsKey } from "./issueParams";
 import { IssueListRow } from "./IssueListRow";
 import type { PullRequestFilterMenu } from "../pull-requests/PullRequestListFilters";
 import { RepositoryReadErrors } from "../pull-requests/RepositoryReadErrors";
+import { useRepositoryAccountFix } from "../pull-requests/useRepositoryAccountFix";
 import { issueListFiltersAtom, issueProjectFilterAtom, issueSearchQuery } from "./issueListFilters";
 import { issueViewMatches, type IssueSavedViewScope } from "./issueSavedViews";
 import { SavedViewsMenu } from "../layout/workspace/SavedViewsMenu";
@@ -176,6 +177,10 @@ export function IssuesScreen(
     .map((environment) => ({ environmentId: environment.environmentId, input: listInput }))
     .sort((left, right) => left.environmentId.localeCompare(right.environmentId));
   const list = useIssueList(targets);
+  const accountFix = useRepositoryAccountFix(
+    environments.map((item) => item.environmentId),
+    refreshIssueLists,
+  );
 
   const [pagesAtom] = useState(() =>
     Atom.make<ReadonlyMap<EnvironmentId, HeldIssuePage>>(new Map()),
@@ -606,6 +611,8 @@ export function IssuesScreen(
               environmentLabels={
                 new Map(environments.map((item) => [item.environmentId, item.environmentLabel]))
               }
+              accountFix={accountFix}
+              refreshing={list.isPending}
             />
           </>
         }

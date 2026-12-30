@@ -391,6 +391,40 @@
   "041d01cbdefdaea4": ["The merge of pull request #", ["number"], " has a result"],
   "8b071863e4338f28": "An event arrived",
   "fdd298e5952bda51": "Answer the question to edit queued messages",
+  "475afd05078664b9": ["Could not undo on ", ["environment"], ". Try again."],
+  "ea61077ea322415d": ["Using ", ["account"], " for ", ["owner"], " on ", ["environment"], "."],
+  "836798f15170effc": ["Could not save the rule on ", ["environment"], ". Try again."],
+  "d19e84efca9843d3": ["Use ", ["account"], " instead of ", ["existing"], " for ", ["owner"], "?"],
+  "5ef9656a5280eecc": [
+    "Use ",
+    ["account"],
+    " instead of the saved rule (",
+    ["existing"],
+    ") for ",
+    ["owner"],
+    "?"
+  ],
+  "56c782496f5503e3": ["Use ", ["account"], " instead of the saved rules for ", ["owner"], "?"],
+  "0d2fc38cc6c195b0": [
+    "No signed-in account on ",
+    ["environment"],
+    " can read ",
+    ["owner"],
+    ". Authorize single sign-on or sign in on ",
+    ["environment"],
+    "."
+  ],
+  "ec064804a6f368c5": [
+    "No signed-in account on ",
+    ["environment"],
+    " can read ",
+    ["owner"],
+    ". Sign in on ",
+    ["environment"],
+    "."
+  ],
+  "8a801e218a6d22d5": [["host"], " is turned off in Settings on ", ["environment"], "."],
+  "ee792baf21a62ffd": ["Could not check every account on ", ["environment"], ". Try again."],
   "bd67aaef2446ae02": [["environment"], " could not load the list"],
   "e6b3539621aa12ea": [
     [
@@ -7877,6 +7911,10 @@
     " with an account that can see them."
   ],
   "5c6c9c1200507768": ["Show all (", ["count"], ")"],
+  "fb947954dc85a332": "Undoing…",
+  "f510356291976f4f": "Undo",
+  "4e557a042fba37ac": "Finding account…",
+  "116469807cc6d97a": "Find the right account",
   "a272a10979975f3b": "Choose account",
   "158a785cabe10dda": "Workspace panel",
   "3e77cb1574bb3a3a": "Browser previews are only available in the Deva Code desktop app.",
@@ -8807,6 +8845,13 @@
   "186de0880630db0b": "Open preview automatically when this action runs",
   "f02cb349294e714e": "Delete",
   "7c785ec68fc205f5": "Saving…",
+  "7ae64169e7158c7c": [
+    "Use ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "374caa799474ba78": "Save changes",
   "e075244ca816ebf6": "Save action",
   "8775bd380b7c0af6": ["Give ", ["appName"], " access to ", ["owner"]],

@@ -117,6 +117,7 @@ import { PanelLayoutControls, RightPanelMaximizeControl } from "../chat/PanelLay
 import { Button } from "../ui/button";
 import { SidebarInset, useMobileSidebarSheetMounted } from "../ui/sidebar";
 import { useLiveRefresh } from "~/hooks/useLiveRefresh";
+import { useRepositoryAccountFix } from "~/hooks/useRepositoryAccountFix";
 import { useStableCallback } from "~/hooks/useStableCallback";
 import { useActiveCopyReferenceReader } from "~/hooks/useActiveCopyReferenceTarget";
 import { copyActiveReference } from "~/lib/copyThreadReference";
@@ -782,6 +783,11 @@ export function PullRequestsPage() {
       refreshList(true);
     },
     { enabled: pullRequestsSupported },
+  );
+
+  const accountFix = useRepositoryAccountFix(
+    capableEnvironments.map((environment) => environment.environmentId),
+    (environmentId) => refreshList(true, environmentId),
   );
 
   const viewers = baselineQuery.data?.viewers ?? listData?.viewers ?? EMPTY_VIEWERS;
@@ -1473,6 +1479,8 @@ export function PullRequestsPage() {
           key={filterKey}
           errors={pullRequestListErrors(baselineQuery.data, listData)}
           environmentLabels={environmentLabels}
+          accountFix={accountFix}
+          refreshing={refreshing}
         />
       )}
     </>

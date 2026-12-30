@@ -1,4 +1,4 @@
-import { WS_METHODS } from "@deva/contracts";
+import { type EnvironmentId, WS_METHODS } from "@deva/contracts";
 import { Atom } from "effect/reactivity";
 
 import {
@@ -37,6 +37,14 @@ export function createSourceControlEnvironmentAtoms<R, E>(
     star: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:source-control:star",
       tag: WS_METHODS.sourceControlStar,
+    }),
+    findAccount: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:source-control:find-account",
+      tag: WS_METHODS.sourceControlFindAccount,
+    }),
+    restoreAccountRule: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:source-control:restore-account-rule",
+      tag: WS_METHODS.sourceControlRestoreAccountRule,
     }),
     repository: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:source-control:repository",
@@ -109,4 +117,36 @@ export function createSourceControlEnvironmentAtoms<R, E>(
         }),
     }),
   };
+}
+
+/** Environments where both the server supports account lookup and this session may write settings. */
+export function createAccountFixCapableAtom(options: {
+  readonly serverConfigsAtom: Atom.Atom<
+    ReadonlyMap<
+      EnvironmentId,
+      {
+        readonly environment: {
+          readonly capabilities: { readonly sourceControlFindAccount?: boolean };
+        };
+      }
+    >
+  >;
+  readonly permissionAtom: (environmentId: EnvironmentId) => Atom.Atom<boolean>;
+}) {
+  return Atom.family((idsKey: string) =>
+    Atom.make((get) => {
+      const ids = idsKey === "" ? [] : (idsKey.split("\0") as Array<EnvironmentId>);
+      const configs = get(options.serverConfigsAtom);
+      const capable = new Set<EnvironmentId>();
+      for (const id of ids) {
+        if (
+          configs.get(id)?.environment.capabilities.sourceControlFindAccount === true &&
+          get(options.permissionAtom(id))
+        ) {
+          capable.add(id);
+        }
+      }
+      return capable;
+    }),
+  );
 }

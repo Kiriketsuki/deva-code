@@ -120,7 +120,8 @@ import { useAtomCommand } from "~/state/use-atom-command";
 import { squashAtomCommandFailure } from "@deva/client-runtime/state/runtime";
 import { useProjects } from "~/state/entities";
 import { useEnvironments, useIssuesSupported } from "~/state/environments";
-import { issueEnvironment, useIssueList } from "~/state/issues";
+import { issueEnvironment, refreshIssueLists, useIssueList } from "~/state/issues";
+import { useRepositoryAccountFix } from "~/hooks/useRepositoryAccountFix";
 import { environmentSummaries } from "~/state/presentation";
 import { useDebouncedValue } from "~/state/queries";
 import { primaryServerKeybindingsAtom } from "~/state/server";
@@ -226,6 +227,10 @@ export function IssuesPage() {
 
   const capableEnvironments = environments.filter(
     (environment) => environment.serverConfig?.environment.capabilities.issues === true,
+  );
+  const accountFix = useRepositoryAccountFix(
+    capableEnvironments.map((environment) => environment.environmentId),
+    refreshIssueLists,
   );
   const environmentLabels = new Map(environments.map((e) => [e.environmentId, e.label] as const));
   const filterProjects = issueFilterProjects(
@@ -740,6 +745,8 @@ export function IssuesPage() {
       <RepositoryReadErrors
         errors={groups.flatMap((group) => group.errors)}
         environmentLabels={environmentLabels}
+        accountFix={accountFix}
+        refreshing={list.isPending}
       />
     </div>
   );

@@ -27,6 +27,7 @@ import { useProjects } from "../../state/entities";
 import { environmentPresentations } from "../../state/presentation";
 import { PullRequestListRow } from "./PullRequestListRow";
 import { RepositoryReadErrors } from "./RepositoryReadErrors";
+import { useRepositoryAccountFix } from "./useRepositoryAccountFix";
 import {
   PullRequestListFilters,
   usePullRequestListFilters,
@@ -139,6 +140,10 @@ export function PullRequestsScreen(
     [environments, environmentId, configs, controls, query],
   );
   const result = usePullRequestList(targets);
+  const accountFix = useRepositoryAccountFix(
+    environments.map((item) => item.environmentId),
+    () => result.onRefresh(),
+  );
   const connectedTargets = targets.filter((target) =>
     environments.some(
       (environment) =>
@@ -385,6 +390,8 @@ export function PullRequestsScreen(
               environmentLabels={
                 new Map(environments.map((item) => [item.environmentId, item.environmentLabel]))
               }
+              accountFix={accountFix}
+              refreshing={result.refreshing}
             />
           </>
         }

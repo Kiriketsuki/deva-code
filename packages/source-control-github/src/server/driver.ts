@@ -11,6 +11,7 @@ import { HttpClient } from "effect/http";
 
 import { definition } from "../shared/definition.ts";
 
+import * as GitHubAccountProbe from "./gitHubAccountProbe.ts";
 import * as GitHubAgentEnvironment from "./gitHubAgentEnvironment.ts";
 import * as GitHubAppAccess from "./GitHubAppAccess.ts";
 import * as GitHubAppSignIn from "./GitHubAppSignIn.ts";
@@ -147,6 +148,7 @@ const makeInstance = Effect.gen(function* () {
       signIn: makeSignIn,
       isRepositoryStarred: makeIsRepositoryStarred,
       starRepository: makeStarRepository,
+      probeAccountForRepository: GitHubAccountProbe.makeProbeAccountForRepository,
       serverCliCredentials: makeServerCliCredentials,
       agentEnvironment: GitHubAgentEnvironment.make,
     }),

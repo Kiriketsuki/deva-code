@@ -7,6 +7,8 @@ import * as TestSourceControlHost from "./TestSourceControlHost.ts";
 export interface FakeGitHubRepository {
   /** The logins that can read it. */
   readonly readers: ReadonlyArray<string>;
+  /** The logins that also have push access to it. */
+  readonly writers?: ReadonlyArray<string>;
   /** Each issue number with the login that it is assigned to. */
   readonly issues?: Readonly<Record<number, string>>;
   /** How GitHub refuses a login without access. It answers "not found" when absent. */
@@ -98,7 +100,13 @@ export function makeFakeGitHub(input: {
       const path = url.pathname.slice(1);
       requests.push({ login, what: `${request.method} ${path}` });
       const name = /^repos\/([^/]+\/[^/]+)/.exec(path)?.[1] ?? "";
-      if (canRead(name)) return json({}, request.method === "POST" ? 201 : 200);
+      if (canRead(name)) {
+        const push = input.repositories[name]?.writers?.includes(login);
+        return json(
+          push === undefined ? {} : { permissions: { push } },
+          request.method === "POST" ? 201 : 200,
+        );
+      }
       switch (input.repositories[name]?.refusal) {
         case "forbidden":
           return json({ message: "Resource not accessible by personal access token" }, 403);

@@ -274,6 +274,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   kiokuMemory: Schema.optionalKey(Schema.Boolean),
   /** Serves `thread.answerer` with `tune` and the `constitutionProposal` card. */
   constitutionTune: Schema.optionalKey(Schema.Boolean),
+  /** Serves `sourceControl.findAccount` and `sourceControl.restoreAccountRule`. */
+  sourceControlFindAccount: Schema.optionalKey(Schema.Boolean),
 });
 export type ExecutionEnvironmentCapabilities = typeof ExecutionEnvironmentCapabilities.Type;
 

@@ -351,6 +351,7 @@ import * as SourceControlDiscovery from "./sourceControl/SourceControlDiscovery.
 import * as OtlpEndpointCheck from "./observability/OtlpEndpointCheck.ts";
 import * as TextGenerators from "./textGeneration/TextGenerators.ts";
 import * as SourceControlRepositoryService from "./sourceControl/SourceControlRepositoryService.ts";
+import * as SourceControlAccountRules from "./sourceControl/SourceControlAccountRules.ts";
 import * as SourceControlSignIn from "./sourceControl/SourceControlSignIn.ts";
 import * as SourceControlBuiltInDrivers from "./sourceControl/builtInDrivers.ts";
 import * as SourceControlProviderRegistry from "./sourceControl/SourceControlProviderRegistry.ts";
@@ -1408,6 +1409,8 @@ const HUMAN_GLOBAL_WS_METHODS: ReadonlySet<string> = new Set([
   WS_METHODS.issuesUpdate,
   WS_METHODS.issuesSetState,
   WS_METHODS.issuesReact,
+  WS_METHODS.sourceControlFindAccount,
+  WS_METHODS.sourceControlRestoreAccountRule,
 ]);
 
 const HUMAN_THREAD_OR_GLOBAL_WS_METHODS: ReadonlySet<string> = new Set([
@@ -3816,6 +3819,8 @@ const layerWsRpc = (
         const sourceControlRepositories =
           yield* SourceControlRepositoryService.SourceControlRepositoryService;
         const sourceControlSignIn = yield* SourceControlSignIn.SourceControlSignIn;
+        const sourceControlAccountRules =
+          yield* SourceControlAccountRules.SourceControlAccountRules;
         const withPullRequestViewer = pullRequests.withRoutingCredential;
         // The panel's reads for a pull request the user opened go out during a rate-limit pause.
         const openedPullRequestRead = Effect.provideService(
@@ -5265,6 +5270,10 @@ const layerWsRpc = (
           [WS_METHODS.sourceControlAppAccess]: (input) => sourceControlSignIn.access(input),
           [WS_METHODS.sourceControlStarred]: (input) => sourceControlSignIn.starred(input),
           [WS_METHODS.sourceControlStar]: (input) => sourceControlSignIn.star(input),
+          [WS_METHODS.sourceControlFindAccount]: (input) =>
+            sourceControlAccountRules.findAccount(input),
+          [WS_METHODS.sourceControlRestoreAccountRule]: (input) =>
+            sourceControlAccountRules.restoreAccountRule(input),
           [WS_METHODS.projectCloneStart]: (input) =>
             projectCloneTracker.start(input, {
               createProject: (project) =>
