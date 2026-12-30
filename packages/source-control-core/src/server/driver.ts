@@ -57,6 +57,14 @@ export class SourceControlCliCredentialError extends Schema.TaggedError<SourceCo
   { detail: Schema.String },
 ) {}
 
+/** Outcome of probing each CLI login on one host for read access to one repository. */
+export type SourceControlAccountProbeResult =
+  | { readonly status: "found"; readonly account: string }
+  | { readonly status: "not-found"; readonly signOnRequired: boolean }
+  | { readonly status: "token-override" }
+  | { readonly status: "host-disabled" }
+  | { readonly status: "incomplete" };
+
 export interface SourceControlDriverInstance {
   readonly sourceControl: SourceControlProvider.SourceControlProvider["Service"];
   readonly discovery: SourceControlProviderDiscoverySpec;
@@ -80,6 +88,14 @@ export interface SourceControlDriverInstance {
   readonly isRepositoryStarred?: (host: string, repository: string) => Effect.Effect<boolean>;
   /** Stars `repository` as the server's account on `host`; false when the forge refused. */
   readonly starRepository?: (host: string, repository: string) => Effect.Effect<boolean>;
+  /**
+   * Checks each CLI login the host holds against `repository` (`owner/name`) once and returns
+   * the login that can read it, without changing Settings. Absent for hosts without account rules.
+   */
+  readonly probeAccountForRepository?: (
+    host: string,
+    repository: string,
+  ) => Effect.Effect<SourceControlAccountProbeResult>;
   /** Only for server CLI calls pinned to this host. Saved secrets must never reach agent shells. */
   readonly serverCliCredentials?: (
     host: string,

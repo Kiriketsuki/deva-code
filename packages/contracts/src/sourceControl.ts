@@ -278,6 +278,78 @@ export const SourceControlStarredInput = Schema.Struct({
 });
 export type SourceControlStarredInput = typeof SourceControlStarredInput.Type;
 
+/** Exact prior values of the account rules changed by one tap, for surgical Undo. */
+export const SourceControlAccountRuleUndo = Schema.Struct({
+  owner: TrimmedNonEmptyString,
+  /** Present only when this action created or changed `owners[owner]`. */
+  ownerRule: Schema.optionalKey(
+    Schema.Struct({
+      previous: Schema.NullOr(TrimmedNonEmptyString),
+      applied: TrimmedNonEmptyString,
+    }),
+  ),
+  removedRepositoryAccounts: Schema.Record(TrimmedNonEmptyString, TrimmedNonEmptyString),
+});
+export type SourceControlAccountRuleUndo = typeof SourceControlAccountRuleUndo.Type;
+
+export const SourceControlFindAccountReplaceInput = Schema.Struct({
+  account: TrimmedNonEmptyString,
+  expectedOwnerAccount: Schema.NullOr(TrimmedNonEmptyString),
+  expectedRepositoryAccounts: Schema.Record(TrimmedNonEmptyString, TrimmedNonEmptyString),
+});
+export type SourceControlFindAccountReplaceInput = typeof SourceControlFindAccountReplaceInput.Type;
+
+export const SourceControlFindAccountInput = Schema.Struct({
+  provider: SourceControlProviderKind,
+  host: TrimmedNonEmptyString,
+  /** `owner/name` repository to check. The saved rule applies to its owner. */
+  repository: TrimmedNonEmptyString,
+  /** Other unreadable `owner/name` repositories of the same owner, to detect repo-level rules. */
+  repositories: Schema.optionalKey(Schema.Array(TrimmedNonEmptyString)),
+  /** Confirms replacing an existing rule already reported to the user, without probing again. */
+  replaceExisting: Schema.optionalKey(SourceControlFindAccountReplaceInput),
+});
+export type SourceControlFindAccountInput = typeof SourceControlFindAccountInput.Type;
+
+export const SourceControlFindAccountResult = Schema.Union([
+  Schema.Struct({
+    status: Schema.Literal("saved"),
+    account: TrimmedNonEmptyString,
+    undo: SourceControlAccountRuleUndo,
+  }),
+  Schema.Struct({
+    status: Schema.Literal("already-set"),
+    account: TrimmedNonEmptyString,
+  }),
+  Schema.Struct({
+    status: Schema.Literal("existing-rule"),
+    account: TrimmedNonEmptyString,
+    existingOwnerAccount: Schema.NullOr(TrimmedNonEmptyString),
+    existingRepositoryAccounts: Schema.Record(TrimmedNonEmptyString, TrimmedNonEmptyString),
+  }),
+  Schema.Struct({
+    status: Schema.Literal("not-found"),
+    signOnRequired: Schema.optionalKey(Schema.Boolean),
+  }),
+  Schema.Struct({ status: Schema.Literal("token-override") }),
+  Schema.Struct({ status: Schema.Literal("host-disabled") }),
+  Schema.Struct({ status: Schema.Literal("incomplete") }),
+]);
+export type SourceControlFindAccountResult = typeof SourceControlFindAccountResult.Type;
+
+export const SourceControlRestoreAccountRuleInput = Schema.Struct({
+  provider: SourceControlProviderKind,
+  host: TrimmedNonEmptyString,
+  undo: SourceControlAccountRuleUndo,
+});
+export type SourceControlRestoreAccountRuleInput = typeof SourceControlRestoreAccountRuleInput.Type;
+
+export const SourceControlRestoreAccountRuleResult = Schema.Struct({
+  restored: Schema.Boolean,
+});
+export type SourceControlRestoreAccountRuleResult =
+  typeof SourceControlRestoreAccountRuleResult.Type;
+
 export class SourceControlSignInError extends Schema.TaggedError<SourceControlSignInError>()(
   "SourceControlSignInError",
   {

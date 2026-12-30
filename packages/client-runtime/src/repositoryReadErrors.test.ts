@@ -2,10 +2,22 @@ import { EnvironmentId, ProjectId, SourceControlProviderKind } from "@deva/contr
 import { expect, it } from "vite-plus/test";
 
 import {
+  canFindAccountForGroup,
+  createRepositoryAccountFixActions,
+  findAccountInputForTarget,
   groupRepositoryReadErrors,
+  hasActiveAccountUndo,
+  nextAccountFixState,
+  reconcileAccountFixStates,
+  repositoryAccountFixMessage,
+  repositoryReadErrorOwnerKey,
   repositoryReadErrorReason,
   repositoryReadErrorTitle,
+  splitRepositoryReadErrorGroups,
   tokenStep,
+  type RepositoryAccountFix,
+  type RepositoryAccountFixState,
+  type RepositoryAccountFixTarget,
   type RepositoryReadError,
 } from "./repositoryReadErrors.ts";
 
@@ -143,4 +155,175 @@ it("offers no account rule while a token answers", () => {
   ]);
   expect(group).toMatchObject({ choosesAccount: false, usesToken: true, reason: "no-access" });
   expect(tokenStep("Office")).toContain("A token on Office answers before any account.");
+  expect(canFindAccountForGroup(group!, true)).toBe(false);
+});
+
+it("allows finding the account only when the server supports it and account rules apply", () => {
+  const [noAccess] = groupRepositoryReadErrors([unreadable("sample-org/app")]);
+  const [rateLimited] = groupRepositoryReadErrors([
+    unreadable("sample-org/app", { reason: "rate-limited" }),
+  ]);
+  const [sso] = groupRepositoryReadErrors([
+    unreadable("sample-org/app", { reason: "forbidden", signOnRequired: true }),
+  ]);
+  expect(noAccess!.provider).toBe(GITHUB);
+  expect(canFindAccountForGroup(noAccess!, true)).toBe(true);
+  expect(canFindAccountForGroup(noAccess!, false)).toBe(false);
+  expect(canFindAccountForGroup(rateLimited!, true)).toBe(false);
+  expect(canFindAccountForGroup(sso!, true)).toBe(false);
+});
+
+it("builds calm messages for every account finder outcome", () => {
+  const target: RepositoryAccountFixTarget = {
+    environmentId: office,
+    environment: "Office",
+    provider: GITHUB,
+    host: "github.com",
+    owner: "sample-org",
+    names: ["sample-org/app-1", "sample-org/app-2"],
+    sourceGroupKey: "stale-key",
+    sourceAccounts: ["personal"],
+  };
+  expect(findAccountInputForTarget(target)).toEqual({
+    provider: GITHUB,
+    host: "github.com",
+    repository: "sample-org/app-1",
+    repositories: ["sample-org/app-1", "sample-org/app-2"],
+  });
+  expect(
+    repositoryAccountFixMessage(
+      nextAccountFixState(target, {
+        status: "saved",
+        account: "work",
+        undo: {
+          owner: "sample-org",
+          ownerRule: { previous: null, applied: "work" },
+          removedRepositoryAccounts: {},
+        },
+      }),
+    ),
+  ).toBe("Using work for sample-org on Office.");
+  expect(
+    repositoryAccountFixMessage(
+      nextAccountFixState(target, {
+        status: "existing-rule",
+        account: "work",
+        existingOwnerAccount: "personal",
+        existingRepositoryAccounts: {},
+      }),
+    ),
+  ).toBe("Use work instead of personal for sample-org?");
+  expect(
+    repositoryAccountFixMessage(
+      nextAccountFixState(target, {
+        status: "not-found",
+      }),
+    ),
+  ).toBe("No signed-in account on Office can read sample-org. Sign in on Office.");
+  expect(
+    repositoryAccountFixMessage(
+      nextAccountFixState(target, {
+        status: "not-found",
+        signOnRequired: true,
+      }),
+    ),
+  ).toBe(
+    "No signed-in account on Office can read sample-org. Authorize single sign-on or sign in on Office.",
+  );
+});
+
+it("suppresses only the exact stale repository set until refresh finishes and keeps new failures visible", () => {
+  const [stale] = groupRepositoryReadErrors([unreadable("sample-org/app-1")]);
+  const [otherRepo] = groupRepositoryReadErrors([unreadable("sample-org/app-2")]);
+  const [rateLimited] = groupRepositoryReadErrors([
+    unreadable("sample-org/app-1", { reason: "rate-limited", account: undefined }),
+  ]);
+  const ownerKey = repositoryReadErrorOwnerKey(stale!)!;
+  const saved: RepositoryAccountFixState = {
+    status: "saved",
+    environmentId: office,
+    environment: "Office",
+    provider: GITHUB,
+    host: "github.com",
+    owner: "sample-org",
+    names: ["sample-org/app-1"],
+    sourceGroupKey: stale!.key,
+    sourceAccounts: stale!.accounts,
+    account: "work",
+    undo: {
+      owner: "sample-org",
+      ownerRule: { previous: null, applied: "work" },
+      removedRepositoryAccounts: {},
+    },
+    suppressStale: "pending",
+  };
+  const states = new Map([[ownerKey, saved]]);
+
+  // Hidden while refresh is pending or running for the exact same repo set.
+  const whileRefreshing = reconcileAccountFixStates(states, [stale!], true);
+  expect(splitRepositoryReadErrorGroups([stale!], whileRefreshing).activeGroups).toHaveLength(0);
+  expect(
+    splitRepositoryReadErrorGroups([stale!, rateLimited!], whileRefreshing).activeGroups,
+  ).toEqual([rateLimited!]);
+
+  // Changing the failed repository set under the same owner/reason/account without an intermediate
+  // empty list must show the new failure immediately.
+  const changedRepoState = reconcileAccountFixStates(whileRefreshing, [otherRepo!], true);
+  expect(splitRepositoryReadErrorGroups([otherRepo!], changedRepoState).activeGroups).toEqual([
+    otherRepo!,
+  ]);
+
+  // Once the refresh finishes, any repository still unreadable shows beside Undo.
+  const afterRefresh = reconcileAccountFixStates(whileRefreshing, [stale!], false);
+  expect(splitRepositoryReadErrorGroups([stale!], afterRefresh).activeGroups).toEqual([stale!]);
+});
+
+it("blocks a second Find while Undo is active for the same owner", async () => {
+  const [group] = groupRepositoryReadErrors([unreadable("sample-org/app-1")]);
+  const ownerKey = repositoryReadErrorOwnerKey(group!)!;
+  let calls = 0;
+  const savedUndo = {
+    owner: "sample-org",
+    ownerRule: { previous: null, applied: "work" },
+    removedRepositoryAccounts: {},
+  };
+  const states = new Map<string, RepositoryAccountFixState>([
+    [
+      ownerKey,
+      {
+        status: "saved",
+        environmentId: office,
+        environment: "Office",
+        provider: GITHUB,
+        host: "github.com",
+        owner: "sample-org",
+        names: ["sample-org/app-1"],
+        sourceGroupKey: group!.key,
+        sourceAccounts: group!.accounts,
+        account: "work",
+        undo: savedUndo,
+      },
+    ],
+  ]);
+  expect(hasActiveAccountUndo(states.get(ownerKey))).toBe(true);
+  const accountFix: RepositoryAccountFix = {
+    canFind: () => true,
+    findAccount: async () => {
+      calls++;
+      return { status: "not-found" };
+    },
+    restoreAccountRule: async () => true,
+  };
+  const actions = createRepositoryAccountFixActions({
+    accountFix,
+    getFixState: (key) => states.get(key),
+    setFixState: (key, next) => {
+      if (next === null) states.delete(key);
+      else states.set(key, next);
+    },
+  });
+
+  await actions.runFind(group!, "Office");
+  expect(calls).toBe(0);
+  expect(states.get(ownerKey)).toMatchObject({ status: "saved", account: "work", undo: savedUndo });
 });

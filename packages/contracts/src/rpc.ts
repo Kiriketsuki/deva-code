@@ -591,6 +591,10 @@ import {
   SourceControlRepositoryLookupInput,
   SourceControlAppAccess,
   SourceControlAppAccessInput,
+  SourceControlFindAccountInput,
+  SourceControlFindAccountResult,
+  SourceControlRestoreAccountRuleInput,
+  SourceControlRestoreAccountRuleResult,
   SourceControlStarredInput,
   SourceControlSignInError,
   SourceControlSignInInput,
@@ -985,6 +989,8 @@ export const WS_METHODS = {
   sourceControlAppAccess: "sourceControl.appAccess",
   sourceControlStarred: "sourceControl.starred",
   sourceControlStar: "sourceControl.star",
+  sourceControlFindAccount: "sourceControl.findAccount",
+  sourceControlRestoreAccountRule: "sourceControl.restoreAccountRule",
   projectCloneStart: "projectClone.start",
   projectCloneCancel: "projectClone.cancel",
   projectCloneRetry: "projectClone.retry",
@@ -2136,6 +2142,18 @@ const WsSourceControlStarRpc = Rpc.make(WS_METHODS.sourceControlStar, {
   payload: SourceControlStarredInput,
   success: Schema.Boolean,
   error: EnvironmentAuthorizationError,
+});
+
+const WsSourceControlFindAccountRpc = Rpc.make(WS_METHODS.sourceControlFindAccount, {
+  payload: SourceControlFindAccountInput,
+  success: SourceControlFindAccountResult,
+  error: Schema.Union([ServerSettingsError, EnvironmentAuthorizationError]),
+});
+
+const WsSourceControlRestoreAccountRuleRpc = Rpc.make(WS_METHODS.sourceControlRestoreAccountRule, {
+  payload: SourceControlRestoreAccountRuleInput,
+  success: SourceControlRestoreAccountRuleResult,
+  error: Schema.Union([ServerSettingsError, EnvironmentAuthorizationError]),
 });
 
 // Returns when the project exists and cloning starts; progress uses the subscription.
@@ -3586,6 +3604,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsSourceControlAppAccessRpc,
   WsSourceControlStarredRpc,
   WsSourceControlStarRpc,
+  WsSourceControlFindAccountRpc,
+  WsSourceControlRestoreAccountRuleRpc,
   WsProjectCloneStartRpc,
   WsProjectCloneCancelRpc,
   WsProjectCloneRetryRpc,

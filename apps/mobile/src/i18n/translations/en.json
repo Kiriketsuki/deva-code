@@ -1686,6 +1686,10 @@
     ["environment"],
     " with an account that can see them."
   ],
+  "7962a45837d7c72a": "Undoing…",
+  "cfa16e9a6d5bd6ac": "Finding account…",
+  "c471864e7a604965": "Find the right account",
+  "99c9e6edb183d39d": ["Use ", ["account"]],
   "d289eb0bd431a35a": "Reconnect to load pull requests that aren't saved on this device.",
   "cbfec98cfb7088bb": "Couldn't load pull requests",
   "76f19bbff9d34c06": "No matching pull requests",
@@ -5130,6 +5134,40 @@
   "041d01cbdefdaea4": ["The merge of pull request #", ["number"], " has a result"],
   "8b071863e4338f28": "An event arrived",
   "fdd298e5952bda51": "Answer the question to edit queued messages",
+  "475afd05078664b9": ["Could not undo on ", ["environment"], ". Try again."],
+  "ea61077ea322415d": ["Using ", ["account"], " for ", ["owner"], " on ", ["environment"], "."],
+  "836798f15170effc": ["Could not save the rule on ", ["environment"], ". Try again."],
+  "d19e84efca9843d3": ["Use ", ["account"], " instead of ", ["existing"], " for ", ["owner"], "?"],
+  "5ef9656a5280eecc": [
+    "Use ",
+    ["account"],
+    " instead of the saved rule (",
+    ["existing"],
+    ") for ",
+    ["owner"],
+    "?"
+  ],
+  "56c782496f5503e3": ["Use ", ["account"], " instead of the saved rules for ", ["owner"], "?"],
+  "0d2fc38cc6c195b0": [
+    "No signed-in account on ",
+    ["environment"],
+    " can read ",
+    ["owner"],
+    ". Authorize single sign-on or sign in on ",
+    ["environment"],
+    "."
+  ],
+  "ec064804a6f368c5": [
+    "No signed-in account on ",
+    ["environment"],
+    " can read ",
+    ["owner"],
+    ". Sign in on ",
+    ["environment"],
+    "."
+  ],
+  "8a801e218a6d22d5": [["host"], " is turned off in Settings on ", ["environment"], "."],
+  "ee792baf21a62ffd": ["Could not check every account on ", ["environment"], ". Try again."],
   "bd67aaef2446ae02": [["environment"], " could not load the list"],
   "e6b3539621aa12ea": [
     [

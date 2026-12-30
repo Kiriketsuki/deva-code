@@ -239,6 +239,7 @@ export const make = Effect.gen(function* () {
       issueTrackerAccounts: true,
       kiokuMemory: true,
       constitutionTune: true,
+      sourceControlFindAccount: true,
       swarmBoard: true,
       sideChats: true,
       vcsBranchStatus: true,

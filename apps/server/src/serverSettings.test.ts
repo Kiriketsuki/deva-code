@@ -1683,6 +1683,50 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
   );
 
   it.effect(
+    "updates sourceControlHosts on the latest settings without clobbering concurrent saves or writing on no-op",
+    () =>
+      Effect.gen(function* () {
+        const serverConfig = yield* ServerConfig.ServerConfig;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const serverSettings = yield* ServerSettingsModule.ServerSettingsService;
+
+        // No-op callback does not create settings.json.
+        const skipped = yield* serverSettings.updateSourceControlHosts(() => ({
+          result: "unchanged" as const,
+        }));
+        assert.equal(skipped, "unchanged");
+        assert.isFalse(yield* fileSystem.exists(serverConfig.settingsPath));
+
+        // Concurrent normal Settings save + updateSourceControlHosts serialize under writeSemaphore.
+        const [, fromHosts] = yield* Effect.all(
+          [
+            serverSettings.updateSettings({ defaultRuntimeMode: "full-access" }),
+            serverSettings.updateSourceControlHosts((current) => ({
+              result: "saved" as const,
+              next: {
+                ...current,
+                github: {
+                  hosts: { "github.com": { enabled: true, owners: { "sample-org": "work" } } },
+                },
+              },
+            })),
+          ],
+          { concurrency: "unbounded" },
+        );
+        assert.equal(fromHosts, "saved");
+        const afterBoth = yield* serverSettings.getSettings;
+        assert.equal(afterBoth.defaultRuntimeMode, "full-access");
+        assert.deepStrictEqual(afterBoth.sourceControlHosts, {
+          github: { hosts: { "github.com": { enabled: true, owners: { "sample-org": "work" } } } },
+        });
+
+        // Removing the empty provider container restores `{}` on disk.
+        yield* serverSettings.updateSourceControlHosts(() => ({ result: true, next: {} }));
+        assert.deepStrictEqual((yield* serverSettings.getSettings).sourceControlHosts, {});
+      }).pipe(Effect.provide(layerServerSettingsWithSecrets())),
+  );
+
+  it.effect(
     "reads MCP servers pasted into settings.json as written, showing their secrets redacted",
     () =>
       Effect.gen(function* () {
