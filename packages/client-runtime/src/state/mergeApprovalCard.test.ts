@@ -253,7 +253,7 @@ describe("buildMergeApprovalCardModel states and rule codes", () => {
       declineDisabled: false,
       showOpenMergeRules: false,
       showOpenPr: true,
-      showSwitchAutonomous: false,
+      showViewMergeRules: false,
       readOnly: false,
     });
   });
@@ -287,7 +287,7 @@ describe("buildMergeApprovalCardModel states and rule codes", () => {
     const merging = buildMergeApprovalCardModel({
       item: makeMergeItem(),
       canDecide: true,
-      canSwitchAutonomous: true,
+      constitutionSummary: { threadRole: "owner", revision: 1 },
       inFlight: { kind: "running", environmentId: ENV_A, action: "approve" },
     });
     expect(merging).toMatchObject({
@@ -296,8 +296,8 @@ describe("buildMergeApprovalCardModel states and rule codes", () => {
       primaryDisabled: true,
       declineBusy: false,
       declineDisabled: true,
-      showSwitchAutonomous: true,
-      switchAutonomousDisabled: true,
+      showViewMergeRules: true,
+      viewMergeRulesDisabled: true,
       showOpenMergeRules: false,
     });
 
@@ -1079,7 +1079,7 @@ describe("shared in-flight lock, connection loss, and notices", () => {
       registry,
       environmentId: ENV_A,
       item: openItem,
-      action: "autonomous",
+      action: "approve",
       execute: async () => {
         throw new Error("Not owner.");
       },
@@ -1534,7 +1534,7 @@ describe("shared in-flight lock, connection loss, and notices", () => {
       registry,
       environmentId: ENV_A,
       item: openItem,
-      action: "autonomous",
+      action: "approve",
       execute: async () => {
         throw new GovernanceApprovalRequiredError({
           threadId: THREAD_1,
@@ -1554,7 +1554,7 @@ describe("shared in-flight lock, connection loss, and notices", () => {
       registry,
       environmentId: ENV_A,
       item: openItem,
-      action: "autonomous",
+      action: "approve",
       execute: async () => {
         throw new GovernanceApprovalRequiredError({
           threadId: THREAD_1,

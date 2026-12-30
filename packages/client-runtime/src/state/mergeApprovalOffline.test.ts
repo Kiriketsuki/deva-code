@@ -123,14 +123,17 @@ function setup() {
         item: entry.item,
         inFlight: inFlight.get(entry.key),
         canDecide: true,
-        canSwitchAutonomous: true,
+        constitutionSummary: { threadRole: "owner", revision: 1 },
         offline: entry.offline,
         closedOutcome: entry.closedOutcome,
       })!;
       const active = !model.primaryDisabled;
       expect(entry.offline).toBe(model.state === "offline");
       expect(model.declineDisabled).toBe(!active);
-      expect(model.switchAutonomousDisabled).toBe(!active);
+      if (model.state === "offline") {
+        expect(model.showViewMergeRules).toBe(true);
+        expect(model.viewMergeRulesDisabled).toBe(false);
+      }
       return `${model.approvalId} ${model.state} ${active ? "on" : "off"}`;
     });
   };

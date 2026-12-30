@@ -764,6 +764,12 @@ function ConstitutionEditor({
                 {!previewOnly ? (
                   <View className="rounded-2xl bg-grouped-card">
                     <TemplatePickerRow
+                      label={gt`Decision authority`}
+                      value={authority?.[1] ?? gt`Unavailable`}
+                      onPress={() => setPage("decision-authority")}
+                    />
+                    <View className="mx-4 border-t border-border-subtle" />
+                    <TemplatePickerRow
                       label={gt`Settle policy`}
                       value={
                         policy === null
@@ -773,12 +779,6 @@ function ConstitutionEditor({
                             : policyTitle(gt, policy)
                       }
                       onPress={() => setPage("settle-policy")}
-                    />
-                    <View className="mx-4 border-t border-border-subtle" />
-                    <TemplatePickerRow
-                      label={gt`Decision authority`}
-                      value={authority?.[1] ?? gt`Unavailable`}
-                      onPress={() => setPage("decision-authority")}
                     />
                   </View>
                 ) : null}

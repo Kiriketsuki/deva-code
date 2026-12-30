@@ -182,6 +182,9 @@ vi.mock("../../state/entities", () => ({
     harness.workspace ? { worktreePath: "app", projectId: "project" } : null,
   useProject: () => null,
 }));
+vi.mock("../../state/threadConstitution", () => ({
+  threadConstitutionEnvironment: { cachedAtom: () => Atom.make(null) },
+}));
 vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
 vi.mock("../../components/ui/AppActivityIndicator", () => ({
   AppActivityIndicator: () => <i>loading</i>,
@@ -976,6 +979,7 @@ it("keeps merge actions off in alerts and digests until their thread answers", a
     }
     const approve = () => screen.button("Approve and merge");
     expect(approve()?.disabled).toBe(false);
+    expect(screen.button("View merge rules")).toBeUndefined();
     await act(async () => registry.set(session, null));
     expect(approve()?.disabled).toBe(true);
     const fresh = { needsYou: [item] };

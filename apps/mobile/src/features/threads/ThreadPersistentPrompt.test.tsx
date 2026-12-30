@@ -808,7 +808,7 @@ describe("ThreadConstitutionSheet", () => {
     expect(screen.container.textContent).toContain("Role prompt");
     expect(screen.container.textContent).toContain("Review every change.");
     expect(screen.container.textContent).toMatch(
-      /Instructions .*Settle policy.*Decision authority.*Role prompt/s,
+      /Instructions .*Decision authority.*Settle policy.*Role prompt/s,
     );
   });
 

@@ -245,9 +245,17 @@ vi.mock("./VisualArtifactPreview", async () => {
     ),
   };
 });
+vi.mock("../../state/threadConstitution", () => ({
+  threadConstitutionEnvironment: { cachedAtom: () => Atom.make(null) },
+}));
+
 vi.mock("../../state/entities", () => ({
   useProject: () => ({ workspaceRoot: "app" }),
-  useQuietThreadShell: (ref: { threadId: string }) => ({
+  useQuietThreadShell: (ref: { environmentId: string; threadId: string }) => ({
+    constitutionSummary: {
+      threadRole: ref.environmentId === environmentId ? "owner" : "orch",
+      revision: 1,
+    },
     projectId: "project",
     title: `Title ${ref.threadId}`,
   }),
@@ -2252,6 +2260,7 @@ it("opens Merge rules for the card's machine when two machines have merge cards"
   screen.publish({ needsYou: [pausedOnOther] }, otherEnvironmentId);
 
   await screen.render(screenFor("needs-you"));
+  expect(screen.text().match(/View merge rules/g)).toHaveLength(1);
   await screen.press("Open computer settings");
   expect(mocks.navigate).toHaveBeenCalledExactlyOnceWith("SettingsGovernance", {
     environmentId: otherEnvironmentId,
