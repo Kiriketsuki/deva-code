@@ -106,7 +106,10 @@ vi.mock("@legendapp/list/react-native", () => ({
 }));
 vi.mock("@react-navigation/native", async () => ({
   NavigationContext: (await import("react")).createContext(undefined),
-  StackActions: { replace: (name: string, params: object) => ({ type: "REPLACE", name, params }) },
+  StackActions: {
+    push: (name: string, params: object) => ({ type: "PUSH", name, params }),
+    replace: (name: string, params: object) => ({ type: "REPLACE", name, params }),
+  },
   useNavigation: () => mocks,
 }));
 vi.mock("../layout/workspace/useSelectWorkspaceDetail", () => ({
@@ -243,7 +246,11 @@ vi.mock("./VisualArtifactPreview", async () => {
   };
 });
 vi.mock("../../state/entities", () => ({
-  useQuietThreadShell: (ref: { threadId: string }) => ({ title: `Title ${ref.threadId}` }),
+  useProject: () => ({ workspaceRoot: "app" }),
+  useQuietThreadShell: (ref: { threadId: string }) => ({
+    projectId: "project",
+    title: `Title ${ref.threadId}`,
+  }),
   readThreadShell: () => ({ projectId: "project" }),
 }));
 vi.mock("../../state/workspace", async () => {
@@ -1035,6 +1042,45 @@ it("reads a thread from its own query", async () => {
   await screen.render(screenFor("needs-you", { environmentId, threadId }));
   expect(screen.text()).toContain("Colour?");
   expect(screen.button("Send answers")).toBeDefined();
+});
+
+it("opens context in the source workspace without selecting or sending an answer", async () => {
+  using screen = setup({
+    needsYou: [
+      {
+        ...question,
+        links: [
+          { kind: "file", target: "src/app.ts" },
+          { kind: "thread", target: "topic" },
+          { kind: "pr", target: "https://example.org/sample-org/app/pull/7" },
+          { kind: "issue", target: "javascript:bad" },
+        ],
+      },
+    ],
+  });
+  await screen.render(screenFor("needs-you"));
+  expect(screen.text()).not.toContain("javascript:");
+  await screen.press("src/app.ts");
+  expect(mocks.dispatch).toHaveBeenCalledWith({
+    type: "PUSH",
+    name: "ThreadFile",
+    params: { environmentId, threadId, cwd: "app", path: ["src", "app.ts"] },
+  });
+  await screen.press("topic");
+  expect(mocks.dispatch).toHaveBeenCalledWith({
+    type: "PUSH",
+    name: "Thread",
+    params: { environmentId, threadId: "topic" },
+  });
+  mocks.openPullRequest.mockRejectedValueOnce(new Error("Offline"));
+  await screen.press("example.org/sample-org/app/pull/7");
+  expect(screen.text()).toContain("Could not open this address");
+  expect(mocks.openPullRequest).toHaveBeenCalledExactlyOnceWith(
+    "https://example.org/sample-org/app/pull/7",
+    { environmentId, projectId: "project" },
+  );
+  expect(mocks.send).not.toHaveBeenCalled();
+  expect(screen.button("Send answers")?.disabled).toBe(true);
 });
 
 it("shows the text of each card formatted, and names the card without the signs", async () => {

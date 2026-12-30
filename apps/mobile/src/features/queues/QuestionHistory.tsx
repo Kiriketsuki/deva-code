@@ -1,3 +1,4 @@
+import { CardLinks } from "./CardLinks";
 import {
   needsYouQuestions,
   type CoordinatorNeedsYouItem,
@@ -27,7 +28,7 @@ export function QuestionHistory({
   const gt = useGT();
   const thread = { environmentId, threadId: item.threadId, projectId: item.projectId };
   const questions = needsYouQuestions(item);
-  if (!showAnswers && !questions.some(hasPictures)) return null;
+  if (!showAnswers && !item.links?.length && !questions.some(hasPictures)) return null;
   const chosen =
     item.chosenOptionId === null
       ? null
@@ -35,6 +36,7 @@ export function QuestionHistory({
         item.chosenOptionId);
   return (
     <View className="gap-1">
+      {item.links?.length ? <CardLinks links={item.links} thread={thread} /> : null}
       {questions.map((question) => {
         const answer = item.answers?.find((entry) => entry.questionId === question.id);
         const pictures = hasPictures(question);

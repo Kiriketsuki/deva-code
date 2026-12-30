@@ -207,6 +207,43 @@ export const CONSTITUTION_PROPOSAL_OPTION = {
   ended: "ended",
 } as const;
 
+export const CoordinatorCardLink = Schema.Struct({
+  kind: Schema.Literals(["pr", "issue", "file", "thread"]),
+  target: TrimmedNonEmptyString,
+});
+export type CoordinatorCardLink = typeof CoordinatorCardLink.Type;
+
+export const MAX_CARD_LINKS = 4;
+
+// The caller supplies only a destination. Clients show its address and supply the environment.
+export function cardLinkLabel({ kind, target }: CoordinatorCardLink): string | null {
+  if (!target || target.length > 256 || /[\p{Cc}\p{Cf}]/u.test(target)) return null;
+  switch (kind) {
+    case "thread":
+      return /^[\w-][\w.:-]*$/.test(target) ? target : null;
+    case "file":
+      return !target.startsWith("~") &&
+        target
+          .split("/")
+          .every((part) => part && part === part.trim() && !/[:\\%?#]|[.]$/.test(part))
+        ? target
+        : null;
+    case "pr":
+    case "issue":
+      if (!/^https:\/\/[a-z0-9.-]+\/[^\s\\]+$/i.test(target)) return null;
+      try {
+        const url = new URL(target);
+        const github = /^\/([\w.-]+\/[\w.-]+)\/(?:pull|issues)\/(\d+)\/?$/.exec(url.pathname);
+        if (url.hostname === "github.com" && github) return github[1] + "#" + github[2];
+        return url.hostname + url.pathname;
+      } catch {
+        return null;
+      }
+    default:
+      return null;
+  }
+}
+
 export const CoordinatorNeedsYouItem = Schema.Struct({
   id: CoordinatorNeedsYouId,
   threadId: ThreadId,
@@ -216,6 +253,7 @@ export const CoordinatorNeedsYouItem = Schema.Struct({
   category: CoordinatorNeedsYouCategory,
   priority: CoordinatorNeedsYouPriority,
   options: NeedsYouOptions,
+  links: Schema.optionalKey(ForwardCompatibleArray(CoordinatorCardLink)),
   questions: Schema.optionalKey(Schema.Array(CoordinatorNeedsYouQuestion)),
   dedupeKey: Schema.optionalKey(Schema.NullOr(TrimmedNonEmptyString)),
   revision: Schema.optionalKey(PositiveInt),
@@ -300,7 +338,7 @@ export type CoordinatorQueueSnapshot = typeof CoordinatorQueueSnapshot.Type;
 export const CoordinatorQueuesQueryInput = Schema.Struct({
   threadId: Schema.optionalKey(ThreadId),
   includeResolved: Schema.optionalKey(Schema.Boolean),
-  /** Also return pictured source cards for active decisions, without the rest of the history. */
+  /** Also return source cards with images or links for active decisions, without the rest of the history. */
   includeDecisionImages: Schema.optionalKey(Schema.Boolean),
 });
 export type CoordinatorQueuesQueryInput = typeof CoordinatorQueuesQueryInput.Type;

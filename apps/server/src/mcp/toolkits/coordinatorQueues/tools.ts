@@ -1,4 +1,5 @@
 import {
+  CoordinatorCardLink,
   CoordinatorDecisionId,
   CoordinatorDecisionItem,
   CoordinatorDecisionStatus,
@@ -128,7 +129,7 @@ export const OPEN_QUESTION_GUIDANCE =
 const NeedsYouTool = Tool.make("deva_needs_you", {
   ...sharedVisualWrite,
   description:
-    "Prefer nonblocking questions over AskUserQuestion/ask_question. Secrets use request_secret. Add title, summary, category, options or 1-10 questions. Reuse dedupeKey to update. UI needs a question or option image (absolute path or attachmentId) or html/image visualArtifact. Add no card for a merge approval that the gate opened.",
+    "Prefer nonblocking questions over AskUserQuestion/ask_question. Secrets use request_secret. Add title, summary, category, options or 1-10 questions. Reuse dedupeKey to update. Attach each named picture. UI needs a question or option image (absolute path or attachmentId) or html/image visualArtifact. Up to 4 links: target HTTPS for pr/issue, relative path for file, id for thread. Add no card for a merge approval that the gate opened.",
   parameters: Schema.Struct({
     action: Schema.Literals(["add", "dismiss", "list"]),
     threadId: Schema.optionalKey(ThreadId),
@@ -138,6 +139,7 @@ const NeedsYouTool = Tool.make("deva_needs_you", {
     category: Schema.optionalKey(CoordinatorNeedsYouCategory),
     priority: Schema.optionalKey(CoordinatorNeedsYouPriority),
     options: Schema.optionalKey(OptionsInput),
+    links: Schema.optionalKey(Schema.Array(CoordinatorCardLink)),
     questions: Schema.optionalKey(Schema.Array(QuestionInput)),
     dedupeKey: Schema.optionalKey(TrimmedNonEmptyString),
     allowCustomAnswer: Schema.optionalKey(Schema.Boolean),

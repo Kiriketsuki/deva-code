@@ -473,6 +473,59 @@ it.effect(
         browserToolsAvailable: false,
       });
 
+      const question = {
+        action: "add" as const,
+        category: "product" as const,
+        title: "Choose a layout",
+        summary: "Use Docker image A, add a screenshot button or edit app.ts?",
+      };
+      for (const [index, change] of [
+        { title: "Picture A?" },
+        { summary: "Compare picture A and B." },
+        { summary: "See preview.png" },
+        { summary: "See the attached screenshot." },
+        { summary: "See the screenshot." },
+        { options: [{ id: "a", label: "Image 1" }] },
+        {
+          questions: [
+            {
+              id: "q",
+              prompt: "Use this?",
+              options: [{ id: "x", label: "Yes", description: "Picture B" }],
+            },
+          ],
+        },
+      ].entries()) {
+        const request = { ...question, ...change, dedupeKey: "picture-" + index };
+        const result = yield* callTool("deva_needs_you", request, scope);
+        assert.isFalse(result.isFailure);
+        expect(result.result).toMatchObject({
+          item: { status: "open", revision: 1, dedupeKey: request.dedupeKey },
+          guidance: expect.stringMatching(/attachmentId.*dedupeKey.*no action/),
+        });
+        const repeated = yield* callTool("deva_needs_you", request, scope);
+        expect(repeated.result).toMatchObject({
+          item: { status: "open", revision: 1 },
+          guidance: expect.not.stringContaining("attachmentId"),
+        });
+      }
+      for (const summary of [
+        "Move the image above the header?",
+        "Put the photo below the title?",
+        "Should we add an image A/B test?",
+        "Keep the screenshot attached to the bug report?",
+        "Use the attached v1.2rc1?",
+        "Should users see the photo?",
+        "Users see images in dark mode.",
+        "We attached 2.0.",
+        "Use the attached v1.2?",
+      ]) {
+        const result = yield* callTool("deva_needs_you", { ...question, summary }, scope);
+        assert.isFalse(result.isFailure, summary);
+      }
+      const links = [{ kind: "file" as const, target: "src/app.ts" }];
+      const linked = yield* callTool("deva_needs_you", { ...question, links }, scope);
+      expect(linked.result).toMatchObject({ item: { links } });
       const missingVisual = yield* callTool(
         "deva_needs_you",
         {
@@ -484,7 +537,10 @@ it.effect(
         scope,
       );
       assert.isTrue(missingVisual.isFailure);
-      expect(missingVisual.result).toMatchObject({ code: "invalid_request" });
+      expect(missingVisual.result).toMatchObject({
+        code: "invalid_request",
+        message: expect.stringContaining("UI questions need an image or HTML preview."),
+      });
 
       const html = "<!doctype html><html><body><p>Option A vs Option B</p></body></html>";
       const created = yield* callTool(
@@ -618,7 +674,7 @@ it.effect(
           questions: [
             {
               id: "protocol",
-              prompt: "Protocol?",
+              prompt: "Picture A or picture B?",
               image: imgPath,
               options: [{ id: "rpc", label: "RPC", image: attachmentId }],
             },

@@ -502,6 +502,45 @@ it.effect(
         .addNeedsYou({ ...layout, threadId: otherThreadId })
         .pipe(Effect.flip);
       assert.strictEqual(foreign._tag, "CoordinatorQueueValidationError");
+      const card = {
+        threadId: otherThreadId,
+        title: "Export",
+        summary: "File a bug or take a screenshot?",
+        category: "other" as const,
+      };
+      for (const links of [
+        [{ kind: "pr", target: "javascript:alert(1)" }],
+        [{ kind: "issue", target: "https://user@example.org/issues/5" }],
+        [{ kind: "file", target: "../app.ts" }],
+        [{ kind: "file", target: "src/%2e%2e/app.ts" }],
+        [{ kind: "thread", target: "../other" }],
+        [{ kind: "file", target: "x".repeat(257) }],
+        Array.from({ length: 5 }, () => ({ kind: "file" as const, target: "app.ts" })),
+      ] as const) {
+        const refused = yield* service.addNeedsYou({ ...card, links }).pipe(Effect.flip);
+        assert.strictEqual(refused._tag, "CoordinatorQueueValidationError");
+      }
+      const first = yield* service.addNeedsYou(card);
+      const links = [
+        { kind: "file", target: "src/app.ts" },
+        { kind: "thread", target: otherThreadId },
+      ] as const;
+      const updated = yield* service.addNeedsYou({ ...card, links });
+      assert.strictEqual(updated.revision, 2);
+      assert.strictEqual(updated.id, first.id);
+      yield* service.resolveNeedsYou({
+        id: first.id,
+        maker: { kind: "user" },
+        humanNote: "Go",
+        steerThread: false,
+      });
+      assert.deepEqual(
+        (yield* service.getSnapshot({
+          threadId: otherThreadId,
+          includeDecisionImages: true,
+        })).needsYou.find((item) => item.id === first.id)?.links,
+        links,
+      );
       const illustrated = yield* service.addNeedsYou({ ...layout, threadId });
       assert.deepEqual(illustrated.questions, layout.questions);
       const wrongExt = yield* service
@@ -561,6 +600,17 @@ it.effect(
         steerThread: false,
       });
       assert.isEmpty((yield* service.getSnapshot(pictured)).needsYou);
+      for (const summary of ["See file app.ts", "Picture A or picture B?"]) {
+        const input = { ...card, threadId, summary, visualArtifact: image, dedupeKey: summary };
+        const saved = yield* service.addNeedsYou(input);
+        assert.strictEqual(saved.status, "open");
+        assert.include(saved.attachmentHint, summary.startsWith("See") ? "links" : "attachmentId");
+        const retry = yield* service.addNeedsYou({ ...input, title: "Export now?" });
+        assert.strictEqual(retry.id, saved.id);
+        assert.strictEqual(retry.revision, 2);
+        assert.isUndefined(retry.attachmentHint);
+        yield* service.dismissNeedsYou({ id: saved.id });
+      }
     }).pipe(Effect.provide(makeHarnessLayer())),
 );
 

@@ -47,13 +47,23 @@ export function resolveThreadOpenRoute(
   thread: Pick<OrchestrationV2ThreadShell, "lineage"> | null,
   fromPopout: boolean,
 ): ScopedThreadRef {
+  const panel = resolveThreadPanelHost(threadRef, thread, fromPopout);
+  if (panel !== threadRef) useRightPanelStore.getState().openThread(panel, threadRef.threadId);
+  return panel;
+}
+
+// A link opens its own tab on the host, even when the side chat has not mounted yet.
+export function resolveThreadPanelHost(
+  threadRef: ScopedThreadRef,
+  thread: Pick<OrchestrationV2ThreadShell, "lineage"> | null,
+  fromPopout: boolean,
+): ScopedThreadRef {
   const parentThreadId = thread?.lineage.sideChat === true ? thread.lineage.parentThreadId : null;
   if (parentThreadId === null) return threadRef;
   const parentRef = scopeThreadRef(threadRef.environmentId, parentThreadId);
   if (isThreadPoppedOut(parentRef) || (fromPopout && isThreadPoppedOut(threadRef))) {
     return threadRef;
   }
-  useRightPanelStore.getState().openThread(parentRef, threadRef.threadId);
   return parentRef;
 }
 

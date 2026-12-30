@@ -13,6 +13,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
+import { selectThreadRightPanelState, useRightPanelStore } from "~/rightPanelStore";
 import { CoordinatorQueuesRuntimeContext } from "~/state/coordinatorQueues";
 import {
   createFixtureSnapshot,
@@ -45,7 +46,13 @@ it("shares drafts across the dock and cards, reconciles updates and keeps a conf
           openInbox={vi.fn()}
           items={openThreadQuestions(
             [
-              legacy,
+              {
+                ...legacy,
+                links: [
+                  { kind: "file", target: "src/app.ts" },
+                  { kind: "thread", target: "../bad" },
+                ],
+              },
               {
                 ...legacy,
                 id: CoordinatorNeedsYouId.make("ny-2"),
@@ -76,6 +83,11 @@ it("shares drafts across the dock and cards, reconciles updates and keeps a conf
   const send = screen.getByRole("button", { name: "Send answers" });
   const radio = screen.getByRole("radio", { name: /Use Cloudflare Worker/ });
   await expect.element(radio).toBeEnabled();
+  expect(screen.container.textContent).not.toContain("../bad");
+  await userEvent.click(screen.getByRole("button", { name: "src/app.ts" }));
+  expect(
+    selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, threadRef),
+  ).toMatchObject({ isOpen: true, activeSurfaceId: "file:src/app.ts" });
   await expect.element(radio).not.toBeChecked();
   await expect.element(send).toBeDisabled();
   for (const name of ["Web", "Mobile", "Legacy"]) {

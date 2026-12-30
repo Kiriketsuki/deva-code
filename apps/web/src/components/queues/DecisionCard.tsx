@@ -1,3 +1,4 @@
+import { CardLinks } from "./CardLinks";
 import { scopeThreadRef } from "@deva/client-runtime/environment";
 import { hasConstitutionProposal } from "@deva/client-runtime/state/constitution-proposal";
 import { openThreadQuestions } from "@deva/client-runtime/state/coordinator-queues";
@@ -119,6 +120,9 @@ function StandardDecisionCard(props: DecisionCardProps) {
         </div>
       ) : null}
 
+      {item.links?.length ? (
+        <CardLinks links={item.links} threadRef={threadRef} onOpenThread={onOpenThread} />
+      ) : null}
       {item.visualArtifact !== null ? (
         <VisualArtifactPreview
           environmentId={environmentId}

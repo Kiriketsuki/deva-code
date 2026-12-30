@@ -38,6 +38,9 @@ vi.mock("../../state/awayNotifications", () => ({
   pendingDigestsAtom: Atom.make([]),
 }));
 vi.mock("../queues/MergeApprovalNeedsYouCard", () => ({}));
+vi.mock("../queues/CardLinks", async () => ({
+  CardSheetNavigation: (await import("react")).createContext(null),
+}));
 vi.mock("../queues/QuestionHistory", () => ({}));
 vi.mock("../queues/VisualArtifactPreview", () => ({}));
 vi.mock("../queues/visualLoading", () => ({}));

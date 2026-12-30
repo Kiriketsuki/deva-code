@@ -1,3 +1,4 @@
+import { CardLinks } from "./CardLinks";
 import { useAtomValue } from "@effect/atom-react";
 import { errorDisplayMessage } from "@deva/client-runtime/errors";
 import { scopeThreadRef } from "@deva/client-runtime/environment";
@@ -231,6 +232,13 @@ function MadeDecisionCard(props: {
         </div>
       ) : null}
 
+      {props.source?.item.links?.length ? (
+        <CardLinks
+          links={props.source.item.links}
+          threadRef={threadRef}
+          onOpenThread={onOpenThread}
+        />
+      ) : null}
       {props.source && <QuestionHistory environmentId={environmentId} item={props.source.item} />}
       {item.visualArtifact !== null ? (
         <VisualArtifactPreview

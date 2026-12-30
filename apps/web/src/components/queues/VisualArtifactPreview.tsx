@@ -262,6 +262,8 @@ export function VisualArtifactPreview(props: {
       return (
         <div className="overflow-hidden rounded-md border border-border/70 bg-background">
           <HtmlRenderFrame
+            staticPreview
+            key={artifact.attachmentId}
             environmentId={environmentId}
             htmlRender={{
               attachmentId: artifact.attachmentId,
