@@ -872,14 +872,14 @@ describe("real blocked merge paths and verdict parity with 05ee999e175", () => {
       mustMatch: /timed out after 60 seconds.*Try the merge again/,
     },
     {
-      name: "failed check opens approval",
+      name: "failed check returns not_ready with no approval",
       preset: { preset: "autonomous" },
       edit: (forge) => {
         forge.checks = [{ ...forge.checks[0]!, conclusion: "failure" }];
       },
-      expectedOutcome: "GovernanceApprovalRequiredError",
+      expectedOutcome: "GovernanceMergeNotReadyError",
       expectedMerges: 0,
-      expectedApprovals: 1,
+      expectedApprovals: 0,
       expectedCode: "check_failed",
       mustMatch: /Check "ci" failed on this commit.*Fix this check and push a new commit/,
     },

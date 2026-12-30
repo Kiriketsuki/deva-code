@@ -347,6 +347,7 @@ export const GovernanceMergeExecuteInput = Schema.Struct({
   enforceOwnerPolicy: Schema.optional(Schema.Boolean),
   ...MergeTarget,
   approvalId: Schema.optional(TrimmedNonEmptyString),
+  requestApprovalReason: Schema.optional(TrimmedNonEmptyString),
 });
 export type GovernanceMergeExecuteInput = typeof GovernanceMergeExecuteInput.Type;
 

@@ -26,6 +26,7 @@ import {
   IsoDateTime,
   type MainMergeGrant,
   type MergeBlockCause,
+  type MergeBlockCauseCode,
   type ModelSelection,
   type ThreadConstitution,
   ThreadConstitutionEscalationForbiddenError,
@@ -63,6 +64,7 @@ import {
 } from "./GovernanceForgeGateway.ts";
 import { summarizeChecks } from "./MainMergeGateInvariants.ts";
 import { MainMergeGateService } from "./MainMergeGateService.ts";
+import { sanitizeGovernanceDetail } from "./governanceDetail.ts";
 import { sanitizeMergeFailureCause } from "./mergeApprovalNeedsYou.ts";
 import {
   decodeStoredMergeError,
@@ -252,6 +254,84 @@ const deniedCause = (
 const causesField = (causes: ReadonlyArray<MergeBlockCause> | undefined) =>
   causes && causes.length > 0 ? { causes } : {};
 
+const MAX_REQUEST_APPROVAL_REASON_CHARS = 200;
+
+const CHECK_NOT_READY_CODES: ReadonlySet<MergeBlockCauseCode> = new Set([
+  "check_failed",
+  "check_first_run_failed",
+  "check_run_failed",
+  "check_pending",
+]);
+
+const REQUESTABLE_NOT_READY_CODES: ReadonlySet<MergeBlockCauseCode> = new Set([
+  ...CHECK_NOT_READY_CODES,
+  "pr_blocked_by_github",
+]);
+
+const UNREQUESTABLE_MERGEABLE_STATES: ReadonlySet<string> = new Set([
+  "dirty",
+  "behind",
+  "unknown",
+  "draft",
+]);
+
+const sanitizeRequestApprovalReason = (raw: string | undefined): string | null => {
+  if (raw === undefined) return null;
+  const cleaned = sanitizeGovernanceDetail(raw)
+    .replace(/[\p{Cc}\p{Cf}\s]+/gu, " ")
+    .replace(/[;\u2014]/g, ",")
+    .trim();
+  if (cleaned.length === 0) return null;
+  return cleaned.length <= MAX_REQUEST_APPROVAL_REASON_CHARS
+    ? cleaned
+    : `${cleaned.slice(0, MAX_REQUEST_APPROVAL_REASON_CHARS - 3).trimEnd()}...`;
+};
+
+const canRequestApprovalForNotReady = (
+  causes: ReadonlyArray<MergeBlockCause> | undefined,
+  pr: GovernancePullRequest,
+) =>
+  pr.state === "open" &&
+  !pr.isDraft &&
+  !UNREQUESTABLE_MERGEABLE_STATES.has(pr.mergeableState) &&
+  causes !== undefined &&
+  causes.some((cause) => CHECK_NOT_READY_CODES.has(cause.code)) &&
+  causes.every((cause) => REQUESTABLE_NOT_READY_CODES.has(cause.code));
+
+const withRequestedApprovalReason = (
+  reasons: ReadonlyArray<string>,
+  causes: ReadonlyArray<MergeBlockCause> | undefined,
+  rawReason: string | undefined,
+): ReadonlyArray<string> => {
+  const sanitized = sanitizeRequestApprovalReason(rawReason);
+  if (sanitized === null) return reasons;
+  if (!causes?.some((cause) => CHECK_NOT_READY_CODES.has(cause.code))) return reasons;
+  const note = `Requested by thread: ${sanitized}`;
+  return reasons.includes(note) ? reasons : [...reasons, note];
+};
+
+const hasPolicyCause = (details: MainMergeRequestDetails): boolean =>
+  !details.causes?.length ||
+  details.causes.some((cause) => !REQUESTABLE_NOT_READY_CODES.has(cause.code));
+
+const preservePolicyDetailsOnRefresh = (
+  existing: MainMergeRequestDetails | undefined,
+  incoming: MainMergeRequestDetails,
+  requestedReason: string | null,
+): MainMergeRequestDetails => {
+  if (existing === undefined || !hasPolicyCause(existing) || hasPolicyCause(incoming)) {
+    return incoming;
+  }
+  return {
+    ...existing,
+    reasons: withRequestedApprovalReason(
+      existing.reasons,
+      existing.causes,
+      requestedReason ?? undefined,
+    ),
+  };
+};
+
 const userOnly = (actor: GovernanceActor, threadId: ThreadId, what: string) =>
   actor.kind === "user"
     ? Effect.void
@@ -421,6 +501,7 @@ const make = Effect.gen(function* () {
     capping: ReadonlyArray<ThreadId>,
     details?: MainMergeRequestDetails,
     isMain = false,
+    requestedReason: string | null = null,
   ) {
     const now = yield* nowIso;
     let expiredRows: ReadonlyArray<GovernanceMergeApproval> = [];
@@ -450,17 +531,21 @@ const make = Effect.gen(function* () {
       (row) => row.baseRef === pr.baseRef && Boolean(row.mainRequest) === isMain,
     );
     if (pending) {
-      if (details) {
+      const effectiveDetails =
+        isMain && details
+          ? preservePolicyDetailsOnRefresh(pending.mainRequest, details, requestedReason)
+          : details;
+      if (effectiveDetails) {
         if (isMain) {
           yield* sql`
             UPDATE governance_merge_approvals
-            SET decision_note = ${encodeRequest(details)}, updated_at = ${now}
+            SET decision_note = ${encodeRequest(effectiveDetails)}, updated_at = ${now}
             WHERE id = ${pending.id} AND status = 'pending'
           `.pipe(Effect.mapError(opError("governance.refreshApproval")));
         } else {
           yield* sql`
             UPDATE governance_merge_approvals
-            SET request_details_json = ${encodeRequest(details)}, updated_at = ${now}
+            SET request_details_json = ${encodeRequest(effectiveDetails)}, updated_at = ${now}
             WHERE id = ${pending.id} AND status = 'pending'
           `.pipe(Effect.mapError(opError("governance.refreshApproval")));
         }
@@ -471,7 +556,7 @@ const make = Effect.gen(function* () {
           WHERE id = ${pending.id} AND status = 'pending'
         `.pipe(Effect.mapError(opError("governance.refreshApproval")));
       }
-      return { id: pending.id, expiredRows };
+      return { id: pending.id, expiredRows, details: effectiveDetails };
     }
     const id = NodeCrypto.randomUUID();
     yield* sql`
@@ -485,7 +570,7 @@ const make = Effect.gen(function* () {
         ${!isMain && details ? encodeRequest(details) : null}
       )
     `.pipe(Effect.mapError(opError("governance.requestApproval")));
-    return { id, expiredRows };
+    return { id, expiredRows, details };
   });
 
   const emitExpiredRows = (
@@ -829,6 +914,7 @@ const make = Effect.gen(function* () {
     pr: GovernancePullRequest,
     reasons: ReadonlyArray<string>,
     causes?: ReadonlyArray<MergeBlockCause>,
+    requestedReason: string | null = null,
   ) {
     const checks = yield* forge.listChecks(pr).pipe(
       Effect.map(summarizeChecks),
@@ -842,23 +928,32 @@ const make = Effect.gen(function* () {
       ...causesField(causes),
       ...checks,
     };
-    const { id: approvalId, expiredRows } = yield* sql
-      .withTransaction(requestApproval({ ...input, baseRef: pr.baseRef }, pr, [], details, true))
+    const {
+      id: approvalId,
+      expiredRows,
+      details: effectiveDetails,
+    } = yield* sql
+      .withTransaction(
+        requestApproval({ ...input, baseRef: pr.baseRef }, pr, [], details, true, requestedReason),
+      )
       .pipe(Effect.mapError(opError("governance.requestApproval")));
+    const finalDetails = effectiveDetails ?? details;
+    const finalReasons = finalDetails.reasons;
+    const finalCauses = finalDetails.causes;
     yield* emitExpiredRows(actor, expiredRows);
-    yield* mergeEvent("governance.merge.approval_requested", actor, input, reasons, {
+    yield* mergeEvent("governance.merge.approval_requested", actor, input, finalReasons, {
       approvalId,
       baseBranchClass: "main",
       baseRef: pr.baseRef,
-      details,
-      causes,
+      details: finalDetails,
+      causes: finalCauses,
     });
     return yield* new GovernanceApprovalRequiredError({
       threadId: input.threadId,
       prUrl: input.prUrl,
       approvalId,
-      reasons,
-      ...causesField(causes),
+      reasons: finalReasons,
+      ...causesField(finalCauses),
       inNeedsYou: true,
     });
   });
@@ -880,8 +975,28 @@ const make = Effect.gen(function* () {
       actor,
     );
     const { pr, result, constitution } = evaluation;
-    // No approval can repair GitHub state, so the refusal opens none and stays retryable.
+    const requestedReason = sanitizeRequestApprovalReason(input.requestApprovalReason);
+    // No approval opens by default for not-ready checks or GitHub state. The thread can still
+    // request a card on purpose with a reason when checks fail or cannot run.
     if (result.decision === "denied" && evaluation.notReadyReasons?.length) {
+      if (
+        requestedReason !== null &&
+        pr &&
+        constitution?.threadRole === "owner" &&
+        result.baseBranchClass === "main" &&
+        result.invariantResults &&
+        canRequestApprovalForNotReady(result.causes, pr) &&
+        !(yield* paused)
+      ) {
+        return yield* requestMainApproval(
+          actor,
+          input,
+          pr,
+          withRequestedApprovalReason(result.reasons, result.causes, requestedReason),
+          result.causes,
+          requestedReason,
+        );
+      }
       return yield* new GovernanceMergeNotReadyError({
         threadId: input.threadId,
         prUrl: input.prUrl,
@@ -913,7 +1028,13 @@ const make = Effect.gen(function* () {
         result.invariantResults &&
         !(yield* paused)
       ) {
-        return yield* requestMainApproval(actor, input, pr, result.reasons, result.causes);
+        return yield* requestMainApproval(
+          actor,
+          input,
+          pr,
+          withRequestedApprovalReason(result.reasons, result.causes, requestedReason ?? undefined),
+          result.causes,
+        );
       }
       return yield* new GovernanceMergeDeniedError({
         threadId: input.threadId,

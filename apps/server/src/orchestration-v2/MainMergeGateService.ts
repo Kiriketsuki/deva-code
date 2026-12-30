@@ -259,11 +259,20 @@ const make = Effect.gen(function* () {
             }
           : result;
       }
-      return evaluateFirstRunGreenChecks({
+      const result = evaluateFirstRunGreenChecks({
         checks,
         requiredCheckNames: protection.requiredCheckNames,
         allowedAppIds: grant.allowedCheckAppIds,
       });
+      if (!result.passed) return result;
+      // The PR and its checks come from separate reads. Keep both rules strict if they disagree.
+      if (pr.mergeableState === "unstable") {
+        return failed(
+          "first_run_green_checks",
+          renderMergeBlockCause("pr_not_mergeable", { state: pr.mergeableState }),
+        );
+      }
+      return result;
     },
     Effect.catch((error) =>
       Effect.succeed(
@@ -372,6 +381,7 @@ const make = Effect.gen(function* () {
           pr: input.pr,
           autonomous: grant.preset === "autonomous",
           requireCleanMergeable: grant.requireCleanMergeable,
+          deferUnstableToChecks: grant.preset !== "autonomous" || grant.requireCleanMergeable,
           maxChangedLines: grant.maxChangedLines,
           mergesToday: count,
           maxAutoMergesPerDay: grant.maxAutoMergesPerDay,
@@ -396,12 +406,8 @@ const make = Effect.gen(function* () {
       WHERE repository = ${pr.repository.toLowerCase()} AND head_sha = ${pr.headSha}
     `.pipe(Effect.mapError(sqlError("gate.readReviews")));
 
-  const reviewInvariant = Effect.fn("MainMergeGateService.reviewInvariant")(
-    function* (
-      input: MainMergeGateInput,
-      files: ReadonlyArray<GovernanceChangedFile>,
-      diffHash: string,
-    ) {
+  const lookupStoredReview = Effect.fn("MainMergeGateService.lookupStoredReview")(
+    function* (input: MainMergeGateInput, diffHash: string) {
       const { pr } = input;
       const reviews = yield* readReviews(pr);
       // The key is (repository, head), so a NO GO also locks any other PR URL for that head.
@@ -424,6 +430,20 @@ const make = Effect.gen(function* () {
           reason: `A stored GO from ${reusable.reviewer_provider} binds this head and diff.`,
         } satisfies MainMergeInvariantResult;
       }
+      return undefined;
+    },
+    Effect.catch((error) =>
+      Effect.succeed(failed("independent_gate_review", formatReviewErrorCause(error))),
+    ),
+  );
+
+  const runModelReview = Effect.fn("MainMergeGateService.runModelReview")(
+    function* (
+      input: MainMergeGateInput,
+      files: ReadonlyArray<GovernanceChangedFile>,
+      diffHash: string,
+    ) {
+      const { pr } = input;
       const nonce = NodeCrypto.randomBytes(16).toString("hex");
       const run = yield* reviewer.run({
         prompt: buildGateReviewPrompt({ nonce, pr, files }),
@@ -514,15 +534,22 @@ const make = Effect.gen(function* () {
       ],
       { concurrency: "unbounded" },
     );
-    // A model review costs time and money, so it runs only when every server check passes.
+    // Stored verdicts are cheap local reads and stay visible even when CI fails.
+    // A new model review costs time and money, so it runs only when every server check passes.
+    const storedReview = reviewNeeded ? yield* lookupStoredReview(input, diffHash) : undefined;
     const review = !reviewNeeded
       ? skipped(
           "independent_gate_review",
           grant.requireReviewApproval ? "GitHub shows an approved review." : undefined,
         )
-      : checks.passed && paths.passed && ratchet.passed && hygiene.passed
-        ? yield* reviewInvariant(input, files.success, diffHash)
-        : failed("independent_gate_review", renderMergeBlockCause("review_skipped_other_failure"));
+      : storedReview !== undefined
+        ? storedReview
+        : checks.passed && paths.passed && ratchet.passed && hygiene.passed
+          ? yield* runModelReview(input, files.success, diffHash)
+          : failed(
+              "independent_gate_review",
+              renderMergeBlockCause("review_skipped_other_failure"),
+            );
     const classified: ReadonlyArray<GateInvariantResult> = [
       checks,
       paths,
