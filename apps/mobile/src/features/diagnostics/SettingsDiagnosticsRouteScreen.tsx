@@ -17,6 +17,7 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { tryCopyTextWithHaptic } from "../../lib/copyTextWithHaptic";
 import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/preferences";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { readOutboxDiagnostics } from "../../state/thread-outbox-diagnostics";
 import {
   ConnectionTracesSwitch,
   connectionTracesAvailable,
@@ -34,6 +35,7 @@ import {
 
 // expo-updates retains only seven days of logs.
 const LOG_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+const outboxLogAtom = Atom.make(Effect.promise(readOutboxDiagnostics));
 
 type CrashLogState =
   | { readonly status: "loading" }
@@ -87,6 +89,7 @@ function appIdentity() {
 export function SettingsDiagnosticsRouteScreen() {
   const insets = useSafeAreaInsets();
   const state = useCrashLogState();
+  const outbox = useAtomValue(outboxLogAtom);
   const gt = useGT();
   const [copied, setCopied] = useState(false);
 
@@ -109,6 +112,14 @@ export function SettingsDiagnosticsRouteScreen() {
       >
         {crashReportingAvailable ? <CrashReportsSetting /> : null}
         {connectionTracesAvailable ? <ConnectionTracesSetting /> : null}
+
+        {AsyncResult.isSuccess(outbox) && outbox.value ? (
+          <SettingsSection title={gt`Message queue`}>
+            <Text selectable className="p-4 font-mono text-xs text-foreground">
+              {outbox.value}
+            </Text>
+          </SettingsSection>
+        ) : null}
 
         <SettingsSection title={gt`Startup crashes`}>
           {state.status === "loading" ? (

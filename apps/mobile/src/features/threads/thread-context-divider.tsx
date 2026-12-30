@@ -125,7 +125,10 @@ export function ThreadStatusLine(props: {
   const body = (
     <>
       <SymbolView name={line.icon} size={13} tintColor={props.iconColor} type="monochrome" />
-      <Text className="shrink font-t3-medium text-xs text-foreground-muted" numberOfLines={1}>
+      <Text
+        className="shrink font-t3-medium text-xs text-foreground-muted"
+        numberOfLines={line.onOpen ? 1 : undefined}
+      >
         {line.label}
       </Text>
     </>

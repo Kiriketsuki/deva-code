@@ -49,6 +49,10 @@ vi.mock("expo-file-system", () => {
       outboxFiles.set(this.name, contents);
     }
 
+    writeSync(contents: string) {
+      outboxFiles.set(this.name, contents);
+    }
+
     moveSync(file: File) {
       const contents = outboxFiles.get(this.name);
       if (contents === undefined) throw new Error("Missing file");
@@ -107,6 +111,59 @@ function queuedMessage(input: {
 }
 
 describe("thread outbox", () => {
+  it.each(["before", "after"])(
+    "keeps one dispatch identity when a save fails %s the move",
+    async (timing) => {
+      const { File } = await import("expo-file-system");
+      const registry = AtomRegistry.make();
+      onTestFinished(() => {
+        registry.dispose();
+        outboxFiles.clear();
+        vi.restoreAllMocks();
+      });
+      const options = { registry, storage: expoThreadOutboxStorage };
+      const message = queuedMessage({ messageId: "one", createdAt: "2026-06-08T10:00:01.000Z" });
+      const failure = Object.assign(new Error("private draft and path"), { code: "EACCES" });
+      const original = File.prototype.moveSync;
+      const move = vi.spyOn(File.prototype, "moveSync");
+      if (timing === "before") {
+        move.mockImplementationOnce(() => {
+          throw failure;
+        });
+      } else {
+        move.mockImplementation(function (this: InstanceType<typeof File>, target, options) {
+          original.call(this, target, options);
+          throw failure;
+        });
+      }
+      const manager = createThreadOutboxManager(options);
+      const saved = manager.enqueue(message);
+      const ready = manager.confirmQueued(message);
+      await saved;
+      expect(await ready).toBe(true);
+      expect(move).toHaveBeenCalledTimes(2);
+      expect((await options.storage.load()).messages).toEqual([message]);
+
+      move.mockImplementation(() => {
+        throw failure;
+      });
+      const rejected = { ...message, messageId: MessageId.make("two"), text: "private draft" };
+      const enqueue = manager.enqueue(rejected);
+      const confirmed = manager.confirmQueued(rejected);
+      await expect(enqueue).rejects.toThrow("Could not save the message");
+      expect(await confirmed).toBe(false);
+      expect(move).toHaveBeenCalledTimes(4);
+      const restarted = createThreadOutboxManager(options);
+      expect(await restarted.load()).toBe(true);
+      expect(registry.get(restarted.queuedMessagesByThreadKeyAtom)).toEqual({
+        "environment-1:thread-1": [message],
+      });
+      const log = outboxFiles.get("outbox-diagnostics.txt");
+      expect(log).toContain("EACCES");
+      expect(log).not.toContain("private draft");
+    },
+  );
+
   it.each(["read", "json", "schema"] as const)(
     "recovers usable messages without permitting cleanup after a record %s failure",
     async (failure) => {
