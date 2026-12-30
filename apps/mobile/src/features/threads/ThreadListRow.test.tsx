@@ -42,6 +42,7 @@ const state = vi.hoisted(() => ({
   pending: { value: new Set<string>() },
   stale: { value: new Set<string>() },
   menu: [] as MenuItem[],
+  navigate: vi.fn(),
   clocks: 0,
   rowRenders: 0,
   press: (_id: string) => {},
@@ -69,7 +70,7 @@ vi.mock("@effect/atom-react", () => ({
 }));
 vi.mock("@react-navigation/native", () => ({
   StackActions: {},
-  useNavigation: () => ({ navigate: () => {}, dispatch: () => {} }),
+  useNavigation: () => ({ navigate: state.navigate, dispatch: () => {} }),
 }));
 vi.mock("../../components/ui/AppText", () => ({
   AppText: ({ children, className }: NativeProps) => <span className={className}>{children}</span>,
@@ -233,6 +234,7 @@ beforeEach(() => {
   state.pending.value = new Set();
   state.stale.value = new Set();
   state.menu = [];
+  state.navigate.mockClear();
   state.clocks = 0;
   state.rowRenders = 0;
   container = document.createElement("div");
@@ -287,7 +289,6 @@ async function row(sample: (typeof samples)[number], props: Partial<RowProps>) {
         onArchiveThread={noop}
         onPinThread={noop}
         onUnpinThread={noop}
-        onSetThreadSettlePolicy={noop}
         settlementSupported
         snoozeSupported={false}
         snoozePresets={undefined}
@@ -316,6 +317,28 @@ describe("the tablet sidebar row", () => {
   const wide = { pane: "sidebar" as const, paneWidth: 640 };
   // The tests load the iOS insets, so this line is as long as in an Android pane of 280 dp.
   const narrow = { pane: "sidebar" as const, paneWidth: 256 };
+  it("opens only the selected thread's Settle policy from the list and sidebar", async () => {
+    for (const layout of [{}, wide]) {
+      await row(quiet, { ...layout, settlePolicySupported: true });
+      expect(menuIds()).toContain("settle-policy");
+      for (const event of [
+        "settle-policy:immune",
+        "settle-policy:inherit",
+        "settle-policy:bogus",
+        "settle-policy-protections",
+      ]) {
+        await act(async () => state.press(event));
+      }
+      await act(async () => state.press("settle-policy"));
+      expect(state.navigate).toHaveBeenLastCalledWith("ThreadConstitution", {
+        environmentId: quiet.thread.environmentId,
+        threadId: quiet.thread.id,
+        focusSection: "settle-policy",
+      });
+    }
+    expect(state.navigate).toHaveBeenCalledTimes(2);
+  });
+
   it("still draws every badge, the pin and the time", async () => {
     const seen: string[] = [];
     for (const variant of ["card", "slim", "folder"] as const) {
@@ -1080,7 +1103,6 @@ describe("the group card row", () => {
                   onArchiveThread={noop}
                   onPinThread={noop}
                   onUnpinThread={noop}
-                  onSetThreadSettlePolicy={noop}
                   onSwipeableWillOpen={noop}
                   onSwipeableClose={noop}
                 />

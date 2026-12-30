@@ -310,6 +310,7 @@ describe("ConstitutionProposalCard", () => {
   it("shows each changed line with a sign and with words for the screen reader", async () => {
     using card = await setup();
     expect(card.text()).toContain("New rules for Owner: Shop");
+    expect(card.text()).toContain("Instructions (THREAD.md)");
     expect(card.text()).toContain("\u2212Merge now.");
     expect(card.text()).toContain("+Merge when it is clean.");
     expect(card.labels()).toEqual([
@@ -320,7 +321,7 @@ describe("ConstitutionProposalCard", () => {
     expect(card.text()).not.toContain("Update the app");
   });
 
-  it("gives the role prompt and the rules a heading each", async () => {
+  it("labels Instructions before the Role prompt", async () => {
     const texts = {
       promptSnapshot: { before: "You lead.", after: "You lead and ask." },
       threadDoc: { before: "", after: "Short messages." },
@@ -329,7 +330,28 @@ describe("ConstitutionProposalCard", () => {
     const text = card.text();
     expect(text).toContain("New role prompt and rules for Owner: Shop");
     expect(text.indexOf("Role prompt")).toBeLessThan(text.indexOf("You lead and ask."));
-    expect(text.indexOf("Rules for this thread")).toBeLessThan(text.indexOf("Short messages."));
+    expect(text).toContain("Instructions (THREAD.md)");
+    expect(text).toContain("Role prompt");
+    expect(text.indexOf("Short messages.")).toBeLessThan(text.indexOf("Role prompt"));
+    expect(text.indexOf("Instructions (THREAD.md)")).toBeLessThan(text.indexOf("Short messages."));
+  });
+
+  it("counts the instruction lines before it reveals the role prompt", async () => {
+    using card = await setup(
+      proposalItem(
+        {},
+        {
+          threadDoc: { before: "", after: numbered(31).join("\n") },
+          promptSnapshot: { before: "", after: "Review every change." },
+        },
+      ),
+    );
+    expect(card.labels()).toHaveLength(30);
+    expect(card.text()).not.toContain("Review every change.");
+    expect(card.button(APPLY).disabled).toBe(true);
+    await card.tap("Show the other 2 lines");
+    expect(card.labels()).toHaveLength(32);
+    expect(card.text()).toContain("Review every change.");
   });
 
   it("shows markup, links and hidden characters as plain text", async () => {

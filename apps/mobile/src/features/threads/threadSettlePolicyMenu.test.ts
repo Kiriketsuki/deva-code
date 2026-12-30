@@ -1,10 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import {
-  buildSettlePolicyMenuAction,
-  selectedThreadSettlePolicy,
-  settlePolicyFromMenuEvent,
-} from "./threadSettlePolicyMenu";
+import { buildSettlePolicyMenuAction, selectedThreadSettlePolicy } from "./threadSettlePolicyMenu";
 
 const gt = ((strings: TemplateStringsArray | { readonly context: string }) =>
   Array.isArray(strings)
@@ -25,33 +21,17 @@ describe("selectedThreadSettlePolicy", () => {
   });
 });
 
-describe("settlePolicyFromMenuEvent", () => {
-  it("maps policy events and ignores the rest", () => {
-    expect(settlePolicyFromMenuEvent("settle-policy:immune")).toBe("immune");
-    expect(settlePolicyFromMenuEvent("settle-policy:inherit")).toBe("inherit");
-    expect(settlePolicyFromMenuEvent("settle-policy:bogus")).toBeNull();
-    expect(settlePolicyFromMenuEvent("settle-policy-protections")).toBeNull();
-    expect(settlePolicyFromMenuEvent("pin")).toBeNull();
-  });
-});
-
 describe("buildSettlePolicyMenuAction", () => {
-  it("shows what an Owner inherits and checks the stored choice", () => {
+  it("shows what an Owner inherits and links to the only editor", () => {
     const action = buildSettlePolicyMenuAction(gt, "inherit", "owner");
     expect(action.subtitle).toBe("Immune");
-    expect(action.subactions?.map((item) => [item.id, item.state])).toEqual([
-      ["settle-policy:inherit", "on"],
-      ["settle-policy:immune", "off"],
-      ["settle-policy:explicit", "off"],
-      ["settle-policy:auto", "off"],
-      ["settle-policy-protections", undefined],
-    ]);
-    expect(action.subactions?.at(-1)?.attributes?.disabled).toBe(true);
+    expect(action.id).toBe("settle-policy");
+    expect(action.subactions).toBeUndefined();
   });
 
   it("lets an override win over the Orch default", () => {
     const action = buildSettlePolicyMenuAction(gt, "auto", "orch");
     expect(action.subtitle).toBe("Auto");
-    expect(action.subactions?.[0]?.subtitle).toBe("Explicit only");
+    expect(buildSettlePolicyMenuAction(gt, "inherit", "orch").subtitle).toBe("Explicit only");
   });
 });

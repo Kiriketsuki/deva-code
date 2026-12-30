@@ -202,7 +202,6 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     unsettleThread,
     pinThread,
     unpinThread,
-    setThreadSettlePolicy,
     moveThread,
     renameThread,
     regenerateThreadTitle,
@@ -706,7 +705,6 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
             onUnsettleThread={unsettleThread}
             onPinThread={pinThread}
             onUnpinThread={unpinThread}
-            onSetThreadSettlePolicy={setThreadSettlePolicy}
             onMoveThread={moveThread}
             onSwipeableClose={handleSwipeableClose}
             onSwipeableWillOpen={handleSwipeableWillOpen}
