@@ -2935,6 +2935,7 @@ function renderFeedEntry(
                         availableWidth={bubbleContentMaxWidth}
                         typographyKey={`${props.workRowSizing.textSizeKey}:${styles.nativeTextStyle.fontFamily ?? ""}:${styles.nativeTextStyle.monoFontFamily}`}
                         collapsible={foldRowId === null}
+                        clipWhileMeasuring={!info.preview && !entry.pendingMessage?.creation}
                         expanded={props.expandedWorkRows[`message:${message.id}`] ?? false}
                         onToggle={() =>
                           props.onToggleUserMessage(`message:${message.id}`, entry.id)

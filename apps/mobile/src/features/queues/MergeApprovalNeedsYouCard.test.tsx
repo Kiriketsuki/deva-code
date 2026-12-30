@@ -34,6 +34,7 @@ const mocks = vi.hoisted(() => ({
   listApprovals: vi.fn(),
   decideApproval: vi.fn(),
   executeMerge: vi.fn(),
+  summary: vi.fn(),
   constitutionGet: vi.fn(),
   constitutionUpdate: vi.fn(),
   layoutWidth: 360,
@@ -113,7 +114,10 @@ vi.mock("../../native/useOpenPullRequest", () => ({
   useNavigateToPullRequest: () => mocks.openPr,
 }));
 vi.mock("../../state/entities", () => ({
-  useQuietThreadShell: () => ({ title: "Owner: Shop" }),
+  useQuietThreadShell: (ref: { environmentId: string; threadId: string }) => ({
+    title: "Owner: Shop",
+    constitutionSummary: mocks.summary(ref),
+  }),
   readThreadShell: () => ({ projectId: "proj-1" }),
 }));
 vi.mock("../../state/coordinatorQueues", () => ({
@@ -122,7 +126,7 @@ vi.mock("../../state/coordinatorQueues", () => ({
   queueConnectedSinceAtom: () => Atom.make(0),
 }));
 vi.mock("../../state/threadConstitution", () => ({
-  threadConstitutionEnvironment: {},
+  threadConstitutionEnvironment: { cachedAtom: () => cachedConstitution },
 }));
 vi.mock("../../state/threadGovernance", () => ({
   threadGovernanceEnvironment: {},
@@ -157,6 +161,10 @@ vi.mock("../../components/ui/Toast", () => ({
 import { GovernanceMergeApprovalCard } from "../threads/GovernanceMergeApprovalCard";
 import { MergeApprovalNeedsYouCard } from "./MergeApprovalNeedsYouCard";
 
+const cachedConstitution = Atom.make<{
+  threadRole: string;
+  revision: number;
+} | null>(null);
 const ENV = EnvironmentId.make("env-1");
 const THREAD = ThreadId.make("thread-1");
 
@@ -239,6 +247,7 @@ function createHarness(
   for (const fn of Object.values(mocks)) {
     if (typeof fn === "function") fn.mockReset();
   }
+  mocks.summary.mockReturnValue({ threadRole: "owner", revision: 1 });
   mocks.layoutWidth = 360;
   mocks.layoutHeight = 224;
   mocks.layoutY = 0;
@@ -357,6 +366,56 @@ describe("MergeApprovalNeedsYouCard (mobile)", () => {
     expect(mocks.executeMerge).not.toHaveBeenCalled();
     expect(mocks.decideApproval).not.toHaveBeenCalled();
     expect(mocks.resolveNeedsYou).not.toHaveBeenCalled();
+  });
+
+  it("does not offer Owner rules for an Orch request after the role changes", async () => {
+    using h = createHarness([]);
+    for (const code of ["orch_no_owner_approval", "capping_owner_approval"] as const) {
+      const item = makeMergeItem({
+        mergeApproval: {
+          causes: [{ code, kind: code === "capping_owner_approval" ? "wait" : "user_must_decide" }],
+        },
+      });
+      await h.render(
+        <MergeApprovalNeedsYouCard
+          environmentId={ENV}
+          item={item}
+          queues={h.queues}
+          onOpenMergeRules={mocks.openMergeRules}
+        />,
+      );
+      expect(h.buttonByText("View merge rules")).toBeUndefined();
+      expect(h.buttonByText("Approve and merge")).toBeDefined();
+      expect(h.buttonByText("Decline")).toBeDefined();
+    }
+  });
+
+  it("uses the latest Constitution and hides the link while the role is unknown", async () => {
+    const item = makeMergeItem();
+    using h = createHarness([item]);
+    const render = () =>
+      h.render(
+        <MergeApprovalNeedsYouCard
+          environmentId={ENV}
+          item={item}
+          queues={h.queues}
+          onOpenMergeRules={mocks.openMergeRules}
+        />,
+      );
+    mocks.summary.mockReturnValue(undefined);
+    await render();
+    expect(h.buttonByText("View merge rules")).toBeUndefined();
+    mocks.summary.mockReturnValue({ threadRole: "owner", revision: 1 });
+    await render();
+    expect(h.buttonByText("View merge rules")).toBeDefined();
+    act(() => {
+      h.registry.set(cachedConstitution, { threadRole: "orch", revision: 2 });
+    });
+    expect(h.buttonByText("View merge rules")).toBeUndefined();
+    mocks.summary.mockReturnValue({ threadRole: "owner", revision: 3 });
+    await render();
+    expect(h.buttonByText("View merge rules")).toBeDefined();
+    expect(mocks.constitutionGet).not.toHaveBeenCalled();
   });
 
   it("sends one call on tap and double tap, disables both buttons while running, and announces once", async () => {
@@ -1042,6 +1101,7 @@ describe("MergeApprovalNeedsYouCard (mobile)", () => {
     });
     expect(h.container.textContent).toContain("Merge #77 into main, shop-app");
     expect(h.container.textContent).not.toContain("Merge #78 into main, shop-app");
+    expect(h.buttonByText("View merge rules")).toBeDefined();
     expect(mocks.listApprovals.mock.calls[0]?.[1]).toEqual({
       environmentId: ENV,
       input: { threadId: THREAD, status: "pending" },
@@ -1284,6 +1344,10 @@ describe("MergeApprovalNeedsYouCard (mobile)", () => {
       },
     });
     using h = createHarness([itemA]);
+    mocks.summary.mockImplementation(({ environmentId, threadId }) => ({
+      threadRole: environmentId === ENV && threadId === THREAD ? "owner" : "orch",
+      revision: 1,
+    }));
     const snapA = Atom.make<AsyncResult.AsyncResult<CoordinatorQueueSnapshot, Error>>(
       AsyncResult.success(makeSnapshot(1, [itemA])),
     ).pipe(Atom.keepAlive);
@@ -1315,7 +1379,7 @@ describe("MergeApprovalNeedsYouCard (mobile)", () => {
         <GovernanceMergeApprovalCard
           environmentId={ENV}
           threadId={THREAD}
-          threadRole="orch"
+          threadRole="owner"
           queues={queuesByEnv}
           governance={governance}
           constitution={constitution}
@@ -1332,6 +1396,9 @@ describe("MergeApprovalNeedsYouCard (mobile)", () => {
     );
 
     await act(async () => {
+      expect(
+        h.buttons().filter((button) => button.textContent === "View merge rules"),
+      ).toHaveLength(1);
       h.buttonByText("View merge rules")!.click();
     });
     expect(mocks.navigate).toHaveBeenCalledExactlyOnceWith("ThreadConstitution", {

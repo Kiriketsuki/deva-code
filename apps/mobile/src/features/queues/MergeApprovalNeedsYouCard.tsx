@@ -27,6 +27,8 @@ import { View } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
+import { useQuietThreadShell } from "../../state/entities";
+import { threadConstitutionEnvironment } from "../../state/threadConstitution";
 import { coordinatorQueuesEnvironment } from "../../state/coordinatorQueues";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useSpokenOnce } from "./useQueueItemCommand";
@@ -141,6 +143,9 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
         null)
       : null;
   const effectiveItem = resolvedItem ?? item;
+  const ref = { environmentId, threadId: effectiveItem.threadId };
+  const shell = useQuietThreadShell(ref);
+  const constitution = useAtomValue(threadConstitutionEnvironment.cachedAtom(ref));
 
   const serverLastError = hasCompleteMergeApproval(effectiveItem)
     ? effectiveItem.mergeApproval.lastError
@@ -158,6 +163,8 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
 
   const model = buildMergeApprovalCardModel({
     item: effectiveItem,
+    constitution,
+    constitutionSummary: shell?.constitutionSummary,
     inFlight,
     canDecide,
     offline,
@@ -345,7 +352,8 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
   const declineDisabled =
     model.declineDisabled || (legacyActions !== undefined && !legacyActions.canDecline);
   const lockHeight = model.state !== "ready" && model.state !== "not_merged";
-  const showOwnerRules = model.primaryAction !== null && onOpenMergeRules !== undefined;
+  const showOwnerRules = model.showViewMergeRules && onOpenMergeRules !== undefined;
+  const showComputerSettings = model.showOpenMergeRules && onOpenMergeRules !== undefined;
   const showOpenPrButton = model.showOpenPr && onOpenPullRequest !== undefined;
   const showDismissButton = model.showDismissNotice && onDismissNotice !== undefined;
 
@@ -502,10 +510,10 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
           ) : null}
         </View>
       ) : null}
-      {showOwnerRules || showOpenPrButton || showDismissButton ? (
+      {showOwnerRules || showComputerSettings || showOpenPrButton || showDismissButton ? (
         <View
           className={
-            showOwnerRules
+            showOwnerRules || showComputerSettings
               ? "flex-row flex-wrap items-center justify-between border-t border-border pt-1"
               : "flex-row flex-wrap items-center justify-end gap-2 pt-1"
           }
@@ -515,11 +523,11 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
               label={gt`View merge rules`}
               size="large"
               tone="text"
-              disabled={inFlight !== null || offline}
+              disabled={model.viewMergeRulesDisabled}
               onPress={() => onOpenMergeRules(completeItem.threadId)}
             />
           ) : null}
-          {showOwnerRules && model.showOpenMergeRules ? (
+          {showComputerSettings ? (
             <Button
               label={gt`Open computer settings`}
               size="large"

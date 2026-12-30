@@ -124,7 +124,7 @@ export type MergeApprovalNeedsYouItem = CoordinatorNeedsYouItem & {
   readonly mergeApproval: CoordinatorNeedsYouMergeApproval;
 };
 
-export type MergeApprovalInFlightAction = "approve" | "decline" | "autonomous";
+export type MergeApprovalInFlightAction = "approve" | "decline";
 
 export type MergeApprovalInFlightEntry =
   | {
@@ -213,8 +213,6 @@ export interface MergeApprovalCardModel {
   readonly showViewMergeRules: boolean;
   readonly viewMergeRulesDisabled: boolean;
   readonly showOpenPr: boolean;
-  readonly showSwitchAutonomous: boolean;
-  readonly switchAutonomousDisabled: boolean;
   readonly showDismissNotice: boolean;
 }
 
@@ -227,7 +225,6 @@ export interface BuildMergeApprovalCardModelInput {
   readonly item: CoordinatorNeedsYouItem;
   readonly inFlight?: MergeApprovalInFlightEntry | null | undefined;
   readonly canDecide: boolean;
-  readonly canSwitchAutonomous?: boolean | undefined;
   readonly constitution?: ViewMergeRulesRoleSource | null | undefined;
   readonly constitutionSummary?: ViewMergeRulesRoleSource | null | undefined;
   readonly offline?: boolean | undefined;
@@ -475,7 +472,6 @@ export function buildMergeApprovalCardModel(
   const effectiveErrorCode = trimmedLocalError !== null ? null : (details.lastErrorCode ?? null);
   const primaryAction: "approve_merge" | "try_again" =
     effectiveErrorText !== null ? "try_again" : "approve_merge";
-  const showSwitchAutonomous = input.canSwitchAutonomous !== undefined;
   const showViewMergeRules = showsViewMergeRulesAction({
     constitution: input.constitution,
     constitutionSummary: input.constitutionSummary,
@@ -497,7 +493,7 @@ export function buildMergeApprovalCardModel(
       closedOutcome: null,
       readOnly: false,
       primaryAction,
-      primaryBusy: action === "approve" || action === "autonomous",
+      primaryBusy: action === "approve",
       primaryDisabled: true,
       showDecline: true,
       declineBusy: action === "decline",
@@ -507,8 +503,6 @@ export function buildMergeApprovalCardModel(
       showViewMergeRules,
       viewMergeRulesDisabled: true,
       showOpenPr: canOpenPr,
-      showSwitchAutonomous,
-      switchAutonomousDisabled: true,
       showDismissNotice: false,
     };
   }
@@ -534,8 +528,6 @@ export function buildMergeApprovalCardModel(
       showViewMergeRules,
       viewMergeRulesDisabled: true,
       showOpenPr: canOpenPr,
-      showSwitchAutonomous,
-      switchAutonomousDisabled: true,
       showDismissNotice: false,
     };
   }
@@ -578,8 +570,6 @@ export function buildMergeApprovalCardModel(
       showViewMergeRules: false,
       viewMergeRulesDisabled: true,
       showOpenPr: canOpenPr,
-      showSwitchAutonomous: false,
-      switchAutonomousDisabled: true,
       showDismissNotice: input.dismissible === true,
     };
   }
@@ -605,8 +595,6 @@ export function buildMergeApprovalCardModel(
       showViewMergeRules,
       viewMergeRulesDisabled: false,
       showOpenPr: canOpenPr,
-      showSwitchAutonomous,
-      switchAutonomousDisabled: true,
       showDismissNotice: false,
     };
   }
@@ -633,8 +621,6 @@ export function buildMergeApprovalCardModel(
     showViewMergeRules,
     viewMergeRulesDisabled: false,
     showOpenPr: canOpenPr,
-    showSwitchAutonomous,
-    switchAutonomousDisabled: input.canSwitchAutonomous !== true,
     showDismissNotice: false,
   };
 }
@@ -1506,7 +1492,7 @@ export async function executeMergeApprovalDecision(input: {
   return run.executed ? run.result : { kind: "skipped" };
 }
 
-/** Shared runner for legacy two-call approvals and "Switch to Autonomous". */
+/** Runs legacy approvals that need separate decision and merge calls. */
 export async function executeMergeApprovalCustomAction(input: {
   readonly registry: AtomRegistry.AtomRegistry;
   readonly environmentId: EnvironmentId;

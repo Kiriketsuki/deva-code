@@ -54,6 +54,7 @@ export function CollapsibleUserMessageBody(props: {
   readonly availableWidth: number;
   readonly typographyKey: string;
   readonly collapsible: boolean;
+  readonly clipWhileMeasuring: boolean;
   readonly expanded: boolean;
   readonly onToggle: () => void;
   readonly bubbleColor: ColorValue;
@@ -77,9 +78,11 @@ export function CollapsibleUserMessageBody(props: {
   const tallEnough = measurement.cacheKey === cacheKey ? measurement.tallEnough : cachedDecision;
   const canCollapse = props.collapsible && tallEnough === true;
   const collapsed = canCollapse && !props.expanded;
-  // Clip unmeasured and folded bodies at FOLDED_HEIGHT with overflow: "scroll" so Yoga clips the
-  // outer box without constraining the child's main-axis height; rows never unfold then shrink.
-  const clipped = props.collapsible && !props.expanded && tallEnough !== false;
+  // Reserve folded space for history rows to avoid a scroll jump. A new thread has no
+  // history to anchor, so its first message can show in full until we know its height.
+  const clipped =
+    collapsed ||
+    (props.clipWhileMeasuring && props.collapsible && !props.expanded && tallEnough === undefined);
 
   // oxlint-disable-next-line deva/no-unreasoned-state-sync -- the fold depends on the rendered height; measuring before paint avoids one unfolded frame
   useLayoutEffect(() => {
