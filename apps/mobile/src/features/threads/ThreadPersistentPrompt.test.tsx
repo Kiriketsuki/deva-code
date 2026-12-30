@@ -479,7 +479,7 @@ describe("ThreadConstitutionSheet", () => {
     expect(screen.container.textContent).toContain("Keep this text");
   });
 
-  it("uses SelectionRows for Main merges presets, updates Effective permissions heading on draft, and links to Merge rules", async () => {
+  it("uses SelectionRows for Main merges presets, updates Effective permissions heading on draft, and links to computer settings", async () => {
     using screen = setup({ ...original, threadRole: "owner" });
     await screen.sheet("main-merges");
     expect(screen.container.textContent).toContain("Main merges");
@@ -543,7 +543,8 @@ describe("ThreadConstitutionSheet", () => {
     });
     expect(radioByTitle("Autonomous")?.textContent).toContain("at most 250 lines");
 
-    await screen.press("Merge rules");
+    expect(screen.named("Open computer settings")).toBeDefined();
+    await screen.press("Open computer settings");
     expect(commands.selectEnvironment).toHaveBeenCalledWith(params.environmentId);
     expect(commands.navigate).toHaveBeenCalledWith("SettingsGovernance", {
       environmentId: params.environmentId,

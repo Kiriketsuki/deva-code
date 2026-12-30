@@ -67,7 +67,6 @@ import {
   describeMainMergePreset,
   formatOwnerMergeRuleAccessibilityLabel,
   mainMergePresetLabel,
-  MERGE_RULES_COPY,
   MERGE_RULES_PRESETS,
   resolveOwnerCustomRoleMergeStatus,
   resolveOwnerMergeRule,
@@ -934,8 +933,7 @@ function ConstitutionEditor({
                     <Button
                       size="compact"
                       tone="text"
-                      label={m(MERGE_RULES_COPY.mergeRulesTitle)}
-                      accessibilityLabel={gt`Open Merge rules`}
+                      label={gt`Open computer settings`}
                       onPress={() => {
                         selectSettingsEnvironment?.(environmentId);
                         navigation.navigate("SettingsGovernance", { environmentId });

@@ -17,6 +17,7 @@ import type {
   CoordinatorNeedsYouItem,
   CoordinatorQueueSnapshot,
   EnvironmentId,
+  ThreadId,
 } from "@deva/contracts";
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { AsyncResult, Atom } from "effect/reactivity";
@@ -65,12 +66,8 @@ export interface MergeApprovalNeedsYouCardProps {
   readonly onDismissNotice?: () => void;
   readonly threadHeader?: ReactNode;
   readonly onOpenPullRequest?: (url: string) => void;
-  readonly onOpenMergeRules?: () => void;
+  readonly onOpenMergeRules?: (ownerThreadId?: ThreadId) => void;
   readonly onResult?: (feedback: MergeApprovalActionFeedback) => void;
-  readonly switchAutonomous?: {
-    readonly enabled: boolean;
-    readonly onPress: () => Promise<void>;
-  };
   /** Used on the chat card when connected to a server older than PR 397. */
   readonly legacyActions?: {
     readonly canApprove: boolean;
@@ -96,7 +93,6 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
     onOpenPullRequest,
     onOpenMergeRules,
     onResult,
-    switchAutonomous,
     legacyActions,
     trackClosedNotice = false,
     layoutGuard,
@@ -123,7 +119,6 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
   }>({ width: 0, height: 0 });
   const [localErrorState, setLocalErrorState] = useState<{
     readonly text: string;
-    readonly prefixNotMerged: boolean;
     readonly forUpdatedAt: string;
     readonly forLastError: string | null;
   } | null>(null);
@@ -157,9 +152,6 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
       ? localErrorState
       : null;
   const localError = activeLocalError?.text ?? null;
-  const prefixNotMerged =
-    serverLastError !== null || activeLocalError === null || activeLocalError.prefixNotMerged;
-
   const canDecide = legacyActions
     ? legacyActions.canApprove || legacyActions.canDecline
     : canResolve;
@@ -168,7 +160,6 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
     item: effectiveItem,
     inFlight,
     canDecide,
-    canSwitchAutonomous: switchAutonomous ? switchAutonomous.enabled : undefined,
     offline,
     localError,
     closedOutcome,
@@ -193,7 +184,7 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
       return gt`Not connected`;
     }
     if (model.state === "not_merged" && model.errorText) {
-      return prefixNotMerged ? gt`Not merged: ${{ cause: model.errorText }}` : model.errorText;
+      return gt`Not merged: ${{ cause: model.errorText }}`;
     }
     if (model.state === "closed") {
       if (model.closedOutcome === "merged") {
@@ -281,7 +272,6 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
       } else if (outcome.kind === "failed") {
         setLocalErrorState({
           text: outcome.cause,
-          prefixNotMerged: true,
           forUpdatedAt: effectiveItem.updatedAt,
           forLastError: serverLastError,
         });
@@ -307,31 +297,6 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
     } else if (outcome.kind === "refused_open") {
       setLocalErrorState({
         text: outcome.cause,
-        prefixNotMerged: true,
-        forUpdatedAt: effectiveItem.updatedAt,
-        forLastError: serverLastError,
-      });
-    }
-  };
-
-  const runSwitchAutonomous = async () => {
-    if (!switchAutonomous || !switchAutonomous.enabled) return;
-    if (!allowActionPress()) return;
-    setLocalErrorState(null);
-    const outcome = await executeMergeApprovalCustomAction({
-      registry,
-      environmentId,
-      item: completeItem,
-      action: "autonomous",
-      execute: switchAutonomous.onPress,
-      fallbackError: gt`Could not complete the merge request.`,
-    });
-    if (outcome.kind === "succeeded") {
-      onResult?.(outcome.feedback);
-    } else if (outcome.kind === "failed") {
-      setLocalErrorState({
-        text: outcome.cause,
-        prefixNotMerged: false,
         forUpdatedAt: effectiveItem.updatedAt,
         forLastError: serverLastError,
       });
@@ -380,6 +345,7 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
   const declineDisabled =
     model.declineDisabled || (legacyActions !== undefined && !legacyActions.canDecline);
   const lockHeight = model.state !== "ready" && model.state !== "not_merged";
+  const showOwnerRules = model.primaryAction !== null && onOpenMergeRules !== undefined;
   const showOpenPrButton = model.showOpenPr && onOpenPullRequest !== undefined;
   const showDismissButton = model.showDismissNotice && onDismissNotice !== undefined;
 
@@ -458,7 +424,7 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
       {(model.state === "not_merged" || model.state === "offline") && model.errorText ? (
         <View className="rounded-xl border border-danger-border bg-danger px-3 py-2">
           <Text textRole="footnote" className="font-t3-medium text-danger-foreground">
-            {prefixNotMerged ? gt`Not merged: ${{ cause: model.errorText }}` : model.errorText}
+            {gt`Not merged: ${{ cause: model.errorText }}`}
           </Text>
         </View>
       ) : null}
@@ -501,57 +467,25 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
           {gt`This connection is read-only. You cannot decide this merge here.`}
         </Text>
       ) : null}
-      {model.primaryAction !== null ? (
-        <View className="gap-2 pt-1">
-          <Button
-            label={primaryLabel}
-            accessibilityLabel={primaryA11yLabel}
-            size="large"
-            tone="primary"
-            fullWidth
-            loading={model.primaryBusy}
-            busyAppearance="active"
-            disabled={primaryDisabled}
-            onPressIn={beginActionPress}
-            onPressCancel={cancelActionPress}
-            onPress={() => void runDecision("approve")}
-          />
-          {model.showOpenMergeRules && onOpenMergeRules ? (
-            <Button
-              label={gt`Open Merge rules`}
-              size="large"
-              tone="secondary"
-              fullWidth
-              disabled={model.openMergeRulesDisabled}
-              onPress={onOpenMergeRules}
-            />
+      {model.primaryAction !== null || model.showDecline ? (
+        <View className="flex-row flex-wrap items-center gap-2 pt-1">
+          {model.primaryAction !== null ? (
+            <View className="grow basis-40">
+              <Button
+                label={primaryLabel}
+                accessibilityLabel={primaryA11yLabel}
+                size="large"
+                tone="primary"
+                fullWidth
+                loading={model.primaryBusy}
+                busyAppearance="active"
+                disabled={primaryDisabled}
+                onPressIn={beginActionPress}
+                onPressCancel={cancelActionPress}
+                onPress={() => void runDecision("approve")}
+              />
+            </View>
           ) : null}
-          {model.showSwitchAutonomous ? (
-            <Button
-              label={gt`Switch to Autonomous`}
-              size="large"
-              tone="secondary"
-              fullWidth
-              disabled={model.switchAutonomousDisabled}
-              onPressIn={beginActionPress}
-              onPressCancel={cancelActionPress}
-              onPress={() => void runSwitchAutonomous()}
-            />
-          ) : null}
-        </View>
-      ) : null}
-      {model.showDecline || showOpenPrButton || showDismissButton ? (
-        <View
-          className={
-            model.primaryAction !== null
-              ? model.showDecline
-                ? "mt-2 flex-row flex-wrap items-center justify-between gap-2 border-t border-border pt-3"
-                : "mt-2 flex-row flex-wrap items-center justify-end gap-2 border-t border-border pt-3"
-              : model.showDecline
-                ? "flex-row flex-wrap items-center justify-between gap-2 pt-1"
-                : "flex-row flex-wrap items-center justify-end gap-2 pt-1"
-          }
-        >
           {model.showDecline ? (
             <Button
               label={declineLabel}
@@ -566,26 +500,45 @@ export function MergeApprovalNeedsYouCard(props: MergeApprovalNeedsYouCardProps)
               onPress={() => void runDecision("decline")}
             />
           ) : null}
-          {showOpenPrButton || showDismissButton ? (
-            <View className="ml-auto flex-row flex-wrap items-center justify-end gap-2">
-              {showOpenPrButton ? (
-                <Button
-                  label={gt`Open PR`}
-                  accessibilityLabel={openPrA11yLabel}
-                  size="large"
-                  tone="text"
-                  onPress={() => onOpenPullRequest(model.prUrl)}
-                />
-              ) : null}
-              {showDismissButton ? (
-                <Button
-                  label={gt`Dismiss`}
-                  size="large"
-                  tone="secondary"
-                  onPress={onDismissNotice}
-                />
-              ) : null}
-            </View>
+        </View>
+      ) : null}
+      {showOwnerRules || showOpenPrButton || showDismissButton ? (
+        <View
+          className={
+            showOwnerRules
+              ? "flex-row flex-wrap items-center justify-between border-t border-border pt-1"
+              : "flex-row flex-wrap items-center justify-end gap-2 pt-1"
+          }
+        >
+          {showOwnerRules ? (
+            <Button
+              label={gt`View merge rules`}
+              size="large"
+              tone="text"
+              disabled={inFlight !== null || offline}
+              onPress={() => onOpenMergeRules(completeItem.threadId)}
+            />
+          ) : null}
+          {showOwnerRules && model.showOpenMergeRules ? (
+            <Button
+              label={gt`Open computer settings`}
+              size="large"
+              tone="text"
+              disabled={model.openMergeRulesDisabled}
+              onPress={() => onOpenMergeRules()}
+            />
+          ) : null}
+          {showOpenPrButton ? (
+            <Button
+              label={gt`Open PR`}
+              accessibilityLabel={openPrA11yLabel}
+              size="large"
+              tone="text"
+              onPress={() => onOpenPullRequest(model.prUrl)}
+            />
+          ) : null}
+          {showDismissButton ? (
+            <Button label={gt`Dismiss`} size="large" tone="secondary" onPress={onDismissNotice} />
           ) : null}
         </View>
       ) : null}

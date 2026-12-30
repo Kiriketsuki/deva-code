@@ -210,10 +210,17 @@ function CardSheet({ target, close }: { target: typeof AwayCardTarget.Type; clos
     });
   }, [registry, target.environmentId, target.threadId, snapshot, session]);
   const item = snapshot?.needsYou.find((request) => request.id === target.needsYouId) ?? null;
-  const openMergeRules = () => {
+  const openMergeRules = (threadId?: ThreadId) => {
     close();
     whenRootNavigationReady(() => {
-      rootNavigationRef.navigate("SettingsGovernance", { environmentId: target.environmentId });
+      if (threadId)
+        rootNavigationRef.navigate("ThreadConstitution", {
+          environmentId: target.environmentId,
+          threadId,
+          focusSection: "main-merges",
+        });
+      else
+        rootNavigationRef.navigate("SettingsGovernance", { environmentId: target.environmentId });
     });
   };
   return (
@@ -284,10 +291,16 @@ function DigestSheet({
     readonly tone?: "danger";
   } | null>(null);
   const later = () => appAtomRegistry.set(selectedDigestAtom, null);
-  const openMergeRules = () => {
+  const openMergeRules = (threadId?: ThreadId) => {
     later();
     whenRootNavigationReady(() => {
-      rootNavigationRef.navigate("SettingsGovernance", { environmentId });
+      if (threadId)
+        rootNavigationRef.navigate("ThreadConstitution", {
+          environmentId,
+          threadId,
+          focusSection: "main-merges",
+        });
+      else rootNavigationRef.navigate("SettingsGovernance", { environmentId });
     });
   };
   const openThread = (threadId: ThreadId) => {
@@ -408,7 +421,7 @@ type RequestCardProps = {
   item: AwayDigestGroup["needsYou"][number];
   environmentId: EnvironmentId;
   openThread: () => void;
-  openMergeRules?: () => void;
+  openMergeRules?: (ownerThreadId?: ThreadId) => void;
   onMergeResult?: (feedback: MergeApprovalActionFeedback) => void;
   closed?: boolean;
 };

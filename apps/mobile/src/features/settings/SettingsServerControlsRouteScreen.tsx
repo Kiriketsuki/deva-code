@@ -35,7 +35,7 @@ import { useSettingsEnvironmentMenu } from "./components/SettingsEnvironmentFilt
 import { BranchNamingSettings } from "./components/BranchNamingSettings";
 import { DatabaseStorageNotice } from "./components/DatabaseStorageNotice";
 import { ListChoiceRow as SettingsChoiceRow } from "../../components/ui/ListChoiceRow";
-import { ListActionRow } from "../../components/ui/ListActionRow";
+import { ListRow } from "../../components/ui/ListRow";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { SettingsSection } from "./components/SettingsSection";
 import { SettingsSwitchRow } from "./components/SettingsSwitchRow";
@@ -55,6 +55,7 @@ import {
   type ScopedMobileSettingsTarget,
 } from "./settings-scoped-server";
 import { PullRequestGlyph } from "../pull-requests/pullRequestGlyphs";
+import { NewThreadModel } from "./NewThreadModel";
 import { ThreadComputerSettings } from "./ThreadComputerSettings";
 import { AutoSettleSettingsRows, ThreadGroupsSettingsSection } from "./ThreadSettingsSections";
 import {
@@ -76,6 +77,7 @@ const PAGE_TITLES: Record<SettingsPage, string | Msg> = {
 
 const PAGE_PROJECT_KEYS: Record<SettingsPage, readonly ProjectScopedServerSettingKey[]> = {
   threads: [
+    "defaultModelSelection",
     "defaultThreadEnvMode",
     "defaultRuntimeMode",
     "responseStreamingMode",
@@ -297,7 +299,7 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
       if (queued?.key === targetsKey) write({ ...patch, ...queued.patch });
     });
   };
-  const clearProjectOverrides = () => {
+  const clearProjectOverrides = (keys: readonly ProjectScopedServerSettingKey[]) => {
     if (
       writeInFlight.current ||
       !targets.every((target) =>
@@ -305,7 +307,7 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
       )
     )
       return;
-    const writes = planMobileScopedSettingsClear(targets, PAGE_PROJECT_KEYS[props.page]);
+    const writes = planMobileScopedSettingsClear(targets, keys);
     if (writes.length === 0) return;
     writeInFlight.current = true;
     setPendingTargets(targets);
@@ -380,11 +382,19 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
                 )}
                 pending={pendingWrites > 0}
                 disabled={!canWriteSettings}
-                onClear={clearProjectOverrides}
+                onClear={() => clearProjectOverrides(PAGE_PROJECT_KEYS[props.page])}
               />
             ) : null}
             {props.page === "threads" ? (
               <>
+                <NewThreadModel
+                  key={targetsKey}
+                  targets={displayTargets}
+                  disabled={disabledFor("defaultModelSelection")}
+                  managed={managed("defaultModelSelection")}
+                  choose={(selection) => write({ defaultModelSelection: selection })}
+                  inherit={() => clearProjectOverrides(["defaultModelSelection"])}
+                />
                 <SettingsSection
                   title={gt`Default workspace`}
                   footer={managed("defaultThreadEnvMode")}
@@ -458,15 +468,20 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
                 <SettingsSection>
                   <SettingsRow icon="brain" label={gt`Thread routing`} target="SettingsRouting" />
                 </SettingsSection>
-                <AutoSettleSettingsRows write={write} pending={pendingWrites > 0} />
-                <SettingsSection>
-                  <ListActionRow
-                    icon={{ ios: "checkmark.shield", android: "lock" }}
-                    label={gt`Rules`}
-                    description={gt`Merge rules and local merge guard.`}
-                    onPress={() => navigation.navigate("SettingsGovernance")}
-                  />
-                </SettingsSection>
+                <AutoSettleSettingsRows write={write} pending={pendingWrites > 0}>
+                  <SettingsSection>
+                    <ListRow
+                      icon={{ ios: "checkmark.shield", android: "lock" }}
+                      label={gt`Merge rules`}
+                      description={
+                        selectedTargets[0]?.serverConfig.settings.governanceMainAutoMergePaused
+                          ? gt`Paused on ${{ environment: selectedTargets[0].label }}`
+                          : gt`Active on ${{ environment: selectedTargets[0]!.label }}`
+                      }
+                      onPress={() => navigation.navigate("SettingsGovernance")}
+                    />
+                  </SettingsSection>
+                </AutoSettleSettingsRows>
                 {!projectSelected ? <ThreadGroupsSettingsSection /> : null}
                 {rememberedApprovals.length > 0 ? (
                   <SettingsSection>
