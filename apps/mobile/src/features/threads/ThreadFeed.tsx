@@ -368,6 +368,7 @@ import { serverEnvironment } from "../../state/server";
 import { useModelMentions } from "../../state/model-mentions";
 import { voiceMessageDuration } from "@deva/shared/speech";
 import { composerDocumentAttachmentRecord } from "../../lib/composerContext";
+import * as Hash from "effect/Hash";
 import * as Option from "effect/Option";
 import { appAtomRegistry } from "../../state/atom-registry";
 import {
@@ -2675,6 +2676,12 @@ function renderFeedEntry(
     if (isUser) {
       const entering = messageEntering("user", message.createdAt);
       const bubbleContentMaxWidth = props.userBubbleMaxWidth - USER_BUBBLE_HORIZONTAL_PADDING * 2;
+      // Confirmation changes updatedAt even when the text stays the same. Keep the measured fold
+      // through that handoff unless context records can change the layout independently of the text.
+      const foldRevision =
+        Platform.OS === "android" && !message.context?.records.length
+          ? Hash.string(renderedText)
+          : message.updatedAt;
       const isSystemEvent = presentation.attribution === "t3code";
       const foldRowId =
         presentation.attribution === "agent"
@@ -2922,7 +2929,7 @@ function renderFeedEntry(
                           // A preview or a linked title can have a different line count for the same message.
                           info.preview || hasThreadLinks(renderedText)
                             ? null
-                            : `${props.environmentId}\0${message.id}\0${message.updatedAt}\0${renderedText.length}\0${message.context?.records.length ?? 0}`
+                            : `${props.environmentId}\0${message.id}\0${foldRevision}\0${renderedText.length}\0${message.context?.records.length ?? 0}`
                         }
                         availableWidth={bubbleContentMaxWidth}
                         typographyKey={`${props.workRowSizing.textSizeKey}:${styles.nativeTextStyle.fontFamily ?? ""}:${styles.nativeTextStyle.monoFontFamily}`}
@@ -5447,7 +5454,11 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
             }
             contentContainerStyle={{
               ...(props.fitShortFeedToViewport ? { minHeight: "100%" } : {}),
-              paddingTop: FEED_PADDING_TOP,
+              // While the reply measures, Android can briefly use the padding instead of the anchor.
+              paddingTop:
+                Platform.OS === "android" && anchoredEndSpace
+                  ? CHAT_LIST_ANCHOR_OFFSET
+                  : FEED_PADDING_TOP,
               paddingLeft: contentHorizontalPadding + contentLeftInset,
               paddingRight: contentHorizontalPadding + contentRightInset,
             }}
