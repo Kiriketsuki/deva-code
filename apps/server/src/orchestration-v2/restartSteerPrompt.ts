@@ -141,13 +141,15 @@ export const restartSteerPrompt = Effect.fn("ProviderTurnStartService.restartSte
         records: part.context?.records ?? [],
       });
       const messageId = "messageId" in part ? part.messageId : part.id;
+      const sentAt = (sent.get(messageId) ?? providerMessage).createdAt;
       const formatted = formatTurnMessageWithEnvelopeDetails({
         text: body,
         inheritedPolicy: index === promptMessages.length - 1 ? policy?.inheritedPolicy : undefined,
         envelope: resolveMessageEnvelope(part),
         presence,
         messageId,
-        waitedMs: now - DateTime.toEpochMillis((sent.get(messageId) ?? providerMessage).createdAt),
+        sentAt,
+        waitedMs: now - DateTime.toEpochMillis(sentAt),
       });
       const label =
         resolveMessageEnvelope(part).origin === "human" &&

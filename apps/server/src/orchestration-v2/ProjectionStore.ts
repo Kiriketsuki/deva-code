@@ -1227,6 +1227,12 @@ export interface ProjectionStoreV2Shape {
   readonly getHeldQueuedRuns: (
     threadId: ThreadId,
   ) => Effect.Effect<ReadonlyArray<OrchestrationV2Run>, ProjectionStoreV2Error>;
+  readonly getQueueRecoveryTimes: (
+    threadId: ThreadId,
+  ) => Effect.Effect<
+    { readonly stoppedAtMs: number; readonly reconciledAtMs: number },
+    ProjectionStoreV2Error
+  >;
   readonly getRecoveryThreadIds: (
     kind: ProjectionRecoveryKind,
     projects?: {
@@ -9186,6 +9192,23 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         Effect.mapError(controlReadError(threadId)),
       );
 
+    // An idle Stop can leave no interrupt item. Command receipts survive event pruning
+    // and cancellation or editing of the prompt that was starting during a restart.
+    const getQueueRecoveryTimes: ProjectionStoreV2Shape["getQueueRecoveryTimes"] = (threadId) =>
+      sql<{ stopped_at: string | null; reconciled_at: string | null }>`
+        SELECT MAX(CASE WHEN command_type = 'thread.stop' THEN accepted_at END) AS stopped_at,
+               MAX(CASE WHEN command_type = 'provider-runtime.reconcile' THEN accepted_at END) AS reconciled_at
+        FROM orchestration_command_receipts
+        WHERE aggregate_kind = 'thread' AND aggregate_id = ${threadId} AND status = 'accepted'
+          AND command_type IN ('thread.stop', 'provider-runtime.reconcile')
+      `.pipe(
+        Effect.map(([row]) => ({
+          stoppedAtMs: row?.stopped_at == null ? -Infinity : Date.parse(row.stopped_at),
+          reconciledAtMs: row?.reconciled_at == null ? -Infinity : Date.parse(row.reconciled_at),
+        })),
+        Effect.mapError(controlReadError(threadId)),
+      );
+
     const getMessageCount: ProjectionStoreV2Shape["getMessageCount"] = (threadId) =>
       sql<{
         count: number;
@@ -14150,6 +14173,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       getRun: readOnReader(getRun),
       canStartQueuedRun: readOnReader(canStartQueuedRun),
       getHeldQueuedRuns: readOnReader(getHeldQueuedRuns),
+      getQueueRecoveryTimes: readOnReader(getQueueRecoveryTimes),
       getPendingNativeRequests: readOnReader(getPendingNativeRequests),
       hasUnpairedRunInterruptRequest: readOnReader(hasUnpairedRunInterruptRequest),
       hasRunInterruptRequest: readOnReader(hasRunInterruptRequest),

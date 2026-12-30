@@ -41,12 +41,21 @@ describe("Spec: Queue and Holds", () => {
               Story.when(Thread.resumeQueue(t1)),
               Story.rejected("OrchestratorDispatchError", /Continue the limited thread/),
               Story.runs(t1, ["failed", "queued"]),
+              Story.reconcile("startup"),
+              Story.runs(t1, ["failed", "queued:held"]),
+              Story.advance("61 minutes"),
+              Story.when(Thread.send(t1, "wake", { createdBy: "agent", creationSource: "server" })),
+              Story.turnStarts(t1, "wake"),
+              Story.emit(Provider.turnCompleted(t1)),
+              Story.turnStarts(t1, "queued"),
+              Story.emit(Provider.turnCompleted(t1)),
+              Story.runs(t1, ["failed", "completed", "completed"]),
             ]),
       );
     },
   );
 
-  it.effect("releases held agent messages once a later run completes, not the user's", () => {
+  it.effect("releases agent and user messages in order after a later turn succeeds", () => {
     const story = Story.make({ name: "queue-release-held-agent" });
     const t1 = Thread.ref("held-agent");
     return story(
@@ -54,19 +63,60 @@ describe("Spec: Queue and Holds", () => {
       Story.when(
         Thread.queue(t1, "agent-issue", { createdBy: "agent", creationSource: "server" }),
         Thread.queue(t1, "user-follow-up"),
+        Thread.queue(t1, "Answers to open questions:\nUse the second option", {
+          createdBy: "user",
+          creationSource: "server",
+        }),
       ),
       Story.emit(Provider.turnFailed(t1, { message: "transient 502" })),
-      Story.runs(t1, ["failed", "queued:held", "queued:held"]),
+      Story.runs(t1, ["failed", "queued:held", "queued:held", "queued:held"]),
 
-      // A new turn completing releases the held agent message while leaving the user's held.
+      Story.advance("12 minutes"),
       Story.when(Thread.send(t1, "tick", { createdBy: "agent", creationSource: "server" })),
       Story.turnStarts(t1, "tick"),
       Story.emit(Provider.turnCompleted(t1)),
       Story.turnStarts(t1, "agent-issue"),
       Story.emit(Provider.turnCompleted(t1)),
-      Story.runs(t1, ["failed", "queued:held", "completed", "completed"]),
+      Story.turnStarts(t1, "user-follow-up"),
+      Story.emit(Provider.turnCompleted(t1)),
+      Story.call(Provider.startTurn, {
+        threadId: t1,
+        text: "Answers to open questions:\nUse the second option",
+        promptText: /origin: human [^<]*sent_at: 1970-01-01T00:00:00\.000Z\n<\/deva_envelope>/,
+      }),
+      Story.succeed(Provider.startTurn),
+      Story.emit(Provider.turnRunning(t1)),
+      Story.emit(Provider.turnCompleted(t1)),
+      Story.runs(t1, ["failed", "completed", "completed", "completed", "completed"]),
     );
   });
+
+  it.effect(
+    "Stop protects an existing failure hold across a later turn from another thread",
+    () => {
+      const t1 = Thread.ref("stop-after-failure");
+      return Story.make({ name: "stop-after-failure" })(
+        Story.runningTurn(t1, "active"),
+        Story.when(
+          Thread.queue(t1, "needs review"),
+          Thread.queue(t1, "card answer", { createdBy: "user", creationSource: "server" }),
+        ),
+        Story.emit(Provider.turnFailed(t1, { message: "provider failed" })),
+        Story.runs(t1, ["failed", "queued:held", "queued:held"]),
+        Story.when(Thread.stop(t1)),
+        Story.when(
+          Thread.send(t1, "report", {
+            createdBy: "agent",
+            creationSource: "mcp",
+            senderThreadId: Thread.ref("sender"),
+          }),
+        ),
+        Story.turnStarts(t1, "report"),
+        Story.emit(Provider.turnCompleted(t1)),
+        Story.runs(t1, ["failed", "queued:held", "queued:held", "completed"]),
+      );
+    },
+  );
 
   it.effect.each(["the reset passes", "the user resumes"] as const)(
     "holds a limited provider's queue through another provider's turn until %s",
@@ -242,8 +292,11 @@ describe("Spec: Queue and Holds", () => {
         // When the active run fails, the provider wake still starts while the user's message is held.
         Story.emit(Provider.turnFailed(t1, { message: "HTTP 502" })),
         Story.turnStarts(t1, "provider-wake"),
+        Story.runs(t1, ["failed", "running", "queued:held"]),
         Story.emit(Provider.turnCompleted(t1)),
-        Story.runs(t1, ["failed", "completed", "queued:held"]),
+        Story.turnStarts(t1, "queued-user"),
+        Story.emit(Provider.turnCompleted(t1)),
+        Story.runs(t1, ["failed", "completed", "completed"]),
       );
     },
   );

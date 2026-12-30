@@ -4106,9 +4106,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     Effect.catchCause((cause) => Effect.logWarning("Failed to end a restart load", { cause })),
   );
 
-  // A hold waits for a person to review what they queued. Nobody reviews messages from agents,
-  // the server or scheduled tasks, so a later completed run releases those unless it was stopped.
-  const releaseUnattendedHolds = Effect.fn("Orchestrator.releaseUnattendedHolds")(function* (
+  const releaseRecoveredQueue = Effect.fn("Orchestrator.releaseRecoveredQueue")(function* (
     threadId: ThreadId,
     completedRunId: RunId,
   ) {
@@ -4121,26 +4119,60 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         messageIds: held.map((run) => run.userMessageId),
         turnItemTypes: ["run_interrupt_request"],
         turnItemStatuses: ["completed"],
-        turnItemRunIds: [completedRunId],
       },
     );
     // Only the newest run completing shows the thread moved past the hold; a late or
     // bookkeeping update to an older run, overtaken by a failure or Stop, does not.
     if (
       latestExecutedRun(projection.runs)?.id !== completedRunId ||
-      projection.turnItems.length > 0 ||
+      projection.turnItems.some((item) => item.runId === completedRunId) ||
       worktreeSetupPending(projection)
     )
       return;
-    const { messages } = projection;
-    const unattended = new Set(
-      messages
-        .filter((message) => message.createdBy !== "user" || message.scheduledTaskId !== undefined)
-        .map((message) => message.id),
-    );
-    const now = yield* DateTime.now;
-    const released = held.filter((run) => unattended.has(run.userMessageId));
+    const messages = new Map(projection.messages.map((message) => [message.id, message]));
+    const released: Array<OrchestrationV2Run> = [];
+    const candidates: Array<OrchestrationV2Run> = [];
+    for (const run of held) {
+      const message = messages.get(run.userMessageId);
+      if (message === undefined) continue;
+      // The server sends card answers on behalf of the user. A schedule can also name a user.
+      if (message.createdBy !== "user" || message.scheduledTaskId !== undefined) {
+        released.push(run);
+      } else if (message.runId === run.id) {
+        candidates.push(run);
+      }
+    }
+    if (candidates.length > 0 && !(yield* isPausedForHandheldCompaction(threadId))) {
+      // Starting a queued prompt writes its item before the provider call. Recovery also keeps
+      // that item for a cut send or an unread steer. Only a person can decide to try those again.
+      const { turnItems } = yield* projectionStore.getThreadRecords(threadId, ["turnItems"], {
+        turnItemTypes: ["user_message"],
+        turnItemRunIds: candidates.map((run) => run.id),
+      });
+      const attempted = new Set(turnItems.map((item) => item.runId));
+      const times = yield* projectionStore.getQueueRecoveryTimes(threadId);
+      let stoppedAt = times.stoppedAtMs;
+      for (const item of projection.turnItems) {
+        if (item.type === "run_interrupt_request" && item.holdsQueue !== false) {
+          stoppedAt = Math.max(
+            stoppedAt,
+            DateTime.toEpochMillis(item.completedAt ?? item.updatedAt),
+          );
+        }
+      }
+      let recoveredAt = times.reconciledAtMs;
+      for (const run of projection.runs) {
+        if (run.status === "failed" && run.completedAt !== null)
+          recoveredAt = Math.max(recoveredAt, DateTime.toEpochMillis(run.completedAt));
+      }
+      for (const run of candidates) {
+        const queuedAt = DateTime.toEpochMillis(run.requestedAt);
+        if (!attempted.has(run.id) && queuedAt > stoppedAt && queuedAt <= recoveredAt)
+          released.push(run);
+      }
+    }
     if (released.length === 0) return;
+    const now = yield* DateTime.now;
     yield* writeSystemEvents(
       released.map((run) => ({
         type: "run.updated" as const,
@@ -20688,7 +20720,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           .withLock(
             threadId,
             (run.status === "completed"
-              ? releaseUnattendedHolds(threadId, run.id)
+              ? releaseRecoveredQueue(threadId, run.id)
               : Effect.void
             ).pipe(
               Effect.andThen(
