@@ -1283,6 +1283,12 @@ function isClientUserMessage(
   );
 }
 
+function changesRunModel(run: OrchestrationV2Run, selection: ModelSelection) {
+  return (
+    run.providerInstanceId !== selection.instanceId || run.modelSelection.model !== selection.model
+  );
+}
+
 function nextQueuedRun(
   projection: Pick<OrchestrationV2ThreadProjection, "thread" | "runs" | "messages">,
 ): OrchestrationV2Run | undefined {
@@ -3291,7 +3297,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         activeProviderThread !== undefined &&
         activeProviderThread.providerInstanceId !== queuedRun.providerInstanceId;
       // The picker may already have moved ahead of the native conversation.
-      const switchFromActiveProvider = followsCurrent && activeProviderDiffers;
       // Another provider is handed what ran since it last saw the thread, so a provider switch
       // reads the whole history before planning the handoff.
       if (
@@ -3302,10 +3307,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         projection = yield* readCommandProjection(threadId);
       }
       const switchPlan =
-        selectionChanged || switchFromActiveProvider
+        selectionChanged || activeProviderDiffers
           ? yield* providerSwitchService
               .plan({
-                projection: switchFromActiveProvider
+                projection: activeProviderDiffers
                   ? {
                       ...projection,
                       thread: {
@@ -5412,6 +5417,56 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     },
   );
 
+  const retargetQueuedUserMessages = Effect.fn("Orchestrator.retargetQueuedUserMessages")(
+    function* (
+      command: Extract<
+        OrchestrationV2Command,
+        { type: "thread.model-selection.set" | "provider.switch" | "message.dispatch" }
+      >,
+      events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+      runs: ReadonlyArray<OrchestrationV2Run>,
+      modelSelection: ModelSelection,
+    ) {
+      const candidates = runs.filter(
+        (run) =>
+          run.status === "queued" && !modelSelectionsEqual(run.modelSelection, modelSelection),
+      );
+      if (candidates.length === 0) return runs;
+      const messages = yield* projectionStore
+        .getMessagesById(
+          command.threadId,
+          candidates.map((run) => run.userMessageId),
+        )
+        .pipe(mapDispatchError(command));
+      const now = yield* DateTime.now;
+      const updates = new Map<RunId, OrchestrationV2Run>();
+      for (const run of candidates) {
+        const message = messages.get(run.userMessageId);
+        if (!message || !isClientUserMessage(message)) continue;
+        // Delivery binds the destination session. A parked steer must not wake the old one.
+        const { steerWhenReadyRunId: _, ...queued } = run;
+        const payload = {
+          ...queued,
+          modelSelection,
+          providerInstanceId: modelSelection.instanceId,
+        };
+        updates.set(run.id, payload);
+        yield* emit(
+          events,
+          command,
+        )({
+          type: "run.updated",
+          threadId: command.threadId,
+          runId: run.id,
+          providerInstanceId: modelSelection.instanceId,
+          occurredAt: now,
+          payload,
+        });
+      }
+      return runs.map((run) => updates.get(run.id) ?? run);
+    },
+  );
+
   const dispatchThreadMutation = Effect.fn("orchestrationV2.dispatch.threadMutation")(function* (
     command: Extract<
       OrchestrationV2ServerCommand,
@@ -6058,18 +6113,25 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           targetModelSelection: command.modelSelection,
         })
         .pipe(mapDispatchError(command));
-      if (plan.instanceChanged || plan.releaseProviderSessionIds.length > 0) {
-        const projection = yield* loadProjectionForCommand(command, ["runs"], {
-          turnItemTypes: [],
-        });
-        if (projection.runs.some(isActiveRun)) {
+      const { runs } = yield* loadProjectionForCommand(command, ["runs"], {
+        runStatuses: ["preparing", "starting", "running", "waiting", "queued"],
+      });
+      const active = runs.find(isActiveRun);
+      if (active && (plan.instanceChanged || plan.releaseProviderSessionIds.length > 0)) {
+        // Repeated picks can already name the destination while the source still owns the turn.
+        if (
+          command.type === "provider.switch" ||
+          (!plan.instanceChanged && active.providerInstanceId === command.modelSelection.instanceId)
+        ) {
           return yield* new OrchestratorProviderSelectionBusyError({
             commandId: command.commandId,
             threadId: command.threadId,
           });
         }
+      } else {
+        providerSwitchPlan = plan;
       }
-      providerSwitchPlan = plan;
+      yield* retargetQueuedUserMessages(command, events, runs, command.modelSelection);
     }
 
     // Archive and settle stop idle background work; serialized commands prevent starts racing detach.
@@ -7210,7 +7272,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         .getRunningTurnContext(command.threadId)
         .pipe(mapDispatchError(command));
       const providerSessionId = providerThread?.providerSessionId;
-      if (providerThread !== undefined && providerTurn !== undefined && providerSessionId) {
+      if (
+        providerThread?.providerInstanceId === command.modelSelection.instanceId &&
+        providerTurn !== undefined &&
+        providerSessionId
+      ) {
         const session = yield* providerSessions.get(providerSessionId).pipe(
           Effect.mapError(
             (cause) =>
@@ -8115,6 +8181,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       | "runtimeRequests"
     >;
     readonly modelSelection: ModelSelection;
+    readonly steerCarriesSelection: boolean;
     readonly targetRunId: OrchestrationV2Run["id"];
     readonly messageId: OrchestrationV2ConversationMessage["id"];
     readonly text: string;
@@ -8362,9 +8429,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         });
       },
     );
-    // A selection the provider applies on its next turn joins the running
-    // turn as a steer and waits for the next turn. Restarting the turn for it
-    // would end the turn's native subagents, which a steer must never do.
+    // Ordinary steers preserve native subagents and defer next-turn settings.
+    // An immediate user send that changes models explicitly requests a restart.
     const selectionMustApplyNow =
       selectionChanged &&
       (providerInstanceChanged || selectionTransition?.type !== "apply_on_next_turn");
@@ -8419,9 +8485,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
       const instanceChanged =
         input.projection.thread.providerInstanceId !== input.modelSelection.instanceId;
-      // Only a user's steer carries the picker's selection; the adapter applies it to the live turn.
-      const steerCarriesSelection =
-        input.delegatedCompletion === undefined && input.notification === undefined;
+      const { steerCarriesSelection } = input;
       if (
         steerCarriesSelection &&
         (instanceChanged ||
@@ -9442,7 +9506,24 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ]);
       projection = applyToProjection(projection, event);
     }
-    let modelSelection = command.modelSelection ?? projection.thread.modelSelection;
+    // A steer can come back unread after a picker change. Its old effect predates the pick.
+    let modelSelection =
+      command.steerFollowUpOfRunId !== undefined && isClientUserMessage(command)
+        ? projection.thread.modelSelection
+        : (command.modelSelection ?? projection.thread.modelSelection);
+    const sentByUserFromClient =
+      command.steerFollowUpOfRunId === undefined && isClientUserMessage(command);
+    const clientSend =
+      sentByUserFromClient &&
+      (command.deliveryIntent !== undefined ||
+        command.dispatchMode.type === "steer_active" ||
+        command.dispatchMode.type === "restart_active");
+    if (clientSend && !modelSelectionsEqual(projection.thread.modelSelection, modelSelection)) {
+      projection = {
+        ...projection,
+        runs: yield* retargetQueuedUserMessages(command, events, projection.runs, modelSelection),
+      };
+    }
     // Native goal commands must not steer an existing turn.
     const parsedGoalCommand = parseGoalCommand(command);
     const goalCommand =
@@ -9455,6 +9536,32 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       goalCommand === null
         ? resolveMessageDispatch(projection, command)
         : resolveMessageDispatchIntent(projection, command.dispatchMode, command.deliveryIntent);
+    // A steer can leave the old model answering. Use the restart path, including its
+    // stop-and-start fallback for providers without native restart support.
+    if (
+      clientSend &&
+      goalCommand === null &&
+      !isSlashCommand(command) &&
+      (dispatchMode.type === "steer_active" || dispatchMode.type === "queue_after_active")
+    ) {
+      const active = projection.runs.findLast(isLiveRun);
+      if (
+        active?.status === "running" &&
+        (dispatchMode.type !== "steer_active" || dispatchMode.targetRunId === active.id) &&
+        changesRunModel(active, modelSelection) &&
+        projection.providerTurns.some(
+          (turn) => turn.runAttemptId === active.activeAttemptId && turn.status === "running",
+        ) &&
+        !projection.messages.some(
+          (message) => message.id === active.userMessageId && isNativeMaintenanceCommand(message),
+        ) &&
+        !(yield* stopReachedRun(command, command.threadId, active.id))
+      ) {
+        dispatchMode = providerTurnCapabilities(projection, active)?.supportsInterrupt
+          ? { type: "restart_active", targetRunId: active.id }
+          : { type: "queue_after_active" };
+      }
+    }
     if (dispatchMode.type === "steer_active" || dispatchMode.type === "restart_active") {
       const targetRunId = dispatchMode.targetRunId;
       const target = projection.runs.find((run) => run.id === targetRunId);
@@ -9680,8 +9787,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         taskIds: delivery.taskIds,
       };
     }
-    // A steer that switches provider needs a new turn. A provider that cannot restart its
-    // turn for new input takes it after the turn, like a provider that cannot steer at all.
+    // A provider switch that cannot interrupt the turn waits for the next one.
     // An explicit steer that Stop reached still fails below.
     if (dispatchMode.type === "steer_active" && command.modelSelection !== undefined) {
       const targetRunId = dispatchMode.targetRunId;
@@ -9862,8 +9968,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         (command.createdBy !== "user" &&
           !isServerFollowup(command) &&
           (command.creationSource === "server" || command.creationSource === "provider")));
-    const sentByUserFromClient =
-      command.steerFollowUpOfRunId === undefined && isClientUserMessage(command);
     const human = sentByUserFromClient && (yield* HumanSpendRequest);
     const incomingMessage = { ...command, delegatedCompletion };
     const bufferedNotification = isBufferedProviderNotification(incomingMessage);
@@ -9935,16 +10039,26 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       )
         yield* checkSpend(command.commandId, command.threadId, modelSelection, human);
       yield* ensureGoalCommandSupported(command, command, modelSelection.instanceId);
+      // An agent steering without a model joins the running turn. It must neither consume
+      // the user's pending pick nor write the running model back to the thread.
+      const steerCarriesSelection =
+        delegatedCompletion === undefined &&
+        notification === undefined &&
+        !(
+          dispatchMode.type === "steer_active" &&
+          command.createdBy === "agent" &&
+          command.modelSelection === undefined
+        );
       yield* dispatchSteerIntoRun({
         command,
         events,
         effects,
         projection,
-        modelSelection:
-          delegatedCompletion === undefined && notification === undefined
-            ? modelSelection
-            : (projection.runs.find((run) => run.id === dispatchMode.targetRunId)?.modelSelection ??
-              modelSelection),
+        steerCarriesSelection,
+        modelSelection: steerCarriesSelection
+          ? modelSelection
+          : (projection.runs.find((run) => run.id === dispatchMode.targetRunId)?.modelSelection ??
+            modelSelection),
         delegatedCompletion,
         ...(notification === undefined ? {} : { notification }),
         targetRunId: dispatchMode.targetRunId,
@@ -14586,11 +14700,23 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     ) {
       return yield* unattendedRefusal;
     }
-    // A compacting turn cannot take steering input, so steering skips the compaction instead.
+    const switchModel =
+      command.unattended !== true &&
+      target !== undefined &&
+      isClientUserMessage(queuedMessage) &&
+      changesRunModel(target, modelSelection);
+    const turns = target && providerTurnCapabilities(projection, target);
+    // Send now uses the same stop-and-start fallback as a new prompt.
+    const stopForSwitch =
+      switchModel &&
+      target?.status === "running" &&
+      turns?.supportsInterrupt &&
+      providerSwitchWaitsForTurn(turns) &&
+      !isSlashCommand(queuedMessage) &&
+      !(yield* stopReachedRun(command, command.threadId, target.id));
     if (
       target !== undefined &&
-      targetMessage !== undefined &&
-      isCompactionCommandMessage(targetMessage)
+      (stopForSwitch || (targetMessage !== undefined && isCompactionCommandMessage(targetMessage)))
     ) {
       if (goalCommand !== null) {
         yield* ensureGoalCommandSupported(command, queuedMessage, modelSelection.instanceId);
@@ -14613,7 +14739,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         projection,
         queuedRunId: queuedRun.id,
         targetRunId: stops ? target.id : undefined,
-        reason: "Skipped compaction to send a queued message",
+        reason: stopForSwitch
+          ? "Stopped to send a new message"
+          : "Skipped compaction to send a queued message",
         now,
       });
     }
@@ -14786,6 +14914,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       effects,
       projection,
       modelSelection,
+      steerCarriesSelection: true,
       targetRunId: command.targetRunId,
       messageId: queuedMessage.id,
       text: queuedMessage.text,
@@ -14806,7 +14935,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ...(queuedMessage.idleCompaction === undefined
         ? {}
         : { idleCompaction: queuedMessage.idleCompaction }),
-      forceRestart: false,
+      forceRestart: switchModel,
     });
   });
 

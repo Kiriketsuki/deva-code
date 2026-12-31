@@ -23,6 +23,169 @@ describe("Spec: Provider Switch & Context Handoff", () => {
   });
   const { codex, claude } = story.providers;
 
+  it.effect.each([true, false])(
+    "keeps an agent auto-send on the running provider with restart support set to %s",
+    (supportsSteeringByInterruptRestart) => {
+      const t = Thread.ref("agent-during-pick");
+      const source = Story.make({
+        name: "agent-during-pick",
+        defaultModel: codexModel,
+        providers: {
+          codex: {
+            driver: "codex",
+            capabilities: { turns: { supportsSteeringByInterruptRestart } },
+          },
+          claude: { driver: "claudeAgent" },
+        },
+      });
+      const { codex, claude } = source.providers;
+      return source(
+        Story.runningTurn(t, "first"),
+        Story.when(Thread.setModel(t, claudeModel)),
+        Story.when(
+          Thread.steer(t, "progress update", {
+            createdBy: "agent",
+            creationSource: "mcp",
+            senderThreadId: Thread.ref("worker"),
+            deliveryIntent: "auto",
+          }),
+        ),
+        Story.call(codex.steerTurn, { threadId: t, text: /progress update$/ }),
+        Story.succeed(codex.steerTurn),
+        Story.projection(t, ({ thread, runs, contextHandoffs }) => {
+          assert.deepEqual(thread.modelSelection, claudeModel);
+          assert.deepEqual(runs[0]?.modelSelection, codexModel);
+          assert.isEmpty(contextHandoffs);
+        }),
+        Story.emit(Provider.turnCompleted(t)),
+        Story.when(Thread.send(t, "next prompt")),
+        Story.call(codex.unloadThread, { threadId: t }),
+        Story.succeed(codex.unloadThread),
+        Story.turnStarts(t, /next prompt/, { provider: claude }),
+        Story.emit(Provider.turnCompleted(t)),
+        Story.projection(t, (p) => assert.lengthOf(p.contextHandoffs, 1)),
+      );
+    },
+  );
+
+  it.effect("keeps an unread user steer on the provider picked before the turn ended", () => {
+    const t = Thread.ref("pick-before-requeue");
+    return story(
+      Story.runningTurn(t, "first"),
+      Story.when(Thread.steer(t, "still waiting", { modelSelection: codexModel })),
+      Story.call(codex.steerTurn, { threadId: t }),
+      Story.succeed(codex.steerTurn),
+      Story.emit(Provider.steerUpdated(t, { status: "pending" })),
+      Story.when(Thread.setModel(t, claudeModel)),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.call(codex.unloadThread, { threadId: t }),
+      Story.succeed(codex.unloadThread),
+      Story.turnStarts(t, /still waiting/, { provider: claude }),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.runs(t, ["completed", "completed"]),
+    );
+  });
+
+  it.effect("hands the waiting user message to the picked provider after Stop and resume", () => {
+    const t = Thread.ref("pick-before-stop");
+    return story(
+      Story.runningTurn(t, "read the draft"),
+      Story.emit(Provider.assistantMessage(t, "found a typo")),
+      Story.when(
+        Thread.queue(t, "fix it", { creationSource: "mobile", modelSelection: codexModel }),
+      ),
+      Story.when(Thread.setModel(t, { ...claudeModel, model: "initial-model" })),
+      Story.when(Thread.setModel(t, claudeModel)),
+      Story.projection(t, ({ thread, runs }) => {
+        assert.deepEqual(thread.modelSelection, claudeModel);
+        assert.deepEqual(
+          runs.map((run) => run.modelSelection),
+          [codexModel, claudeModel],
+        );
+      }),
+      Story.when(Thread.stop(t)),
+      Story.turnInterrupts(t, { provider: codex }),
+      Story.runs(t, ["interrupted", "queued:held"]),
+      Story.when(Thread.resumeQueue(t)),
+      Story.call(codex.unloadThread, { threadId: t }),
+      Story.succeed(codex.unloadThread),
+      Story.turnStarts(t, /found a typo[\s\S]*fix it/, { provider: claude }),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.runs(t, ["interrupted", "completed"]),
+      Story.projection(t, (p) => assert.lengthOf(p.contextHandoffs, 1)),
+    );
+  });
+
+  it.effect("starts a model change with the new prompt and keeps the queue on that model", () => {
+    const t = Thread.ref("pick-and-send");
+    const pick = { ...codexModel, model: "next-model" };
+    return story(
+      Story.runningTurn(t, "first"),
+      Story.when(Thread.queue(t, "later", { modelSelection: codexModel })),
+      Story.when(Thread.setModel(t, pick)),
+      Story.call(codex.applyModelSelection, { threadId: t }),
+      Story.succeed(codex.applyModelSelection),
+      Story.when(
+        Thread.send(t, "change course", { modelSelection: pick, deliveryIntent: "steer" }),
+      ),
+      Story.turnInterrupts(t),
+      Story.turnStarts(t, /change course/, { model: pick.model }),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.turnStarts(t, "later", { model: pick.model }),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.runs(t, ["completed", "completed"]),
+    );
+  });
+
+  it.effect.each(["send", "promote"])(
+    "stops a provider without restart support to switch with the prompt on %s",
+    (action) => {
+      const t = Thread.ref("switch-and-send");
+      const source = Story.make({
+        name: "switch-and-send",
+        defaultModel: codexModel,
+        providers: {
+          codex: {
+            driver: "codex",
+            capabilities: { turns: { supportsSteeringByInterruptRestart: false } },
+          },
+          claude: { driver: "claudeAgent" },
+        },
+      });
+      return source(
+        Story.runningTurn(t, "first"),
+        Story.when(Thread.queue(t, "later", { modelSelection: codexModel })),
+        ...(action === "send"
+          ? [
+              Story.when(
+                Thread.send(t, "take over", {
+                  creationSource: "mobile",
+                  modelSelection: claudeModel,
+                  deliveryIntent: "auto",
+                }),
+              ),
+            ]
+          : [
+              Story.when(Thread.queue(t, "take over", { modelSelection: codexModel })),
+              Story.when(Thread.setModel(t, claudeModel)),
+              Story.runs(t, ["running", "queued", "queued"]),
+              Story.when(Thread.promoteQueued(t, 1)),
+            ]),
+        Story.turnInterrupts(t),
+        Story.call(source.providers.codex.unloadThread, { threadId: t }),
+        Story.succeed(source.providers.codex.unloadThread),
+        Story.turnStarts(t, /take over/, { provider: source.providers.claude }),
+        Story.emit(Provider.turnCompleted(t)),
+        Story.turnStarts(t, "later", { provider: source.providers.claude }),
+        Story.emit(Provider.turnCompleted(t)),
+        Story.projection(t, (p) => {
+          assert.deepEqual(p.thread.modelSelection, claudeModel);
+          assert.lengthOf(p.contextHandoffs, 1);
+        }),
+      );
+    },
+  );
+
   it.effect("keeps the scheduled question through a refused reply until acceptance", () => {
     const t = Thread.ref("scheduled-question");
     return story(

@@ -1,6 +1,6 @@
 import { mSource } from "gt-i18n";
 import { describe, expect, it } from "vite-plus/test";
-import { RunId, type OrchestrationV2ThreadProjection } from "@deva/contracts";
+import { ProviderInstanceId, RunId, type OrchestrationV2ThreadProjection } from "@deva/contracts";
 
 import {
   canForkProjectedAssistantItem,
@@ -117,6 +117,15 @@ describe("thread workflows", () => {
     } as unknown as OrchestrationV2ThreadProjection;
 
     expect(threadSupportsProviderHandoff(projection)).toBe(true);
+    expect(
+      threadSupportsProviderHandoff({
+        ...projection,
+        thread: {
+          ...projection.thread,
+          modelSelection: { instanceId: ProviderInstanceId.make("other"), model: "next" },
+        },
+      }),
+    ).toBe(true);
     expect(
       threadSupportsProviderHandoff({
         ...projection,
