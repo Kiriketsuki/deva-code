@@ -1,6 +1,7 @@
 import {
   BotExecutionContext,
   BotInvocationId,
+  BotLinkId,
   CheckpointId,
   CheckpointScopeId,
   NodeId,
@@ -114,6 +115,7 @@ const directive = {
 } as const;
 const directiveGrant = {
   ...grant,
+  ownerLink: { linkId: BotLinkId.make("link"), linkRevision: 1, incarnation: "first" },
   commandId: send.commandId,
   messageId: send.messageId,
   context: { ...grant.context, source: "directive" },
@@ -151,6 +153,16 @@ const seed = Effect.gen(function* () {
   });
   yield* sql`INSERT INTO bots VALUES ('home','office',1,1,1,'active','2026-01-01')`;
   yield* sql`INSERT INTO bot_revisions VALUES ('home','office',1,${definition})`;
+  yield* sql`INSERT OR IGNORE INTO projection_projects
+    (project_id, title, workspace_root, scripts_json, created_at, updated_at)
+    VALUES (${projectId}, 'Office', 'app', '[]', '2026-01-01', '2026-01-01')`;
+});
+const link = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql`INSERT INTO bot_owner_links
+    SELECT 'home', 'office', 'link', 'home', ${projectId}, thread_id, 'first', 1, 1,
+      revision, 'policy', '["direct"]', 'active', NULL
+    FROM thread_constitutions WHERE thread_id = ${threadId}`;
 });
 function open(databaseLayer = Sqlite.layerMemory, permits = () => true) {
   return Layer.merge(
@@ -315,6 +327,21 @@ it.effect(
         constitution: { threadRole: "owner" },
         initialMessage: undefined,
       });
+      expect(
+        yield* Effect.isFailure(
+          withAdmission(directiveGrant, engine.botAuthority.guard(threadId, directive, create)),
+        ),
+      ).toBe(true);
+      yield* link;
+      const stale = {
+        ...directiveGrant,
+        ownerLink: { ...directiveGrant.ownerLink, incarnation: "old" },
+      };
+      expect(
+        yield* Effect.isFailure(
+          withAdmission(stale, engine.botAuthority.guard(threadId, directive, create)),
+        ),
+      ).toBe(true);
       for (const invalid of [
         { ...directive, text: "/compact" },
         { ...directive, requiresIdleAfterRunId: RunId.make("prior") },
@@ -337,6 +364,11 @@ it.effect(
       expect(
         yield* engine.botAuthority.withAttempt(threadId, botAttempt, DispatchModeLimit),
       ).toEqual(limit);
+      expect(
+        yield* Effect.flip(engine.botAuthority.genericTools({ threadId, botAttempt })),
+      ).toMatchObject({
+        reason: "source_denied",
+      });
       expect(
         yield* Effect.isFailure(
           engine.botAuthority.checkAttempt(threadId, { ...botAttempt, fence: 6 }),
@@ -468,6 +500,7 @@ it.effect("holds a revoked directive during recovery and starts an unrelated Own
     const engine = yield* OrchestratorV2;
     const sql = yield* SqlClient.SqlClient;
     yield* engine.dispatch({ ...create, constitution: { threadRole: "owner" } });
+    yield* link;
     yield* withAdmission(directiveGrant, engine.dispatch(directive));
     const { thread, runs } = yield* engine.getThreadRecords(threadId, ["runs"]);
     const queued = runs.find((run) => run.status === "queued")!;
@@ -483,6 +516,10 @@ it.effect("holds a revoked directive during recovery and starts an unrelated Own
       _tag: "BotError",
     });
     yield* sql`UPDATE thread_constitutions SET custom_role_id=NULL WHERE thread_id=${threadId}`;
+    yield* sql`UPDATE bot_owner_links SET state='revoked',revision=2`;
+    expect(yield* Effect.flip(authority.restore(threadId, queued, thread))).toMatchObject({
+      _tag: "BotError",
+    });
     yield* sql`UPDATE bots SET epoch=2`;
     yield* sql`UPDATE orchestration_v2_projection_runs SET status='completed',payload_json=json_set(payload_json,'$.status','completed') WHERE run_id<>${queued.id}`;
     yield* engine.resumeQueuedRuns;

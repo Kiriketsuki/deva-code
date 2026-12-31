@@ -15,8 +15,11 @@ import {
   ProjectId,
   RunId,
   BotId,
+  BotLinkId,
+  BotLinkOwnerInput,
   CommandId,
   EnvironmentId,
+  ThreadId,
   WS_METHODS,
   type BotReason,
 } from "@deva/contracts";
@@ -43,6 +46,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as BotLearning from "./BotLearning.ts";
 import * as BotMemoryControls from "./BotMemoryControls.ts";
 import * as BotMemory from "./BotMemory.ts";
+import * as BotOwnerLinks from "./BotOwnerLinks.ts";
 import * as BotService from "./BotService.ts";
 import * as BotStore from "./BotStore.ts";
 
@@ -100,6 +104,9 @@ const seed = Effect.fn("seed")(function* (name = "manager") {
 function fixture(directory?: string, enabled = false) {
   const facts = {
     manager: true,
+    targetAllowed: true,
+    hiddenOwner: "",
+    expiry: undefined as DateTime.Utc | undefined,
     hidden: "",
     denied: "",
     policyDigest: "one",
@@ -131,13 +138,18 @@ function fixture(directory?: string, enabled = false) {
     }),
   ).pipe(Layer.provide(NodeServices.layer));
   const layer = BotService.layer({
-    resolve: (_principal, method, _input, target) =>
+    resolve: (_principal, method, _input, target, owner) =>
       Effect.succeed({
         ref: target ?? null,
         methods: [method],
         visible: target?.botId !== facts.hidden,
         manager: facts.manager && facts.denied !== target?.botId,
         operator: true,
+        targetAllowed: facts.targetAllowed && facts.hiddenOwner !== owner?.ownerThreadId,
+        ownerGrant: {
+          policyDigest: facts.policyDigest,
+          ...(facts.expiry ? { expiresAt: facts.expiry } : {}),
+        },
         audienceAllowed: true,
         resourcesAllowed: true,
         requiredScopes: [],
@@ -1258,3 +1270,341 @@ it.effect("bounds scoped provider data by bytes and hits after filtering hidden 
     expect(yield* Effect.isFailure(large.memoryUsed())).toBe(true);
   }).pipe(Effect.provide(open()));
 });
+
+const ownerSetup = Effect.gen(function* () {
+  const service = yield* BotService.BotService;
+  const sql = yield* SqlClient.SqlClient;
+  const session = yield* seed();
+  const botId = BotId.make(String((yield* service.create(session, create)).operationId));
+  yield* activate(session, botId);
+  for (const project of ["one", "two", "three"]) {
+    yield* sql`INSERT INTO projection_projects
+      (project_id, title, workspace_root, scripts_json, created_at, updated_at)
+      VALUES (${project}, 'Office', ${project}, '[]', '2026-01-01', '2026-01-01')`;
+    for (const [role, parent, settlePolicy] of [
+      ["owner", "root", "immune"],
+      ["orch", "owner", "explicit"],
+      ["worker", "orch", "auto"],
+    ] as const) {
+      const id = role + project;
+      const payload = JSON.stringify({
+        id,
+        projectId: project,
+        hierarchyRole: role,
+        hierarchyParentThreadId: parent + project,
+        hierarchyParentTrusted: true,
+        settlePolicy,
+        groupId: "shared",
+        lineage: { relationshipToParent: "subagent", parentThreadId: parent + project },
+      });
+      yield* sql`INSERT INTO orchestration_v2_projection_threads
+        (thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
+          created_at, updated_at, payload_json)
+        VALUES (${id}, ${project}, 'Owner', 'replay', 'approval-required', 'plan',
+          '2026-01-01', '2026-01-01', ${payload})`;
+      yield* sql`INSERT INTO thread_constitutions
+        (thread_id, thread_role, revision, updated_at, owner_scope_json, stakeholders_json, thread_doc)
+        VALUES (${id}, ${role}, 4, '2026-01-01', '{"target":"shared"}',
+          ${JSON.stringify(role === "orch" ? ["owner" + project] : [])}, 'private')`;
+    }
+  }
+  const input: BotLinkOwnerInput = {
+    botId,
+    commandId: command("link"),
+    expectedRevision: 2,
+    environmentId: home,
+    projectId: ProjectId.make("one"),
+    ownerThreadId: ThreadId.make("ownerone"),
+    constitutionRevision: 4,
+    rights: ["status", "direct"],
+  };
+  return { service, sql, session, botId, input };
+});
+
+it.effect(
+  "links two projects without changing either thread tree or exposing private content",
+  () => {
+    const { layer, facts } = fixture();
+    return Effect.gen(function* () {
+      const { service, sql, session, botId, input } = yield* ownerSetup;
+      const tree = sql`SELECT t.*, c.* FROM orchestration_v2_projection_threads t
+      JOIN thread_constitutions c ON c.thread_id = t.thread_id ORDER BY t.thread_id`;
+      const before = yield* tree;
+      const first = yield* service.linkOwner(session, input);
+      expect(yield* service.linkOwner(session, input)).toEqual(first);
+      expect(
+        (yield* Effect.flip(service.linkOwner(session, { ...input, rights: ["status"] }))).reason,
+      ).toBe("command_conflict");
+      const second = { ...input, commandId: command("second"), expectedRevision: 3 };
+      expect((yield* Effect.flip(service.linkOwner(session, second))).reason).toBe(
+        "revision_conflict",
+      );
+      yield* service.linkOwner(session, {
+        ...second,
+        projectId: ProjectId.make("two"),
+        ownerThreadId: ThreadId.make("ownertwo"),
+        rights: ["status"],
+      });
+      expect(yield* tree).toEqual(before);
+      const page = yield* service.listOwners(session, { botId });
+      expect(page.sequence).toBe(4);
+      expect(page.items.map((owner) => owner.ownerThreadId).sort()).toEqual([
+        "ownerone",
+        "ownertwo",
+      ]);
+      const owner = page.items.find((item) => item.projectId === "two")!;
+      expect(owner).toEqual({
+        botId,
+        environmentId: home,
+        projectId: "two",
+        ownerThreadId: "ownertwo",
+        linkId: expect.any(String),
+        incarnation: expect.any(String),
+        revision: 1,
+        epoch: 0,
+        policyDigest: "one",
+        constitutionRevision: 4,
+        rights: ["status"],
+        state: "active",
+      });
+      const direct = {
+        botId,
+        linkId: owner.linkId,
+        linkRevision: 1,
+        commandId: command("brief"),
+        brief: "Status",
+      };
+      expect(yield* Effect.isFailure(service.resolveOwner(session, direct))).toBe(true);
+      facts.hiddenOwner = "ownertwo";
+      expect(
+        (yield* service.listOwners(session, { botId })).items.map((item) => item.ownerThreadId),
+      ).toEqual(["ownerone"]);
+      facts.targetAllowed = false;
+      expect((yield* service.listOwners(session, { botId })).items).toEqual([]);
+      expect(yield* Effect.isFailure(service.linkOwner(session, input))).toBe(true);
+    }).pipe(Effect.provide(layer.pipe(Layer.provideMerge(Sqlite.layerMemory))));
+  },
+);
+
+it.effect(
+  "requires an interactive manager, exact live Owner and granted project and rights",
+  () => {
+    const { layer, facts } = fixture();
+    return Effect.gen(function* () {
+      const { service, session, input, sql } = yield* ownerSetup;
+      const denied = (change: Partial<BotLinkOwnerInput> = {}) =>
+        Effect.isFailure(service.linkOwner(session, { ...input, ...change }));
+      facts.manager = false;
+      expect(yield* denied()).toBe(true);
+      facts.manager = true;
+      for (const caller of [
+        { ...session, issuance: "headless" as const },
+        { ...session, scopes: ["orchestration:operate"] as const },
+        { ...session, scopes: ["settings:write"] as const },
+      ])
+        expect(yield* Effect.isFailure(service.linkOwner(caller, input))).toBe(true);
+      const { ownerThreadId, ...withoutId } = input;
+      expect(
+        yield* Effect.isFailure(
+          service.linkOwner(session, {
+            ...withoutId,
+            title: "Owner",
+          } as unknown as BotLinkOwnerInput),
+        ),
+      ).toBe(true);
+      expect(yield* denied({ environmentId: EnvironmentId.make("other") })).toBe(true);
+      expect(yield* denied({ projectId: ProjectId.make("two") })).toBe(true);
+      expect(
+        yield* denied({
+          projectId: ProjectId.make("three"),
+          ownerThreadId: ThreadId.make("ownerthree"),
+        }),
+      ).toBe(true);
+      expect(yield* denied({ constitutionRevision: 3 })).toBe(true);
+      expect(yield* denied({ rights: ["cancelOwn"] })).toBe(true);
+      for (const right of [
+        "editConstitution",
+        "broadcast",
+        "merge",
+        "mergeOverride",
+        "readTranscript",
+      ]) {
+        expect(yield* denied({ rights: [right] as unknown as BotLinkOwnerInput["rights"] })).toBe(
+          true,
+        );
+      }
+      yield* sql`UPDATE thread_constitutions SET thread_role='worker' WHERE thread_id=${ownerThreadId}`;
+      expect(yield* denied()).toBe(true);
+      yield* sql`UPDATE thread_constitutions SET thread_role='owner',custom_role_id='missing' WHERE thread_id=${ownerThreadId}`;
+      expect(yield* denied()).toBe(true);
+      yield* sql`UPDATE thread_constitutions SET custom_role_id=NULL WHERE thread_id=${ownerThreadId}`;
+      yield* sql`UPDATE orchestration_v2_projection_threads SET archived_at='2026-01-01'`;
+      expect(yield* denied()).toBe(true);
+      yield* sql`UPDATE orchestration_v2_projection_threads SET archived_at=NULL,
+      payload_json=json_set(payload_json,'$.handoff.state','departed')`;
+      expect(yield* denied()).toBe(true);
+      expect(yield* sql`SELECT * FROM bot_owner_links`).toEqual([]);
+    }).pipe(Effect.provide(layer.pipe(Layer.provideMerge(Sqlite.layerMemory))));
+  },
+);
+
+it.effect("revokes one incarnation permanently and checks the active grant again on use", () => {
+  const { layer, facts } = fixture();
+  return Effect.gen(function* () {
+    const { service, session, input, botId, sql } = yield* ownerSetup;
+    const receipt = yield* service.linkOwner(session, input);
+    const first = (yield* service.listOwners(session, { botId })).items[0]!;
+    expect(first.linkId).toBe(receipt.operationId);
+    const handle = { botId, linkId: first.linkId, linkRevision: first.revision };
+    const direct = { ...handle, brief: "Report", commandId: command("request") };
+    expect(yield* service.resolveOwner(session, direct)).toEqual(first);
+    const remove = { ...handle, expectedRevision: 3, commandId: command("unlink") };
+    facts.manager = false;
+    expect(yield* Effect.isFailure(service.unlinkOwner(session, remove))).toBe(true);
+    facts.manager = true;
+    facts.hiddenOwner = first.ownerThreadId;
+    expect(yield* Effect.isFailure(service.unlinkOwner(session, remove))).toBe(true);
+    facts.hiddenOwner = "";
+    expect(
+      yield* Effect.isFailure(service.unlinkOwner(session, { ...remove, linkRevision: 2 })),
+    ).toBe(true);
+    expect(
+      yield* Effect.isFailure(service.unlinkOwner(session, { ...remove, expectedRevision: 2 })),
+    ).toBe(true);
+    const unlinked = yield* service.unlinkOwner(session, remove);
+    expect(yield* Effect.isFailure(service.resolveOwner(session, direct))).toBe(true);
+    const next = yield* service.linkOwner(session, {
+      ...input,
+      expectedRevision: 4,
+      commandId: command("again"),
+    });
+    expect(yield* service.unlinkOwner(session, remove)).toEqual(unlinked);
+    expect(yield* service.linkOwner(session, input)).toEqual(receipt);
+    expect(yield* Effect.isFailure(service.resolveOwner(session, direct))).toBe(true);
+    const current = { ...direct, linkId: BotLinkId.make(String(next.operationId)) };
+    expect((yield* service.resolveOwner(session, current)).incarnation).not.toBe(first.incarnation);
+    expect(
+      yield* Effect.isFailure(
+        sql`UPDATE bot_owner_links SET state='active' WHERE link_id=${first.linkId}`,
+      ),
+    ).toBe(true);
+    facts.policyDigest = "changed";
+    expect(yield* Effect.isFailure(service.resolveOwner(session, current))).toBe(true);
+    facts.policyDigest = "one";
+    yield* sql`UPDATE thread_constitutions SET revision=5`;
+    expect(yield* Effect.isFailure(service.resolveOwner(session, current))).toBe(true);
+    expect((yield* service.listOwners(session, { botId })).items).toEqual([]);
+    yield* service.linkOwner(session, {
+      ...input,
+      expectedRevision: 5,
+      constitutionRevision: 5,
+      commandId: command("refresh"),
+    });
+    expect(yield* Effect.isFailure(service.resolveOwner(session, current))).toBe(true);
+  }).pipe(Effect.provide(layer.pipe(Layer.provideMerge(Sqlite.layerMemory))));
+});
+
+it.effect("replaces a hidden Owner link when only the policy digest changes", () => {
+  const { layer, facts } = fixture();
+  return Effect.gen(function* () {
+    const { service, session, input, botId, sql } = yield* ownerSetup;
+    yield* service.linkOwner(session, input);
+    const first = (yield* service.listOwners(session, { botId })).items[0]!;
+    const direct = {
+      botId,
+      linkId: first.linkId,
+      linkRevision: first.revision,
+      commandId: command("request"),
+      brief: "Report",
+    };
+    facts.policyDigest = "changed";
+    expect((yield* service.listOwners(session, { botId })).items).toEqual([]);
+    const replacement = yield* service.linkOwner(session, {
+      ...input,
+      expectedRevision: 3,
+      commandId: command("replace"),
+    });
+    const current = yield* service.resolveOwner(session, {
+      ...direct,
+      linkId: BotLinkId.make(String(replacement.operationId)),
+    });
+    expect(current.policyDigest).toBe("changed");
+    expect(current.linkId).not.toBe(first.linkId);
+    expect(current.incarnation).not.toBe(first.incarnation);
+    expect((yield* service.listOwners(session, { botId })).items).toEqual([current]);
+    expect(
+      yield* sql`SELECT state, revision FROM bot_owner_links WHERE link_id = ${first.linkId}`,
+    ).toEqual([{ state: "revoked", revision: 2 }]);
+    facts.policyDigest = first.policyDigest;
+    expect(yield* Effect.isFailure(service.resolveOwner(session, direct))).toBe(true);
+  }).pipe(Effect.provide(layer.pipe(Layer.provideMerge(Sqlite.layerMemory))));
+});
+
+it.effect("checks cancellation and result grants separately against the Bot epoch", () => {
+  const { layer } = fixture();
+  return Effect.gen(function* () {
+    const { service, session, input, botId } = yield* ownerSetup;
+    const links = yield* BotOwnerLinks.make();
+    const store = yield* BotStore.BotStore;
+    yield* service.update(session, {
+      botId,
+      commandId: command("rights"),
+      expectedRevision: 2,
+      patch: { role: { kind: "bot", rights: ["direct", "status", "cancelOwn", "readResult"] } },
+    });
+    expect(
+      yield* Effect.isFailure(
+        service.linkOwner(session, { ...input, expectedRevision: 3, rights: ["cancelOwn"] }),
+      ),
+    ).toBe(true);
+    yield* activate(session, botId, 3);
+    const receipt = yield* service.linkOwner(session, {
+      ...input,
+      expectedRevision: 4,
+      rights: ["cancelOwn"],
+    });
+    const handle = { botId, linkId: BotLinkId.make(String(receipt.operationId)), linkRevision: 1 };
+    const profile = yield* store.get(botId);
+    expect((yield* links.requireRight(profile, handle, "cancelOwn")).rights).toEqual(["cancelOwn"]);
+    expect(yield* Effect.isFailure(links.requireRight(profile, handle, "readResult"))).toBe(true);
+    yield* service.setState(session, {
+      botId,
+      commandId: command("pause"),
+      state: "paused",
+      expectedRevision: 5,
+    });
+    expect(
+      yield* Effect.isFailure(links.requireRight(yield* store.get(botId), handle, "cancelOwn")),
+    ).toBe(true);
+  }).pipe(Effect.provide(layer.pipe(Layer.provideMerge(Sqlite.layerMemory))));
+});
+
+it.effect(
+  "keeps direct independent of status and replaces an expired link with a new handle",
+  () => {
+    const { layer, facts } = fixture();
+    return Effect.gen(function* () {
+      const { service, session, input, botId } = yield* ownerSetup;
+      facts.expiry = DateTime.add(yield* DateTime.now, { minutes: 1 });
+      const result = yield* service.linkOwner(session, { ...input, rights: ["direct"] });
+      const direct = {
+        botId,
+        linkId: BotLinkId.make(String(result.operationId)),
+        linkRevision: 1,
+        commandId: command("request"),
+        brief: "Report",
+      };
+      expect((yield* service.listOwners(session, { botId })).items).toEqual([]);
+      expect((yield* service.resolveOwner(session, direct)).expiresAt).toEqual(facts.expiry);
+      yield* TestClock.adjust("1 minute");
+      facts.expiry = undefined;
+      expect(yield* Effect.isFailure(service.resolveOwner(session, direct))).toBe(true);
+      const renewed = yield* service.linkOwner(session, {
+        ...input,
+        expectedRevision: 3,
+        commandId: command("renew"),
+      });
+      expect(renewed.operationId).not.toBe(result.operationId);
+    }).pipe(Effect.provide(layer.pipe(Layer.provideMerge(Sqlite.layerMemory))));
+  },
+);

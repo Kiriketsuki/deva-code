@@ -8,10 +8,13 @@ import {
   WS_METHODS,
   type BotCreateInput,
   type BotDefinition,
+  type BotDirectOwnerInput,
   type BotDirectory,
   type BotError,
   type BotGetInput,
   type BotListInput,
+  type BotLinkOwnerInput,
+  type BotOwners,
   type BotPageInput,
   type BotPauseAllInput,
   type BotPreview,
@@ -24,6 +27,7 @@ import {
   type BotRpcMethod,
   type BotSetStateInput,
   type BotSummary,
+  type BotUnlinkOwnerInput,
   type BotUpdateInput,
 } from "@deva/contracts";
 import { stableStringify } from "@deva/shared/relaySigning";
@@ -35,6 +39,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import type { AuthenticatedSession } from "../auth/EnvironmentAuth.ts";
 import { BotMemory } from "./BotMemory.ts";
+import * as BotOwnerLinks from "./BotOwnerLinks.ts";
 import * as BotPolicy from "./BotPolicy.ts";
 import * as BotStore from "./BotStore.ts";
 
@@ -117,12 +122,13 @@ const offsetFor = Effect.fn("BotService.offsetFor")(function* (
 const make = Effect.fn("BotService.make")(function* (checks: HomeChecks) {
   const store = yield* BotStore.BotStore;
   const memoryStore = yield* BotMemory;
+  const owners = yield* BotOwnerLinks.make();
   const sql = yield* SqlClient.SqlClient;
   const homeEnvironmentId = store.home;
   const ref = (botId: BotId) => ({ homeEnvironmentId, botId });
 
   const resolve: Resolve = Effect.fn("BotService.resolve")(function* (
-    ...[principalId, method, input, target]: Parameters<Resolve>
+    ...[principalId, method, input, target, owner]: Parameters<Resolve>
   ) {
     let requested = target ?? ("botId" in input ? ref(input.botId) : undefined);
     if (method === WS_METHODS.botsReceipt && "method" in input) {
@@ -130,11 +136,26 @@ const make = Effect.fn("BotService.make")(function* (checks: HomeChecks) {
       if (!row) return undefined;
       if (row.botId) requested = ref(row.botId);
     }
-    const grant = yield* checks.resolve(principalId, method, input, requested);
+    const selected =
+      "linkId" in input
+        ? (yield* owners.read(homeEnvironmentId, input.botId, input.linkId))[0]
+        : owner;
+    if ("linkId" in input && !selected) return undefined;
+    const grant = yield* checks.resolve(principalId, method, input, requested, selected);
     if (
       !grant ||
       (grant.ref && grant.ref.homeEnvironmentId !== homeEnvironmentId) ||
       (requested && grant.ref?.botId !== requested.botId)
+    )
+      return undefined;
+    // Managers can still revoke a stale grant after policy changes.
+    if (
+      selected &&
+      method !== WS_METHODS.botsUnlinkOwner &&
+      (!grant.ownerGrant ||
+        grant.ownerGrant.policyDigest !== selected.policyDigest ||
+        (grant.ownerGrant.expiresAt &&
+          !DateTime.isGreaterThan(grant.ownerGrant.expiresAt, yield* DateTime.now)))
     )
       return undefined;
     return method === WS_METHODS.botsReceipt ? { ...grant, receiptOwner: principalId } : grant;
@@ -186,14 +207,19 @@ const make = Effect.fn("BotService.make")(function* (checks: HomeChecks) {
   });
 
   type Key = BotReceiptInput & { principalId: BotPrincipalId };
-  type Applied = { botId: BotId | null; priorRevision?: number; resultingRevision?: number };
+  type Applied = {
+    botId: BotId | null;
+    operationId?: BotOperationId;
+    priorRevision?: number;
+    resultingRevision?: number;
+  };
   const commit = Effect.fn("BotService.commit")(function* (
     session: Session,
     method: BotRpcMethod,
     input: BotPauseAllInput,
-    apply: (key: Key) => Effect.Effect<Applied, BotError>,
+    apply: (key: Key, grant: BotPolicy.BotAccess) => Effect.Effect<Applied, BotError>,
   ) {
-    return yield* policy.commit(session, { method, input }, ({ principalId }) =>
+    return yield* policy.commit(session, { method, input }, ({ principalId }, grant) =>
       Effect.gen(function* () {
         const key = { principalId, method, commandId: input.commandId };
         const inputDigest = digest(input);
@@ -204,12 +230,12 @@ const make = Effect.fn("BotService.make")(function* (checks: HomeChecks) {
             yield* policy.authorize(session, { method, input, target: ref(prior.botId) });
           return prior.result;
         }
-        const { botId, ...revisions } = yield* apply(key);
+        const { botId, operationId, ...revisions } = yield* apply(key, grant);
         const result: BotReceipt = {
           commandId: input.commandId,
           outcome: "applied",
           ...revisions,
-          ...(botId ? { operationId: BotOperationId.make(botId) } : {}),
+          ...(botId ? { operationId: operationId ?? BotOperationId.make(botId) } : {}),
         };
         yield* store.record(botId, { homeEnvironmentId, principalId, method, inputDigest, result });
         return result;
@@ -348,6 +374,102 @@ const make = Effect.fn("BotService.make")(function* (checks: HomeChecks) {
     );
   });
 
+  // A staged expansion of projects or rights cannot authorize links before activation.
+  const ownerProfile = Effect.fn("BotService.ownerProfile")(function* (
+    row: Effect.Success<ReturnType<typeof current>>,
+  ) {
+    return row.activeRevision && row.activeRevision !== row.revision
+      ? yield* store.get(row.botId, row.activeRevision)
+      : row;
+  });
+
+  const editOwner = Effect.fn("BotService.editOwner")(function* (
+    session: Session,
+    method: typeof WS_METHODS.botsUnlinkOwner | typeof WS_METHODS.botsLinkOwner,
+    input: BotLinkOwnerInput | BotUnlinkOwnerInput,
+  ) {
+    return yield* commit(session, method, input, (key, grant) =>
+      Effect.gen(function* () {
+        const row = yield* current(input);
+        let operationId: BotOperationId;
+        if ("linkId" in input) {
+          yield* owners.revoke(homeEnvironmentId, input);
+          operationId = BotOperationId.make(input.linkId);
+        } else {
+          if (!grant.ownerGrant) return yield* failure("source_denied");
+          const link = yield* owners.add(yield* ownerProfile(row), input, grant.ownerGrant);
+          operationId = BotOperationId.make(link.linkId);
+        }
+        const next = { ...row.definition, revision: row.revision + 1 };
+        yield* store.save(key, next, row.activeRevision, row.epoch);
+        return {
+          botId: input.botId,
+          operationId,
+          priorRevision: row.revision,
+          resultingRevision: next.revision,
+        };
+      }),
+    );
+  });
+
+  const linkOwner = Effect.fn("BotService.linkOwner")(function* (
+    session: Session,
+    input: BotLinkOwnerInput,
+  ) {
+    return yield* editOwner(session, WS_METHODS.botsLinkOwner, input);
+  });
+  const unlinkOwner = Effect.fn("BotService.unlinkOwner")(function* (
+    session: Session,
+    input: BotUnlinkOwnerInput,
+  ) {
+    return yield* editOwner(session, WS_METHODS.botsUnlinkOwner, input);
+  });
+
+  const listOwners = Effect.fn("BotService.listOwners")(
+    function* (session: Session, input: BotPageInput) {
+      const method = WS_METHODS.botsListOwners;
+      const actor = yield* policy.authorize(session, { method, input });
+      const row = yield* ownerProfile(yield* store.get(input.botId));
+      const visible = yield* Effect.filter(
+        yield* owners.read(homeEnvironmentId, input.botId),
+        (owner) =>
+          Effect.gen(function* () {
+            return (
+              (yield* Effect.isSuccess(policy.authorize(session, { method, input, owner }))) &&
+              (yield* owners.current(row, owner, "status"))
+            );
+          }),
+      );
+      const stamp = digest([
+        actor.principalId,
+        homeEnvironmentId,
+        input.botId,
+        row.revision,
+        visible.map((link) => link.linkId),
+      ]);
+      const offset = yield* offsetFor(input.cursor, stamp);
+      return {
+        sequence: row.revision,
+        items: visible.slice(offset, offset + 25),
+        ...(visible.length > offset + 25 ? { nextCursor: stamp + "." + String(offset + 25) } : {}),
+      } satisfies BotOwners;
+    },
+    sql.withTransaction,
+    Effect.mapError(bounded),
+  );
+
+  const resolveOwner = Effect.fn("BotService.resolveOwner")(
+    function* (session: Session, input: BotDirectOwnerInput) {
+      const method = WS_METHODS.botsDirectOwner;
+      yield* policy.authorize(session, { method, input });
+      const head = yield* store.get(input.botId);
+      if (!head.activeRevision) return yield* failure("source_denied");
+      return yield* owners.requireRight(yield* ownerProfile(head), input, "direct");
+    },
+    sql.withTransaction,
+    Effect.mapError(bounded),
+  );
+
   const receipt = Effect.fn("BotService.receipt")(
     function* (session: Session, input: BotReceiptInput) {
       const { principalId } = yield* policy.authorize(session, {
@@ -434,6 +556,10 @@ const make = Effect.fn("BotService.make")(function* (checks: HomeChecks) {
   );
 
   return {
+    linkOwner,
+    unlinkOwner,
+    listOwners,
+    resolveOwner,
     get,
     audit,
     list,
