@@ -355,7 +355,12 @@ export function createCoordinatorQueuesGlobalAtoms<ESnap, EConn>(input: {
 
 export function openThreadQuestions(items: readonly CoordinatorNeedsYouItem[], threadId: ThreadId) {
   return items
-    .filter((item) => item.threadId === threadId && item.status === "open")
+    .filter(
+      (item) =>
+        item.threadId === threadId &&
+        item.status === "open" &&
+        !item.id.startsWith("bot-decision:"),
+    )
     .map((item) => ({
       ...item,
       revision: item.revision ?? 1,

@@ -674,7 +674,12 @@ it("normalizes legacy questions and keeps only compatible selections across revi
     resolvedAt: null,
   } as const;
   const open = openThreadQuestions(
-    [item, { ...item, status: "resolved" }, { ...item, threadId: ThreadId.make("other") }],
+    [
+      item,
+      { ...item, id: CoordinatorNeedsYouId.make("bot-decision:sample") },
+      { ...item, status: "resolved" },
+      { ...item, threadId: ThreadId.make("other") },
+    ],
     THREAD_A,
   );
   expect(open).toHaveLength(1);

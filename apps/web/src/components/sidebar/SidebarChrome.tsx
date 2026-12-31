@@ -48,6 +48,7 @@ import { IssueGlyph } from "../issue/issuePresentation";
 import { isSidebarUtilityPage, useNavigateToMainApp } from "./mainAppLocation";
 import { SidebarCoordinatorQueueItems } from "./SidebarCoordinatorQueueItems";
 import { SidebarThreadUndoNotice } from "./SidebarThreadUndoNotice";
+import { BotSidebar } from "../bots/BotEntry";
 import { SidebarUtilityItem } from "./SidebarUtilityItem";
 import { SidebarHostPressureWarning } from "./SidebarHostPressureWarning";
 import { SidebarPresencePill } from "./SidebarPresencePill";
@@ -327,6 +328,7 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
               onClick={handleUsageClick}
             />
           ) : null}
+          <BotSidebar close={closeMobileSidebar} />
           <SidebarCoordinatorQueueItems
             openNeedsYou={globalQueueCounts.openNeedsYou}
             openWaits={globalQueueCounts.openWaits}

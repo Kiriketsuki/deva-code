@@ -1,3 +1,4 @@
+import { useBotActions } from "../bots/botState";
 import { MoneyManager } from "./MoneyManager";
 import { thrownErrorMessage } from "@deva/client-runtime/errors";
 
@@ -898,6 +899,7 @@ function AutoSettleDaysInput({
 }
 
 export function GeneralSettingsPanel() {
+  const bots = useBotActions();
   const gt = useGT();
   const m = useMessages();
   const setting = useSearchableSetting();
@@ -933,6 +935,28 @@ export function GeneralSettingsPanel() {
       </SettingsSection>
 
       <AwayAlertSettings />
+      {bots.home && (
+        <SettingsSection id="bots" title={gt`Bots`}>
+          <div className="flex flex-wrap gap-2">
+            <Button
+              variant="outline"
+              onClick={() => bots.open({ kind: "directory" })}
+            >{gt`Manage Bots`}</Button>
+            {bots.create && (
+              <Button
+                variant="outline"
+                onClick={() => bots.open({ kind: "create" })}
+              >{gt`Create Bot`}</Button>
+            )}
+            {bots.pause && (
+              <Button
+                variant="outline"
+                onClick={() => bots.open({ kind: "emergency" })}
+              >{gt`Pause all Bots`}</Button>
+            )}
+          </div>
+        </SettingsSection>
+      )}
 
       <SettingsSection id="sidebar" title={gt`Sidebar`}>
         <SidebarNavigationSettings />

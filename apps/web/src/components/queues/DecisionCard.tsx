@@ -1,3 +1,4 @@
+import { BotRequest } from "../bots/BotEntry";
 import { CardLinks } from "./CardLinks";
 import { scopeThreadRef } from "@deva/client-runtime/environment";
 import { hasConstitutionProposal } from "@deva/client-runtime/state/constitution-proposal";
@@ -32,6 +33,8 @@ type DecisionCardProps = {
 
 export function DecisionCard(props: DecisionCardProps) {
   const { environmentId, item, showThreadLink = false, onOpenThread, onNavigateAway } = props;
+  if (item.id.startsWith("bot-decision:"))
+    return <BotRequest id={item.id} environmentId={environmentId} close={onNavigateAway} />;
   if (hasConstitutionProposal(item)) {
     return <ConstitutionProposalEntry {...{ environmentId, item, onNavigateAway }} />;
   }
