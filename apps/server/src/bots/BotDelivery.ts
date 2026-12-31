@@ -42,7 +42,11 @@ export const make = Effect.fn("BotDelivery.make")(function* (
     const key = digest([id, row.destination, part]);
     if (row.status !== "ready") return { key, status: row.status };
     const action = yield* authorize(id);
-    if (action.destination !== row.destination || !action.renderedParts[part])
+    if (
+      action.actionId.startsWith("directive:") ||
+      action.destination !== row.destination ||
+      !action.renderedParts[part]
+    )
       return yield* failure("approval_stale");
     const changed = yield* sql`UPDATE bot_deliveries SET status='sending' WHERE decision_id=${id}
       AND part=${part} AND status='ready' RETURNING part`;

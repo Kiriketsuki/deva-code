@@ -82,7 +82,9 @@ const make = (resolve: Resolve) => {
     const { computer } = definition.resources;
     const { route } = definition;
     if (
-      (c.source !== "web" && c.source !== "mobile") ||
+      (c.source !== "web" &&
+        c.source !== "mobile" &&
+        !(c.source === "directive" && grant.ownerLink)) ||
       c.target.environmentId !== c.ref.homeEnvironmentId ||
       digest(c.ref) !== digest(definition.ref) ||
       definition.revision !== c.revision ||

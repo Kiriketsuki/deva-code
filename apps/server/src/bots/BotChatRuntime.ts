@@ -10,6 +10,7 @@ import {
   type BotResetConversationInput,
   type BotRetryInput,
   type BotSetStateInput,
+  type BotUnlinkOwnerInput,
   type RunId,
 } from "@deva/contracts";
 import * as Clock from "effect/Clock";
@@ -33,6 +34,8 @@ import { BotDecisions } from "./BotDecisions.ts";
 import { BotChatRecords } from "./BotChatRecords.ts";
 import { BotLearning } from "./BotLearning.ts";
 import type { Grant } from "./BotRunAuthority.ts";
+import { BotDirectives } from "./BotDirectives.ts";
+import { render } from "./BotDirectiveGuard.ts";
 import { BotService } from "./BotService.ts";
 import { BotStore } from "./BotStore.ts";
 import { bounded, digest, failure } from "./botMemoryViews.ts";
@@ -70,6 +73,7 @@ const make = Effect.fn("BotChatRuntime.make")(function* () {
   const threads = yield* ThreadManagementService;
   const records = yield* BotChatRecords;
   const decisions = yield* BotDecisions;
+  const directives = yield* BotDirectives;
   const learning = yield* BotLearning;
   const queue = yield* ChatWakes;
   const home = store.home;
@@ -77,6 +81,42 @@ const make = Effect.fn("BotChatRuntime.make")(function* () {
 
   const submit = Effect.fn("BotChatRuntime.submit")(function* (grant: Grant, text: string) {
     const { context, commandId, threadId, messageId, limit } = grant;
+    if (context.source === "directive") {
+      const senderThreadId = limit.callerThreadId;
+      const sender = senderThreadId
+        ? ({
+            createdBy: "agent",
+            senderThreadId,
+            envelope: { origin: "inter_thread", senderThreadId, relation: "peer" },
+          } as const)
+        : ({
+            createdBy: "system",
+            envelope: {
+              origin: "system_event",
+              eventType: "bot.directive",
+              sourceId: context.invocationId,
+            },
+          } as const);
+      const sent = yield* threads.sendToThread({
+        commandId,
+        threadId,
+        messageId,
+        projectId: context.target.projectId,
+        ...sender,
+        creationSource: "server",
+        mode: "queue",
+        freshContext: true,
+        attachments: [],
+        text: render(text),
+      });
+      if (
+        sent.run.userMessageId !== messageId ||
+        sent.message.id !== messageId ||
+        sent.run.threadId !== threadId
+      )
+        return yield* failure("execution_uncertain");
+      return sent.run.id;
+    }
     if (
       (context.source !== "web" && context.source !== "mobile") ||
       text.trimStart().startsWith("/")
@@ -128,7 +168,7 @@ const make = Effect.fn("BotChatRuntime.make")(function* () {
   const observe = Effect.fn("BotChatRuntime.observe")(
     function* (id: BotInvocationId, expected?: RunId) {
       const row = yield* admission.read(id);
-      if (!row.leaseOwner || row.kind !== "private") return;
+      if (!row.leaseOwner || (row.kind !== "private" && row.kind !== "directive")) return;
       const result = yield* records.inspect(row);
       const now = yield* Clock.currentTimeMillis;
       if (
@@ -174,7 +214,7 @@ const make = Effect.fn("BotChatRuntime.make")(function* () {
         row.closed ||
         row.status === "stopping" ||
         now >= row.expiresAt ||
-        !(yield* Effect.isSuccess(admission.validate(row)));
+        !(yield* Effect.isSuccess(admission.validateExecution(row)));
       if (terminal) {
         if (status === "completed" && !result.verified && !revoked) {
           yield* admission.reconcile(row, { outcome: "uncertain" });
@@ -188,7 +228,9 @@ const make = Effect.fn("BotChatRuntime.make")(function* () {
               ? "failed"
               : "interrupted";
         yield* admission.reconcile(row, { outcome, runId });
-        if (outcome === "succeeded" && !row.retryOf) {
+        if (outcome === "succeeded" && row.kind === "directive") {
+          yield* directives.correlate(yield* admission.read(id));
+        } else if (outcome === "succeeded" && !row.retryOf) {
           const turn = yield* records.turn(runId, 0).pipe(Effect.orElseSucceed(() => undefined));
           if (turn) yield* learning.completed(turn.evidence).pipe(Effect.ignore);
         }
@@ -228,10 +270,13 @@ const make = Effect.fn("BotChatRuntime.make")(function* () {
 
   const process = Effect.fn("BotChatRuntime.process")(function* (id: BotInvocationId) {
     const row = yield* admission.read(id);
-    if (row.kind !== "private") return;
+    if (row.kind !== "private" && row.kind !== "directive") return;
     if (row.leaseOwner) return yield* recover(id);
     if (row.status !== "queued" && row.status !== "held") return;
-    const grant = yield* admission.claim(id, "private-chat");
+    const grant = yield* admission.claim(
+      id,
+      row.kind === "directive" ? "owner-directive" : "private-chat",
+    );
     const result = yield* admission.withClaim(grant.context, submit).pipe(Effect.result);
     yield* recover(id, result._tag === "Success" ? result.success : undefined);
   });
@@ -417,12 +462,33 @@ const make = Effect.fn("BotChatRuntime.make")(function* () {
     return result;
   }, Effect.mapError(bounded));
 
-  const interruptStopping = Effect.fn("BotChatRuntime.interruptStopping")(function* (botId: BotId) {
+  const interruptStopping = Effect.fn("BotChatRuntime.interruptStopping")(function* (
+    botId: BotId,
+    linkId?: BotUnlinkOwnerInput["linkId"],
+  ) {
     const active = yield* sql<{
       id: BotInvocationId;
     }>`SELECT invocation_id AS id FROM bot_invocations
-      WHERE home_id=${home} AND bot_id=${botId} AND lease_owner IS NOT NULL AND status='stopping'`;
+      WHERE home_id=${home} AND bot_id=${botId} AND lease_owner IS NOT NULL AND status='stopping'
+      ${
+        linkId
+          ? sql`AND invocation_id IN (SELECT invocation_id FROM bot_directives WHERE home_id=${home}
+          AND bot_id=${botId} AND link_id=${linkId})`
+          : sql``
+      }`;
     for (const { id } of active) yield* recover(id).pipe(Effect.ignore);
+  }, Effect.mapError(bounded));
+  const unlinkOwner = Effect.fn("BotChatRuntime.unlinkOwner")(function* (
+    session: AuthenticatedSession,
+    input: BotUnlinkOwnerInput,
+  ) {
+    const receipt = yield* service.unlinkOwner(session, input);
+    yield* interruptStopping(input.botId, input.linkId);
+    const [pending] = yield* sql<{
+      count: number;
+    }>`SELECT COUNT(*) AS count FROM bot_directives d JOIN bot_invocations i USING(invocation_id)
+      WHERE d.home_id=${home} AND d.bot_id=${input.botId} AND d.link_id=${input.linkId} AND i.status='stopping'`;
+    return { ...receipt, outstandingStops: pending?.count ?? 0 };
   }, Effect.mapError(bounded));
   const pause = Effect.fn("BotChatRuntime.pause")(function* (
     session: AuthenticatedSession,
@@ -445,6 +511,9 @@ const make = Effect.fn("BotChatRuntime.make")(function* () {
     process,
     recover,
     getInvocation,
+    unlinkOwner,
+    directOwner: directives.directOwner,
+    getDirective: directives.get,
     send,
     retry,
     pause,

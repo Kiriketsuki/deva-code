@@ -194,5 +194,5 @@ export const make = Effect.fn("BotOwnerLinks.make")(function* () {
     if (!rows.length) return yield* Effect.fail(conflict);
   });
 
-  return { read, current, requireRight, add, revoke };
+  return { read, live, current, requireRight, add, revoke };
 });

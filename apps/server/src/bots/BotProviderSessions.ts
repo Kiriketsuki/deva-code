@@ -17,6 +17,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 
 import type { AuthenticatedSession } from "../auth/EnvironmentAuth.ts";
+import { BotDirectives, coordination } from "./BotDirectives.ts";
 import { BotDecisions } from "./BotDecisions.ts";
 import * as Approvals from "./BotRuntimeApprovals.ts";
 import * as BotComputer from "./BotComputer.ts";
@@ -39,6 +40,7 @@ const make = Effect.fn("BotProviderSessions.make")(function* (
 ) {
   const sql = yield* SqlClient.SqlClient;
   const decisions = Option.getOrUndefined(yield* Effect.serviceOption(BotDecisions));
+  const directives = Option.getOrUndefined(yield* Effect.serviceOption(BotDirectives));
   const authority = yield* BotRunAuthority.make();
   const computers = yield* BotComputer.BotComputer;
   const memory = yield* BotMemoryControls.BotMemoryControls;
@@ -73,11 +75,14 @@ const make = Effect.fn("BotProviderSessions.make")(function* (
     });
     const initial = yield* authority.withAttempt(threadId, attempt, resolve(), "launch");
     const { grant, target, stamp } = initial;
-    const view = yield* memory.openView(initial.session, grant.context.invocationId, grant.context);
+    const view =
+      grant.context.source === "directive"
+        ? undefined
+        : yield* memory.openView(initial.session, grant.context.invocationId, grant.context);
     let valid = true;
     const fence = Effect.fn("BotProviderSessions.fence")(function* () {
       if (!valid || (yield* resolve()).stamp !== stamp) return yield* failure("policy_changed");
-      yield* view.validateFence();
+      if (view) yield* view.validateFence();
     });
     const invalidate = Effect.sync(() => {
       valid = false;
@@ -90,7 +95,7 @@ const make = Effect.fn("BotProviderSessions.make")(function* (
     const validate = Effect.fn("BotProviderSessions.validate")(
       function* () {
         if (!valid) return yield* failure("policy_changed");
-        yield* view.validate();
+        if (view) yield* view.validate();
         yield* sql.withTransaction(validateFence());
       },
       Effect.mapError(bounded),
@@ -111,8 +116,15 @@ const make = Effect.fn("BotProviderSessions.make")(function* (
           Effect.mapError(bounded),
           Effect.tapError(() => invalidate),
         );
-    const host = yield* BotProviderHost.make(view, selection.instanceId, checked);
-    const memoryUsed = () => checked(view.memoryUsed());
+    const host = yield* BotProviderHost.make(
+      view,
+      selection.instanceId,
+      checked,
+      directives && view
+        ? coordination(directives, initial.session, grant.context.ref.botId)
+        : undefined,
+    );
+    const memoryUsed = () => (view ? checked(view.memoryUsed()) : Effect.succeed([]));
     const id = grant.context.invocationId;
     // Commit before handing off. A lost start acknowledgement must never dispatch twice.
     const begin = sql
@@ -276,23 +288,24 @@ const make = Effect.fn("BotProviderSessions.make")(function* (
                 }),
               ),
             );
-      const nonce = decisions
-        ? yield* decisions.attach(providerSessionId, {
-            grant,
-            attempt,
-            operatorExpiry: DateTime.toEpochMillis(
-              initial.session.expiresAt ?? grant.context.expiresAt,
-            ),
-            validate: Effect.fn("BotProviderSessions.approvalFence")(function* (
-              turnId: string,
-              providerThread: string,
-            ) {
-              if (!valid || turnId !== providerTurnId || loaded?.id !== providerThread)
-                return yield* failure("approval_stale");
-              yield* validateFence();
-            }),
-          })
-        : undefined;
+      const nonce =
+        decisions && view
+          ? yield* decisions.attach(providerSessionId, {
+              grant,
+              attempt,
+              operatorExpiry: DateTime.toEpochMillis(
+                initial.session.expiresAt ?? grant.context.expiresAt,
+              ),
+              validate: Effect.fn("BotProviderSessions.approvalFence")(function* (
+                turnId: string,
+                providerThread: string,
+              ) {
+                if (!valid || turnId !== providerTurnId || loaded?.id !== providerThread)
+                  return yield* failure("approval_stale");
+                yield* validateFence();
+              }),
+            })
+          : undefined;
       // Never forward optional adapter capabilities, inherited MCP servers or native history.
       return {
         instanceId: selection.instanceId,

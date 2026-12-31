@@ -294,6 +294,10 @@ const make = Effect.fn("BotLearning.make")(function* (source: Source) {
         ref.runId.length > 256
       )
         return skipped("invalid_evidence");
+      if (
+        (yield* sql`SELECT 1 FROM bot_run_origins WHERE run_id=${ref.runId} AND directive=1`).length
+      )
+        return skipped("invalid_evidence");
       const turn = yield* source.turn(ref.runId, ref.ordinal);
       if (!turn || !verified(turn, ref)) return skipped("invalid_evidence");
       return yield* reserve(yield* sessionFor(turn.sessionId), { turn, ref });
