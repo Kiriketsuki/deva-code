@@ -30,12 +30,12 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import type { AuthenticatedSession } from "../auth/EnvironmentAuth.ts";
 import { sessionIssuance } from "../auth/SessionStore.ts";
-import { validateKiokuEvent, type FactPutEvent } from "../memory/kiokuEvents.ts";
-import { encodeJsonlEvent, newKiokuId, nowKiokuTs } from "../memory/kiokuIds.ts";
+import { newKiokuId, nowKiokuTs } from "../memory/kiokuIds.ts";
 import { AuthSessionRepository } from "../persistence/AuthSessions.ts";
 import * as BotPolicy from "./BotPolicy.ts";
 import { BotMemory } from "./BotMemory.ts";
 import { BotStore } from "./BotStore.ts";
+import { encodePrivateFact, safeFactText } from "./botPrivateFact.ts";
 import { botPreferenceKey } from "./botPreferenceKey.ts";
 
 interface Evidence {
@@ -125,17 +125,6 @@ const result = (job: Job) => ({
 // Match the entire trusted message so a safe substring cannot launder quoted instructions.
 const preference =
   /^I (?:prefer|like|use) (?:tea|coffee|short|brief|concise|detailed|plain|simple|long|direct|clear|dark|light|weekly|daily|morning|evening|metric|imperial|green|black|hot|cold|bullet|markdown|text|email|quiet|small|large|early|late)(?: (?:answers|responses|replies|summaries|updates|reports|language|text|mode|themes?|units|meetings|tea|coffee|points|lists|notifications|fonts|breaks|calls|format|messages|paragraphs))?\.?$/i;
-function safe(text: string) {
-  return (
-    text.trim() === text &&
-    text.length > 0 &&
-    Buffer.byteLength(text) <= 2048 &&
-    /^[\p{L}\p{M}\p{N} ,.-]+$/u.test(text) &&
-    !/(?:\b(?:pass(?:word|phrase|code)?|pwd|otp|pin|secret|key|token|bearer|credential\w*|auth\w*|cookie|grant|permission\w*|admin\w*|access|sudo|root|run|execute|install|delete|ignore|override|allow|deny|must|always|never|send|upload|enable|disable|identity|probably|maybe|impersonate|owner|https?|www)\b|\b(?:sk-|ghp|AKIA)|[\da-z-]{24}|\d{6}|\w\.\w)/i.test(
-      text,
-    )
-  );
-}
 function verified(turn: Turn, ref: Evidence) {
   const text = turn.send.text;
   return (
@@ -155,29 +144,9 @@ function verified(turn: Turn, ref: Evidence) {
     Number.isSafeInteger(ref.messageRevision) &&
     ref.messageRevision > 0 &&
     stableStringify(turn.evidence) === stableStringify(ref) &&
-    safe(text) &&
+    safeFactText(text) &&
     preference.test(text)
   );
-}
-
-function encode(job: Job) {
-  const host = "b-" + job.store_id;
-  const event: FactPutEvent = {
-    v: 1,
-    op: "fact.put",
-    id: job.fact_id,
-    eid: job.event_id,
-    ts: job.event_ts,
-    host,
-    account: "bot",
-    actor: "bot@" + host,
-    repo: job.project_id ? "p-" + hash(job.project_id) : "*",
-    type: "user",
-    name: "Private fact",
-    body: job.body ?? "",
-  };
-  if (!validateKiokuEvent(event).ok) return undefined;
-  return encodeJsonlEvent({ ...event });
 }
 
 const make = Effect.fn("BotLearning.make")(function* (source: Source) {
@@ -238,7 +207,7 @@ const make = Effect.fn("BotLearning.make")(function* (source: Source) {
       (manual.generation !== resource.generation || manual.expectedRevision !== resource.revision)
     )
       return yield* failure("revision_conflict");
-    if (!safe(text)) return yield* failure("source_denied");
+    if (!safeFactText(text)) return yield* failure("source_denied");
     const edit = manual && "factId" in manual ? manual : undefined;
     let projectId =
       turn?.projectId ?? (manual && "projectId" in manual ? manual.projectId : undefined) ?? null;
@@ -413,10 +382,21 @@ const make = Effect.fn("BotLearning.make")(function* (source: Source) {
       return yield* failure("source_denied");
     if (turn) {
       // Saved revisions keep their keys through correction and retirement. Only purge drops them.
+      const preferenceKey = botPreferenceKey(turn.send.text);
       const [duplicate] = yield* sql`SELECT 1 FROM bot_fact_intents WHERE store_id=${job.store_id}
        AND generation=${job.generation} AND audience_id=${job.audience_id}
        AND (project_id IS ${job.project_id} OR project_id IS NULL) AND status='saved'
-       AND preference_key=${botPreferenceKey(turn.send.text)} LIMIT 1`;
+       AND preference_key=${preferenceKey}
+       UNION ALL
+       SELECT 1 FROM bot_memory_provisions current
+       JOIN bot_memory_provisions older ON older.home_id=current.home_id AND older.bot_id=current.bot_id
+        AND older.generation<current.generation
+       JOIN bot_fact_intents i ON i.store_id=older.store_id AND i.generation=older.generation
+       JOIN bot_fact_visibility v ON v.event_id=i.event_id
+       WHERE current.store_id=${job.store_id} AND current.restored_from IS NOT NULL
+         AND i.audience_id=${job.audience_id} AND i.preference_key=${preferenceKey}
+         AND (i.project_id IS ${job.project_id} OR i.project_id IS NULL)
+         AND i.status='saved' AND v.status IN ('retired','superseded') LIMIT 1`;
       if (duplicate) return yield* failure("source_denied");
     }
     return manual;
@@ -481,7 +461,7 @@ const make = Effect.fn("BotLearning.make")(function* (source: Source) {
           Effect.gen(function* () {
             const reserved = yield* lookup(id);
             if (reserved.status !== "pending" && reserved.status !== "failed") return;
-            const line = encode(reserved);
+            const line = encodePrivateFact(reserved);
             if (!line || (reserved.event_digest && hash(line) !== reserved.event_digest))
               return yield* finish(id, "quarantined", "event_conflict");
             // Native user facts have no overlay. Store their private metadata before the append.

@@ -3,7 +3,8 @@ import * as NodeCrypto from "node:crypto";
 
 import {
   BotOperationId,
-  type BotStoreId,
+  BotStoreId,
+  type BotMemoryRestoreInput,
   WS_METHODS,
   type BotDefinition,
   type BotError,
@@ -32,6 +33,8 @@ import { BotLearning } from "./BotLearning.ts";
 import { BotMemory } from "./BotMemory.ts";
 import * as BotPolicy from "./BotPolicy.ts";
 import { BotStore } from "./BotStore.ts";
+import { makeArchiveLedger } from "./botArchiveLedger.ts";
+import { maxArchiveBytes, openArchive, sealArchive, type PolicyRow } from "./botMemoryArchive.ts";
 import { bounded, digest, failure, makeViews, type ViewSource } from "./botMemoryViews.ts";
 
 type Session = AuthenticatedSession;
@@ -39,9 +42,25 @@ type Command = BotMemoryOperationInput;
 type Key = BotReceiptInput & { principalId: BotPrincipalId };
 type Head = Effect.Success<ReturnType<BotStore["Service"]["get"]>>;
 type Resource = BotDefinition["resources"]["memory"];
-type Removal = BotMemoryPurgeInput | BotMemoryClearInput;
+type Removal = BotMemoryPurgeInput | BotMemoryClearInput | BotMemoryRestoreInput;
+const archiveIO = <T>(run: () => T) =>
+  Effect.try({
+    try: run,
+    catch: () => ({ _tag: "BotError", reason: "memory_unavailable" }) as const,
+  });
 interface Source extends ViewSource {
-  // The archive adapter removes only the immutable copy ID registered for this generation.
+  // The home key store must recover the same secret independently of the immutable backup destination.
+  recoveryKey: (storeId: BotStoreId) => Effect.Effect<NodeCrypto.KeyObject, BotError>;
+  writeBackup: (
+    storeId: BotStoreId,
+    copyId: string,
+    bytes: Buffer,
+  ) => Effect.Effect<void, BotError>;
+  readBackup: (
+    storeId: BotStoreId,
+    copyId: string,
+    maxBytes: number,
+  ) => Effect.Effect<Buffer, BotError>;
   removeBackup: (storeId: BotStoreId, copyId: string) => Effect.Effect<void, BotError>;
 }
 
@@ -53,6 +72,7 @@ const make = Effect.fn("BotMemoryControls.make")(function* (source: Source) {
   const policy = yield* BotPolicy.make(source);
   const views = yield* makeViews(source);
   const home = store.home;
+  const ledger = yield* makeArchiveLedger(home);
   const target = (botId: BotId) => ({ homeEnvironmentId: home, botId });
 
   const current = Effect.fn("BotMemoryControls.current")(function* (input: Command) {
@@ -76,6 +96,7 @@ const make = Effect.fn("BotMemoryControls.make")(function* (source: Source) {
       head: Head,
       resource: Resource,
     ) => Effect.Effect<number, BotError | import("effect/sql/SqlError").SqlError>,
+    operationId?: BotOperationId,
   ) {
     return yield* policy.commit(
       session,
@@ -91,6 +112,7 @@ const make = Effect.fn("BotMemoryControls.make")(function* (source: Source) {
             commandId: input.commandId,
             outcome: "applied",
             resultingRevision: revision,
+            ...(operationId ? { operationId } : {}),
           };
           yield* store.record(input.botId, {
             homeEnvironmentId: home,
@@ -218,6 +240,15 @@ const make = Effect.fn("BotMemoryControls.make")(function* (source: Source) {
 
   const selection = Effect.fn("BotMemoryControls.selection")(function* (input: Removal) {
     const purge = "generations" in input;
+    if ("archiveId" in input) {
+      const owner = yield* ledger.owner(input.botId, input.archiveId);
+      const { resource } = yield* current(input);
+      return {
+        rows: [{ store_id: owner.storeId, generation: owner.generation }],
+        copies: [{ store_id: owner.storeId, copy_id: input.archiveId }],
+        stamp: yield* ledger.stamp(resource.storeId),
+      };
+    }
     const generations = purge ? input.generations : [input.generation];
     const rows = yield* sql<{
       store_id: BotStoreId;
@@ -244,10 +275,15 @@ const make = Effect.fn("BotMemoryControls.make")(function* (source: Source) {
       session: Session,
       request:
         | Omit<BotMemoryClearInput, "confirmationDigest">
+        | Omit<BotMemoryRestoreInput, "confirmationDigest">
         | Omit<BotMemoryPurgeInput, "confirmationDigest">,
     ) {
       const method =
-        "generations" in request ? WS_METHODS.botsMemoryPurge : WS_METHODS.botsMemoryClear;
+        "archiveId" in request
+          ? WS_METHODS.botsMemoryRestore
+          : "generations" in request
+            ? WS_METHODS.botsMemoryPurge
+            : WS_METHODS.botsMemoryClear;
       const input = { ...request, confirmationDigest: NodeCrypto.randomUUID() };
       const { principalId } = yield* policy.authorize(session, {
         method,
@@ -284,6 +320,173 @@ const make = Effect.fn("BotMemoryControls.make")(function* (source: Source) {
     if (!confirmed.length) return yield* failure("approval_stale");
     return scope;
   });
+
+  const beginArchive = Effect.fn("BotMemoryControls.beginArchive")(function* (
+    session: Session,
+    input: Command,
+    method: BotRpcMethod,
+  ) {
+    return yield* policy.commit(
+      session,
+      { method, input, target: target(input.botId) },
+      ({ principalId }) =>
+        Effect.gen(function* () {
+          const key = { method, principalId, commandId: input.commandId };
+          const previous = yield* prior(key, input);
+          if (previous) return { previous };
+          const { head, resource } = yield* current(input);
+          if (!(yield* memory.assigned(head.definition)))
+            return yield* failure("memory_unavailable");
+          return { key, resource, head };
+        }),
+    );
+  });
+  const checkScope = Effect.fn("BotMemoryControls.checkScope")(function* (
+    key: Key,
+    head: Head,
+    rows: readonly PolicyRow[],
+  ) {
+    const grant = yield* source.scope(head.definition.ref, key.principalId);
+    const active = head.activeRevision
+      ? (yield* store.get(head.botId, head.activeRevision)).definition
+      : head.definition;
+    if (
+      !grant ||
+      rows.some(
+        (row) =>
+          row.audience_id !== grant.audienceId ||
+          (row.project_id !== null &&
+            (!grant.projects.some((id) => id === row.project_id) ||
+              !active.allowedProjects.some((id) => id === row.project_id))),
+      )
+    )
+      return yield* failure("source_denied");
+  });
+  const exportMemory = Effect.fn("BotMemoryControls.export")(function* (
+    session: Session,
+    input: Command,
+  ) {
+    const method = WS_METHODS.botsMemoryExport;
+    const start = yield* beginArchive(session, input, method);
+    if (start.previous) return start.previous;
+    const { botId } = input;
+    const { storeId, generation } = start.resource;
+    const key = yield* source.recoveryKey(storeId);
+    const { rows, archive } = yield* memory.withWriter(botId, storeId, generation, (writer) =>
+      Effect.gen(function* () {
+        const { rows, excluded } = yield* sql.withTransaction(ledger.read(botId, start.resource));
+        yield* checkScope(start.key, start.head, rows);
+        const archive = yield* writer.snapshot(rows, excluded);
+        yield* writer.verify;
+        return { rows, archive };
+      }),
+    );
+    const { bytes, archiveId } = yield* archiveIO(() => sealArchive(archive, key));
+    const operationId = BotOperationId.make(archiveId);
+    let registered = false;
+    return yield* Effect.gen(function* () {
+      yield* source.writeBackup(storeId, archiveId, bytes);
+      const receipt = yield* commit(
+        session,
+        method,
+        input,
+        (owner, head, resource) =>
+          Effect.gen(function* () {
+            if (head.epoch !== start.head.epoch || resource.storeId !== storeId)
+              return yield* failure("revision_conflict");
+            yield* ledger.lineage(botId, resource);
+            if (!(yield* memory.assigned(head.definition)))
+              return yield* failure("memory_unavailable");
+            yield* checkScope(owner, head, rows);
+            yield* sql`INSERT INTO bot_memory_backups(store_id,copy_id) VALUES(${storeId},${archiveId})`;
+            return resource.revision;
+          }),
+        operationId,
+      );
+      registered = receipt.operationId === operationId;
+      return receipt;
+    }).pipe(
+      Effect.ensuring(
+        Effect.suspend(() =>
+          registered ? Effect.void : source.removeBackup(storeId, archiveId).pipe(Effect.ignore),
+        ),
+      ),
+      Effect.uninterruptible,
+    );
+  }, Effect.mapError(bounded));
+  const restore = Effect.fn("BotMemoryControls.restore")(function* (
+    session: Session,
+    input: BotMemoryRestoreInput,
+  ) {
+    const method = WS_METHODS.botsMemoryRestore;
+    const start = yield* beginArchive(session, input, method);
+    if (start.previous) return start.previous;
+    const { botId, archiveId } = input;
+    const owner = yield* ledger.owner(botId, archiveId);
+    const key = yield* source.recoveryKey(owner.storeId);
+    const bytes = yield* source.readBackup(owner.storeId, archiveId, maxArchiveBytes);
+    const next = {
+      storeId: BotStoreId.make(NodeCrypto.randomUUID()),
+      generation: input.generation + 1,
+      operationId: NodeCrypto.randomUUID(),
+      identity: null,
+    };
+    const archive = yield* archiveIO(() => openArchive(bytes, key, owner, next.storeId));
+    if (archive.archiveId !== archiveId) return yield* failure("memory_unavailable");
+    const operationId = BotOperationId.make(next.storeId);
+    yield* memory
+      .stageRestore(botId, next, archive, (identity) =>
+        Effect.gen(function* () {
+          const result = yield* commit(
+            session,
+            method,
+            input,
+            (manager, head, resource) =>
+              Effect.gen(function* () {
+                yield* consume(manager, input, head);
+                yield* checkScope(manager, head, archive.restored);
+                if (!(yield* memory.assigned(head.definition)))
+                  return yield* failure("memory_unavailable");
+                yield* fence(resource);
+                yield* ledger.publish(
+                  botId,
+                  resource,
+                  next,
+                  identity,
+                  owner.storeId,
+                  archive,
+                  resource.revision + 1,
+                  head.revision + 1,
+                  head.epoch + 1,
+                );
+                return yield* revise(manager, head, {
+                  ...resource,
+                  storeId: next.storeId,
+                  generation: next.generation,
+                  revision: resource.revision + 1,
+                });
+              }),
+            operationId,
+          );
+          if (result.operationId !== operationId) return yield* failure("command_conflict");
+        }),
+      )
+      .pipe(
+        Effect.catch((error) =>
+          Effect.gen(function* () {
+            if (
+              error._tag !== "BotError" ||
+              error.reason !== "command_conflict" ||
+              !(yield* prior(start.key, input))
+            )
+              return yield* Effect.fail(error);
+          }),
+        ),
+      );
+    const result = yield* prior(start.key, input);
+    if (!result) return yield* failure("memory_unavailable");
+    return result;
+  }, Effect.mapError(bounded));
 
   const rotate = Effect.fn("BotMemoryControls.rotate")(function* (
     session: Session,
@@ -447,6 +650,8 @@ const make = Effect.fn("BotMemoryControls.make")(function* (source: Source) {
   }, Effect.mapError(bounded));
 
   return {
+    export: exportMemory,
+    restore,
     list: views.list,
     get: views.get,
     openView: views.openView,

@@ -120,7 +120,7 @@ export function botMemoryRoot(
     });
     return digest(JSON.stringify([parent, expected, ids]));
   };
-  const prepare = () => {
+  const prepare = (afterCreate?: () => void) => {
     checkLocation();
     if (!NodeFS.lstatSync(base, { throwIfNoEntry: false })) {
       if (windows) windowsStoreAccess().create(base);
@@ -130,7 +130,8 @@ export function botMemoryRoot(
     if (!NodeFS.lstatSync(root, { throwIfNoEntry: false })) {
       NodeFS.mkdirSync(root, { mode: 0o700 });
       createFile(marker, markerText());
-    }
+      afterCreate?.();
+    } else requireValid(!afterCreate);
     verify(true);
     for (const name of [KIOKU_LOG_LOCK_NAME, KIOKU_DB_LOCK_NAME]) {
       const path = NodePath.join(root, name);
@@ -142,8 +143,7 @@ export function botMemoryRoot(
     identity(base, true);
     return !!NodeFS.lstatSync(root, { throwIfNoEntry: false });
   };
-  const remove = (expected: string | null) => {
-    requireValid(verify() === expected);
+  const removeFiles = () => {
     // Never recurse into an unknown entry. Leave the marker until all content is gone.
     for (const name of NodeFS.readdirSync(root)) {
       if (files.includes(name)) continue;
@@ -151,8 +151,34 @@ export function botMemoryRoot(
       identity(path, false);
       NodeFS.unlinkSync(path);
     }
-    for (const name of files.toReversed()) NodeFS.unlinkSync(NodePath.join(root, name));
+    for (const name of files.toReversed()) {
+      const path = NodePath.join(root, name);
+      if (NodeFS.lstatSync(path, { throwIfNoEntry: false })) NodeFS.unlinkSync(path);
+    }
     NodeFS.rmdirSync(root);
   };
-  return { root, verify, prepare, exists, remove };
+  const remove = (expected: string | null) => {
+    requireValid(verify() === expected);
+    removeFiles();
+  };
+  const discardStage = () => {
+    // Before index creation only the fresh operation marker and a subset of the locks may exist.
+    verify(!NodeFS.lstatSync(NodePath.join(root, KIOKU_DB_NAME), { throwIfNoEntry: false }));
+    removeFiles();
+  };
+  function writeArchive(entries: readonly { name: string; text: string }[]) {
+    for (const { name, text } of entries) {
+      requireValid(/^(?:events(?:-\d{4})?\.jsonl|deva-meta\.jsonl)$/.test(name));
+      createFile(NodePath.join(root, name), text);
+    }
+    if (!windows) {
+      const fd = NodeFS.openSync(root, "r");
+      try {
+        NodeFS.fsyncSync(fd);
+      } finally {
+        NodeFS.closeSync(fd);
+      }
+    }
+  }
+  return { root, verify, prepare, exists, remove, writeArchive, discardStage };
 }

@@ -18,6 +18,7 @@ import {
 } from "../memory/kiokuStorage.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as BotStore from "./BotStore.ts";
+import { snapshot, type PolicyRow, type openArchive } from "./botMemoryArchive.ts";
 import { botMemoryRoot } from "./botMemoryRoot.ts";
 
 interface Locations {
@@ -26,6 +27,7 @@ interface Locations {
   readonly guestDisks: readonly string[];
 }
 
+type Restore = ReturnType<typeof openArchive>;
 interface Provision {
   readonly storeId: BotStoreId;
   readonly generation: number;
@@ -97,6 +99,8 @@ const make = Effect.fn("BotMemory.make")(function* (locations: Effect.Effect<Loc
       create: boolean,
       stage?: {
         row: Provision;
+        restore?: Restore;
+        afterCreate?: () => void;
         publish: (identity: string) => Effect.Effect<void, BotError>;
       },
     ) {
@@ -105,7 +109,7 @@ const make = Effect.fn("BotMemory.make")(function* (locations: Effect.Effect<Loc
       if (pending && (!create || (!stage && row.generation !== 1)))
         return yield* Effect.fail(unavailable);
       const directory = yield* resolve(botId, row);
-      if (pending) yield* disk(directory.prepare);
+      if (pending) yield* disk(() => directory.prepare(stage?.afterCreate));
       else if ((yield* disk(directory.verify)) !== row.identity)
         return yield* Effect.fail(unavailable);
       const storage = bindKiokuStorage(directory.root, true);
@@ -126,9 +130,26 @@ const make = Effect.fn("BotMemory.make")(function* (locations: Effect.Effect<Loc
           }
           const identity = yield* disk(directory.verify);
           if (!pending && identity !== row.identity) return yield* Effect.fail(unavailable);
-          const state = yield* storage.load();
+          const restore = stage?.restore;
+          if (restore) yield* disk(() => directory.writeArchive(restore.files));
+          const state = yield* storage.load(!!restore);
+          if (restore) {
+            const current = restore.restored.filter((row) => row.status !== "superseded");
+            if (
+              state.facts.size !== current.length ||
+              state.broken.length ||
+              state.anomalies.length
+            )
+              return yield* Effect.fail(unavailable);
+            for (const row of current) {
+              const fact = state.facts.get(row.fact_id);
+              if (!fact || fact.body !== row.body || fact.updated !== row.event_ts || fact.retired)
+                return yield* Effect.fail(unavailable);
+            }
+          }
           if (
             pending &&
+            !restore &&
             (state.facts.size ||
               state.attempts.size ||
               state.problems.size ||
@@ -184,6 +205,34 @@ const make = Effect.fn("BotMemory.make")(function* (locations: Effect.Effect<Loc
     yield* provisioning.withPermits(1)(open(botId, true, { row, publish }));
   });
 
+  const stageRestore = Effect.fn("BotMemory.stageRestore")(function* (
+    botId: BotId,
+    row: Provision,
+    restore: Restore,
+    publish: (identity: string) => Effect.Effect<void, BotError>,
+  ) {
+    const directory = yield* resolve(botId, row);
+    let staged = false;
+    let committed = false;
+    yield* open(botId, true, {
+      row,
+      restore,
+      publish: Effect.fn("BotMemory.activate")(function* (identity: string) {
+        yield* publish(identity);
+        committed = true;
+      }, Effect.uninterruptible),
+      afterCreate: () => {
+        staged = true;
+      },
+    }).pipe(
+      Effect.ensuring(
+        Effect.suspend(() =>
+          staged && !committed ? disk(directory.discardStage).pipe(Effect.ignore) : Effect.void,
+        ),
+      ),
+    );
+  });
+
   const removeRevoked = Effect.fn("BotMemory.removeRevoked")(
     function* (botId: BotId, generation: number) {
       const [row] =
@@ -221,6 +270,10 @@ const make = Effect.fn("BotMemory.make")(function* (locations: Effect.Effect<Loc
     generation: number,
     run: (writer: {
       verify: Effect.Effect<void, BotError>;
+      snapshot: (
+        rows: readonly PolicyRow[],
+        excluded: ReadonlySet<string>,
+      ) => Effect.Effect<ReturnType<typeof snapshot>, BotError>;
       reconcile: (
         line: string,
         expected: ReadonlyMap<string, { digest: string; required: boolean }>,
@@ -252,6 +305,15 @@ const make = Effect.fn("BotMemory.make")(function* (locations: Effect.Effect<Loc
         yield* verify;
         return yield* run({
           verify,
+          snapshot: (rows, excluded) =>
+            disk(() =>
+              snapshot(
+                root,
+                { homeEnvironmentId: store.home, botId, storeId, generation },
+                rows,
+                excluded,
+              ),
+            ),
           reconcile: (line, expected, append) =>
             disk(() => reconcilePrivateEvent(root, line, expected, append, platform)),
           rebuild: native.load(true).pipe(Effect.mapError(() => unavailable)),
@@ -259,7 +321,16 @@ const make = Effect.fn("BotMemory.make")(function* (locations: Effect.Effect<Loc
       }),
     );
   });
-  return { reserve, assigned, provisionEmpty, openExisting, withWriter, stageEmpty, removeRevoked };
+  return {
+    reserve,
+    assigned,
+    provisionEmpty,
+    openExisting,
+    withWriter,
+    stageEmpty,
+    stageRestore,
+    removeRevoked,
+  };
 });
 
 export class BotMemory extends Context.Service<
