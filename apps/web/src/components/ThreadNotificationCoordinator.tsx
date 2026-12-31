@@ -247,6 +247,7 @@ export function startThreadNotifications(
     const now = Date.now();
     const hidden = registry.get(environmentThreadShells.hiddenThreadKeysAtom);
     const items = batch.items.filter((item) => {
+      if (item.deepLink.needsYouId?.startsWith("bot-decision:")) return false;
       const ref = { environmentId, threadId: item.threadId };
       const state = entry.previous.get(item.threadId);
       if (

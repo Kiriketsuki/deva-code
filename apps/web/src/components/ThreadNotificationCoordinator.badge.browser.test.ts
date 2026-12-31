@@ -583,7 +583,16 @@ it("opens the urgent Needs You card from one notification for the whole away bat
     urgency: "urgent",
     deepLink: { threadId: "other", needsYouId: "request" },
   };
-  sendAlert("two", [failure, request]);
+  sendAlert("two", [
+    {
+      ...request,
+      title: "Private identity",
+      body: "Private message",
+      deepLink: { threadId: "other", needsYouId: "bot-decision:offer" },
+    },
+    failure,
+    request,
+  ]);
   await vi.waitFor(() => expect(TestNotification.sent).toHaveLength(1));
   const notification = TestNotification.sent[0]!;
   expect(notification.title).toBe("2 updates while you were away");

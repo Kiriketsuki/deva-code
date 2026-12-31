@@ -1,3 +1,4 @@
+import { BotRequest } from "../bots/BotEntry";
 import { CardLinks } from "./CardLinks";
 import { VisualArtifactPreview } from "./VisualArtifactPreview";
 import {
@@ -334,6 +335,14 @@ type DigestRequestProps = {
 };
 
 function DigestRequest(props: DigestRequestProps) {
+  if (props.item.id.startsWith("bot-decision:"))
+    return (
+      <BotRequest
+        id={props.item.id}
+        environmentId={props.environmentId}
+        close={props.onNavigateAway}
+      />
+    );
   if (hasConstitutionProposal(props.item)) {
     return <ConstitutionProposalEntry {...props} item={props.item} />;
   }

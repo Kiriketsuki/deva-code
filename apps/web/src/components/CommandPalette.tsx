@@ -131,6 +131,7 @@ import { useAtomCommand } from "../state/use-atom-command";
 import { useOrchestrationCommand } from "../state/use-orchestration-command";
 import { useAtomQueryRunner } from "../state/use-atom-query-runner";
 import { useScratchProject } from "../hooks/useScratchProject";
+import { useBotActions } from "./bots/botState";
 import { useWorkflowEnvironmentIds } from "./workflows/useWorkflowEnvironmentIds";
 import { useNewProject } from "../hooks/useNewProject";
 import { useSetEnvironmentPinned } from "../hooks/useEnvironmentPin";
@@ -588,6 +589,7 @@ function OpenCommandPaletteDialog(props: {
           project.id === activeCopyThreadOrDraft.projectId,
       )
     : undefined;
+  const bots = useBotActions();
   const workflowsReachable = useWorkflowEnvironmentIds().length > 0;
   const activeThreadServerConfig = useServerConfigs().get(
     activeThread?.environmentId ?? ("" as EnvironmentId),
@@ -2004,6 +2006,24 @@ function OpenCommandPaletteDialog(props: {
     },
   });
 
+  if (bots.home) {
+    const actions = [
+      { kind: "directory", title: gt`Open Bots`, show: true },
+      { kind: "create", title: gt`Create Bot`, show: bots.create },
+      { kind: "emergency", title: gt`Pause all Bots`, show: bots.pause },
+    ] as const;
+    for (const action of actions) {
+      if (action.show)
+        actionItems.push({
+          kind: "action",
+          value: "action:bots:" + action.kind,
+          searchTerms: ["bots", action.kind],
+          title: action.title,
+          icon: <WorkflowIcon className={ITEM_ICON_CLASS} />,
+          run: async () => bots.open({ kind: action.kind }),
+        });
+    }
+  }
   if (workflowsReachable) {
     actionItems.push({
       kind: "action",
