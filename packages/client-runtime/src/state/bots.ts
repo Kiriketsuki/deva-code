@@ -32,6 +32,8 @@ import { type EnvironmentRpcInput, isLostTransportCause } from "../rpc/client.ts
 import { createEnvironmentRpcCommand } from "./runtime.ts";
 import { createEnvironmentSessionAtoms } from "./session.ts";
 
+export { memoryActions, memoryNotice, type MemoryPreview, type MemoryMethod } from "./botMemory.ts";
+
 type Method = Exclude<BotRpcMethod, "bots.subscribe">;
 type Pages =
   | "bots.list"
@@ -195,7 +197,12 @@ export function createBotEnvironmentAtoms<R, E>(
               }
               return Effect.fail({ _tag: "BotError", reason: reason(cause) });
             }),
-            Effect.ensuring(Effect.sync(() => invalidate(registry))),
+            // A preview changes no projection. Keep its requesting dialog mounted.
+            Effect.ensuring(
+              tag === WS_METHODS.botsMemoryConfirm
+                ? Effect.void
+                : Effect.sync(() => invalidate(registry)),
+            ),
           );
           return result;
         });

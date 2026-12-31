@@ -1,3 +1,4 @@
+import { BotMemory } from "./BotMemory";
 import {
   type BotDecisionId,
   type BotPreview,
@@ -312,12 +313,7 @@ function Profile({ home, page }: { home: Home; page: Extract<BotPage, { kind: "p
             }}
           />
         )}
-        {current === "memory" && (
-          <section>
-            <h3>{gt`Private memory`}</h3>
-            <p>{gt`Generation ${{ number: String(generation) }}`}</p>
-          </section>
-        )}
+        {current === "memory" && <BotMemory {...props} />}
       </div>
     </div>
   );

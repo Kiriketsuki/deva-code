@@ -1,3 +1,4 @@
+import { memoryHome } from "../../../../../packages/client-runtime/testkit/BotMemoryHome";
 import { EnvironmentRegistry, EnvironmentSupervisor } from "@deva/client-runtime/connection";
 import * as Layer from "effect/Layer";
 import { layerRemoteHttpClient, type RpcSession } from "@deva/client-runtime/rpc";
@@ -41,6 +42,7 @@ const button = (name: string) => page.getByRole("button", { name, exact: true })
 const field = (name: string) => page.getByRole("textbox", { name });
 const check = (name: string) => page.getByRole("checkbox", { name });
 const setup = Effect.fn("BotTest.setup")(function* (enabled = true) {
+  const memory = memoryHome();
   const subscriptions: string[] = [];
   const owners: BotLinkOwnerInput[] = [];
   const directives: BotDirectOwnerInput[] = [];
@@ -58,6 +60,7 @@ const setup = Effect.fn("BotTest.setup")(function* (enabled = true) {
   const receipt = vi.fn(applied);
   const socket = {
     client: {
+      ...memory.client,
       "bots.subscribe": ({ view }: { view: string }) => {
         subscriptions.push(view);
         return view === "counts"
@@ -87,8 +90,9 @@ const setup = Effect.fn("BotTest.setup")(function* (enabled = true) {
           revision,
           state,
           audienceId: "private",
-          resources: { computer: settings?.computer, memory: { generation: 1 } },
+          resources: { computer: settings?.computer, memory: { ...memory.resource } },
           allowedActions: [
+            ...Object.keys(memory.client),
             "bots.update",
             "bots.setState",
             "bots.preview",
@@ -184,9 +188,11 @@ const setup = Effect.fn("BotTest.setup")(function* (enabled = true) {
             })),
           ],
         }),
-      "bots.getInvocation": () => Effect.succeed({ text: sends[0]?.text }),
+      "bots.getInvocation": () =>
+        Effect.succeed({ text: sends[0]?.text, execution: { runId: "source" } }),
       "bots.send": (input: BotSendInput) => {
         sends.push(input);
+        memory.learn(input.text);
         return Effect.succeed({
           commandId: input.commandId,
           outcome: "accepted",
@@ -252,7 +258,15 @@ const setup = Effect.fn("BotTest.setup")(function* (enabled = true) {
         environment: {
           environmentId,
           capabilities: enabled
-            ? { bots: { version: 1, core: true, ownerLinks: true, nativeDecisions: true } }
+            ? {
+                bots: {
+                  version: 1,
+                  core: true,
+                  ownerLinks: true,
+                  nativeDecisions: true,
+                  privateMemory: true,
+                },
+              }
             : {},
         },
       },
@@ -281,6 +295,7 @@ const setup = Effect.fn("BotTest.setup")(function* (enabled = true) {
 
   return {
     registry,
+    memory,
     subscriptions,
     owners,
     directives,
@@ -472,4 +487,114 @@ it.live(
         await screen.unmount();
       });
     }),
+);
+it.live("keeps private facts in the renderer and binds each confirmation to its own scope", () =>
+  Effect.gen(function* () {
+    using h = yield* setup();
+    yield* Effect.promise(async () => {
+      const title = document.title;
+      const url = location.href;
+      const { memory } = h;
+      await using _screen = await render(
+        <RegistryContext value={h.registry}>
+          <SidebarProvider>
+            <SidebarMenu>
+              <BotSidebar close={() => {}} />
+            </SidebarMenu>
+          </SidebarProvider>
+          <BotHost />
+        </RegistryContext>,
+      );
+      await button("Bots, 2 pending").click();
+      await createAndActivate();
+      const press = async (name: string) => button(name).click();
+      await press("Chat");
+      await field("Private message").fill("Prefer short answers");
+      await press("Send");
+      await expect.element(button("Stop")).toBeVisible();
+      expect(memory.reads).toEqual([]);
+      await press("Activity");
+      await button("Details").last().click();
+      await expect.element(page.getByText("Source message revision 3")).toBeVisible();
+      await expect.element(page.getByText(/could not save a fact/)).toBeVisible();
+      expect(memory.reads.at(-1)?.sourceRunId).toBe("source");
+      await press("Memory");
+      await press("Load more");
+      await press("Inspect fact");
+      expect(memory.reads.slice(-2).map((r) => r.cursor)).toEqual(["old", undefined]);
+      await expect.element(field("Correct fact")).toHaveValue("Prefer short answers");
+      await field("Correct fact").fill("Too late");
+      memory.concurrentEdit();
+      await press("Save correction");
+      await expect.element(page.getByText(/Another device changed/)).toBeVisible();
+      await press("Inspect fact");
+      await expect.element(field("Correct fact")).toHaveValue("Another preference");
+      await field("Correct fact").fill("Prefer summaries");
+      await press("Save correction");
+      await expect.element(page.getByText(/Revision 3$/)).toBeVisible();
+      expect(memory.edits.map((e) => e.factRevision)).toEqual([1, 2]);
+      await press("Retire fact");
+      await expect.element(button("Reactivate fact")).toBeEnabled();
+      await expect.element(button("Inspect fact")).not.toBeInTheDocument();
+      await press("Reactivate fact");
+      await press("Stop learning");
+      await expect.element(page.getByText(/Automatic learning off.*Recall on/)).toBeVisible();
+      await press("Pause recall");
+      await expect.element(page.getByText(/Automatic learning off.*Recall off/)).toBeVisible();
+      await press("Preview clear");
+      await expect.element(page.getByRole("dialog", { name: "Confirm clear" })).toBeVisible();
+      await vi.waitFor(() => expect(button("Cancel").element()).toBe(document.activeElement));
+      await userEvent.keyboard("{Escape}");
+      await expect.element(button("Clear memory")).not.toBeInTheDocument();
+      await press("Preview purge");
+      await expect.element(page.getByText("Managed backups: copy")).toBeVisible();
+      await press("Cancel");
+      expect(memory.clears).toEqual([]);
+      expect(memory.purges).toEqual([]);
+      await press("Export memory");
+      await expect.element(field("Archive ID")).toHaveValue("copy");
+      expect(memory.exports).toEqual([
+        { commandId: expect.any(String), botId: "office", generation: 1, expectedRevision: 3 },
+      ]);
+      await press("Preview restore");
+      await expect.element(page.getByText("Source copy: copy")).toBeVisible();
+      expect(memory.restores).toEqual([]);
+      await press("Restore memory");
+      await expect.element(page.getByText(/Generation 2 .*Memory revision 4/)).toBeVisible();
+      expect(memory.restores).toEqual([
+        {
+          commandId: expect.any(String),
+          botId: "office",
+          generation: 1,
+          expectedRevision: 3,
+          archiveId: "copy",
+          confirmationDigest: "scope-3",
+        },
+      ]);
+      expect(memory.restores[0]).toEqual({ ...memory.previews[2], confirmationDigest: "scope-3" });
+      await press("Preview clear");
+      await press("Clear memory");
+      await expect.element(page.getByText("No visible facts")).toBeVisible();
+      expect(memory.clears).toEqual([{ ...memory.previews[3], confirmationDigest: "scope-4" }]);
+      await field("New fact").fill("Plan weekly");
+      await press("Save fact");
+      await press("Inspect fact");
+      await expect.element(field("Correct fact")).toHaveValue("Plan weekly");
+      await press("Preview purge");
+      await press("Purge memory");
+      await expect.element(page.getByText(/Cleanup incomplete/)).toBeVisible();
+      expect(memory.purges).toEqual([
+        {
+          ...memory.previews[4],
+          generations: [3, 2, 1],
+          managedBackups: true,
+          confirmationDigest: "scope-5",
+        },
+      ]);
+      await press("Create empty memory");
+      await expect.element(page.getByText(/Generation 4 .*Memory revision 7/)).toBeVisible();
+      expect(document.title).toBe(title);
+      expect(location.href).toBe(url);
+    });
+  }),
 );

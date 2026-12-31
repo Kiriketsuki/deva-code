@@ -446,6 +446,7 @@ export const BotFact = Schema.Struct({
   generation: PositiveInt,
   revision: PositiveInt,
   sourceRunId: Schema.optionalKey(RunId.check(boundId)),
+  sourceRevision: Schema.optionalKey(PositiveInt),
   sourceKind: Schema.Literals(["private_auto", "manual"]),
   audienceId: BotAudienceId,
   projectId: Schema.optionalKey(projectId),
@@ -669,11 +670,19 @@ export type BotAudit = typeof BotAudit.Type;
 const memory = { ...edit, generation: PositiveInt };
 const memoryCommand = { commandId, ...memory };
 const factCommand = { ...memoryCommand, factId: BotFactId, factRevision: PositiveInt };
-export const BotMemoryListInput = input({ ...memory, cursor });
+export const BotMemoryListInput = input({
+  ...memory,
+  cursor,
+  includeRetired: Schema.optionalKey(Schema.Boolean),
+  sourceRunId: Schema.optionalKey(RunId.check(boundId)),
+});
 export type BotMemoryListInput = typeof BotMemoryListInput.Type;
 export const BotMemoryGetInput = input({ ...memory, factId: BotFactId });
 export type BotMemoryGetInput = typeof BotMemoryGetInput.Type;
-export const BotFacts = page(BotFact, 20);
+export const BotFacts = Schema.Struct({
+  ...page(BotFact, 20).fields,
+  saveFailed: Schema.optionalKey(Schema.Boolean),
+});
 export type BotFacts = typeof BotFacts.Type;
 export const BotMemorySaveInput = input({
   ...memoryCommand,

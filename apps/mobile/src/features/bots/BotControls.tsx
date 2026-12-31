@@ -38,6 +38,17 @@ export const operationLabels: Readonly<Record<string, string>> = {
   "bots.decide": msg("Review request"),
   "bots.memory.list": msg("View memory"),
   "bots.memory.export": msg("Export memory"),
+  "bots.memory.get": msg("Inspect fact"),
+  "bots.memory.save": msg("Save fact"),
+  "bots.memory.edit": msg("Save correction"),
+  "bots.memory.retire": msg("Retire fact"),
+  "bots.memory.reactivate": msg("Reactivate fact"),
+  "bots.memory.setPolicy": msg("Change memory policy"),
+  "bots.memory.confirm": msg("Preview memory changes"),
+  "bots.memory.clear": msg("Clear memory"),
+  "bots.memory.purge": msg("Purge memory"),
+  "bots.memory.restore": msg("Restore memory"),
+  "bots.memory.provisionEmpty": msg("Create empty memory"),
 };
 const reasons = {
   revision_conflict: msg("Another device changed this item. Check the latest revision."),

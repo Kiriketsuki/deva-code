@@ -55,6 +55,7 @@ import * as BotComputer from "./BotComputer.ts";
 import * as BotProviderSessions from "./BotProviderSessions.ts";
 import * as BotRunAuthority from "./BotRunAuthority.ts";
 
+import * as KiokuMemoryService from "../memory/KiokuMemoryService.ts";
 import { botMemoryBase, kiokuRepoDirRefusal } from "../memory/kiokuRepoDir.ts";
 import { bindKiokuStorage } from "../memory/kiokuStorage.ts";
 import * as AuthSessions from "../persistence/AuthSessions.ts";
@@ -866,13 +867,18 @@ it.effect.each(["reservation", "metadata", "append", "index", "conflict", "torn"
       const directory = yield* fs.realPath(yield* fs.makeTempDirectoryScoped());
       const { open, start, control, turn } = learningFixture(directory);
       const { path, job } = yield* Effect.gen(function* () {
-        const { learning, root, sql } = yield* start;
+        const { learning, root, sql, controls, session, resource } = yield* start;
         control.stage = stage === "conflict" || stage === "torn" ? "append" : stage;
         control.action = Effect.fail({ _tag: "BotError", reason: "memory_unavailable" });
         const job = yield* learning.completed(turn.evidence);
         if (!("eventId" in job)) return yield* Effect.die("Missing job");
-        if (stage !== "reservation")
+        if (stage !== "reservation") {
           expect((yield* learning.commitLearnedFact(job.eventId)).status).toBe("failed");
+          const read = controls.list(session, { ...resource, sourceRunId: turn.evidence.runId });
+          if (control.stage === "append")
+            expect((yield* Effect.flip(read)).reason).toBe("memory_unavailable");
+          else expect((yield* read).saveFailed).toBe(true);
+        }
         expect(yield* sql`SELECT * FROM bot_fact_visibility`).toEqual([]);
         return { job, path: NodePath.join(root, "events.jsonl") };
       }).pipe(Effect.provide(open()));
@@ -956,6 +962,24 @@ it.effect("rejects stale corrections and hides retired and expired facts before 
     yield* learning.drain();
     const first = (yield* controls.list(other, resource)).items[0]!;
     expect(first.sourceRunId).toBe(turn.evidence.runId);
+    expect(first.sourceRevision).toBe(turn.evidence.messageRevision);
+    const settings = yield* ServerSettings.ServerSettingsService;
+    yield* settings.updateSettings({ kiokuMemoryEnabled: true });
+    yield* Effect.gen(function* () {
+      const personal = yield* KiokuMemoryService.KiokuMemoryService;
+      const local = yield* personal.upsertFact(
+        { name: "Layout", type: "user", body: "Use a grid." },
+        { account: "personal", repo: undefined },
+      );
+      expect((yield* personal.getGraph()).facts.map((f) => f.id)).toEqual([local.id]);
+      expect((yield* personal.listFacts({ allScopes: true })).map((f) => f.id)).toEqual([local.id]);
+      expect(yield* personal.searchFacts({ query: "answers", allScopes: true })).toEqual([]);
+      expect((yield* controls.list(session, resource)).items.map((f) => f.factId)).toEqual([
+        first.factId,
+      ]);
+    }).pipe(Effect.provide(KiokuMemoryService.layer));
+    const byRun = { ...resource, sourceRunId: turn.evidence.runId };
+    expect((yield* controls.list(other, byRun)).items).toEqual([first]);
     const key = { ...resource, factId: first.factId };
     const view = yield* controls.openView(session, yield* admit("first"));
     expect(yield* view.contextIndex()).toContain(turn.send.text);
@@ -963,6 +987,7 @@ it.effect("rejects stale corrections and hides retired and expired facts before 
       { revision: 1, sourceRunId: turn.evidence.runId },
     ]);
     control.runVisible = false;
+    expect(yield* Effect.isFailure(controls.list(other, byRun))).toBe(true);
     expect((yield* view.memoryUsed())[0]?.sourceRunId).toBeUndefined();
     const edit = { ...key, factRevision: 1, text: "I prefer tea.", commandId: command("correct") };
     yield* sql`UPDATE bot_fact_intents SET event_ts='2099-01-01T00:00:00.000001Z'`;
@@ -982,6 +1007,14 @@ it.effect("rejects stale corrections and hides retired and expired facts before 
     expect((yield* controls.retire(session, retire)).resultingRevision).toBe(3);
     expect(yield* Effect.isFailure(controls.get(other, key))).toBe(true);
     expect((yield* controls.list(other, resource)).items).toEqual([]);
+    const retired = (yield* controls.list(other, { ...resource, includeRetired: true })).items;
+    expect(retired).toMatchObject([{ factId: first.factId, status: "retired", revision: 3 }]);
+    expect(retired[0]).not.toHaveProperty("text");
+    control.allowed = false;
+    expect(
+      (yield* Effect.flip(controls.list(other, { ...resource, includeRetired: true }))).reason,
+    ).toBe("source_denied");
+    control.allowed = true;
     turn.epoch = 2;
     turn.evidence.runId = RunId.make("repeat");
     turn.send.text = "I like tea";
