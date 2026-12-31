@@ -34,12 +34,14 @@ const GOVERNANCE_RPC_SCOPES = {
 } as const satisfies Readonly<Record<string, AuthEnvironmentScope>>;
 
 const botScopes = {
+  [WS_METHODS.botsCounts]: AuthOrchestrationReadScope,
   [WS_METHODS.botsList]: AuthOrchestrationReadScope,
   [WS_METHODS.botsSubscribe]: AuthOrchestrationReadScope,
   [WS_METHODS.botsInbox]: AuthOrchestrationReadScope,
   [WS_METHODS.botsListInvocations]: AuthOrchestrationReadScope,
   [WS_METHODS.botsGet]: AuthOrchestrationReadScope,
   [WS_METHODS.botsListOwners]: AuthOrchestrationReadScope,
+  [WS_METHODS.botsGetDirective]: AuthOrchestrationReadScope,
   [WS_METHODS.botsGetInvocation]: AuthOrchestrationReadScope,
   [WS_METHODS.botsGetAction]: AuthOrchestrationReadScope,
   [WS_METHODS.botsAudit]: AuthOrchestrationReadScope,
@@ -64,6 +66,7 @@ const botScopes = {
   [WS_METHODS.botsMemoryRetire]: AuthSettingsWriteScope,
   [WS_METHODS.botsMemoryReactivate]: AuthSettingsWriteScope,
   [WS_METHODS.botsMemorySetPolicy]: AuthSettingsWriteScope,
+  [WS_METHODS.botsMemoryConfirm]: AuthSettingsWriteScope,
   [WS_METHODS.botsMemoryClear]: AuthSettingsWriteScope,
   [WS_METHODS.botsMemoryPurge]: AuthSettingsWriteScope,
   [WS_METHODS.botsMemoryExport]: AuthSettingsWriteScope,
@@ -247,6 +250,7 @@ export function clientRpcRequiredScopes(
     switch (method) {
       case WS_METHODS.botsGet:
       case WS_METHODS.botsListOwners:
+      case WS_METHODS.botsGetDirective:
       case WS_METHODS.botsGetInvocation:
       case WS_METHODS.botsGetAction:
       case WS_METHODS.botsAudit:

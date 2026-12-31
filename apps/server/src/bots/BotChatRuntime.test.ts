@@ -1,6 +1,7 @@
 import {
   ThreadId,
   BotLinkId,
+  BotRpcGroup,
   AuthSessionId,
   BotAudienceId,
   BotBindingId,
@@ -35,6 +36,10 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
+import * as RpcTest from "effect/rpc/RpcTest";
+import * as RpcAuthorization from "../auth/RpcAuthorization.ts";
+import * as BotRpc from "./BotRpc.ts";
+import * as BotViews from "./BotViews.ts";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
@@ -188,7 +193,14 @@ const fixture = Effect.fn("fixture")(function* (disk = false, ordinary = false) 
   const databaseLayer = (
     disk ? Sqlite.layerFromPath(path.join(directory, "chats.sqlite")) : Sqlite.layerMemory
   ).pipe(Layer.provide(NodeServices.layer));
-  const resources = BotChatHome.layer({
+  const options: BotChatHome.Home = {
+    capabilities: {
+      version: 1,
+      core: true,
+      ownerLinks: true,
+      nativeDecisions: true,
+      privateMemory: true,
+    },
     home,
     locations: Effect.succeed({
       runtime: path.join(directory, "runtime"),
@@ -310,7 +322,8 @@ const fixture = Effect.fn("fixture")(function* (disk = false, ordinary = false) 
             }),
         };
       }),
-  }).pipe(
+  };
+  const resources = BotChatHome.layer(options).pipe(
     Layer.provideMerge(
       Layer.mergeAll(
         AuthSessions.layer,
@@ -358,7 +371,8 @@ const fixture = Effect.fn("fixture")(function* (disk = false, ordinary = false) 
         }),
     })),
   ).pipe(Layer.provideMerge(base));
-  const layer = Chat.layer.pipe(
+  const layer = BotViews.layer(options).pipe(
+    Layer.provideMerge(Chat.layer),
     Layer.provideMerge(
       Layer.mergeAll(
         Layer.fresh(Launch.layer),
@@ -1371,6 +1385,7 @@ it.effect(
         const view = yield* get(c.invocationId);
         expect(view.directive.status).toBe("succeeded");
         expect(view.directive.execution).toBeUndefined();
+        expect(view.canReadResult).toBe(false);
         expect(view.result).toBeUndefined();
       }).pipe(Effect.provide(layer));
     }).pipe(Effect.provide(NodeServices.layer)),
@@ -1444,6 +1459,101 @@ it.effect.each(["queued", "live"] as const)(
           const { runs } = yield* engine.getThreadRecords(threadId, ["runs"]);
           expect(runs).toMatchObject([{ status: "running", userMessageId: "work-" + threadId }]);
         }
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "keeps private chat out of badges and recovers a lost command reply through the guarded Bot group",
+  () =>
+    Effect.gen(function* () {
+      const { layer } = yield* fixture();
+      yield* Effect.gen(function* () {
+        const { session, botId } = yield* setup();
+        const views = yield* BotViews.BotViews;
+        const client = yield* RpcTest.makeClient(BotRpcGroup).pipe(
+          Effect.provide(
+            Layer.merge(
+              BotRpcGroup.toLayer(BotRpc.handlers(session, "mobile", views)),
+              RpcAuthorization.layer(session.scopes, undefined, { session, policy: views.policy }),
+            ),
+          ),
+        );
+        const profile = yield* client["bots.get"]({ botId });
+        expect(profile.allowedActions).toContain("bots.send");
+        expect(profile.audienceId).toBe(audienceId);
+        const confirmation = yield* client["bots.memory.confirm"]({
+          botId,
+          commandId: command("clear"),
+          expectedRevision: profile.resources.memory.revision,
+          generation: profile.resources.memory.generation,
+        });
+        expect(confirmation.generations).toEqual([1]);
+        expect(confirmation.backups).toEqual([]);
+        expect(confirmation.confirmationDigest).toBeTruthy();
+        const first = yield* client["bots.subscribe"]({ view: "counts", afterSequence: 0 }).pipe(
+          Stream.runHead,
+        );
+        if (first._tag === "None") return yield* Effect.die("No count snapshot");
+        expect(first.value).toMatchObject({ kind: "counts", queued: 0 });
+        const seen: number[] = [];
+        const watch = yield* views
+          .subscribe(session, { view: "counts", afterSequence: first.value.sequence })
+          .pipe(
+            Stream.tap((frame) => Effect.sync(() => seen.push(frame.sequence))),
+            Stream.runDrain,
+            Effect.forkScoped({ startImmediately: true }),
+          );
+        yield* TestClock.adjust("6 seconds");
+        expect(seen).toEqual([]);
+        const commandId = command("lost");
+        const sent = yield* client["bots.send"]({
+          botId,
+          commandId,
+          conversation: "new",
+          text: "Private question",
+        });
+        const receipt = yield* client["bots.receipt"]({ commandId, method: "bots.send" });
+        expect(receipt).toEqual(sent);
+        yield* TestClock.adjust("2 seconds");
+        expect(seen).toEqual([first.value.sequence + 1]);
+        yield* Fiber.interrupt(watch);
+        const counts = yield* client["bots.counts"]({});
+        expect(counts.queued).toBe(1);
+        expect(Buffer.byteLength(JSON.stringify(first.value))).toBeLessThanOrEqual(256);
+        const activity = yield* client["bots.listInvocations"]({ botId });
+        expect(activity.items).toMatchObject([
+          { invocationId: receipt.invocationId, source: "mobile" },
+        ]);
+        const directory = yield* client["bots.list"]({});
+        expect(directory.items).toMatchObject([{ name: "Office", queued: 1 }]);
+        expect(JSON.stringify([counts, directory, activity])).not.toContain("Private question");
+        expect(
+          (yield* client["bots.getInvocation"]({ botId, invocationId: receipt.invocationId! }))
+            .text,
+        ).toBe("Private question");
+        const readOnly = { ...session, scopes: ["orchestration:read"] as const };
+        const initial = yield* views.subscribe(session, { afterSequence: 0 }).pipe(Stream.runHead);
+        if (initial._tag === "None") return yield* Effect.die("Missing Bot snapshot");
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`UPDATE bot_invocations SET status='held' WHERE invocation_id=${receipt.invocationId!}`;
+        const resumed = yield* views
+          .subscribe(session, { afterSequence: initial.value.sequence })
+          .pipe(Stream.runHead);
+        expect(resumed).toMatchObject({
+          value: { kind: "reset", sequence: initial.value.sequence + 1 },
+        });
+        expect(yield* Effect.isFailure(views.profile(readOnly, { botId }))).toBe(true);
+        yield* client["bots.setState"]({
+          botId,
+          commandId: command("pause"),
+          expectedRevision: profile.revision,
+          state: "paused",
+        });
+        const paused = yield* client["bots.get"]({ botId });
+        expect(paused.allowedActions).toContain("bots.setState");
+        expect(paused.allowedActions).toContain("bots.update");
+        expect(paused.allowedActions).not.toContain("bots.send");
       }).pipe(Effect.provide(layer));
     }).pipe(Effect.provide(NodeServices.layer)),
 );

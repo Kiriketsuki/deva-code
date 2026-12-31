@@ -1,6 +1,7 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Opaque decision and option identifiers.
 import * as NodeCrypto from "node:crypto";
 
+import { botPage } from "./botPage.ts";
 import {
   BotAction,
   BotBindingId,
@@ -895,32 +896,39 @@ const make = Effect.fn("BotDecisions.make")(function* (source: Source) {
     Effect.mapError(bounded),
   );
 
+  const pending = Effect.fn("BotDecisions.pending")(function* (
+    session: AuthenticatedSession,
+    input: BotListInput,
+  ) {
+    const method = WS_METHODS.botsInbox;
+    const actor = yield* policy.authorize(session, { method, input });
+    const rows = yield* sql<{
+      id: BotDecisionId;
+    }>`SELECT decision_id AS id FROM bot_decision_offers
+      WHERE home_id=${home} AND status='pending' ORDER BY expires_at,decision_id`.pipe(
+      Effect.mapError(bounded),
+    );
+    const visible: BotInbox["items"][number][] = [];
+    for (const { id } of rows) {
+      const record = yield* load(id);
+      const { ref, decisionId, revision, expiresAt, audienceId } = record.offer;
+      if (
+        !(yield* Effect.isSuccess(policy.authorize(session, { method, input, target: ref }))) ||
+        !(yield* canReview(record.offer, actor.principalId)) ||
+        (yield* source.scope(ref, actor.principalId))?.audienceId !== audienceId
+      )
+        continue;
+      if (!(yield* invalidation(record)))
+        visible.push({ ref, decisionId, revision, expiresAt, status: "pending" });
+    }
+    return { actor, visible };
+  }, Effect.mapError(bounded));
   const inbox = Effect.fn("BotDecisions.inbox")(
     function* (
       session: AuthenticatedSession,
       input: BotListInput,
     ): Effect.fn.Return<BotInbox, BotError> {
-      const method = WS_METHODS.botsInbox;
-      const actor = yield* policy.authorize(session, { method, input });
-      const rows = yield* sql<{
-        id: BotDecisionId;
-      }>`SELECT decision_id AS id FROM bot_decision_offers
-      WHERE home_id=${home} AND status='pending' ORDER BY expires_at,decision_id`.pipe(
-        Effect.mapError(bounded),
-      );
-      const visible: BotInbox["items"][number][] = [];
-      for (const { id } of rows) {
-        const record = yield* load(id);
-        const { ref, decisionId, revision, expiresAt, audienceId } = record.offer;
-        if (
-          !(yield* Effect.isSuccess(policy.authorize(session, { method, input, target: ref }))) ||
-          !(yield* canReview(record.offer, actor.principalId)) ||
-          (yield* source.scope(ref, actor.principalId))?.audienceId !== audienceId
-        )
-          continue;
-        if (!(yield* invalidation(record)))
-          visible.push({ ref, decisionId, revision, expiresAt, status: "pending" });
-      }
+      const { actor, visible } = yield* pending(session, input);
       const stamp = digest([home, actor.principalId, visible.map((item) => item.decisionId)]);
       const offset = input.cursor ? Number(input.cursor.split(".")[1]) : 0;
       if (
@@ -930,11 +938,12 @@ const make = Effect.fn("BotDecisions.make")(function* (source: Source) {
           offset <= 0)
       )
         return yield* stale;
-      return {
-        sequence: Number.parseInt(stamp.slice(0, 12), 16),
-        items: visible.slice(offset, offset + 25),
-        ...(visible.length > offset + 25 ? { nextCursor: stamp + "." + String(offset + 25) } : {}),
-      };
+      return botPage(
+        Number.parseInt(stamp.slice(0, 12), 16),
+        visible.slice(offset, offset + 26),
+        false,
+        (n) => stamp + "." + String(offset + n),
+      );
     },
     sql.withTransaction,
     Effect.mapError(bounded),
@@ -967,6 +976,8 @@ const make = Effect.fn("BotDecisions.make")(function* (source: Source) {
     decideFromDm,
     deliver,
     authorizeDelivery,
+    policy,
+    pending,
     inbox,
     getAction,
     register,

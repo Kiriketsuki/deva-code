@@ -464,6 +464,9 @@ export const BotReceipt = Schema.Struct({
   resultingRevision: Schema.optionalKey(PositiveInt),
   invocationId: Schema.optionalKey(BotInvocationId),
   operationId: Schema.optionalKey(BotOperationId),
+  directiveId: Schema.optionalKey(BotDirectiveId),
+  decisionId: Schema.optionalKey(Schema.NullOr(BotDecisionId)),
+  outstandingStops: Schema.optionalKey(NonNegativeInt),
   reason: Schema.optionalKey(BotReason),
 });
 export type BotReceipt = typeof BotReceipt.Type;
@@ -478,7 +481,15 @@ export const BotReceiptRecord = Schema.Struct({
 });
 export type BotReceiptRecord = typeof BotReceiptRecord.Type;
 
+export const BotCounts = Schema.Struct({
+  active: NonNegativeInt,
+  queued: NonNegativeInt,
+  pendingDecisions: NonNegativeInt,
+  problems: NonNegativeInt,
+});
+export type BotCounts = typeof BotCounts.Type;
 export const BotChange = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("counts"), sequence: NonNegativeInt, ...BotCounts.fields }),
   Schema.Struct({ kind: Schema.Literal("upsert"), sequence: NonNegativeInt, bot: BotSummary }),
   Schema.Struct({ kind: Schema.Literal("remove"), sequence: NonNegativeInt, botId: BotId }),
   Schema.Struct({
@@ -566,7 +577,7 @@ export const BotLinkOwnerInput = input({
 export type BotLinkOwnerInput = typeof BotLinkOwnerInput.Type;
 export const BotUnlinkOwnerInput = input({ commandId, ...edit, ...link });
 export type BotUnlinkOwnerInput = typeof BotUnlinkOwnerInput.Type;
-export const BotDirectOwnerInput = input({ ...command, ...link, brief: message });
+export const BotDirectOwnerInput = input({ ...command, ...link, brief: text(1024) });
 export type BotDirectOwnerInput = typeof BotDirectOwnerInput.Type;
 export const BotDecideInput = input({
   commandId,
@@ -586,7 +597,10 @@ const page = <Item extends Schema.Top>(item: Item, limit = 25) =>
   });
 export const BotListInput = input({ cursor });
 export type BotListInput = typeof BotListInput.Type;
-export const BotSubscribeInput = input({ afterSequence: NonNegativeInt });
+export const BotSubscribeInput = input({
+  afterSequence: NonNegativeInt.check(Schema.isLessThan(Number.MAX_SAFE_INTEGER)),
+  view: Schema.optionalKey(Schema.Literals(["counts", "changes"])),
+});
 export type BotSubscribeInput = typeof BotSubscribeInput.Type;
 export const BotGetInput = input({ botId: BotId });
 export type BotGetInput = typeof BotGetInput.Type;
@@ -598,6 +612,26 @@ export const BotGetActionInput = input({ botId: BotId, decisionId: BotDecisionId
 export type BotGetActionInput = typeof BotGetActionInput.Type;
 export const BotReceiptInput = input({ commandId, method });
 export type BotReceiptInput = typeof BotReceiptInput.Type;
+export const BotProfile = Schema.Struct({
+  ...BotDefinition.fields,
+  audienceId: BotAudienceId,
+  allowedActions: Schema.Array(method),
+});
+export type BotProfile = typeof BotProfile.Type;
+export const BotDirectiveResult = Schema.Struct({
+  directive: BotDirective,
+  canReadResult: Schema.Boolean,
+  result: Schema.optionalKey(message),
+});
+export const BotDirectiveReceipt = Schema.Struct({
+  ...BotReceipt.fields,
+  directiveId: BotDirectiveId,
+  decisionId: Schema.NullOr(BotDecisionId),
+});
+export const BotUnlinkReceipt = Schema.Struct({
+  ...BotReceipt.fields,
+  outstandingStops: NonNegativeInt,
+});
 export const BotDirectory = page(BotSummary);
 export type BotDirectory = typeof BotDirectory.Type;
 export const BotOwners = page(BotOwnerLink);
@@ -668,6 +702,20 @@ export const BotMemoryPurgeInput = input({
   managedBackups: Schema.Boolean,
 });
 export type BotMemoryPurgeInput = typeof BotMemoryPurgeInput.Type;
+export const BotMemoryConfirmInput = Schema.Union([
+  BotMemoryOperationInput,
+  input({ ...memoryCommand, archiveId: token }),
+  input({
+    ...memoryCommand,
+    generations: Schema.Array(PositiveInt).check(Schema.isBetweenLength(1, 64), Schema.isUnique()),
+    managedBackups: Schema.Boolean,
+  }),
+]);
+export const BotMemoryConfirmation = Schema.Struct({
+  confirmationDigest: digest,
+  generations: Schema.Array(PositiveInt),
+  backups: Schema.Array(token),
+});
 export const BotMemoryRestoreInput = input({
   ...memoryCommand,
   archiveId: token,

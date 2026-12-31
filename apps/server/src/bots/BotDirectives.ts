@@ -258,10 +258,10 @@ const make = Effect.fn("BotDirectives.make")(function* () {
         ) {
           const text = yield* records.answer(row);
           if (text && validResult(text) && digest(text) === d.resultDigest)
-            return { directive, result: text };
+            return { directive, canReadResult: canRead, result: text };
         }
       }
-      return { directive };
+      return { directive, canReadResult: canRead };
     },
     sql.withTransaction,
     Effect.mapError(bounded),

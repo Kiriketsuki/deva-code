@@ -44,6 +44,8 @@ import {
   isLostTransportCause,
   request,
   requestGuarded,
+  requestInSession,
+  currentSession,
   RpcPermissionGuard,
   subscribe,
 } from "../rpc/client.ts";
@@ -1232,6 +1234,8 @@ export function createEnvironmentRpcCommand<
   options: {
     readonly label: string;
     readonly tag: TTag;
+    /** A change of account or socket must cancel a command authorized on the previous session. */
+    readonly session?: RpcSession.RpcSession;
     /** Runs once authorized, as the request starts; what it returns reaches `onSuccess`. */
     readonly onStart?: (
       target: {
@@ -1289,6 +1293,14 @@ export function createEnvironmentRpcCommand<
       return permissions.authorize(registry, environmentId, input).pipe(
         Effect.andThen(() => {
           started = options.onStart?.(target, registry);
+          if (options.session)
+            return currentSession().pipe(
+              Effect.flatMap((session) =>
+                session === options.session
+                  ? requestInSession(session, options.tag, input)
+                  : Effect.interrupt,
+              ),
+            );
           return (
             options.execute?.(input, registry, environmentId) ?? requestGuarded(options.tag, input)
           );

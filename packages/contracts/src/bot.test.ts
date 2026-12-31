@@ -352,6 +352,12 @@ describe("Bot command boundaries", () => {
     expect(() => decodeBotResetConversationInput({ ...command, conversation: "new" })).toThrow();
     const direct = { ...command, linkId: "link", linkRevision: 1, brief: "Status" };
     expect(decodeBotDirectOwnerInput(direct)).toEqual(direct);
+    expect(() => decodeBotDirectOwnerInput({ ...direct, brief: "界".repeat(342) })).toThrow();
+    const confirm = Schema.decodeUnknownSync(Bot.BotMemoryConfirmInput);
+    const recovery = { ...command, generation: 3, expectedRevision: 2, archiveId: "copy" };
+    expect(confirm(recovery)).toEqual(recovery);
+    expect(() => confirm({ ...recovery, recoveryKey: "extra" })).toThrow();
+    expect(() => confirm({ ...recovery, confirmationDigest: "earlier" })).toThrow();
     expect(() => decodeBotDirectOwnerInput({ ...direct, ownerThreadId: "other" })).toThrow();
   });
   it("rejects nested store paths, proofs and unknown permissions during creation and edits", () => {

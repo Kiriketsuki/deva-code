@@ -513,6 +513,7 @@ const migrationEntries = [
   [190, "BotDecisionsAndDelivery", () => import("./Migrations/190_BotDecisionsAndDelivery.ts")],
   [191, "BotRuntimeApprovals", () => import("./Migrations/191_BotRuntimeApprovals.ts")],
   [192, "BotDirectives", () => import("./Migrations/192_BotDirectives.ts")],
+  [193, "BotChanges", () => import("./Migrations/193_BotChanges.ts")],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);

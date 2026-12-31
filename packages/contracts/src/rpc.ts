@@ -667,12 +667,14 @@ import {
 } from "./governance.ts";
 
 export const BOT_WS_METHODS = {
+  botsCounts: "bots.counts",
   botsList: "bots.list",
   botsSubscribe: "bots.subscribe",
   botsInbox: "bots.inbox",
   botsListInvocations: "bots.listInvocations",
   botsGet: "bots.get",
   botsListOwners: "bots.listOwners",
+  botsGetDirective: "bots.getDirective",
   botsGetInvocation: "bots.getInvocation",
   botsGetAction: "bots.getAction",
   botsAudit: "bots.audit",
@@ -697,6 +699,7 @@ export const BOT_WS_METHODS = {
   botsMemoryRetire: "bots.memory.retire",
   botsMemoryReactivate: "bots.memory.reactivate",
   botsMemorySetPolicy: "bots.memory.setPolicy",
+  botsMemoryConfirm: "bots.memory.confirm",
   botsMemoryClear: "bots.memory.clear",
   botsMemoryPurge: "bots.memory.purge",
   botsMemoryExport: "bots.memory.export",
@@ -712,6 +715,7 @@ export function supportsBotMethod(
   if (bots?.version !== 1) return false;
   if (method.startsWith("bots.memory.")) return bots.privateMemory === true;
   switch (method) {
+    case BOT_WS_METHODS.botsGetDirective:
     case BOT_WS_METHODS.botsListOwners:
     case BOT_WS_METHODS.botsDirectOwner:
     case BOT_WS_METHODS.botsLinkOwner:
@@ -3469,8 +3473,13 @@ export class RpcScopeAuthorization extends RpcMiddleware.Service<RpcScopeAuthori
   { error: EnvironmentAuthorizationError },
 ) {}
 
-// Keep reserved methods off the live server until their handlers and authority checks ship.
+// The home installs this group only when the private preview is enabled.
 export const BotRpcGroup = RpcGroup.make(
+  Rpc.make(WS_METHODS.botsCounts, {
+    payload: Bot.BotListInput,
+    success: Bot.BotCounts,
+    error: Bot.BotError,
+  }),
   Rpc.make(WS_METHODS.botsList, {
     payload: Bot.BotListInput,
     success: Bot.BotDirectory,
@@ -3494,12 +3503,17 @@ export const BotRpcGroup = RpcGroup.make(
   }),
   Rpc.make(WS_METHODS.botsGet, {
     payload: Bot.BotGetInput,
-    success: Bot.BotDefinition,
+    success: Bot.BotProfile,
     error: Bot.BotError,
   }),
   Rpc.make(WS_METHODS.botsListOwners, {
     payload: Bot.BotPageInput,
     success: Bot.BotOwners,
+    error: Bot.BotError,
+  }),
+  Rpc.make(WS_METHODS.botsGetDirective, {
+    payload: Bot.BotGetInvocationInput,
+    success: Bot.BotDirectiveResult,
     error: Bot.BotError,
   }),
   Rpc.make(WS_METHODS.botsGetInvocation, {
@@ -3544,7 +3558,7 @@ export const BotRpcGroup = RpcGroup.make(
   }),
   Rpc.make(WS_METHODS.botsDirectOwner, {
     payload: Bot.BotDirectOwnerInput,
-    success: Bot.BotReceipt,
+    success: Bot.BotDirectiveReceipt,
     error: Bot.BotError,
   }),
   Rpc.make(WS_METHODS.botsPreview, {
@@ -3579,7 +3593,7 @@ export const BotRpcGroup = RpcGroup.make(
   }),
   Rpc.make(WS_METHODS.botsUnlinkOwner, {
     payload: Bot.BotUnlinkOwnerInput,
-    success: Bot.BotReceipt,
+    success: Bot.BotUnlinkReceipt,
     error: Bot.BotError,
   }),
   Rpc.make(WS_METHODS.botsDecide, {
@@ -3620,6 +3634,11 @@ export const BotRpcGroup = RpcGroup.make(
   Rpc.make(WS_METHODS.botsMemorySetPolicy, {
     payload: Bot.BotMemorySetPolicyInput,
     success: Bot.BotReceipt,
+    error: Bot.BotError,
+  }),
+  Rpc.make(WS_METHODS.botsMemoryConfirm, {
+    payload: Bot.BotMemoryConfirmInput,
+    success: Bot.BotMemoryConfirmation,
     error: Bot.BotError,
   }),
   Rpc.make(WS_METHODS.botsMemoryClear, {
