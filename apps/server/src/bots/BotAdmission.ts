@@ -15,6 +15,7 @@ import {
   MessageId,
   ThreadId,
   WS_METHODS,
+  type BotOwnerLink,
   type BotError,
   type BotRetryInput,
   type BotId,
@@ -65,6 +66,8 @@ const binding = Schema.Struct({
   grantRevision: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThan(0))),
   computerGeneration: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThan(0))),
   ownerThreadId: Schema.optionalKey(ThreadId),
+  incarnation: Schema.optionalKey(Schema.String),
+  right: Schema.optionalKey(Schema.Literals(["status", "direct"])),
 });
 type Binding = typeof binding.Type;
 const bindingJson = Schema.fromJsonString(binding);
@@ -74,7 +77,10 @@ const encodeGrant = Schema.encodeEffect(BotRunAuthority.grantJson);
 const decodeGrant = Schema.decodeEffect(BotRunAuthority.grantJson);
 const encodeBinding = Schema.encodeEffect(bindingJson);
 const decodeBinding = Schema.decodeEffect(bindingJson);
-type Source = Pick<Binding, "source" | "link"> & { botId: BotId; principalId: BotPrincipalId };
+type Source = Pick<Binding, "source" | "link" | "right"> & {
+  botId: BotId;
+  principalId: BotPrincipalId;
+};
 interface Checks {
   readonly resolve: Parameters<typeof BotPolicy.make>[0]["resolve"];
   // Home database reads only. Check current operator, audience, resources and exact link incarnation.
@@ -84,6 +90,14 @@ interface Checks {
   ) => Effect.Effect<Omit<Binding, "source" | "link"> | undefined, BotError>;
   // Signal a worker after commit. The scheduler recovers missed signals.
   readonly privateWorker?: boolean;
+  readonly directive?: (
+    row: Row,
+    data: Binding,
+    owner?: BotOwnerLink,
+  ) => Effect.Effect<
+    { ownerLink: NonNullable<BotRunAuthority.Grant["ownerLink"]>; callerThreadId: ThreadId | null },
+    BotError
+  >;
   readonly wake: (id: BotInvocationId) => Effect.Effect<void>;
 }
 
@@ -165,6 +179,7 @@ const make = Effect.fn("BotAdmission.make")(function* (checks: Checks) {
     return yield* encodeBinding({
       ...current,
       source: source.source,
+      ...(source.right ? { right: source.right } : {}),
       ...(source.link ? { link: source.link } : {}),
     });
   });
@@ -189,7 +204,7 @@ const make = Effect.fn("BotAdmission.make")(function* (checks: Checks) {
       resources.computer.kind === "unassigned" ||
       (resources.computer.kind === "host" && resources.computer.environmentId !== home) ||
       (resources.computer.kind === "personal" && !data.computerGeneration) ||
-      (data.source === "directive" && !definition.role.rights.includes("direct"))
+      (data.source === "directive" && !definition.role.rights.includes(data.right ?? "direct"))
     )
       return yield* fail("source_denied");
     return { definition, epoch: head.epoch };
@@ -235,6 +250,35 @@ const make = Effect.fn("BotAdmission.make")(function* (checks: Checks) {
     )
       return yield* fail("source_denied");
     return { definition, data };
+  }, Effect.mapError(bounded));
+
+  const directive = Effect.fn("BotAdmission.directive")(function* (
+    row: Row,
+    data: Binding,
+    owner?: BotOwnerLink,
+  ) {
+    if (data.source !== "directive") return;
+    if (!checks.directive) return yield* fail("source_denied");
+    const proof = yield* checks.directive(row, data, owner);
+    if (proof.callerThreadId) {
+      const [source] = yield* sql<{
+        id: BotInvocationId;
+      }>`SELECT source_invocation_id AS id FROM bot_directives WHERE invocation_id=${row.invocationId}`;
+      if (!source) return yield* fail("source_denied");
+      const prior = yield* read(source.id);
+      if (
+        prior.kind !== "private" ||
+        prior.botId !== row.botId ||
+        prior.threadId !== proof.callerThreadId ||
+        prior.principalId !== row.principalId ||
+        prior.status !== "succeeded" ||
+        prior.epoch !== row.epoch ||
+        prior.revision !== row.revision ||
+        (yield* validate(prior)).data.audienceId !== data.audienceId
+      )
+        return yield* fail("source_denied");
+    }
+    return proof;
   }, Effect.mapError(bounded));
 
   const admit = Effect.fn("BotAdmission.admit")(function* (
@@ -301,7 +345,10 @@ const make = Effect.fn("BotAdmission.make")(function* (checks: Checks) {
               principalId,
               source,
               ...("linkId" in input
-                ? { link: { linkId: input.linkId, linkRevision: input.linkRevision } }
+                ? {
+                    link: { linkId: input.linkId, linkRevision: input.linkRevision },
+                    right: input.brief === "status" ? ("status" as const) : ("direct" as const),
+                  }
                 : {}),
             },
             scopes,
@@ -433,6 +480,8 @@ const make = Effect.fn("BotAdmission.make")(function* (checks: Checks) {
             access.failure.reason === "revision_conflict"
           )
             yield* finish(row, "cancelled", access.failure.reason);
+          else if (row.kind === "directive")
+            yield* sql`UPDATE bot_invocations SET status='held',reason=${access.failure.reason},due_at=MIN(expires_at,${now + minute}) WHERE invocation_id=${id}`;
           return { reason: access.failure.reason } as const;
         }
         const { data } = access.success;
@@ -445,17 +494,34 @@ const make = Effect.fn("BotAdmission.make")(function* (checks: Checks) {
           yield* sql`SELECT bot_id FROM bot_invocations WHERE home_id=${home} AND lease_owner IS NOT NULL LIMIT 2`;
         if (blockers.length || live.length >= 2) return { reason: "rate_limited" } as const;
         if (row.dueAt > now) return { reason: row.reason ?? "rate_limited" } as const;
-        if (hold) {
-          yield* sql`UPDATE bot_invocations SET status='held',reason=${hold},due_at=MIN(expires_at,${now + minute})
-          WHERE invocation_id=${id}`;
-          return { reason: hold } as const;
+        const proof = yield* Effect.result(directive(row, data));
+        if (
+          proof._tag === "Failure" &&
+          ["source_denied", "revision_conflict"].includes(proof.failure.reason)
+        ) {
+          yield* finish(row, "cancelled", proof.failure.reason);
+          return { reason: proof.failure.reason } as const;
         }
-        const expires = now + Math.min(10, definition.limits.activeMinutes) * minute;
+        if (hold || proof._tag === "Failure") {
+          const reason = proof._tag === "Failure" ? proof.failure.reason : hold!;
+          yield* sql`UPDATE bot_invocations SET status='held',reason=${reason},due_at=MIN(expires_at,${now + minute})
+          WHERE invocation_id=${id}`;
+          return { reason } as const;
+        }
+        const untilLimit = now + Math.min(10, definition.limits.activeMinutes) * minute;
+        const expires = proof.success ? Math.min(row.expiresAt, untilLimit) : untilLimit;
         const grant: BotRunAuthority.Grant = {
           threadId: row.threadId,
           commandId: row.commandId,
           messageId: row.messageId,
-          limit: { runtimeMode: "approval-required", interactionMode: "plan" },
+          ...(proof.success ? { ownerLink: proof.success.ownerLink } : {}),
+          limit: {
+            runtimeMode: "approval-required",
+            interactionMode: "plan",
+            ...(proof.success?.callerThreadId
+              ? { callerThreadId: proof.success.callerThreadId }
+              : {}),
+          },
           context: {
             kind: "bot",
             ref: definition.ref,
@@ -486,8 +552,25 @@ const make = Effect.fn("BotAdmission.make")(function* (checks: Checks) {
     return result.grant;
   }, Effect.mapError(bounded));
 
+  const validateExecution = Effect.fn("BotAdmission.validateExecution")(function* (
+    row: Row,
+    owner?: BotOwnerLink,
+  ) {
+    const { data } = yield* validate(row);
+    if (row.kind !== "directive") return;
+    const proof = yield* directive(row, data, owner);
+    if (!proof || !row.grant) return yield* fail("source_denied");
+    const grant = yield* decodeGrant(row.grant);
+    if (
+      !grant.ownerLink ||
+      digest(proof.ownerLink) !== digest(grant.ownerLink) ||
+      (proof.callerThreadId ?? undefined) !== grant.limit.callerThreadId
+    )
+      return yield* fail("source_denied");
+  }, Effect.mapError(bounded));
+
   const permits = Effect.fn("BotAdmission.permits")(
-    function* (context: BotExecutionContext, threadId: ThreadId) {
+    function* (context: BotExecutionContext, threadId: ThreadId, owner?: BotOwnerLink) {
       const grant = yield* BotRunAuthority.admission;
       if (!grant || grant.context !== context || grant.threadId !== threadId) return false;
       const row = yield* read(context.invocationId);
@@ -503,7 +586,7 @@ const make = Effect.fn("BotAdmission.make")(function* (checks: Checks) {
         row.grant !== (yield* encodeGrant(grant))
       )
         return false;
-      yield* validate(row);
+      yield* validateExecution(row, owner);
       return true;
     },
     Effect.orElseSucceed(() => false),
@@ -617,7 +700,7 @@ const make = Effect.fn("BotAdmission.make")(function* (checks: Checks) {
       }
       const next = row.status === "stopping" || now >= row.expiresAt ? "stopping" : state;
       yield* sql`UPDATE bot_invocations SET status=${next},reason=NULL,lease_until=expires_at,
-      due_at=${checks.privateWorker && row.kind === "private" ? Math.min(row.expiresAt, now + 5000) : next === "stopping" ? now + minute : row.expiresAt} WHERE invocation_id=${id} AND fence=${row.fence}`;
+      due_at=${checks.privateWorker && row.kind !== "memory" ? Math.min(row.expiresAt, now + 5000) : next === "stopping" ? now + minute : row.expiresAt} WHERE invocation_id=${id} AND fence=${row.fence}`;
     },
     sql.withTransaction,
     Effect.mapError(bounded),
@@ -643,7 +726,7 @@ const make = Effect.fn("BotAdmission.make")(function* (checks: Checks) {
       SELECT invocation_id AS invocationId,fence FROM bot_invocations
       WHERE home_id=${home} AND lease_owner IS NOT NULL AND due_at<=${now} LIMIT 2`;
     for (const ticket of rows) {
-      if (checks.privateWorker && (yield* read(ticket.invocationId)).kind === "private") {
+      if (checks.privateWorker && (yield* read(ticket.invocationId)).kind !== "memory") {
         yield* checks.wake(ticket.invocationId);
         continue;
       }
@@ -709,6 +792,7 @@ const make = Effect.fn("BotAdmission.make")(function* (checks: Checks) {
     register,
     policy,
     validate,
+    validateExecution,
     privateBinding,
   };
 });

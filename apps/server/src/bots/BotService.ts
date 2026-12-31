@@ -466,7 +466,11 @@ const make = Effect.fn("BotService.make")(function* (checks: HomeChecks) {
       yield* policy.authorize(session, { method, input });
       const head = yield* store.get(input.botId);
       if (!head.activeRevision) return yield* failure("source_denied");
-      return yield* owners.requireRight(yield* ownerProfile(head), input, "direct");
+      return yield* owners.requireRight(
+        yield* ownerProfile(head),
+        input,
+        input.brief === "status" ? "status" : "direct",
+      );
     },
     sql.withTransaction,
     Effect.mapError(bounded),
@@ -563,6 +567,7 @@ const make = Effect.fn("BotService.make")(function* (checks: HomeChecks) {
     unlinkOwner,
     listOwners,
     resolveOwner,
+    resolve,
     get,
     audit,
     list,

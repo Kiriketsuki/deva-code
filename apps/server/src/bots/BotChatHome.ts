@@ -11,6 +11,8 @@ import * as BotAdmission from "./BotAdmission.ts";
 import * as BotChatRecords from "./BotChatRecords.ts";
 import * as BotComputer from "./BotComputer.ts";
 import * as BotDecisions from "./BotDecisions.ts";
+import * as BotDirectiveGuard from "./BotDirectiveGuard.ts";
+import * as BotDirectives from "./BotDirectives.ts";
 import * as BotLearning from "./BotLearning.ts";
 import * as BotMemory from "./BotMemory.ts";
 import * as BotMemoryControls from "./BotMemoryControls.ts";
@@ -40,14 +42,22 @@ export class ChatWakes extends Context.Service<ChatWakes, Queue.Queue<BotInvocat
 export const layer = (options: Home) => {
   const admission = Layer.unwrap(
     Effect.gen(function* () {
+      const guard = yield* BotDirectiveGuard.make();
+      const service = yield* BotService.BotService;
       const queue = yield* Queue.dropping<BotInvocationId>(64);
       return Layer.merge(
         Layer.succeed(ChatWakes, queue),
         BotAdmission.layer({
-          resolve: options.resolve,
+          resolve: service.resolve,
+          directive: guard.check,
           privateWorker: true,
           binding: Effect.fn("BotChatHome.binding")(function* (source, scopes) {
-            if (source.source !== "web" && source.source !== "mobile") return;
+            if (
+              source.source !== "web" &&
+              source.source !== "mobile" &&
+              source.source !== "directive"
+            )
+              return;
             const binding = yield* options.binding(source, scopes);
             const access = yield* options.scope(
               { homeEnvironmentId: options.home, botId: source.botId },
@@ -61,6 +71,29 @@ export const layer = (options: Home) => {
               !access.projects.includes(binding.target.projectId)
             )
               return;
+            if (source.source === "directive") {
+              if (!source.link) return;
+              const [owner] = yield* guard.owners.read(
+                options.home,
+                source.botId,
+                source.link.linkId,
+              );
+              if (
+                !owner ||
+                owner.state !== "active" ||
+                owner.revision !== source.link.linkRevision ||
+                owner.projectId !== binding.target.projectId ||
+                owner.environmentId !== options.home ||
+                owner.policyDigest !== binding.policyDigest
+              )
+                return;
+              return {
+                ...binding,
+                ownerThreadId: owner.ownerThreadId,
+                incarnation: owner.incarnation,
+                grantRevision: access.grantRevision,
+              };
+            }
             return { ...binding, grantRevision: access.grantRevision };
           }),
           wake: (id) => Queue.offer(queue, id).pipe(Effect.asVoid),
@@ -98,6 +131,7 @@ export const layer = (options: Home) => {
   );
   return sessions.pipe(
     Layer.provideMerge(BotComputer.layer(options.computer)),
+    Layer.provideMerge(BotDirectives.layer),
     Layer.provideMerge(views),
     Layer.provideMerge(records),
     Layer.provideMerge(BotDecisions.layer(options)),

@@ -12,6 +12,8 @@ import {
   CommandId,
   WS_METHODS,
   type BotActionId,
+  type BotLinkId,
+  type ProjectId,
   type ThreadId,
   type RuntimeRequestId,
   type ProviderApprovalDecision,
@@ -35,6 +37,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import type { AuthenticatedSession } from "../auth/EnvironmentAuth.ts";
 import { OrchestratorV2 } from "../orchestration-v2/Orchestrator.ts";
+import * as BotOwnerLinks from "./BotOwnerLinks.ts";
 import * as BotRunAuthority from "./BotRunAuthority.ts";
 import * as Runtime from "./BotRuntimeApprovals.ts";
 import { Scheduler } from "../scheduling/Scheduler.ts";
@@ -129,6 +132,7 @@ const make = Effect.fn("BotDecisions.make")(function* (source: Source) {
   const store = yield* BotStore;
   const { home } = store;
   const sql = yield* SqlClient.SqlClient;
+  const owners = yield* BotOwnerLinks.make();
   const adapter = source.decisions?.dm;
   const runtime = yield* Runtime.make(source.decisions?.inspectRuntime);
   const dm = yield* Dm.make(source.resolve, adapter, !!source.decisions?.inspectRuntime);
@@ -179,6 +183,23 @@ const make = Effect.fn("BotDecisions.make")(function* (source: Source) {
   }, Effect.mapError(bounded));
   type Record = Effect.Success<ReturnType<typeof load>>;
 
+  const canReview = Effect.fn("BotDecisions.canReview")(function* (
+    offer: Frozen,
+    principal: BotPrincipalId,
+  ) {
+    if (offer.target.kind !== "action" || !offer.target.actionId.startsWith("directive:"))
+      return true;
+    const [row] = yield* sql<{
+      projectId: ProjectId;
+    }>`SELECT c.project_id AS projectId
+      FROM bot_directives d JOIN bot_invocations i USING(invocation_id)
+      JOIN bot_conversations c ON c.home_id=i.home_id AND c.bot_id=i.bot_id AND c.conversation_id=i.conversation_id AND c.generation=i.generation
+      JOIN bot_owner_links l ON l.incarnation=d.incarnation AND l.state='active' AND l.revision=d.link_revision
+      WHERE d.decision_id=${offer.decisionId} AND i.principal_id=${principal} AND
+        (l.expires_at IS NULL OR julianday(l.expires_at)>julianday(${DateTime.formatIso(yield* DateTime.now)}))`;
+    return !!row && !!(yield* source.scope(offer.ref, principal))?.projects.includes(row.projectId);
+  }, Effect.mapError(bounded));
+
   const resolve: Source["resolve"] = Effect.fn("BotDecisions.resolve")(
     function* (principal, operation, input, target) {
       if (operation !== method || !("decisionId" in input))
@@ -190,6 +211,7 @@ const make = Effect.fn("BotDecisions.make")(function* (source: Source) {
         !grant?.ref ||
         digest(grant.ref) !== digest(offer.ref) ||
         grant.decision?.kind !== offer.target.kind ||
+        !(yield* canReview(offer, principal)) ||
         access?.audienceId !== offer.audienceId
       )
         return;
@@ -209,11 +231,78 @@ const make = Effect.fn("BotDecisions.make")(function* (source: Source) {
   );
   const policy = yield* BotPolicy.make({ resolve, verifyDm: dm.verifyDm });
 
+  const ownerBrief = Effect.fn("BotDecisions.ownerBrief")(function* (
+    head: Effect.Success<ReturnType<typeof store.get>>,
+    id: BotActionId,
+  ) {
+    const [row] = yield* sql<{
+      linkId: BotLinkId;
+      linkRevision: number;
+      incarnation: string;
+      brief: string;
+      hash: string;
+      deadline: number;
+      audienceId: string;
+      generation: number;
+      binding: string;
+      source: string;
+    }>`SELECT d.link_id AS linkId,d.link_revision AS linkRevision,d.incarnation,i.input AS brief,
+        d.brief_digest AS hash,d.deadline,json_extract(i.binding_json,'$.audienceId') AS audienceId,
+        json_extract(i.binding_json,'$.computerGeneration') AS generation,i.binding_json AS binding,d.source_invocation_id AS source
+      FROM bot_directives d JOIN bot_invocations i USING(invocation_id)
+      WHERE d.home_id=${home} AND d.bot_id=${head.botId} AND d.directive_id=${id}
+        AND i.revision=${head.definition.revision} AND i.epoch=${head.epoch} AND i.status IN ('queued','held','preparing')`;
+    if (!row?.brief || row.hash !== digest(row.brief)) return yield* stale;
+    const owner = yield* owners.requireRight(
+      head,
+      { botId: head.botId, linkId: row.linkId, linkRevision: row.linkRevision },
+      "direct",
+    );
+    if (owner.incarnation !== row.incarnation) return yield* stale;
+    return {
+      action: {
+        kind: "action",
+        operation: "owner_brief",
+        actionId: id,
+        version: 1,
+        account: head.botId,
+        parametersDigest: digest([
+          row.binding,
+          row.source,
+          owner.incarnation,
+          owner.projectId,
+          owner.ownerThreadId,
+        ]),
+        audienceId: row.audienceId,
+        destination: owner.ownerThreadId,
+        payloadDigest: row.hash,
+        renderedParts: [row.hash],
+      },
+      requester: head.definition.name,
+      scope: owner.projectId,
+      consequences: row.brief,
+      policyRevision: owner.constitutionRevision,
+      computerGeneration: row.generation,
+      deadline: row.deadline,
+      dmPreviewAllowed: false,
+    };
+  }, Effect.mapError(bounded));
+
   const inspect = Effect.fn("BotDecisions.inspect")(function* (ref: BotRef, id: BotActionId) {
-    if (!source.decisions || ref.homeEnvironmentId !== home) return yield* denied;
-    const head = yield* store.get(ref.botId);
-    if (head.state !== "active" || head.activeRevision !== head.revision) return yield* stale;
-    const data = yield* readMaterial(yield* source.decisions.inspect(ref, id)).pipe(
+    if (ref.homeEnvironmentId !== home) return yield* denied;
+    const directive = id.startsWith("directive:");
+    const current = yield* store.get(ref.botId);
+    if (
+      current.state !== "active" ||
+      !current.activeRevision ||
+      (!directive && current.activeRevision !== current.revision)
+    )
+      return yield* stale;
+    const head = directive ? yield* store.get(ref.botId, current.activeRevision) : current;
+    const material = directive
+      ? yield* ownerBrief(head, id)
+      : yield* source.decisions?.inspect(ref, id) ?? Effect.undefined;
+    const data = yield* readMaterial(material).pipe(
       Effect.mapError(() => ({ _tag: "BotError", reason: "approval_stale" }) as const),
     );
     const { action, bindingId } = data;
@@ -245,7 +334,7 @@ const make = Effect.fn("BotDecisions.make")(function* (source: Source) {
       deadline,
       evidence: digest([
         data,
-        head.revision,
+        head.definition.revision,
         head.epoch,
         head.definition.resources,
         link?.stamp ?? null,
@@ -411,7 +500,7 @@ const make = Effect.fn("BotDecisions.make")(function* (source: Source) {
         dmPreviewAllowed,
         evidence,
         grantDigest: link?.stamp ?? null,
-        botRevision: head.revision,
+        botRevision: head.definition.revision,
         epoch: head.epoch,
         audienceId: action.audienceId,
         memoryGeneration: head.definition.resources.memory.generation,
@@ -789,6 +878,7 @@ const make = Effect.fn("BotDecisions.make")(function* (source: Source) {
       const access = yield* source.scope(target, actor.principalId);
       if (
         record.row.botId !== input.botId ||
+        !(yield* canReview(record.offer, actor.principalId)) ||
         access?.audienceId !== record.offer.audienceId ||
         !(yield* source.resolve(actor.principalId, WS_METHODS.botsGetAction, input, target))
           ?.operator
@@ -824,6 +914,7 @@ const make = Effect.fn("BotDecisions.make")(function* (source: Source) {
         const { ref, decisionId, revision, expiresAt, audienceId } = record.offer;
         if (
           !(yield* Effect.isSuccess(policy.authorize(session, { method, input, target: ref }))) ||
+          !(yield* canReview(record.offer, actor.principalId)) ||
           (yield* source.scope(ref, actor.principalId))?.audienceId !== audienceId
         )
           continue;
@@ -861,7 +952,7 @@ const make = Effect.fn("BotDecisions.make")(function* (source: Source) {
     }
   }, Effect.mapError(bounded));
   const register = Effect.fn("BotDecisions.register")(function* () {
-    if (source.decisions) yield* (yield* Scheduler).register("bot-decisions", sweep());
+    yield* (yield* Scheduler).register("bot-decisions", sweep());
   });
   return {
     open,
@@ -875,6 +966,7 @@ const make = Effect.fn("BotDecisions.make")(function* (source: Source) {
     decide,
     decideFromDm,
     deliver,
+    authorizeDelivery,
     inbox,
     getAction,
     register,

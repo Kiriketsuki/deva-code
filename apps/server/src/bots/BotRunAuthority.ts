@@ -35,6 +35,7 @@ import {
   exceededDispatchModeLimit,
   type DispatchModes,
 } from "../orchestration-v2/DispatchModeLimit.ts";
+import { digest } from "./botMemoryViews.ts";
 import * as BotOwnerLinks from "./BotOwnerLinks.ts";
 import { BotExecutionPolicy } from "./BotPolicy.ts";
 import * as BotStore from "./BotStore.ts";
@@ -52,6 +53,8 @@ const grantSchema = Schema.Struct({
       linkId: BotOwnerLink.fields.linkId,
       linkRevision: BotOwnerLink.fields.revision,
       incarnation: BotOwnerLink.fields.incarnation,
+      right: Schema.optionalKey(Schema.Literals(["direct", "status"])),
+      messageDigest: Schema.optionalKey(Schema.String),
     }),
   ),
   commandId: CommandId,
@@ -207,7 +210,11 @@ export const make = Effect.fn("BotRunAuthority.make")(function* () {
     let owner: BotOwnerLink | undefined;
     if (context.source === "directive") {
       if (!grant.ownerLink) return yield* refuse;
-      owner = yield* owners.requireRight(head, { ...grant.ownerLink, botId: ref.botId }, "direct");
+      owner = yield* owners.requireRight(
+        head,
+        { ...grant.ownerLink, botId: ref.botId },
+        grant.ownerLink.right ?? "direct",
+      );
       if (
         owner.incarnation !== grant.ownerLink.incarnation ||
         owner.ownerThreadId !== threadId ||
@@ -350,7 +357,14 @@ export const make = Effect.fn("BotRunAuthority.make")(function* () {
         (grant.context.source === "directive" &&
           (command.createdBy === "user" ||
             command.creationSource !== "server" ||
-            !command.freshContext))
+            !command.freshContext ||
+            command.attachments.length ||
+            command.linkedSender ||
+            (grant.ownerLink?.messageDigest &&
+              digest(command.text) !== grant.ownerLink.messageDigest) ||
+            (grant.limit.callerThreadId
+              ? command.createdBy !== "agent"
+              : command.createdBy !== "system")))
       )
         return yield* refuse;
       return yield* preflight(

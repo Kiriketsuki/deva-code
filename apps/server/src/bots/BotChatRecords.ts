@@ -74,25 +74,39 @@ const make = Effect.fn("BotChatRecords.make")(function* () {
           EXISTS(SELECT 1 FROM orchestration_v2_projection_provider_turns p WHERE p.thread_id=i.thread_id
             AND p.run_attempt_id=b.attempt_id AND p.status='running')) AS live
       FROM (SELECT v.*,c.thread_id FROM bot_invocations v JOIN bot_conversations c USING(home_id,bot_id,conversation_id,generation)
-        WHERE v.home_id=${home} AND v.invocation_id=${invocationId} AND c.kind='private') i
+        WHERE v.home_id=${home} AND v.invocation_id=${invocationId} AND c.kind IN ('private','directive')) i
       JOIN bot_run_grants g ON g.home_id=i.home_id AND g.invocation_id=i.invocation_id AND g.grant_json=i.grant_json
       JOIN bot_run_origins b ON b.run_id=g.run_id AND b.command_id=i.command_id AND b.message_id=i.message_id
-        AND b.thread_id=i.thread_id AND b.directive=0
+        AND b.thread_id=i.thread_id AND b.directive=${row.kind === "directive" ? 1 : 0}
       JOIN orchestration_v2_projection_runs r ON r.run_id=b.run_id AND r.thread_id=b.thread_id
         AND json_extract(r.payload_json,'$.userMessageId')=b.message_id
         AND json_extract(r.payload_json,'$.activeAttemptId')=b.attempt_id
       JOIN orchestration_v2_projection_messages m ON m.message_id=b.message_id AND m.role='user'
         AND m.thread_id=b.thread_id AND m.run_id=r.run_id
-      WHERE json_extract(m.payload_json,'$.createdBy')='user'
+      LEFT JOIN bot_directives d ON d.invocation_id=i.invocation_id
+      WHERE (b.directive=0 AND json_extract(m.payload_json,'$.createdBy')='user'
         AND json_extract(m.payload_json,'$.creationSource')=json_extract(i.binding_json,'$.source')
         AND json_extract(m.payload_json,'$.envelope.origin')='human'
         AND json_extract(m.payload_json,'$.envelope.channel')=json_extract(i.binding_json,'$.source')
-        AND json_extract(m.payload_json,'$.envelope.mergeOverride') IS NULL`;
+        AND json_extract(m.payload_json,'$.envelope.mergeOverride') IS NULL)
+        OR (b.directive=1 AND d.invocation_id IS NOT NULL AND json_extract(m.payload_json,'$.creationSource')='server'
+          AND ((d.source_thread_id IS NULL AND json_extract(m.payload_json,'$.createdBy')='system'
+            AND json_extract(m.payload_json,'$.envelope.origin')='system_event'
+            AND json_extract(m.payload_json,'$.envelope.eventType')='bot.directive'
+            AND json_extract(m.payload_json,'$.envelope.sourceId')=i.invocation_id)
+          OR (json_extract(m.payload_json,'$.createdBy')='agent'
+            AND json_extract(m.payload_json,'$.envelope.origin')='inter_thread'
+            AND json_extract(m.payload_json,'$.envelope.senderThreadId')=d.source_thread_id
+            AND json_extract(m.payload_json,'$.envelope.relation')='peer')))`;
     if (
       execution &&
       receipt?.status === "accepted" &&
       (!row.runId || execution.runId === row.runId) &&
-      (!row.input || row.input === execution.text)
+      (row.kind === "directive"
+        ? receipt.type === "message.dispatch" &&
+          !!row.grant &&
+          (yield* decode(row.grant)).ownerLink?.messageDigest === digest(execution.text)
+        : !row.input || row.input === execution.text)
     )
       return { kind: "exact", ...execution } as const;
     if (
@@ -140,6 +154,7 @@ const make = Effect.fn("BotChatRecords.make")(function* () {
       WHERE home_id=${home} AND run_id=${runId} AND status='succeeded' AND retry_of IS NULL`;
     if (!id) return;
     const row = yield* admission.read(id.invocationId);
+    if (row.kind !== "private") return;
     const result = yield* inspect(row);
     if (result.kind !== "exact" || !result.verified || result.status !== "completed" || row.closed)
       return;
