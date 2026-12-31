@@ -944,7 +944,9 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   Layer.provideMerge(SecretCheck.layer),
   Layer.provideMerge(SecretResolver.layer),
   // Above the settings it writes when a theme is applied.
-  Layer.provideMerge(Layer.merge(EnvironmentTheme.layer, HomeWidgets.layer)),
+  Layer.provideMerge(
+    Layer.mergeAll(EnvironmentTheme.layer, HomeWidgets.layer, RuntimeLayer.layerPrivateHome),
+  ),
   Layer.provideMerge(Layer.merge(layerServerSettings, layerSkillsRegistry)),
   Layer.provideMerge(layerSourceControlProviderRegistry),
   Layer.provideMerge(layerGit),

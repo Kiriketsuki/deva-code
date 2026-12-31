@@ -67,6 +67,8 @@ export interface DeriveServerPathsOptions {
 export class ServerConfig extends Context.Service<
   ServerConfig,
   ServerDerivedPaths & {
+    /** Trusted host controller, supplied in process and never serialized into client settings. */
+    readonly privateBots?: import("./bots/BotChatHome.ts").Installation;
     readonly logLevel: LogLevel.LogLevel;
     readonly traceMinLevel: LogLevel.LogLevel;
     readonly traceTimingEnabled: boolean;

@@ -623,6 +623,7 @@ export const make = Effect.fn("BotRunAuthority.make")(function* () {
     yield* ordinary(caller.threadId);
   });
   return {
+    enforces: (expected: BotExecutionPolicy["Service"]) => !!policy && policy === expected,
     withAttempt,
     genericTools,
     checkAttempt,

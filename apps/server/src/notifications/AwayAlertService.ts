@@ -119,6 +119,12 @@ const make = Effect.gen(function* () {
       return false;
     if (!enabled(item, yield* settings.getSettings, DateTime.toEpochMillis(yield* DateTime.now)))
       return false;
+    if (
+      yield* projections.botAuthority
+        .isRestricted(item.threadId)
+        .pipe(Effect.orElseSucceed(() => true))
+    )
+      return false;
     const short = { ...item, title: alertText(item.title, 120), body: alertText(item.body, 240) };
     if (pending) {
       const id = item.deepLink.needsYouId;
@@ -230,6 +236,12 @@ const make = Effect.gen(function* () {
         )
           return;
         if ((yield* presence.getSnapshot).status !== "away") return;
+        if (
+          yield* projections.botAuthority
+            .protectedRun(event.payload.id)
+            .pipe(Effect.orElseSucceed(() => true))
+        )
+          return;
         const threadId = event.threadId;
         const shell = yield* projections.getThreadShell(threadId);
         const role = shell?.constitutionSummary?.threadRole;

@@ -7,6 +7,7 @@ import type { Authority } from "../src/bots/BotRunAuthority.ts";
 const unexpected = () => Effect.die(new Error("This fixture has no Bot admission."));
 
 export const ordinaryThreadAuthority: Authority = {
+  enforces: () => false,
   genericTools: ({ botAttempt }) => (botAttempt ? unexpected() : Effect.undefined),
   ordinary: () => Effect.undefined,
   isRestricted: () => Effect.succeed(false),

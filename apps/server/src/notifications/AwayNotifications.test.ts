@@ -56,7 +56,11 @@ const base = Layer.mergeAll(
     getThreadShell: () => Effect.succeed(shell),
   } as unknown as Threads.ThreadManagementService["Service"]),
   Layer.succeed(Projection.ProjectionStoreV2, {
-    botAuthority: ordinaryThreadAuthority,
+    botAuthority: {
+      ...ordinaryThreadAuthority,
+      isRestricted: (id: ThreadId) => Effect.succeed(id === "private"),
+      protectedRun: (id: RunId) => Effect.succeed(id === "directive"),
+    },
     getThreadShell: (id: ThreadId) => Effect.succeed(id === threadId ? shell : liveThreadShell(id)),
     getShellSnapshot: () =>
       DateTime.now.pipe(
@@ -180,9 +184,9 @@ const makeSetup = Effect.fnUntraced(function* (failStreams = false) {
       },
     } as OrchestrationV2StoredEvent);
   });
-  const escalate = () =>
+  const escalate = (id = threadId) =>
     PubSub.publish(escalations, {
-      threadId,
+      threadId: id,
       summary: "Review stalled",
       id: "record",
       sirkeId: "loop",
@@ -220,6 +224,22 @@ const makeSetup = Effect.fnUntraced(function* (failStreams = false) {
 });
 
 const setup = makeSetup();
+
+it.effect("keeps private chats and protected run failures out of alerts and relay previews", () =>
+  Effect.gen(function* () {
+    const { start, presence, escalate, fail, published, batches } = yield* setup;
+    yield* presence.setPresence({ mode: "away" });
+    yield* start;
+    yield* escalate(ThreadId.make("private"));
+    yield* fail(threadId, "directive");
+    yield* TestClock.adjust("6 seconds");
+    assert.deepStrictEqual(batches, []);
+    assert.deepStrictEqual(published, []);
+    yield* fail(threadId);
+    yield* TestClock.adjust("6 seconds");
+    assert.strictEqual(batches.length, 1);
+  }).pipe(Effect.provide(harness)),
+);
 
 it.effect.each([
   {

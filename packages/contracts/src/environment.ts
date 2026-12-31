@@ -88,9 +88,16 @@ export const ServerSelfUpdateCapability = Schema.Literals([
 ]);
 export type ServerSelfUpdateCapability = typeof ServerSelfUpdateCapability.Type;
 
+export const PRIVATE_BOTS_CAPABILITY = "privateBotsV1";
+
 export const BotCapabilities = Schema.Struct({
   version: Schema.Literal(1),
   core: Schema.optionalKey(Schema.Boolean),
+  providers: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({ instanceId: TrimmedNonEmptyString, model: TrimmedNonEmptyString }),
+    ).check(Schema.isMaxLength(32)),
+  ),
   ownerLinks: Schema.optionalKey(Schema.Boolean),
   privateMemory: Schema.optionalKey(Schema.Boolean),
   nativeDecisions: Schema.optionalKey(Schema.Boolean),

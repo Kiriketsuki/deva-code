@@ -1,5 +1,8 @@
 import {
   BotInvocationSummary,
+  AuthOrchestrationReadScope,
+  PRIVATE_BOTS_CAPABILITY,
+  CLIENT_CAPABILITIES_QUERY_PARAM,
   WS_METHODS,
   supportsBotMethod,
   type BotChange,
@@ -22,11 +25,13 @@ import * as Stream from "effect/Stream";
 
 import type { AuthenticatedSession as Session } from "../auth/EnvironmentAuth.ts";
 import { isInteractiveSession } from "../auth/SessionStore.ts";
+import { OrchestratorV2 } from "../orchestration-v2/Orchestrator.ts";
+import { BotAdmission } from "./BotAdmission.ts";
 import type { Home } from "./BotChatHome.ts";
 import { BotChatRuntime } from "./BotChatRuntime.ts";
 import { BotDecisions } from "./BotDecisions.ts";
 import { BotMemoryControls } from "./BotMemoryControls.ts";
-import { isBotMethod } from "./BotPolicy.ts";
+import { BotExecutionPolicy, isBotMethod } from "./BotPolicy.ts";
 import { BotService } from "./BotService.ts";
 import { BotStore } from "./BotStore.ts";
 import { digest, failure } from "./botMemoryViews.ts";
@@ -38,20 +43,41 @@ const decodeSummary = Schema.decodeUnknownEffect(BotInvocationSummary);
 
 const make = Effect.fn("BotViews.make")(function* ({
   scope,
-  capabilities,
-}: Pick<Home, "scope" | "capabilities">) {
+  capabilities: requested,
+  currentProviders,
+}: Pick<Home, "scope" | "capabilities" | "currentProviders">) {
   const store = yield* BotStore;
   const service = yield* BotService;
+  const admission = yield* BotAdmission;
   const decisions = yield* BotDecisions;
   const chat = yield* BotChatRuntime;
   const memory = yield* BotMemoryControls;
   const sql = yield* SqlClient.SqlClient;
   const home = store.home;
+  const authority = (yield* OrchestratorV2).botAuthority;
+  const capabilities =
+    authority.enforces(yield* BotExecutionPolicy) &&
+    requested?.version === 1 &&
+    requested.core &&
+    requested.privateMemory &&
+    requested.ownerLinks &&
+    requested.nativeDecisions
+      ? requested
+      : undefined;
   const supports = (method: BotRpcMethod) =>
     capabilities?.core === true && supportsBotMethod(capabilities, method);
   const authorize: typeof service.policy.authorize = Effect.fn("BotViews.authorize")(
     function* (session, call) {
       if (!supports(call.method)) return yield* failure("capability_missing");
+      if (
+        call.method === WS_METHODS.botsSend ||
+        call.method === WS_METHODS.botsRetry ||
+        call.method === WS_METHODS.botsDirectOwner ||
+        call.method === WS_METHODS.botsDecide
+      ) {
+        yield* admission.checkIntake();
+        yield* admission.requireIntake;
+      }
       if (
         call.method === WS_METHODS.botsReceipt &&
         call.input &&
@@ -67,102 +93,113 @@ const make = Effect.fn("BotViews.make")(function* ({
     },
   );
 
-  const profile = Effect.fn("BotViews.profile")(
-    function* (session: Session, input: BotGetInput) {
-      const actor = yield* authorize(session, { method: WS_METHODS.botsGet, input });
-      const profile = yield* service.get(session, input);
-      const access = yield* scope(profile.ref, actor.principalId);
-      if (!access) return yield* failure("source_denied");
-      const resource = profile.resources.memory;
-      const edit = { ...input, expectedRevision: profile.revision, commandId: "check" };
-      const scopeInput = {
-        ...input,
-        generation: resource.generation,
-        expectedRevision: resource.revision,
-      };
-      const operation = { ...scopeInput, commandId: "check" };
-      const fact = { ...operation, factId: "check", factRevision: 1 };
-      const confirmed = { ...operation, confirmationDigest: "check" };
-      const preview =
-        (profile.state === "draft" || profile.state === "paused") &&
-        profile.allowedActions.includes(WS_METHODS.botsPreview)
-          ? yield* service.preview(session, { ...input, expectedRevision: profile.revision })
-          : undefined;
-      const actions = yield* service.allowedActions(session, [
-        ...(profile.state !== "archived"
-          ? [{ method: WS_METHODS.botsUpdate, input: { ...edit, patch: { name: profile.name } } }]
-          : []),
-        ...(preview?.health === "ready"
-          ? [
-              {
-                method: WS_METHODS.botsSetState,
-                input: { ...edit, state: "active", previewDigest: preview.previewDigest },
-              },
-            ]
-          : []),
-        { method: WS_METHODS.botsListInvocations, input },
-        { method: WS_METHODS.botsListOwners, input },
-        ...(supports(WS_METHODS.botsMemoryList)
-          ? [
-              { method: WS_METHODS.botsMemoryList, input: scopeInput },
-              { method: WS_METHODS.botsMemoryGet, input: { ...scopeInput, factId: "check" } },
-              ...(isInteractiveSession(session)
-                ? [
-                    { method: WS_METHODS.botsMemorySave, input: { ...operation, text: "check" } },
-                    { method: WS_METHODS.botsMemoryEdit, input: { ...fact, text: "check" } },
-                    { method: WS_METHODS.botsMemoryRetire, input: fact },
-                    { method: WS_METHODS.botsMemoryReactivate, input: fact },
-                    {
-                      method: WS_METHODS.botsMemorySetPolicy,
-                      input: { ...operation, learning: resource.learning, recall: resource.recall },
-                    },
-                    { method: WS_METHODS.botsMemoryConfirm, input: operation },
-                    { method: WS_METHODS.botsMemoryExport, input: operation },
-                    { method: WS_METHODS.botsMemoryClear, input: confirmed },
-                    {
-                      method: WS_METHODS.botsMemoryPurge,
-                      input: {
-                        ...confirmed,
-                        generations: [resource.generation],
-                        managedBackups: true,
+  const profile = Effect.fn("BotViews.profile")(function* (session: Session, input: BotGetInput) {
+    yield* admission.checkIntake();
+    return yield* sql.withTransaction(
+      Effect.gen(function* () {
+        const actor = yield* authorize(session, { method: WS_METHODS.botsGet, input });
+        const profile = yield* service.get(session, input);
+        const access = yield* scope(profile.ref, actor.principalId);
+        if (!access) return yield* failure("source_denied");
+        const resource = profile.resources.memory;
+        const edit = { ...input, expectedRevision: profile.revision, commandId: "check" };
+        const scopeInput = {
+          ...input,
+          generation: resource.generation,
+          expectedRevision: resource.revision,
+        };
+        const operation = { ...scopeInput, commandId: "check" };
+        const fact = { ...operation, factId: "check", factRevision: 1 };
+        const confirmed = { ...operation, confirmationDigest: "check" };
+        const preview =
+          (profile.state === "draft" || profile.state === "paused") &&
+          profile.allowedActions.includes(WS_METHODS.botsPreview)
+            ? yield* service.preview(session, { ...input, expectedRevision: profile.revision })
+            : undefined;
+        const actions = yield* service.allowedActions(session, [
+          ...(profile.state !== "archived"
+            ? [{ method: WS_METHODS.botsUpdate, input: { ...edit, patch: { name: profile.name } } }]
+            : []),
+          ...(preview?.health === "ready"
+            ? [
+                {
+                  method: WS_METHODS.botsSetState,
+                  input: { ...edit, state: "active", previewDigest: preview.previewDigest },
+                },
+              ]
+            : []),
+          { method: WS_METHODS.botsListInvocations, input },
+          { method: WS_METHODS.botsListOwners, input },
+          ...(supports(WS_METHODS.botsMemoryList)
+            ? [
+                { method: WS_METHODS.botsMemoryList, input: scopeInput },
+                { method: WS_METHODS.botsMemoryGet, input: { ...scopeInput, factId: "check" } },
+                ...(isInteractiveSession(session)
+                  ? [
+                      { method: WS_METHODS.botsMemorySave, input: { ...operation, text: "check" } },
+                      { method: WS_METHODS.botsMemoryEdit, input: { ...fact, text: "check" } },
+                      { method: WS_METHODS.botsMemoryRetire, input: fact },
+                      { method: WS_METHODS.botsMemoryReactivate, input: fact },
+                      {
+                        method: WS_METHODS.botsMemorySetPolicy,
+                        input: {
+                          ...operation,
+                          learning: resource.learning,
+                          recall: resource.recall,
+                        },
                       },
-                    },
-                    {
-                      method: WS_METHODS.botsMemoryRestore,
-                      input: { ...confirmed, archiveId: "check" },
-                    },
-                    { method: WS_METHODS.botsMemoryProvisionEmpty, input: operation },
-                  ]
-                : []),
-            ]
-          : []),
-        ...(profile.state === "archived"
-          ? [{ method: WS_METHODS.botsSetState, input: { ...edit, state: "paused" } }]
-          : []),
-        ...(profile.state === "active"
-          ? [
-              {
-                method: WS_METHODS.botsSend,
-                input: { ...input, commandId: "check", conversation: "new", text: "check" },
-              },
-              {
-                method: WS_METHODS.botsSetState,
-                input: { ...edit, state: "paused" },
-              },
-            ]
-          : []),
-      ]);
-      return {
-        ...profile,
-        audienceId: access.audienceId,
-        allowedActions: [...profile.allowedActions, ...actions.map((a) => a.method)].filter(
-          supports,
-        ),
-      };
-    },
-    sql.withTransaction,
-    Effect.mapError(bounded),
-  );
+                      { method: WS_METHODS.botsMemoryConfirm, input: operation },
+                      { method: WS_METHODS.botsMemoryExport, input: operation },
+                      { method: WS_METHODS.botsMemoryClear, input: confirmed },
+                      {
+                        method: WS_METHODS.botsMemoryPurge,
+                        input: {
+                          ...confirmed,
+                          generations: [resource.generation],
+                          managedBackups: true,
+                        },
+                      },
+                      {
+                        method: WS_METHODS.botsMemoryRestore,
+                        input: { ...confirmed, archiveId: "check" },
+                      },
+                      { method: WS_METHODS.botsMemoryProvisionEmpty, input: operation },
+                    ]
+                  : []),
+              ]
+            : []),
+          ...(profile.state === "archived"
+            ? [{ method: WS_METHODS.botsSetState, input: { ...edit, state: "paused" } }]
+            : []),
+          ...(profile.state === "active"
+            ? [
+                {
+                  method: WS_METHODS.botsSend,
+                  input: { ...input, commandId: "check", conversation: "new", text: "check" },
+                },
+                {
+                  method: WS_METHODS.botsSetState,
+                  input: { ...edit, state: "paused" },
+                },
+              ]
+            : []),
+        ]);
+        const accepting = yield* Effect.isSuccess(admission.requireIntake);
+        return {
+          ...profile,
+          audienceId: access.audienceId,
+          allowedActions: [...profile.allowedActions, ...actions.map((a) => a.method)].filter(
+            (method) =>
+              supports(method) &&
+              (accepting ||
+                (method !== WS_METHODS.botsSend &&
+                  method !== WS_METHODS.botsDirectOwner &&
+                  method !== WS_METHODS.botsRetry)),
+          ),
+        };
+      }),
+    );
+  }, Effect.mapError(bounded));
 
   const activity = Effect.fn("BotViews.activity")(
     function* (session: Session, input: BotPageInput) {
@@ -226,7 +263,7 @@ const make = Effect.fn("BotViews.make")(function* ({
       BotId,
       { queued: number; pendingDecisions: number; openWork: boolean; stopping: boolean }
     >();
-    const versions: string[] = [];
+    const versions: string[] = [String(yield* Effect.isSuccess(admission.requireIntake))];
     for (const head of yield* store.heads(false)) {
       const { botId } = head;
       const target = { homeEnvironmentId: home, botId };
@@ -328,6 +365,7 @@ const make = Effect.fn("BotViews.make")(function* ({
     });
   return {
     capabilities,
+    currentProviders,
     policy: { ...service.policy, authorize },
     profile,
     list,
@@ -344,5 +382,23 @@ const make = Effect.fn("BotViews.make")(function* ({
 export class BotViews extends Context.Service<BotViews, Effect.Success<ReturnType<typeof make>>>()(
   "deva/bots/BotViews",
 ) {}
-export const layer = (options: Pick<Home, "scope" | "capabilities">) =>
+export const layer = (options: Pick<Home, "scope" | "capabilities" | "currentProviders">) =>
   Layer.effect(BotViews, make(options));
+
+export const negotiate = Effect.fn("BotViews.negotiate")(function* (session: Session, url: URL) {
+  if (
+    !isInteractiveSession(session) ||
+    !session.scopes.includes(AuthOrchestrationReadScope) ||
+    !url.searchParams
+      .get(CLIENT_CAPABILITIES_QUERY_PARAM)
+      ?.split(",")
+      .includes(PRIVATE_BOTS_CAPABILITY)
+  )
+    return;
+  const views = yield* Effect.serviceOption(BotViews);
+  if (views._tag === "None" || !views.value.capabilities?.core || !views.value.currentProviders)
+    return;
+  const providers = yield* views.value.currentProviders;
+  if (providers?.length)
+    return { ...views.value, capabilities: { ...views.value.capabilities, providers } };
+});

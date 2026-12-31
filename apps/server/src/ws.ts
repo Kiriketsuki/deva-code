@@ -330,7 +330,7 @@ import * as EventLoopMonitor from "./observability/EventLoopMonitor.ts";
 import * as BackgroundPolicy from "./background/BackgroundPolicy.ts";
 import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
 import * as RpcAuthorization from "./auth/RpcAuthorization.ts";
-import { BotViews } from "./bots/BotViews.ts";
+import { type BotViews, negotiate as negotiateBots } from "./bots/BotViews.ts";
 import * as BotRpc from "./bots/BotRpc.ts";
 import * as RpcInstrumentation from "./observability/RpcInstrumentation.ts";
 import * as ProcessDiagnostics from "./diagnostics/ProcessDiagnostics.ts";
@@ -2481,6 +2481,7 @@ export const runGitStackedActionStream = (
 
 export const layerServerConfigWsRpc = (options: {
   readonly currentSession: EnvironmentAuth.AuthenticatedSession;
+  readonly bots?: BotViews["Service"] | undefined;
   readonly settingsClient: ServerSettings.SettingsClient;
   /** Set for a socket from this machine or over Tailscale: its uploads may pass the usual cap. */
   readonly directFileAttachments?: ExecutionEnvironmentCapabilities["fileAttachments"] | undefined;
@@ -2511,7 +2512,7 @@ export const layerServerConfigWsRpc = (options: {
       const eventLoopMonitor = yield* EventLoopMonitor.EventLoopMonitor;
       const hostResources = yield* HostResources.HostResources;
       const humanPresenceOption = yield* Effect.serviceOption(HumanPresenceService.HumanPresence);
-      const botViews = Option.getOrUndefined(yield* Effect.serviceOption(BotViews));
+      const botViews = options.bots;
       const canManageProviders = currentSession.scopes.includes(AuthProvidersManageScope);
       const withMcpFailures = (
         providers: ReadonlyArray<ServerProvider>,
@@ -3651,6 +3652,7 @@ export const layerTerminalWsRpc = TerminalWsRpcGroup.toLayer(
 const layerWsRpc = (
   currentSession: EnvironmentAuth.AuthenticatedSession,
   settingsClient: ServerSettings.SettingsClient,
+  bots: BotViews["Service"] | undefined,
   /** Set for a socket from this machine or over Tailscale: its uploads may pass the usual cap. */
   directFileAttachments?: ExecutionEnvironmentCapabilities["fileAttachments"],
 ) =>
@@ -3658,6 +3660,7 @@ const layerWsRpc = (
     layerServerConfigWsRpc({
       currentSession,
       settingsClient,
+      bots,
       directFileAttachments,
     }),
     layerServerLifecycleAndTelemetryWsRpc(currentSession.sessionId),
@@ -5824,7 +5827,7 @@ export const makeWsRoute = <E, R>(
                 .pipe(Effect.asVoid);
             }
           : undefined;
-      const bots = Option.getOrUndefined(yield* Effect.serviceOption(BotViews));
+      const bots = yield* negotiateBots(session, url.value);
       const middleware = Layer.merge(
         RpcAuthorization.layer(
           session.scopes,
@@ -5929,6 +5932,7 @@ export const layer = Layer.unwrap(
             layerWsRpc(
               connection.session,
               connection.settingsClient,
+              connection.bots,
               connection.directFileAttachments,
             ).pipe(
               // Handler-context reporters see only request defects, not server-wide defects.

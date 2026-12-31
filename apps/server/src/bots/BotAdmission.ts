@@ -90,6 +90,8 @@ interface Checks {
   ) => Effect.Effect<Omit<Binding, "source" | "link"> | undefined, BotError>;
   // Signal a worker after commit. The scheduler recovers missed signals.
   readonly privateWorker?: boolean;
+  readonly intake?: IntakeGate;
+  readonly intakeDisabled?: Effect.Effect<boolean>;
   readonly directive?: (
     row: Row,
     data: Binding,
@@ -146,12 +148,62 @@ type Evidence =
       runId: RunId;
     };
 
+export interface IntakeGate {
+  readonly check: () => Effect.Effect<void, BotError>;
+  readonly require: Effect.Effect<void, BotError>;
+  readonly disable: () => Effect.Effect<void, BotError>;
+}
+
+export const makeIntakeGate = Effect.fn("BotAdmission.makeIntakeGate")(function* (
+  intakeDisabled?: Effect.Effect<boolean>,
+) {
+  const sql = yield* SqlClient.SqlClient;
+  const { home } = yield* BotStore.BotStore;
+  // Closing the gate precedes the writer lock. The transaction retires any work that won the race.
+  let closed = false;
+  let retired = false;
+  const require = Effect.suspend(() => (closed ? fail("source_denied") : Effect.void));
+  const disable = Effect.fn("BotAdmission.disable")(function* () {
+    closed = true;
+    yield* sql.withTransaction(
+      Effect.gen(function* () {
+        yield* sql`UPDATE bot_usage SET state='refunded' WHERE state='reserved' AND invocation_id IN
+        (SELECT invocation_id FROM bot_invocations WHERE home_id=${home} AND status IN ('queued','held'))`;
+        yield* sql`UPDATE bot_invocations SET
+        status=CASE WHEN lease_owner IS NULL THEN 'cancelled' ELSE 'stopping' END,
+        reason=NULL,input=NULL,due_at=0 WHERE home_id=${home}
+        AND (status IN ('queued','held') OR lease_owner IS NOT NULL)`;
+        yield* sql`UPDATE bot_decision_offers SET status='cancelled'
+        WHERE home_id=${home} AND status='pending'`;
+        yield* sql`UPDATE bot_decision_offers SET delivery='failed'
+        WHERE home_id=${home} AND delivery='ready'`;
+        yield* sql`UPDATE bot_deliveries SET status='cancelled' WHERE status='ready' AND decision_id IN
+        (SELECT decision_id FROM bot_decision_offers WHERE home_id=${home})`;
+        yield* sql.afterCommit(
+          Effect.sync(() => {
+            retired = true;
+          }),
+        );
+      }),
+    );
+  }, Effect.mapError(bounded));
+  const disabled = intakeDisabled ?? Effect.succeed(false);
+  const check = Effect.fn("BotAdmission.checkIntake")(function* () {
+    if (retired || (!closed && !(yield* disabled))) return;
+    yield* disable();
+  });
+  yield* check().pipe(Effect.ignore);
+  return { check, require, disable } satisfies IntakeGate;
+});
+
 const make = Effect.fn("BotAdmission.make")(function* (checks: Checks) {
   const sql = yield* SqlClient.SqlClient;
   const store = yield* BotStore.BotStore;
   const home = store.home;
   const policy = yield* BotPolicy.make({ resolve: checks.resolve });
   const sessions = yield* AuthSessions.AuthSessionRepository;
+  const intake = checks.intake ?? (yield* makeIntakeGate(checks.intakeDisabled));
+  const { check: checkIntake, require: requireIntake, disable } = intake;
   const read = Effect.fn("BotAdmission.read")(function* (id: BotInvocationId) {
     const [row] = yield* sql<Row>`
       SELECT i.invocation_id AS invocationId,i.bot_id AS botId,i.principal_id AS principalId,i.source_key AS sourceKey,i.retry_of AS retryOf,c.kind,i.sequence,
@@ -293,6 +345,7 @@ const make = Effect.fn("BotAdmission.make")(function* (checks: Checks) {
         : !isSend(input) || (source === "memory" && input.conversation !== "new")
     )
       return yield* fail("invalid_input");
+    yield* checkIntake();
     const { botId, commandId } = input;
     const method = retry
       ? WS_METHODS.botsRetry
@@ -312,6 +365,7 @@ const make = Effect.fn("BotAdmission.make")(function* (checks: Checks) {
             if (prior.inputDigest !== inputDigest) return yield* fail("command_conflict");
             return { result: prior.result };
           }
+          yield* requireIntake;
           if (retry) {
             const previous = yield* read(retry.invocationId);
             if (
@@ -452,6 +506,8 @@ const make = Effect.fn("BotAdmission.make")(function* (checks: Checks) {
 
   const claim = Effect.fn("BotAdmission.claim")(function* (id: BotInvocationId, owner: string) {
     if (!owner.trim() || owner.length > 256) return yield* fail("invalid_input");
+    yield* checkIntake();
+    yield* requireIntake;
     const candidate = yield* read(id);
     if (candidate.status !== "queued" && candidate.status !== "held")
       return yield* fail("revision_conflict");
@@ -473,6 +529,7 @@ const make = Effect.fn("BotAdmission.make")(function* (checks: Checks) {
           yield* finish(row, "expired");
           return { reason: "revision_conflict" } as const;
         }
+        yield* requireIntake;
         const access = yield* Effect.result(validate(row));
         if (access._tag === "Failure") {
           if (
@@ -556,6 +613,7 @@ const make = Effect.fn("BotAdmission.make")(function* (checks: Checks) {
     row: Row,
     owner?: BotOwnerLink,
   ) {
+    yield* requireIntake;
     const { data } = yield* validate(row);
     if (row.kind !== "directive") return;
     const proof = yield* directive(row, data, owner);
@@ -721,6 +779,7 @@ const make = Effect.fn("BotAdmission.make")(function* (checks: Checks) {
   );
 
   const sweep = Effect.fn("BotAdmission.sweep")(function* () {
+    yield* checkIntake();
     const now = yield* Clock.currentTimeMillis;
     const rows = yield* sql<{ invocationId: BotInvocationId; fence: number }>`
       SELECT invocation_id AS invocationId,fence FROM bot_invocations
@@ -738,6 +797,7 @@ const make = Effect.fn("BotAdmission.make")(function* (checks: Checks) {
       );
       yield* checks.wake(ticket.invocationId);
     }
+    if (!(yield* Effect.isSuccess(requireIntake))) return;
     const queued = yield* sql<{ invocationId: BotInvocationId; expiresAt: number }>`
       SELECT i.invocation_id AS invocationId,i.expires_at AS expiresAt FROM bot_invocations i
       WHERE i.home_id=${home} AND i.status IN ('queued','held') AND i.due_at<=${now}
@@ -783,6 +843,9 @@ const make = Effect.fn("BotAdmission.make")(function* (checks: Checks) {
   }, Effect.mapError(bounded));
   return {
     admit,
+    disable,
+    checkIntake,
+    requireIntake,
     read,
     claim,
     permits,

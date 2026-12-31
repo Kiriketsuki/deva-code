@@ -72,6 +72,29 @@ export function fakeGuest(initial: Target) {
   };
 }
 
+export function compatible(profile: Profile) {
+  const replay =
+    profile.driver === "acpRegistry" &&
+    profile.replay === true &&
+    profile.selection.instanceId === "devReplay";
+  const native =
+    (profile.driver === "codex" || profile.driver === "claudeAgent") &&
+    !profile.replay &&
+    profile.selection.instanceId !== "devReplay";
+  return (
+    (replay || native) &&
+    profile.selection.model.trim().length > 0 &&
+    profile.selection.model.trim().toLowerCase() !== "default" &&
+    profile.isolated === true &&
+    profile.nativeMemoryDisabled === true &&
+    profile.restrictedTools === true &&
+    profile.approvals === true &&
+    profile.stop === true &&
+    Number.isSafeInteger(profile.revision) &&
+    profile.revision > 0
+  );
+}
+
 const make = (resolve: Resolve) => {
   const acquire = Effect.fn("BotComputer.acquire")(function* (
     grant: Grant,
@@ -124,21 +147,7 @@ const make = (resolve: Resolve) => {
     )
       return yield* failure("policy_changed");
     if (!target.online) return yield* failure("computer_offline");
-    const replay =
-      profile.driver === "acpRegistry" &&
-      profile.replay === true &&
-      profile.selection.instanceId === "devReplay";
-    if (
-      (!replay && profile.driver !== "codex" && profile.driver !== "claudeAgent") ||
-      !modelSelectionsEqual(profile.selection, route.primary) ||
-      !profile.isolated ||
-      !profile.nativeMemoryDisabled ||
-      !profile.restrictedTools ||
-      !profile.approvals ||
-      !profile.stop ||
-      !Number.isSafeInteger(profile.revision) ||
-      profile.revision < 1
-    )
+    if (!compatible(profile) || !modelSelectionsEqual(profile.selection, route.primary))
       return yield* failure("capability_missing");
     return target;
   });

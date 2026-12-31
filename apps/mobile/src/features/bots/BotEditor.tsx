@@ -35,12 +35,13 @@ export function BotEditor({
     useAtomValue(serverEnvironment.providersValueAtom(home.homeEnvironmentId)) ?? [];
   const projects = useProjects().filter((p) => p.environmentId === home.homeEnvironmentId);
   const models = providers
-    .filter(
-      (p) =>
-        p.enabled &&
-        (p.instanceId === "devReplay" || p.driver === "claudeAgent" || p.driver === "codex"),
-    )
-    .flatMap((p) => p.models.map((model) => ({ instanceId: p.instanceId, model: model.slug })));
+    .filter((p) => p.enabled)
+    .flatMap((p) => p.models.map((model) => ({ instanceId: p.instanceId, model: model.slug })))
+    .filter(({ instanceId, model }) =>
+      home.capabilities?.providers?.some(
+        (pin) => pin.instanceId === instanceId && pin.model === model,
+      ),
+    );
 
   const [name, setName] = useState(profile?.name ?? "");
   const [purpose, setPurpose] = useState(profile?.purpose ?? "");
