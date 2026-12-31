@@ -1,0 +1,168 @@
+import {
+  BotAudit,
+  BotDefinition,
+  BotReceipt,
+  type BotError,
+  type BotId,
+  type BotPrincipalId,
+  type BotReceiptInput,
+  type BotReceiptRecord,
+  type BotState,
+  type EnvironmentId,
+} from "@deva/contracts";
+import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
+
+const unavailable = { _tag: "BotError", reason: "unavailable" } as const;
+const conflict = { _tag: "BotError", reason: "revision_conflict" } as const;
+const definitionJson = Schema.fromJsonString(BotDefinition);
+const receiptJson = Schema.fromJsonString(BotReceipt);
+const decodeDefinition = Schema.decodeUnknownEffect(definitionJson);
+const encodeDefinition = Schema.encodeEffect(definitionJson);
+const decodeReceipt = Schema.decodeUnknownEffect(receiptJson);
+const encodeReceipt = Schema.encodeEffect(receiptJson);
+const decodeAudit = Schema.decodeUnknownEffect(BotAudit);
+
+interface Head {
+  readonly botId: BotId;
+  readonly revision: number;
+  readonly activeRevision: number | null;
+  readonly epoch: number;
+  readonly state: BotState;
+  readonly updatedAt: string;
+}
+
+type Command = BotReceiptInput & { readonly principalId: BotPrincipalId };
+
+const make = Effect.fn("BotStore.make")(function* (home: EnvironmentId) {
+  const sql = yield* SqlClient.SqlClient;
+
+  const heads = Effect.fn("BotStore.heads")(
+    function* (activeOnly: boolean) {
+      return yield* sql<Head>`
+      SELECT bot_id AS botId, revision, active_revision AS activeRevision, epoch, state, updated_at AS updatedAt
+      FROM bots WHERE home_id = ${home} ${activeOnly ? sql`AND state = 'active'` : sql``}
+      ORDER BY bot_id
+    `;
+    },
+    Effect.mapError(() => unavailable),
+  );
+
+  // A run uses the admitted revision. A profile editor uses the latest staged revision.
+  const get = Effect.fn("BotStore.get")(function* (botId: BotId, revision?: number) {
+    const [row] = yield* sql<Head & { json: string }>`
+      SELECT b.bot_id AS botId, b.revision, b.active_revision AS activeRevision, b.epoch,
+        b.state, b.updated_at AS updatedAt, r.definition_json AS json
+      FROM bots b JOIN bot_revisions r ON r.home_id = b.home_id AND r.bot_id = b.bot_id
+        AND r.revision = COALESCE(${revision ?? null}, b.revision)
+      WHERE b.home_id = ${home} AND b.bot_id = ${botId}
+    `.pipe(Effect.mapError(() => unavailable));
+    if (!row) return yield* Effect.fail({ _tag: "BotError", reason: "not_found" } as const);
+    const { json, ...head } = row;
+    const definition = yield* decodeDefinition(json).pipe(Effect.mapError(() => unavailable));
+    if (
+      definition.ref.homeEnvironmentId !== home ||
+      definition.ref.botId !== botId ||
+      definition.revision !== (revision ?? head.revision) ||
+      (definition.revision === head.revision && definition.state !== head.state)
+    ) {
+      return yield* Effect.fail(unavailable);
+    }
+    return { ...head, definition };
+  });
+
+  const receipt = Effect.fn("BotStore.receipt")(
+    function* (key: Command) {
+      const [row] = yield* sql<{ botId: BotId | null; inputDigest: string; json: string }>`
+      SELECT bot_id AS botId, input_digest AS inputDigest, result_json AS json
+      FROM bot_receipts WHERE home_id = ${home} AND principal_id = ${key.principalId}
+        AND method = ${key.method} AND command_id = ${key.commandId}
+    `;
+      if (!row) return undefined;
+      const result = yield* decodeReceipt(row.json);
+      return { botId: row.botId, inputDigest: row.inputDigest, result };
+    },
+    Effect.mapError(() => unavailable),
+  );
+
+  // BotPolicy.commit owns the transaction across all affected profiles and the receipt.
+  const record = Effect.fn("BotStore.record")(
+    function* (botId: BotId | null, record: BotReceiptRecord) {
+      const json = yield* encodeReceipt(record.result);
+      yield* sql`
+      INSERT INTO bot_receipts (home_id, principal_id, method, command_id, bot_id, input_digest, result_json)
+      VALUES (${home}, ${record.principalId}, ${record.method}, ${record.result.commandId},
+              ${botId}, ${record.inputDigest}, ${json})
+    `;
+    },
+    Effect.mapError(() => unavailable),
+  );
+
+  const save = Effect.fn("BotStore.save")(function* (
+    key: Command,
+    definition: BotDefinition,
+    activeRevision: number | null,
+    epoch: number,
+  ): Effect.fn.Return<void, BotError> {
+    const {
+      ref: { botId },
+      state,
+      revision,
+    } = definition;
+    const at = DateTime.formatIso(yield* DateTime.now);
+    const json = yield* encodeDefinition(definition).pipe(Effect.mapError(() => unavailable));
+    if (revision === 1) {
+      yield* sql`
+        INSERT INTO bots (home_id, bot_id, revision, active_revision, epoch, state, updated_at)
+        VALUES (${home}, ${botId}, 1, NULL, ${epoch}, ${state}, ${at})
+      `.pipe(Effect.mapError(() => unavailable));
+    } else {
+      const rows = yield* sql`
+        UPDATE bots SET revision = ${revision}, active_revision = ${activeRevision},
+          epoch = ${epoch}, state = ${state}, updated_at = ${at}
+        WHERE home_id = ${home} AND bot_id = ${botId} AND revision = ${revision - 1}
+        RETURNING revision
+      `.pipe(Effect.mapError(() => unavailable));
+      if (!rows.length) return yield* Effect.fail(conflict);
+    }
+    yield* sql`
+      INSERT INTO bot_revisions (home_id, bot_id, revision, definition_json)
+      VALUES (${home}, ${botId}, ${revision}, ${json})
+    `.pipe(Effect.mapError(() => unavailable));
+    yield* sql`
+      INSERT INTO bot_audit (home_id, bot_id, revision, epoch, principal_id, method, command_id, at)
+      VALUES (${home}, ${botId}, ${revision}, ${epoch}, ${key.principalId}, ${key.method}, ${key.commandId}, ${at})
+    `.pipe(Effect.mapError(() => unavailable));
+  });
+
+  const audit = Effect.fn("BotStore.audit")(
+    function* (botId: BotId, sequence: number, after: number) {
+      const rows = yield* sql<{ revision: number }>`
+      SELECT revision, command_id AS commandId, method AS operation, 'nativeHuman' AS source,
+        'applied' AS outcome, at FROM bot_audit
+      WHERE home_id = ${home} AND bot_id = ${botId} AND revision > ${after}
+      ORDER BY sequence LIMIT 26
+    `;
+      return yield* decodeAudit({
+        sequence,
+        items: rows.slice(0, 25),
+        ...(rows.length > 25
+          ? { nextCursor: String(sequence) + "." + String(rows[24]?.revision) }
+          : {}),
+      });
+    },
+    Effect.mapError(() => unavailable),
+  );
+
+  return { home, heads, get, receipt, record, save, audit };
+});
+
+export class BotStore extends Context.Service<BotStore, Effect.Success<ReturnType<typeof make>>>()(
+  "deva/bots/BotStore",
+) {}
+
+export const layer = (home: EnvironmentId) => Layer.effect(BotStore, make(home));

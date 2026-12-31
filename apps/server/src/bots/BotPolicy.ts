@@ -32,7 +32,7 @@ import { AuthSessionRepository } from "../persistence/AuthSessions.ts";
 
 type VerifiedDm = Extract<BotDecisionPrincipal, { kind: "verifiedDm" }>;
 type BotInput = Rpc.Payload<RpcGroup.Rpcs<typeof BotRpcGroup>>;
-type Call = { readonly method: BotRpcMethod; readonly input: unknown };
+type Call = { readonly method: BotRpcMethod; readonly input: unknown; readonly target?: BotRef };
 
 const denied = { _tag: "BotError", reason: "source_denied" } as const satisfies BotError;
 
@@ -64,6 +64,7 @@ interface PolicySource {
     principalId: BotPrincipalId,
     method: BotRpcMethod,
     input: BotInput,
+    target?: BotRef,
   ) => Effect.Effect<BotAccess | undefined, BotError>;
   // Only the adapter can verify a callback and recover the frozen command and current grantor scopes.
   readonly verifyDm?: (callback: unknown) => Effect.Effect<
@@ -134,7 +135,7 @@ export const make = Effect.fn("BotPolicy.make")(function* (source: PolicySource)
 
   const authorize = Effect.fn("BotPolicy.authorize")(function* (
     session: AuthenticatedSession,
-    { method, input }: Call,
+    { method, input, target }: Call,
   ) {
     if (!validInput(method, input)) return yield* Effect.fail(denied);
     const human = isInteractiveSession(session);
@@ -167,7 +168,13 @@ export const make = Effect.fn("BotPolicy.make")(function* (source: PolicySource)
     const scopes = session.scopes.filter((scope) => row.value.scopes.includes(scope));
     if (!required.every((scope) => scopes.includes(scope))) return yield* Effect.fail(denied);
     const principalId = BotPrincipalId.make(sessionId);
-    const grant = yield* source.resolve(principalId, method, input);
+    const grant = yield* source.resolve(principalId, method, input, target);
+    if (
+      target &&
+      (grant?.ref?.homeEnvironmentId !== target.homeEnvironmentId ||
+        grant.ref.botId !== target.botId)
+    )
+      return yield* Effect.fail(denied);
     if (!grant || !permits(grant, principalId, scopes, method, input))
       return yield* Effect.fail(denied);
     return human
