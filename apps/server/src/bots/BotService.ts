@@ -278,6 +278,20 @@ const make = Effect.fn("BotService.make")(function* (checks: HomeChecks) {
     );
   });
 
+  const activity = Effect.fn("BotService.activity")(function* (target: BotRef) {
+    const external = yield* checks.activity(target);
+    const [work] = yield* sql<{ queued: number; live: number }>`
+      SELECT COUNT(*) FILTER (WHERE status IN ('queued','held')) AS queued,
+        COUNT(lease_owner) AS live FROM bot_invocations
+      WHERE home_id=${homeEnvironmentId} AND bot_id=${target.botId}
+        AND (status IN ('queued','held') OR lease_owner IS NOT NULL)`;
+    return {
+      openWork: external.openWork || Boolean(work?.live),
+      queued: external.queued + (work?.queued ?? 0),
+      pendingDecisions: external.pendingDecisions,
+    };
+  }, Effect.mapError(bounded));
+
   const transition = Effect.fn("BotService.transition")(function* (
     key: Key,
     input: BotSetStateInput,
@@ -293,7 +307,7 @@ const make = Effect.fn("BotService.make")(function* (checks: HomeChecks) {
       if (check.health !== "ready") return yield* failure(check.reasons[0] ?? "unavailable");
     } else if (input.state === "archived") {
       if (state !== "paused") return yield* failure("invalid_input");
-      const work = yield* checks.activity(definition.ref);
+      const work = yield* activity(definition.ref);
       if (work.openWork || work.pendingDecisions || work.queued)
         return yield* failure("execution_uncertain");
     } else {
@@ -368,11 +382,12 @@ const make = Effect.fn("BotService.make")(function* (checks: HomeChecks) {
   const audit = Effect.fn("BotService.audit")(
     function* (session: Session, input: BotPageInput) {
       yield* policy.authorize(session, { method: WS_METHODS.botsAudit, input });
-      const { revision } = yield* store.get(input.botId);
+      yield* store.get(input.botId);
+      const sequence = yield* store.auditSequence(input.botId);
       return yield* store.audit(
         input.botId,
-        revision,
-        yield* offsetFor(input.cursor, String(revision)),
+        sequence,
+        yield* offsetFor(input.cursor, String(sequence)),
       );
     },
     sql.withTransaction,
@@ -391,7 +406,7 @@ const make = Effect.fn("BotService.make")(function* (checks: HomeChecks) {
       const items: BotSummary[] = [];
       for (const head of visible.slice(offset, offset + 25)) {
         const { definition } = yield* store.get(head.botId, head.activeRevision ?? head.revision);
-        const work = yield* checks.activity(definition.ref);
+        const work = yield* activity(definition.ref);
         const check = yield* inspect(actor.principalId, definition);
         const stopping =
           head.state === "paused" &&

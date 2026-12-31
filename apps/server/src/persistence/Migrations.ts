@@ -506,6 +506,7 @@ const migrationEntries = [
   [183, "BotMemoryStores", () => import("./Migrations/183_BotMemoryStores.ts")],
   [184, "BotFactLearning", () => import("./Migrations/184_BotFactLearning.ts")],
   [185, "BotMemoryControls", () => import("./Migrations/185_BotMemoryControls.ts")],
+  [186, "BotAdmissionAndCapacity", () => import("./Migrations/186_BotAdmissionAndCapacity.ts")],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);

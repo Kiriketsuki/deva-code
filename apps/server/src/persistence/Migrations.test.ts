@@ -324,8 +324,8 @@ describe("runMigrations", () => {
   it.effect("keeps old PR waits due and quiet until the first open result", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
-      assert.strictEqual(BUILD_MIGRATION_HEAD, 185);
-      assert.deepStrictEqual(migrationManifest.at(-1), [185, "BotMemoryControls"]);
+      assert.strictEqual(BUILD_MIGRATION_HEAD, 186);
+      assert.deepStrictEqual(migrationManifest.at(-1), [186, "BotAdmissionAndCapacity"]);
       yield* runMigrations({ toMigrationInclusive: 178 });
       yield* sql`
         INSERT INTO coordinator_wait_items (
@@ -340,6 +340,7 @@ describe("runMigrations", () => {
         [183, "BotMemoryStores"],
         [184, "BotFactLearning"],
         [185, "BotMemoryControls"],
+        [186, "BotAdmissionAndCapacity"],
       ]);
       assert.deepStrictEqual(
         yield* sql`SELECT status, wake_on_resolve, pr_armed, pr_check_after FROM coordinator_wait_items`,
