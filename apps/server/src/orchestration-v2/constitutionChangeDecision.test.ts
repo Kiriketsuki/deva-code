@@ -63,13 +63,13 @@ it("decides each caller of the table in one place", () => {
 
 it.effect("a socket session that is no person changes no Constitution, tools or skills", () =>
   Effect.gen(function* () {
-    for (const subject of ["browser", "desktop-bootstrap", "one-time-token"]) {
-      assert.isTrue(
-        Exit.isSuccess(yield* Effect.exit(assertSessionChangesConstitution(subject, A))),
-      );
-    }
-    for (const subject of ["cli-issued-session", "mcp-client", "mcp-approval:peer-link:auto"]) {
-      const refused = yield* Effect.flip(assertSessionChangesConstitution(subject, A));
+    assert.isTrue(
+      Exit.isSuccess(
+        yield* Effect.exit(assertSessionChangesConstitution({ issuance: "interactive" }, A)),
+      ),
+    );
+    for (const issuance of ["headless", "bootstrap", "mcp", "peer", "unknown"] as const) {
+      const refused = yield* Effect.flip(assertSessionChangesConstitution({ issuance }, A));
       assert.equal(refused._tag, "EnvironmentAuthorizationError");
     }
   }),

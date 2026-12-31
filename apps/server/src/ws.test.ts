@@ -418,6 +418,7 @@ const makeServerConfigRpcLayer = (id: string, scopes: ReadonlyArray<AuthEnvironm
   Ws.layerServerConfigWsRpc({
     currentSession: {
       sessionId: AuthSessionId.make(id),
+      issuance: "interactive",
       subject: id,
       method: "browser-session-cookie",
       scopes: [...scopes],
@@ -1677,6 +1678,7 @@ it.live.each([
         authenticateWebSocketUpgrade: () =>
           Effect.succeed({
             sessionId: AuthSessionId.make("compression-test"),
+            issuance: "interactive",
             subject,
             method: "bearer-access-token",
             scopes: [],

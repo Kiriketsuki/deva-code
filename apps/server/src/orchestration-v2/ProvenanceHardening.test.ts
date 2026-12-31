@@ -23,7 +23,7 @@ import * as Layer from "effect/Layer";
 import type * as ProviderAdapter from "@deva/provider-core/server/ProviderAdapter";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
-import { classifyHumanWsInteraction, isHumanWsSessionSubject, wsMessageEnvelope } from "../ws.ts";
+import { classifyHumanWsInteraction, wsMessageEnvelope } from "../ws.ts";
 import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
@@ -171,37 +171,22 @@ describe("WS provenance hardening and human presence classification", () => {
     assert.notProperty(sanitizedAutoSettle, "settledByThreadId");
   });
 
-  it("excludes non-human WS subjects and classifies only explicit human interactions", () => {
-    for (const subject of [
-      "cli-issued-session",
-      "administrative-bootstrap",
-      "mcp-client",
-      "mcp-approval:auto",
-      "mcp-approval:peer-link:test",
-    ]) {
-      const envelope = wsMessageEnvelope(subject, "web", true);
+  it("requires interactive WS issuance and classifies only explicit human interactions", () => {
+    for (const issuance of ["headless", "bootstrap", "mcp", "peer", "unknown"] as const) {
+      const envelope = wsMessageEnvelope({ issuance }, "web", true);
       assert.strictEqual(envelope.origin, "system_event");
       assert.isFalse("mergeOverride" in envelope);
     }
-    assert.deepStrictEqual(wsMessageEnvelope("desktop-bootstrap", "web", true), {
+    const session = { issuance: "interactive" } as const;
+    assert.deepStrictEqual(wsMessageEnvelope(session, "web", true), {
       origin: "human",
       channel: "web",
       mergeOverride: "turn",
     });
-    assert.deepStrictEqual(wsMessageEnvelope("desktop-bootstrap", "mobile", false), {
+    assert.deepStrictEqual(wsMessageEnvelope(session, "mobile", false), {
       origin: "human",
       channel: "mobile",
     });
-    assert.isTrue(isHumanWsSessionSubject("desktop-bootstrap"));
-    assert.isTrue(isHumanWsSessionSubject("one-time-token"));
-    assert.isTrue(isHumanWsSessionSubject("cloud-connect"));
-    assert.isTrue(isHumanWsSessionSubject("browser"));
-
-    assert.isFalse(isHumanWsSessionSubject("cli-issued-session"));
-    assert.isFalse(isHumanWsSessionSubject("administrative-bootstrap"));
-    assert.isFalse(isHumanWsSessionSubject("mcp-client"));
-    assert.isFalse(isHumanWsSessionSubject("mcp-approval:auto"));
-    assert.isFalse(isHumanWsSessionSubject("mcp-approval:peer-link:auto"));
 
     const threadId = ThreadId.make("thread:human-1");
     assert.deepStrictEqual(

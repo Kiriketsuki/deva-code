@@ -558,7 +558,7 @@ it.effect("rechecks queues after edits, removal and top-up without spending over
       yield* updateMoneyForSession(
         manager,
         change,
-        "browser",
+        { issuance: "interactive" },
         Effect.sync(() => ++resumed),
       );
       if (change.type === "override") expect(resumed).toBe(3);
@@ -639,10 +639,10 @@ it.effect(
       const manager = yield* MoneyManager.MoneyManager;
       const topUp = { type: "topUp", id: "cap", amount: 1 } as const;
       const override = { type: "override", threadId: "child", id: "cap", enabled: true } as const;
-      for (const subject of ["mcp-client", "cli-issued-session", "mcp-approval:peer-link:test"]) {
+      for (const issuance of ["headless", "bootstrap", "mcp", "peer", "unknown"] as const) {
         expect(
           yield* Effect.flip(
-            updateMoneyForSession(manager, topUp, subject, Effect.die("unauthorized resume")),
+            updateMoneyForSession(manager, topUp, { issuance }, Effect.die("unauthorized resume")),
           ),
         ).toMatchObject({
           detail: "Only a human session can change budgets.",

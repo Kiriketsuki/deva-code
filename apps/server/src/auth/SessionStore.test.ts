@@ -150,6 +150,11 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("SessionStore.lay
       closesAtMinute: 60,
     },
     {
+      name: "a renewal with different issuance",
+      renewal: { issuance: "headless" },
+      closesAtMinute: 60,
+    },
+    {
       name: "a renewal with fewer scopes",
       renewal: { scopes: ["orchestration:read"] as const },
       closesAtMinute: 60,
@@ -355,7 +360,11 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("SessionStore.lay
       );
 
       expect((yield* sessions.verify(issued.token)).scopes).toEqual(legacyScopes);
-      expect((yield* sessions.verify(legacyToken)).scopes).toEqual(legacyScopes);
+      const legacy = yield* sessions.verify(legacyToken);
+      expect(legacy.scopes).toEqual(legacyScopes);
+      expect(legacy.issuance).toBe("unknown");
+      const ticket = yield* sessions.issueWebSocketToken(legacy.sessionId);
+      expect((yield* sessions.verifyWebSocketToken(ticket.token)).issuance).toBe("unknown");
       expect((yield* sessions.verify(editedToken)).scopes).toEqual(legacyScopes);
     }).pipe(
       Effect.provide(
