@@ -15,6 +15,7 @@ import {
   type BotDecideInput,
   type BotError,
   type BotExecutionContext,
+  type BotOwnerLink,
   type ThreadId,
   type BotRef,
   type BotRpcMethod,
@@ -34,7 +35,12 @@ import { AuthSessionRepository } from "../persistence/AuthSessions.ts";
 
 type VerifiedDm = Extract<BotDecisionPrincipal, { kind: "verifiedDm" }>;
 type BotInput = Rpc.Payload<RpcGroup.Rpcs<typeof BotRpcGroup>>;
-type Call = { readonly method: BotRpcMethod; readonly input: unknown; readonly target?: BotRef };
+type Call = {
+  readonly method: BotRpcMethod;
+  readonly input: unknown;
+  readonly target?: BotRef;
+  readonly owner?: BotOwnerLink;
+};
 
 const denied = { _tag: "BotError", reason: "source_denied" } as const satisfies BotError;
 
@@ -49,6 +55,7 @@ export interface BotAccess {
   readonly audienceAllowed: boolean;
   readonly resourcesAllowed: boolean;
   readonly targetAllowed?: boolean;
+  readonly ownerGrant?: { readonly policyDigest: string; readonly expiresAt?: DateTime.Utc };
   readonly receiptOwner?: BotPrincipalId;
   readonly requiredScopes: readonly AuthEnvironmentScope[];
   readonly providerConfiguration?: boolean;
@@ -67,6 +74,7 @@ interface PolicySource {
     method: BotRpcMethod,
     input: BotInput,
     target?: BotRef,
+    owner?: BotOwnerLink,
   ) => Effect.Effect<BotAccess | undefined, BotError>;
   // Only the adapter can verify a callback and recover the frozen command and current grantor scopes.
   readonly verifyDm?: (callback: unknown) => Effect.Effect<
@@ -142,8 +150,9 @@ export const make = Effect.fn("BotPolicy.make")(function* (source: PolicySource)
     method: BotRpcMethod,
     input: BotInput,
     target?: BotRef,
+    owner?: BotOwnerLink,
   ) {
-    const grant = yield* source.resolve(principalId, method, input, target);
+    const grant = yield* source.resolve(principalId, method, input, target, owner);
     if (
       target &&
       (grant?.ref?.homeEnvironmentId !== target.homeEnvironmentId ||
@@ -152,11 +161,13 @@ export const make = Effect.fn("BotPolicy.make")(function* (source: PolicySource)
       return yield* Effect.fail(denied);
     if (!grant || !permits(grant, principalId, scopes, method, input))
       return yield* Effect.fail(denied);
+    if (owner && !grant.targetAllowed) return yield* Effect.fail(denied);
+    return grant;
   });
 
-  const authorize = Effect.fn("BotPolicy.authorize")(function* (
+  const resolveCall = Effect.fn("BotPolicy.resolveCall")(function* (
     session: AuthenticatedSession,
-    { method, input, target }: Call,
+    { method, input, target, owner }: Call,
   ) {
     if (!validInput(method, input)) return yield* Effect.fail(denied);
     const human = isInteractiveSession(session);
@@ -189,8 +200,8 @@ export const make = Effect.fn("BotPolicy.make")(function* (source: PolicySource)
     const scopes = session.scopes.filter((scope) => row.value.scopes.includes(scope));
     if (!required.every((scope) => scopes.includes(scope))) return yield* Effect.fail(denied);
     const principalId = BotPrincipalId.make(sessionId);
-    yield* checkGrant(principalId, scopes, method, input, target);
-    return human
+    const grant = yield* checkGrant(principalId, scopes, method, input, target, owner);
+    const principal = human
       ? ({
           kind: "nativeHuman",
           principalId,
@@ -199,6 +210,14 @@ export const make = Effect.fn("BotPolicy.make")(function* (source: PolicySource)
           scopes,
         } as const satisfies BotDecisionPrincipal)
       : ({ kind: "agent", principalId } as const);
+    return { principal, grant };
+  });
+
+  const authorize = Effect.fn("BotPolicy.authorize")(function* (
+    session: AuthenticatedSession,
+    call: Call,
+  ) {
+    return (yield* resolveCall(session, call)).principal;
   });
 
   const allowedActions = Effect.fn("BotPolicy.allowedActions")(function* (
@@ -213,16 +232,17 @@ export const make = Effect.fn("BotPolicy.make")(function* (source: PolicySource)
     call: Call,
     write: (
       principal: Extract<BotDecisionPrincipal, { kind: "nativeHuman" }>,
+      grant: BotAccess,
     ) => Effect.Effect<A, E, R>,
   ) {
-    const principal = yield* authorize(session, call);
+    const { principal, grant } = yield* resolveCall(session, call);
     if (
       principal.kind !== "nativeHuman" ||
       call.method === WS_METHODS.botsPreview ||
       CLIENT_GUARDED_RPC_SCOPES[call.method] === AuthOrchestrationReadScope
     )
       return yield* Effect.fail(denied);
-    return yield* write(principal);
+    return yield* write(principal, grant);
   }, sql.withTransaction);
 
   const decideFromDm = Effect.fn("BotPolicy.decideFromDm")(function* <A, E, R>(
@@ -264,6 +284,7 @@ export class BotExecutionPolicy extends Context.Service<
     readonly permits: (
       context: BotExecutionContext,
       threadId: ThreadId,
+      owner?: BotOwnerLink,
     ) => Effect.Effect<boolean, BotError>;
   }
 >()("deva/bots/BotPolicy/BotExecutionPolicy") {}

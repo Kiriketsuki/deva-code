@@ -1,5 +1,6 @@
 import {
   BotExecutionContext,
+  BotOwnerLink,
   isCompactionCommandMessage,
   type ModelSelection,
   type MessageEnvelope,
@@ -31,7 +32,7 @@ import {
   exceededDispatchModeLimit,
   type DispatchModes,
 } from "../orchestration-v2/DispatchModeLimit.ts";
-import { ServerSettingsService } from "../serverSettings.ts";
+import * as BotOwnerLinks from "./BotOwnerLinks.ts";
 import { BotExecutionPolicy } from "./BotPolicy.ts";
 import * as BotStore from "./BotStore.ts";
 
@@ -43,6 +44,13 @@ const ceiling = {
 
 const grantSchema = Schema.Struct({
   context: BotExecutionContext,
+  ownerLink: Schema.optionalKey(
+    Schema.Struct({
+      linkId: BotOwnerLink.fields.linkId,
+      linkRevision: BotOwnerLink.fields.revision,
+      incarnation: BotOwnerLink.fields.incarnation,
+    }),
+  ),
   commandId: CommandId,
   threadId: ThreadId,
   messageId: MessageId,
@@ -147,7 +155,7 @@ type Run = {
 
 export const make = Effect.fn("BotRunAuthority.make")(function* () {
   const sql = yield* SqlClient.SqlClient;
-  const settings = Option.getOrUndefined(yield* Effect.serviceOption(ServerSettingsService));
+  const owners = yield* BotOwnerLinks.make();
   const policy = Option.getOrUndefined(yield* Effect.serviceOption(BotExecutionPolicy));
   const check = Effect.fn("BotRunAuthority.check")(function* (grant: Grant, target: Target) {
     const { context, threadId, limit } = grant;
@@ -174,11 +182,22 @@ export const make = Effect.fn("BotRunAuthority.make")(function* () {
       head.epoch !== epoch ||
       head.activeRevision !== revision ||
       !head.definition.allowedProjects.includes(target.projectId) ||
-      head.definition.resources.memory.generation !== context.memoryGeneration ||
-      (context.source === "directive" && !head.definition.role.rights.includes("direct")) ||
-      !(yield* policy.permits(context, threadId))
+      head.definition.resources.memory.generation !== context.memoryGeneration
     )
       return yield* refuse;
+    let owner: BotOwnerLink | undefined;
+    if (context.source === "directive") {
+      if (!grant.ownerLink) return yield* refuse;
+      owner = yield* owners.requireRight(head, { ...grant.ownerLink, botId: ref.botId }, "direct");
+      if (
+        owner.incarnation !== grant.ownerLink.incarnation ||
+        owner.ownerThreadId !== threadId ||
+        owner.projectId !== target.projectId ||
+        owner.policyDigest !== context.policyDigest
+      )
+        return yield* refuse;
+    } else if (grant.ownerLink) return yield* refuse;
+    if (!(yield* policy.permits(context, threadId, owner))) return yield* refuse;
   });
 
   const isRestricted = (id: ThreadId) => restricted(sql, id);
@@ -238,20 +257,6 @@ export const make = Effect.fn("BotRunAuthority.make")(function* () {
           : row?.origin !== (yield* Schema.encodeEffect(originJson)(grant.context))
     )
       return yield* refuse;
-    if (directive) {
-      const [owner] = yield* sql<{
-        role: string | null;
-      }>`SELECT custom_role_id AS role FROM thread_constitutions WHERE thread_id=${threadId} AND thread_role='owner'`;
-      if (
-        !owner ||
-        (owner.role &&
-          (!settings ||
-            !(yield* settings.getSettings).threadCustomRoles.some(
-              (role) => role.id === owner.role && role.baseRole === "owner",
-            )))
-      )
-        return yield* refuse;
-    }
     return true;
   });
 
