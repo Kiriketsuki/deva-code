@@ -15,6 +15,7 @@ export const KIOKU_DB_LOCK_NAME = "kioku.db-lock";
 export type KiokuLockKind = typeof KIOKU_LOG_LOCK_NAME | typeof KIOKU_DB_LOCK_NAME;
 
 export interface KiokuLockOptions {
+  readonly existingOnly?: boolean;
   readonly retries?: number;
   readonly minTimeoutMs?: number;
   readonly maxTimeoutMs?: number;
@@ -28,6 +29,7 @@ const BACKOFF_FACTOR = 1.2;
 // Win32 constants. The Python kioku lock.py locks byte 0 with length 1, so this must match.
 const GENERIC_READ_WRITE = 0xc0000000;
 const FILE_SHARE_ALL = 0x7;
+const OPEN_EXISTING = 3;
 const OPEN_ALWAYS = 4;
 const FILE_ATTRIBUTE_NORMAL = 0x80;
 const LOCKFILE_FAIL_IMMEDIATELY = 1;
@@ -46,7 +48,7 @@ interface NativeLockHandle {
   readonly release: () => void;
 }
 
-type OpenNativeLock = (filePath: string) => NativeLockHandle;
+type OpenNativeLock = (filePath: string, existingOnly: boolean) => NativeLockHandle;
 
 // A single-executable server resolves packages on disk only through `require`.
 const requireForKoffi = NodeModule.createRequire(import.meta.url);
@@ -98,14 +100,14 @@ async function loadWindowsOpener(): Promise<OpenNativeLock> {
     hEvent: null,
   });
 
-  return (filePath) => {
+  return (filePath, existingOnly) => {
     // Share read, write and delete so a Python writer can open the same file.
     const handle = createFile(
       filePath,
       GENERIC_READ_WRITE >>> 0,
       FILE_SHARE_ALL,
       null,
-      OPEN_ALWAYS,
+      existingOnly ? OPEN_EXISTING : OPEN_ALWAYS,
       FILE_ATTRIBUTE_NORMAL,
       null,
     );
@@ -166,8 +168,13 @@ async function loadPosixOpener(platform: NodeJS.Platform): Promise<OpenNativeLoc
   const flock = flockFn;
   const wouldBlock = [koffi.os.errno.EWOULDBLOCK, koffi.os.errno.EAGAIN];
 
-  return (filePath) => {
-    const fd = NodeFS.openSync(filePath, NodeFS.constants.O_RDWR | NodeFS.constants.O_CREAT, 0o644);
+  return (filePath, existingOnly) => {
+    const fd = NodeFS.openSync(
+      filePath,
+      NodeFS.constants.O_RDWR |
+        (existingOnly ? NodeFS.constants.O_NOFOLLOW : NodeFS.constants.O_CREAT),
+      0o644,
+    );
     let locked = false;
     return {
       tryLock: () => {
@@ -222,9 +229,9 @@ const acquireKiokuOsLock = Effect.fn("KiokuLock.acquire")(function* (
   const handle = yield* Effect.acquireRelease(
     Effect.tryPromise({
       try: async () => {
-        NodeFS.mkdirSync(repoDir, { recursive: true });
+        if (!options.existingOnly) NodeFS.mkdirSync(repoDir, { recursive: true });
         const open = await openerFor(platform);
-        return open(filePath);
+        return open(filePath, options.existingOnly === true);
       },
       catch: (cause) => storageError(operation, kind, cause),
     }),

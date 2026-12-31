@@ -34,6 +34,7 @@ import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import type { AuthenticatedSession } from "../auth/EnvironmentAuth.ts";
+import { BotMemory } from "./BotMemory.ts";
 import * as BotPolicy from "./BotPolicy.ts";
 import * as BotStore from "./BotStore.ts";
 
@@ -115,6 +116,7 @@ const offsetFor = Effect.fn("BotService.offsetFor")(function* (
 
 const make = Effect.fn("BotService.make")(function* (checks: HomeChecks) {
   const store = yield* BotStore.BotStore;
+  const memoryStore = yield* BotMemory;
   const sql = yield* SqlClient.SqlClient;
   const homeEnvironmentId = store.home;
   const ref = (botId: BotId) => ({ homeEnvironmentId, botId });
@@ -154,6 +156,8 @@ const make = Effect.fn("BotService.make")(function* (checks: HomeChecks) {
   ): Effect.fn.Return<BotPreview, BotError> {
     const facts = yield* checks.readiness(principalId, proposed);
     const reasons = new Set(facts.reasons);
+    if ("resources" in proposed && !(yield* memoryStore.assigned(proposed)))
+      reasons.add("memory_unavailable");
     const computer = "resources" in proposed ? proposed.resources.computer : proposed.computer;
     if (!computer || computer.kind === "unassigned") reasons.add("computer_offline");
     if (proposed.defaultProjectId && !proposed.allowedProjects.includes(proposed.defaultProjectId))
@@ -217,7 +221,7 @@ const make = Effect.fn("BotService.make")(function* (checks: HomeChecks) {
     session: Session,
     input: BotCreateInput,
   ) {
-    return yield* commit(session, WS_METHODS.botsCreate, input, (key) =>
+    const receipt = yield* commit(session, WS_METHODS.botsCreate, input, (key) =>
       Effect.gen(function* () {
         const botId = BotId.make(NodeCrypto.randomUUID());
         const { computer, memory, ...settings } = input.settings;
@@ -242,9 +246,13 @@ const make = Effect.fn("BotService.make")(function* (checks: HomeChecks) {
           null,
           0,
         );
+        yield* memoryStore.reserve(botId);
         return { botId, resultingRevision: 1 };
       }),
     );
+    if (!receipt.operationId) return yield* failure("memory_unavailable");
+    yield* memoryStore.provisionEmpty(BotId.make(receipt.operationId));
+    return receipt;
   });
 
   const update = Effect.fn("BotService.update")(function* (

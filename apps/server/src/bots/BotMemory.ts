@@ -1,0 +1,179 @@
+// oxlint-disable effecttsgo/node-builtin-import -- Opaque operation and Kioku host identifiers.
+import * as NodeCrypto from "node:crypto";
+
+import type { BotDefinition, BotError, BotId, BotStoreId } from "@deva/contracts";
+import * as HostProcess from "@deva/shared/HostProcess";
+import * as Context from "effect/Context";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Semaphore from "effect/Semaphore";
+import * as SqlClient from "effect/sql/SqlClient";
+
+import { newKiokuId } from "../memory/kiokuIds.ts";
+import { KIOKU_DB_LOCK_NAME, withKiokuLock } from "../memory/kiokuLock.ts";
+import { bindKiokuStorage, initializeEmptyKiokuIndex } from "../memory/kiokuStorage.ts";
+import * as ServerSettings from "../serverSettings.ts";
+import * as BotStore from "./BotStore.ts";
+import { botMemoryRoot } from "./botMemoryRoot.ts";
+
+interface Locations {
+  readonly runtime: string;
+  readonly workspaces: readonly string[];
+  readonly guestDisks: readonly string[];
+}
+
+interface Provision {
+  readonly storeId: BotStoreId;
+  readonly generation: number;
+  readonly operationId: string;
+  readonly identity: string | null;
+}
+
+const unavailable = { _tag: "BotError", reason: "memory_unavailable" } as const;
+const disk = <A>(run: () => A) => Effect.try({ try: run, catch: () => unavailable });
+
+const make = Effect.fn("BotMemory.make")(function* (locations: Effect.Effect<Locations, BotError>) {
+  const sql = yield* SqlClient.SqlClient;
+  const store = yield* BotStore.BotStore;
+  const settings = yield* ServerSettings.ServerSettingsService;
+  const home = yield* HostProcess.HomeDirectory;
+  const platform = yield* HostProcess.Platform;
+  const provisioning = yield* Semaphore.make(1);
+
+  // The draft and its operation commit together. No filesystem work runs in this transaction.
+  const reserve = Effect.fn("BotMemory.reserve")(
+    function* (botId: BotId) {
+      const { definition } = yield* store.get(botId);
+      const { storeId, generation } = definition.resources.memory;
+      yield* sql`INSERT INTO bot_memory_provisions (home_id,bot_id,store_id,generation,operation_id)
+      VALUES (${store.home},${botId},${storeId},${generation},${NodeCrypto.randomUUID()})`;
+    },
+    Effect.mapError(() => unavailable),
+  );
+
+  const lookup = Effect.fn("BotMemory.lookup")(
+    function* (definition: BotDefinition) {
+      const { storeId, generation } = definition.resources.memory;
+      const [row] = yield* sql<Provision>`
+      SELECT p.store_id AS storeId,p.generation,p.operation_id AS operationId,a.identity
+      FROM bot_memory_provisions p LEFT JOIN bot_memory_assignments a
+        USING (home_id,bot_id,generation)
+      WHERE p.home_id=${store.home} AND p.bot_id=${definition.ref.botId}
+        AND p.store_id=${storeId} AND p.generation=${generation}`;
+      if (!row || definition.ref.homeEnvironmentId !== store.home)
+        return yield* Effect.fail(unavailable);
+      return row;
+    },
+    Effect.mapError(() => unavailable),
+  );
+
+  const assigned = Effect.fn("BotMemory.assigned")(
+    function* (definition: BotDefinition) {
+      return (yield* lookup(definition)).identity !== null;
+    },
+    Effect.orElseSucceed(() => false),
+  );
+
+  const resolve = Effect.fn("BotMemory.resolve")(function* (botId: BotId, provision: Provision) {
+    const { runtime, workspaces, guestDisks } = yield* locations;
+    const personal = (yield* settings.getSettings).kiokuRepoDir?.trim();
+    const { storeId, generation, operationId } = provision;
+    return botMemoryRoot(
+      home,
+      platform,
+      [runtime, ...workspaces, ...guestDisks, ...(personal ? [personal] : [])],
+      { homeEnvironmentId: store.home, botId, storeId, generation, operationId },
+    );
+  });
+
+  const open = Effect.fn("BotMemory.open")(
+    function* (botId: BotId, create: boolean) {
+      const row = yield* lookup((yield* store.get(botId)).definition);
+      const pending = row.identity === null;
+      if (pending && !create) return yield* Effect.fail(unavailable);
+      const directory = yield* resolve(botId, row);
+      if (pending) yield* disk(directory.prepare);
+      else if ((yield* disk(directory.verify)) !== row.identity)
+        return yield* Effect.fail(unavailable);
+      const storage = bindKiokuStorage(directory.root, true);
+      return yield* storage.withLogLock(
+        "botMemory",
+        Effect.gen(function* () {
+          if (pending) {
+            yield* withKiokuLock(
+              directory.root,
+              KIOKU_DB_LOCK_NAME,
+              "botMemory",
+              disk(() => {
+                directory.verify(true);
+                initializeEmptyKiokuIndex(directory.root);
+              }),
+              { existingOnly: true },
+            );
+          }
+          const identity = yield* disk(directory.verify);
+          if (!pending && identity !== row.identity) return yield* Effect.fail(unavailable);
+          const state = yield* storage.load();
+          if (
+            pending &&
+            (state.facts.size ||
+              state.attempts.size ||
+              state.problems.size ||
+              state.factLinks.size ||
+              state.sirkeLoops.size ||
+              state.sirkeRecords.size ||
+              state.aliases.size ||
+              state.anomalies.length ||
+              state.broken.length)
+          )
+            return yield* Effect.fail(unavailable);
+          const latest = yield* resolve(botId, row);
+          if ((yield* disk(latest.verify)) !== identity) return yield* Effect.fail(unavailable);
+          yield* sql.withTransaction(
+            Effect.gen(function* () {
+              const current = yield* lookup((yield* store.get(botId)).definition);
+              if (
+                row.operationId !== current.operationId ||
+                (!pending && current.identity !== identity)
+              )
+                return yield* Effect.fail(unavailable);
+              if (current.identity === null) {
+                yield* sql`INSERT INTO bot_memory_assignments (home_id,bot_id,generation,identity)
+            VALUES (${store.home},${botId},${row.generation},${identity})`;
+              } else if (current.identity !== identity) return yield* Effect.fail(unavailable);
+            }),
+          );
+          const host = "b-" + row.storeId;
+          return {
+            storeId: row.storeId,
+            generation: row.generation,
+            nextEvent: () => ({
+              account: "bot",
+              host,
+              actor: "bot@" + host,
+              eid: newKiokuId("E", host),
+            }),
+          };
+        }),
+      );
+    },
+
+    Effect.mapError(() => unavailable),
+  );
+
+  const provisionEmpty = Effect.fn("BotMemory.provisionEmpty")(function* (botId: BotId) {
+    yield* provisioning.withPermits(1)(open(botId, true));
+  });
+  const openExisting = Effect.fn("BotMemory.openExisting")(function* (botId: BotId) {
+    return yield* open(botId, false);
+  });
+  return { reserve, assigned, provisionEmpty, openExisting };
+});
+
+export class BotMemory extends Context.Service<
+  BotMemory,
+  Effect.Success<ReturnType<typeof make>>
+>()("deva/bots/BotMemory") {}
+
+export const layer = (locations: Effect.Effect<Locations, BotError>) =>
+  Layer.effect(BotMemory, make(locations));
