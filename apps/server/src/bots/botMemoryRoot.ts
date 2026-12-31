@@ -99,7 +99,9 @@ export function botMemoryRoot(
     const entries = NodeFS.readdirSync(root);
     for (const name of entries) {
       if (files.includes(name)) continue;
-      requireValid(!pending && /^(?:events(?:-\d{4})?\.jsonl|kioku\.db-journal)$/.test(name));
+      requireValid(
+        !pending && /^(?:events(?:-\d{4})?\.jsonl|deva-meta\.jsonl|kioku\.db-journal)$/.test(name),
+      );
       identity(NodePath.join(root, name), false);
     }
     const ids = files.map((name) => {
@@ -135,5 +137,22 @@ export function botMemoryRoot(
       if (!NodeFS.lstatSync(path, { throwIfNoEntry: false })) createFile(path, "");
     }
   };
-  return { root, verify, prepare };
+  const exists = () => {
+    checkLocation();
+    identity(base, true);
+    return !!NodeFS.lstatSync(root, { throwIfNoEntry: false });
+  };
+  const remove = (expected: string | null) => {
+    requireValid(verify() === expected);
+    // Never recurse into an unknown entry. Leave the marker until all content is gone.
+    for (const name of NodeFS.readdirSync(root)) {
+      if (files.includes(name)) continue;
+      const path = NodePath.join(root, name);
+      identity(path, false);
+      NodeFS.unlinkSync(path);
+    }
+    for (const name of files.toReversed()) NodeFS.unlinkSync(NodePath.join(root, name));
+    NodeFS.rmdirSync(root);
+  };
+  return { root, verify, prepare, exists, remove };
 }

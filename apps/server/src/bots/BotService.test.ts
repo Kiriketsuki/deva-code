@@ -6,6 +6,10 @@ import * as NodeSqlite from "node:sqlite";
 import {
   AuthSessionId,
   BotCreateInput,
+  BotInvocationId,
+  BotConversationId,
+  type BotExecutionContext,
+  type BotStoreId,
   BotAudienceId,
   MessageId,
   ProjectId,
@@ -37,6 +41,7 @@ import { runMigrations } from "../persistence/Migrations.ts";
 import * as Sqlite from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as BotLearning from "./BotLearning.ts";
+import * as BotMemoryControls from "./BotMemoryControls.ts";
 import * as BotMemory from "./BotMemory.ts";
 import * as BotService from "./BotService.ts";
 import * as BotStore from "./BotStore.ts";
@@ -595,26 +600,47 @@ function learningFixture(directory?: string) {
   };
   const control = {
     allowed: true,
+    projects: create.settings.allowedProjects,
+    runVisible: true,
+    lease: undefined as
+      | { context: BotExecutionContext; storeId: BotStoreId; grantRevision: number }
+      | undefined,
+    copies: new Set<string>(),
     stage: "",
     action: Effect.void as Effect.Effect<void, import("@deva/contracts").BotError>,
   };
+  const source: Parameters<typeof BotLearning.layer>[0] = {
+    resolve: (_principal, method, _input, target) =>
+      Effect.succeed({
+        ref: target ?? null,
+        methods: [method],
+        visible: true,
+        manager: control.allowed,
+        operator: control.allowed,
+        resourcesAllowed: true,
+        audienceAllowed: true,
+        requiredScopes: [],
+      }),
+    scope: () =>
+      Effect.succeed({
+        audienceId: BotAudienceId.make("private"),
+        grantRevision: 1,
+        projects: control.projects,
+      }),
+    turn: () => Effect.succeed(turn),
+    checkpoint: (stage) => (stage === control.stage ? control.action : Effect.void),
+  };
   const open = () =>
-    BotLearning.layer({
-      resolve: (_principal, method, _input, target) =>
-        Effect.succeed({
-          ref: target ?? null,
-          methods: [method],
-          visible: true,
-          manager: control.allowed,
-          operator: control.allowed,
-          resourcesAllowed: true,
-          audienceAllowed: true,
-          requiredScopes: [],
+    BotMemoryControls.layer({
+      ...source,
+      invocation: () => Effect.succeed(control.lease),
+      canReadRun: () => Effect.succeed(control.runVisible),
+      removeBackup: (_, id) =>
+        Effect.sync(() => {
+          control.copies.delete(id);
         }),
-      scope: () => Effect.succeed({ audienceId: BotAudienceId.make("private"), grantRevision: 1 }),
-      turn: () => Effect.succeed(turn),
-      checkpoint: (stage) => (stage === control.stage ? control.action : Effect.void),
     }).pipe(
+      Layer.provideMerge(BotLearning.layer(source)),
       Layer.provideMerge(fixture(directory).layer),
       Layer.provideMerge(
         directory
@@ -635,11 +661,39 @@ function learningFixture(directory?: string) {
       botId,
       root,
       session,
+      controls: yield* BotMemoryControls.BotMemoryControls,
+      resource: { botId, expectedRevision: 1, generation: 1 },
       learning: yield* BotLearning.BotLearning,
       sql: yield* SqlClient.SqlClient,
     };
   });
-  return { turn, control, open, start };
+  const admit = Effect.fn("admit")(function* (id: string) {
+    const head = yield* (yield* BotStore.BotStore).get(turn.send.botId);
+    const resource = head.definition.resources.memory;
+    const invocationId = BotInvocationId.make(id);
+    control.lease = {
+      storeId: resource.storeId,
+      grantRevision: 1,
+      context: {
+        invocationId,
+        kind: "bot",
+        ref: head.definition.ref,
+        conversationId: BotConversationId.make("chat"),
+        generation: 1,
+        audienceId: turn.audienceId,
+        source: "web",
+        revision: head.activeRevision ?? 0,
+        epoch: head.epoch,
+        policyDigest: "policy",
+        target: { environmentId: home, projectId: turn.projectId, strategy: "local" },
+        memoryGeneration: resource.generation,
+        fence: 1,
+        expiresAt: DateTime.add(yield* DateTime.now, { minutes: 5 }),
+      },
+    };
+    return invocationId;
+  });
+  return { turn, control, open, start, admit };
 }
 
 it.effect("learns a private preference once and gives a manager correction precedence", () => {
@@ -846,3 +900,361 @@ it.effect.each(["disable", "revoke"])(
     }).pipe(Effect.provide(open()));
   },
 );
+
+it.effect("rejects stale corrections and hides retired and expired facts before recall", () => {
+  const { open, start, turn, admit, control } = learningFixture();
+  return Effect.gen(function* () {
+    const { controls, learning, session, resource, sql } = yield* start;
+    const other = yield* seed("phone");
+    yield* learning.completed(turn.evidence);
+    yield* learning.drain();
+    const first = (yield* controls.list(other, resource)).items[0]!;
+    expect(first.sourceRunId).toBe(turn.evidence.runId);
+    const key = { ...resource, factId: first.factId };
+    const view = yield* controls.openView(session, yield* admit("first"));
+    expect(yield* view.contextIndex()).toContain(turn.send.text);
+    expect(yield* view.memoryUsed()).toMatchObject([
+      { revision: 1, sourceRunId: turn.evidence.runId },
+    ]);
+    control.runVisible = false;
+    expect((yield* view.memoryUsed())[0]?.sourceRunId).toBeUndefined();
+    const edit = { ...key, factRevision: 1, text: "I prefer tea.", commandId: command("correct") };
+    yield* sql`UPDATE bot_fact_intents SET event_ts='2099-01-01T00:00:00.000001Z'`;
+    const corrected = yield* controls.edit(other, edit);
+    expect(yield* controls.edit(other, edit)).toEqual(corrected);
+    expect(yield* sql`SELECT event_ts FROM bot_fact_intents WHERE revision=2`).toEqual([
+      { event_ts: "2099-01-01T00:00:00.001000Z" },
+    ]);
+    expect(
+      (yield* Effect.flip(controls.edit(session, { ...edit, commandId: command("stale") }))).reason,
+    ).toBe("revision_conflict");
+    expect(yield* Effect.isFailure(sql.withTransaction(view.validateFence()))).toBe(true);
+    expect(yield* Effect.isFailure(view.validate())).toBe(true);
+    expect(yield* Effect.isFailure(view.memoryUsed())).toBe(true);
+    expect(yield* controls.get(session, key)).toMatchObject({ text: edit.text, revision: 2 });
+    const retire = { ...key, factRevision: 2, commandId: command("retire") };
+    expect((yield* controls.retire(session, retire)).resultingRevision).toBe(3);
+    expect(yield* Effect.isFailure(controls.get(other, key))).toBe(true);
+    expect((yield* controls.list(other, resource)).items).toEqual([]);
+    turn.epoch = 2;
+    turn.evidence.runId = RunId.make("repeat");
+    turn.send.text = "I like tea";
+    turn.evidence.end = turn.send.text.length;
+    expect((yield* learning.completed(turn.evidence)).status).toBe("pending");
+    yield* learning.drain();
+    expect(yield* sql`SELECT status FROM bot_fact_intents ORDER BY sequence DESC LIMIT 1`).toEqual([
+      { status: "skipped" },
+    ]);
+    const hidden = yield* controls.openView(session, yield* admit("retired"));
+    expect(yield* hidden.lookup("tea")).toBe("[]");
+    expect(yield* hidden.contextIndex()).toBe("[]");
+    expect(yield* hidden.memoryUsed()).toEqual([]);
+    expect(yield* Effect.isFailure(controls.reactivate(other, retire))).toBe(true);
+    yield* controls.reactivate(other, {
+      ...retire,
+      factRevision: 3,
+      commandId: command("restore"),
+    });
+    expect(yield* controls.get(session, key)).toMatchObject({ revision: 4, text: edit.text });
+    yield* sql`UPDATE bot_fact_visibility SET expires_at='1970-01-01T00:00:01.000Z' WHERE status='active'`;
+    const expiring = yield* controls.openView(session, yield* admit("expiry"));
+    expect(yield* expiring.lookup("tea")).toContain(edit.text);
+    yield* TestClock.adjust("1 second");
+    expect(yield* Effect.isFailure(expiring.validate())).toBe(true);
+    expect((yield* controls.list(other, resource)).items).toEqual([]);
+    const expired = yield* controls.openView(session, yield* admit("expired"));
+    expect(yield* expired.contextIndex()).toBe("[]");
+    expect(yield* expired.lookup("tea")).toBe("[]");
+  }).pipe(Effect.provide(open()));
+});
+
+it.effect.each([
+  { origin: "auto", text: "I prefer dark theme.", retry: "I prefer dark themes." },
+  { origin: "manual", text: "Tea.", retry: "I prefer tea." },
+  { origin: "manual", text: "I prefer tea, please.", retry: "I like tea." },
+  { origin: "manual", text: "I like  tea.", retry: "I prefer tea." },
+  { origin: "edit", text: "Prefer tea.", retry: "I use tea." },
+])("keeps a retired $origin preference hidden after restart: $text", ({ origin, text, retry }) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const directory = yield* fs.realPath(yield* fs.makeTempDirectoryScoped());
+    const { open, start, turn } = learningFixture(directory);
+    const { session, resource, root } = yield* Effect.gen(function* () {
+      const { session, resource, learning, controls, root } = yield* start;
+      if (origin === "manual") {
+        yield* controls.save(session, {
+          ...resource,
+          commandId: command("remember"),
+          text,
+          projectId: turn.projectId,
+        });
+      } else {
+        if (origin === "auto") turn.send.text = text;
+        turn.evidence.end = turn.send.text.length;
+        yield* learning.completed(turn.evidence);
+        yield* learning.drain();
+      }
+      const fact = (yield* controls.list(session, resource)).items[0]!;
+      const key = { ...resource, factId: fact.factId, factRevision: fact.revision };
+      if (origin === "edit") {
+        yield* controls.edit(session, { ...key, commandId: command("edit"), text });
+        key.factRevision++;
+      }
+      yield* controls.retire(session, { ...key, commandId: command("retire") });
+      turn.epoch = (yield* (yield* BotStore.BotStore).get(resource.botId)).epoch;
+      return { session, resource, root };
+    }).pipe(Effect.provide(open()));
+    const log = NodePath.join(root, "events.jsonl");
+    const retired = NodeFS.readFileSync(log, "utf8");
+    yield* Effect.gen(function* () {
+      const learning = yield* BotLearning.BotLearning;
+      const controls = yield* BotMemoryControls.BotMemoryControls;
+      turn.send.text = retry;
+      turn.evidence.end = retry.length;
+      turn.evidence.runId = RunId.make("retry");
+      const job = yield* learning.completed(turn.evidence);
+      if (!("eventId" in job)) return yield* Effect.die("Missing retry");
+      expect(job.status).toBe("pending");
+      expect((yield* learning.commitLearnedFact(job.eventId)).status).toBe("skipped");
+      expect((yield* controls.list(session, resource)).items).toEqual([]);
+      expect(NodeFS.readFileSync(log, "utf8")).toBe(retired);
+    }).pipe(Effect.provide(open()));
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect("keeps recall independent of learning and fences queued work across pause", () => {
+  const { open, start, turn, admit } = learningFixture();
+  return Effect.gen(function* () {
+    const { controls, learning, session, resource, botId, sql } = yield* start;
+    yield* controls.save(session, { ...resource, commandId: command("save"), text: "Green tea." });
+    const current = yield* controls.openView(session, yield* admit("before"));
+    yield* learning.completed(turn.evidence);
+    const off = { ...resource, commandId: command("off"), learning: "off", recall: true } as const;
+    yield* controls.setPolicy(session, off);
+    expect(yield* Effect.isFailure(current.validate())).toBe(true);
+    const reading = yield* controls.openView(session, yield* admit("reading"));
+    expect(yield* reading.lookup("tea")).toContain("Green tea.");
+    Object.assign(turn, { revision: 3, epoch: 1, policyRevision: 2 });
+    expect((yield* learning.completed(turn.evidence)).status).toBe("skipped");
+    yield* controls.setPolicy(session, {
+      ...off,
+      expectedRevision: 2,
+      recall: false,
+      commandId: command("pause"),
+    });
+    expect(yield* Effect.isFailure(controls.openView(session, yield* admit("paused")))).toBe(true);
+    yield* controls.setPolicy(session, {
+      ...off,
+      expectedRevision: 3,
+      learning: "private_auto",
+      commandId: command("resume"),
+    });
+    yield* learning.drain();
+    expect(
+      yield* sql`SELECT status,body FROM bot_fact_intents WHERE source_kind='private_auto'`,
+    ).toEqual([{ status: "skipped", body: null }]);
+    const service = yield* BotService.BotService;
+    yield* service.setState(session, {
+      botId,
+      expectedRevision: 5,
+      state: "paused",
+      commandId: command("stop"),
+    });
+    const paused = { ...resource, expectedRevision: 4 };
+    yield* controls.save(session, { ...paused, commandId: command("manual"), text: "Blue tea." });
+    const fact = (yield* controls.list(session, paused)).items[0]!;
+    yield* controls.edit(session, {
+      ...paused,
+      factId: fact.factId,
+      factRevision: 1,
+      commandId: command("update"),
+      text: "Black tea.",
+    });
+    expect(yield* Effect.isFailure(controls.openView(session, yield* admit("stopped")))).toBe(true);
+  }).pipe(Effect.provide(open()));
+});
+
+it.effect("clears a pending generation across restart and retains the disk and transcript", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const directory = yield* fs.realPath(yield* fs.makeTempDirectoryScoped());
+    const { open, start, turn, control } = learningFixture(directory);
+    const disk = NodePath.join(directory, "disk");
+    const transcript = NodePath.join(directory, "transcript");
+    NodeFS.writeFileSync(disk, "files");
+    NodeFS.writeFileSync(transcript, "chat");
+    const { session, resource, root, input } = yield* Effect.gen(function* () {
+      const { controls, learning, session, resource, root } = yield* start;
+      yield* learning.completed(turn.evidence);
+      const request = { ...resource, commandId: command("clear") };
+      const { confirmationDigest } = yield* controls.confirm(session, request);
+      const input = { ...request, confirmationDigest };
+      expect(
+        yield* Effect.isFailure(controls.clear(session, { ...input, confirmationDigest: "other" })),
+      ).toBe(true);
+      control.stage = "metadata";
+      control.action = controls.clear(session, input).pipe(Effect.asVoid);
+      yield* learning.drain();
+      expect((yield* (yield* BotMemory.BotMemory).openExisting(resource.botId)).generation).toBe(2);
+      return { session, resource, root, input };
+    }).pipe(Effect.provide(open()));
+    yield* Effect.gen(function* () {
+      const controls = yield* BotMemoryControls.BotMemoryControls;
+      yield* (yield* BotLearning.BotLearning).drain();
+      expect((yield* controls.clear(session, input)).resultingRevision).toBe(2);
+      expect(yield* Effect.isFailure(controls.list(session, resource))).toBe(true);
+      expect(
+        (yield* controls.list(session, { ...resource, generation: 2, expectedRevision: 2 })).items,
+      ).toEqual([]);
+      expect(NodeFS.existsSync(root)).toBe(true);
+      expect(NodeFS.existsSync(NodePath.join(root, "events.jsonl"))).toBe(false);
+      expect(NodeFS.readFileSync(disk, "utf8")).toBe("files");
+      expect(NodeFS.readFileSync(transcript, "utf8")).toBe("chat");
+    }).pipe(Effect.provide(open()));
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "purges only confirmed generations and copies and keeps a failed cleanup unavailable",
+  () => {
+    const { open, start, control } = learningFixture();
+    return Effect.gen(function* () {
+      const { controls, root, botId, session, resource, sql } = yield* start;
+      const store = yield* BotStore.BotStore;
+      const memory = yield* BotMemory.BotMemory;
+      const first = (yield* store.get(botId)).definition.resources.memory;
+      yield* controls.save(session, { ...resource, commandId: command("prior"), text: "Earlier." });
+      const clear = { ...resource, commandId: command("clear") };
+      const preview = yield* controls.confirm(session, clear);
+      yield* controls.clear(session, { ...clear, confirmationDigest: preview.confirmationDigest });
+      const active = (yield* store.get(botId)).definition.resources.memory;
+      expect(active.storeId).not.toBe(first.storeId);
+      const next = { ...resource, generation: 2, expectedRevision: 2 };
+      yield* controls.save(session, { ...next, commandId: command("new"), text: "Later." });
+      const base = NodePath.dirname(root);
+      const second = NodeFS.readdirSync(base)
+        .map((name) => NodePath.join(base, name))
+        .find((path) => path !== root)!;
+      yield* sql`INSERT INTO bot_memory_backups VALUES (${first.storeId},'keep'),(${active.storeId},'remove')`;
+      control.copies.add("keep");
+      control.copies.add("remove");
+      const request = {
+        ...next,
+        commandId: command("purge"),
+        generations: [2],
+        managedBackups: true,
+      };
+      const { confirmationDigest, backups } = yield* controls.confirm(session, request);
+      expect(backups).toEqual(["remove"]);
+      const input = { ...request, confirmationDigest };
+      for (const issuance of ["headless", "peer", "mcp", "unknown"] as const)
+        expect(yield* Effect.isFailure(controls.purge({ ...session, issuance }, input))).toBe(true);
+      expect(yield* Effect.isFailure(controls.purge(yield* seed("another"), input))).toBe(true);
+      expect(
+        yield* Effect.isFailure(controls.purge(session, { ...input, generations: [1, 2] })),
+      ).toBe(true);
+      expect(
+        yield* Effect.isFailure(controls.purge(session, { ...input, managedBackups: false })),
+      ).toBe(true);
+      control.allowed = false;
+      expect(yield* Effect.isFailure(controls.purge(session, input))).toBe(true);
+      control.allowed = true;
+      NodeFS.writeFileSync(NodePath.join(second, "deva-meta.jsonl"), "", { mode: 0o600 });
+      const unexpected = NodePath.join(second, "unexpected");
+      NodeFS.writeFileSync(unexpected, "other");
+      expect(yield* controls.purge(session, input)).toMatchObject({
+        outcome: "uncertain",
+        reason: "memory_unavailable",
+      });
+      expect(control.copies).toEqual(new Set(["keep"]));
+      expect(yield* sql`SELECT body FROM bot_fact_intents`).toEqual([{ body: "Earlier." }]);
+      expect(yield* sql`SELECT store_id FROM bot_fact_visibility`).toEqual([
+        { store_id: first.storeId },
+      ]);
+      expect(yield* sql`SELECT * FROM bot_fact_data`).toEqual([]);
+      expect((yield* Effect.flip(memory.openExisting(botId))).reason).toBe("memory_unavailable");
+      expect(yield* Effect.isFailure(memory.provisionEmpty(botId))).toBe(true);
+      NodeFS.unlinkSync(unexpected);
+      const retry = { ...request, expectedRevision: 3, commandId: command("retry") };
+      const confirmed = yield* controls.confirm(session, retry);
+      expect(
+        (yield* controls.purge(session, {
+          ...retry,
+          confirmationDigest: confirmed.confirmationDigest,
+        })).outcome,
+      ).toBe("applied");
+      expect(NodeFS.existsSync(root)).toBe(true);
+      expect(NodeFS.existsSync(second)).toBe(false);
+      expect(
+        yield* sql`SELECT generation,identity,operation_id FROM bot_memory_revocations`,
+      ).toEqual([{ generation: 2, identity: null, operation_id: null }]);
+      const recovery = { ...next, expectedRevision: 4, commandId: command("recover") };
+      expect(
+        (yield* Effect.flip(controls.list(session, { ...next, expectedRevision: 4 }))).reason,
+      ).toBe("memory_unavailable");
+      yield* controls.provisionEmpty(session, recovery);
+      expect((yield* memory.openExisting(botId)).generation).toBe(3);
+      expect(
+        (yield* controls.list(session, { botId, expectedRevision: 5, generation: 3 })).items,
+      ).toEqual([]);
+    }).pipe(Effect.provide(open()));
+  },
+);
+
+it.effect("bounds scoped provider data by bytes and hits after filtering hidden projects", () => {
+  const { open, start, admit, control } = learningFixture();
+  return Effect.gen(function* () {
+    const { controls, session, resource, sql } = yield* start;
+    for (let i = 0; i < 6; i++) {
+      yield* controls.save(session, {
+        ...resource,
+        commandId: command("short" + i),
+        text: "Tea " + i,
+      });
+    }
+    for (let i = 0; i < 2; i++) {
+      yield* controls.save(session, {
+        ...resource,
+        commandId: command("long" + i),
+        text: "Large " + i + " " + "茶".repeat(678),
+      });
+    }
+    yield* controls.save(session, {
+      ...resource,
+      commandId: command("hidden"),
+      text: "Tea hidden",
+      projectId: ProjectId.make("two"),
+    });
+    control.projects = [ProjectId.make("one")];
+    expect((yield* controls.list(session, resource)).items).toHaveLength(8);
+    const id = yield* admit("tea");
+    const lease = control.lease!;
+    control.lease = { ...lease, context: { ...lease.context, source: "channel" } };
+    expect(yield* Effect.isFailure(controls.openView(session, id))).toBe(true);
+    control.lease = {
+      ...lease,
+      context: { ...lease.context, audienceId: BotAudienceId.make("outside") },
+    };
+    expect(yield* Effect.isFailure(controls.openView(session, id))).toBe(true);
+    control.lease = lease;
+    const view = yield* controls.openView(session, id);
+    const index = yield* view.contextIndex();
+    expect(Buffer.byteLength(index)).toBeLessThanOrEqual(1600);
+    expect(index).not.toContain("hidden");
+    const lookup = yield* view.lookup("Tea");
+    expect(JSON.parse(lookup)).toHaveLength(5);
+    expect(lookup).not.toContain("hidden");
+    expect(yield* (yield* controls.openView(session, id)).lookup("Tea")).toBe("[]");
+    expect(yield* sql`SELECT count(*) AS n FROM bot_memory_citations WHERE kind='lookup'`).toEqual([
+      { n: 5 },
+    ]);
+    const large = yield* controls.openView(session, yield* admit("large"));
+    const result = yield* large.lookup("Large");
+    expect(JSON.parse(result)).toHaveLength(1);
+    expect(Buffer.byteLength(result)).toBeLessThanOrEqual(4096);
+    expect(yield* large.lookup("Large")).toBe("[]");
+    control.projects = [];
+    expect(yield* Effect.isFailure(large.validate())).toBe(true);
+    expect(yield* Effect.isFailure(large.memoryUsed())).toBe(true);
+  }).pipe(Effect.provide(open()));
+});

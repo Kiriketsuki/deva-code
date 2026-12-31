@@ -36,6 +36,7 @@ import { AuthSessionRepository } from "../persistence/AuthSessions.ts";
 import * as BotPolicy from "./BotPolicy.ts";
 import { BotMemory } from "./BotMemory.ts";
 import { BotStore } from "./BotStore.ts";
+import { botPreferenceKey } from "./botPreferenceKey.ts";
 
 interface Evidence {
   runId: RunId;
@@ -72,7 +73,12 @@ interface Source {
   turn: (run: RunId, ordinal: number) => Effect.Effect<Turn | undefined, BotError>;
   scope: (
     ref: BotRef,
-  ) => Effect.Effect<{ audienceId: BotAudienceId; grantRevision: number } | undefined, BotError>;
+    principalId: BotPrincipalId,
+  ) => Effect.Effect<
+    | { audienceId: BotAudienceId; grantRevision: number; projects: readonly ProjectId[] }
+    | undefined,
+    BotError
+  >;
   checkpoint?: (stage: Stage) => Effect.Effect<void, BotError>;
 }
 type Manual = BotMemorySaveInput | BotMemoryEditInput;
@@ -203,16 +209,17 @@ const make = Effect.fn("BotLearning.make")(function* (source: Source) {
     const target = { homeEnvironmentId: store.home, botId };
     const principal = yield* policy.authorize(session, { method, input, target });
     if (principal.kind !== "nativeHuman") return yield* failure("source_denied");
-    const scope = yield* source.scope(target);
+    const scope = yield* source.scope(target, principal.principalId);
     const head = yield* store.get(botId);
     if (!scope) return yield* failure("not_found");
-    if (!head.activeRevision || head.state !== "active") return yield* failure("source_denied");
-    const { definition } = yield* store.get(botId, head.activeRevision);
+    if (head.state !== "active" && !(manual && head.state === "paused"))
+      return yield* failure("source_denied");
+    const { definition } = yield* store.get(botId, head.activeRevision ?? head.revision);
     const resource = definition.resources.memory;
     const current = head.definition.resources.memory;
     if (stableStringify(resource) !== stableStringify(current))
       return yield* failure("source_denied");
-    if (!(yield* memory.assigned(definition))) return yield* failure("not_found");
+    if (!(yield* memory.assigned(definition))) return yield* failure("memory_unavailable");
     if (
       "turn" in request &&
       (!verified(request.turn, request.ref) ||
@@ -235,17 +242,23 @@ const make = Effect.fn("BotLearning.make")(function* (source: Source) {
     const edit = manual && "factId" in manual ? manual : undefined;
     let projectId =
       turn?.projectId ?? (manual && "projectId" in manual ? manual.projectId : undefined) ?? null;
+    let priorTime: string | undefined;
     if (edit) {
       const [prior] = yield* sql<{
         project_id: ProjectId | null;
-      }>`SELECT v.project_id FROM bot_fact_data v
+        event_ts: string;
+      }>`SELECT v.project_id,v.event_ts FROM bot_fact_data v
        WHERE v.store_id=${resource.storeId} AND v.generation=${resource.generation}
        AND v.audience_id=${scope.audienceId} AND v.fact_id=${edit.factId} AND v.revision=${edit.factRevision}
-       AND v.expires_at IS NULL`;
+       AND (v.expires_at IS NULL OR julianday(v.expires_at)>julianday(${DateTime.formatIso(yield* DateTime.now)}))`;
       if (!prior) return yield* failure("revision_conflict");
       projectId = prior.project_id;
+      priorTime = prior.event_ts;
     }
-    if (projectId !== null && !definition.allowedProjects.includes(projectId))
+    if (
+      projectId !== null &&
+      (!definition.allowedProjects.includes(projectId) || !scope.projects.includes(projectId))
+    )
       return yield* failure("source_denied");
     const digest = hash(
       stableStringify({
@@ -257,7 +270,7 @@ const make = Effect.fn("BotLearning.make")(function* (source: Source) {
         active: head.activeRevision,
       }),
     );
-    return { digest, projectId, resource, head, scope, edit, method, principal };
+    return { digest, projectId, resource, head, scope, edit, method, principal, priorTime };
   });
 
   const reserve = Effect.fn("BotLearning.reserve")(function* (
@@ -269,10 +282,8 @@ const make = Effect.fn("BotLearning.make")(function* (source: Source) {
     const sourceId = manual?.commandId ?? ref!.runId;
     const ordinal = ref?.ordinal ?? 0;
     const kind = manual ? "manual" : "private_auto";
-    const { digest, projectId, resource, head, scope, edit, method, principal } = yield* inspect(
-      session,
-      request,
-    );
+    const { digest, projectId, resource, head, scope, edit, method, principal, priorTime } =
+      yield* inspect(session, request);
     const { storeId, generation } = resource;
     const { audienceId } = scope;
     const [prior] = yield* sql<Job>`SELECT * FROM bot_fact_intents WHERE home_id=${store.home}
@@ -288,13 +299,20 @@ const make = Effect.fn("BotLearning.make")(function* (source: Source) {
     }
     const host = "b-" + storeId;
     const text = "turn" in request ? request.turn.send.text : request.manual.text;
+    const now = nowKiokuTs();
+    const timestamp =
+      priorTime && priorTime >= now
+        ? DateTime.formatIso(
+            DateTime.add(DateTime.makeUnsafe(priorTime), { milliseconds: 1 }),
+          ).replace("Z", "000Z")
+        : now;
     const [job] = yield* sql<Job>`INSERT INTO bot_fact_intents
     (home_id,bot_id,store_id,generation,audience_id,source_kind,source_id,ordinal,principal_id,method,
      input_digest,policy_revision,active_revision,epoch,evidence_json,project_id,fact_id,revision,event_id,event_ts,body,status)
     VALUES (${store.home},${head.botId},${storeId},${generation},${audienceId},${kind},${sourceId},${ordinal},
-      ${principal.principalId},${method},${digest},${resource.revision},${head.activeRevision},${head.epoch},
+      ${principal.principalId},${method},${digest},${resource.revision},${head.activeRevision ?? head.revision},${head.epoch},
       ${ref ? stableStringify(ref) : null},${projectId},${edit?.factId ?? newKiokuId("F", host)},${(edit?.factRevision ?? 0) + 1},
-      ${newKiokuId("E", host)},${nowKiokuTs()},${text},'pending') RETURNING *`;
+      ${newKiokuId("E", host)},${timestamp},${text},'pending') RETURNING *`;
     return result(job!);
   });
 
@@ -387,17 +405,18 @@ const make = Effect.fn("BotLearning.make")(function* (source: Source) {
       check.resource.generation !== job.generation ||
       check.resource.revision !== job.policy_revision ||
       check.head.epoch !== job.epoch ||
-      check.head.activeRevision !== job.active_revision ||
+      (check.head.activeRevision ?? check.head.revision) !== job.active_revision ||
       check.projectId !== job.project_id ||
       check.head.botId !== job.bot_id ||
       check.method !== job.method
     )
       return yield* failure("source_denied");
     if (turn) {
-      // A later guess cannot reintroduce the old wording of a correction or retirement.
+      // Saved revisions keep their keys through correction and retirement. Only purge drops them.
       const [duplicate] = yield* sql`SELECT 1 FROM bot_fact_intents WHERE store_id=${job.store_id}
        AND generation=${job.generation} AND audience_id=${job.audience_id}
-       AND project_id IS ${job.project_id} AND status='saved' AND lower(body)=lower(${job.body}) LIMIT 1`;
+       AND (project_id IS ${job.project_id} OR project_id IS NULL) AND status='saved'
+       AND preference_key=${botPreferenceKey(turn.send.text)} LIMIT 1`;
       if (duplicate) return yield* failure("source_denied");
     }
     return manual;
@@ -409,15 +428,20 @@ const make = Effect.fn("BotLearning.make")(function* (source: Source) {
       return yield* failure("memory_unavailable");
     const manual = yield* fence(job);
     const at = DateTime.formatIso(yield* DateTime.now);
+    let expiry: string | null = null;
     if (job.revision > 1) {
-      const updated = yield* sql`UPDATE bot_fact_visibility SET status='superseded'
+      const updated = yield* sql<{
+        expires_at: string | null;
+      }>`UPDATE bot_fact_visibility SET status='superseded'
        WHERE store_id=${job.store_id} AND generation=${job.generation} AND audience_id=${job.audience_id}
-       AND fact_id=${job.fact_id} AND revision=${job.revision - 1} AND status='active' RETURNING event_id`;
+       AND fact_id=${job.fact_id} AND revision+changes=${job.revision - 1} AND status='active' RETURNING expires_at`;
       if (!updated.length) return yield* failure("revision_conflict");
+      expiry = updated[0]!.expires_at;
+      yield* sql`UPDATE bots SET epoch=epoch+1 WHERE home_id=${store.home} AND bot_id=${job.bot_id}`;
     }
     yield* sql`INSERT INTO bot_fact_visibility
-     (store_id,generation,audience_id,fact_id,revision,event_id,sensitivity,status,updated_at)
-     VALUES(${job.store_id},${job.generation},${job.audience_id},${job.fact_id},${job.revision},${job.event_id},'private','active',${at})`;
+     (store_id,generation,audience_id,fact_id,revision,event_id,sensitivity,status,updated_at,expires_at)
+     VALUES(${job.store_id},${job.generation},${job.audience_id},${job.fact_id},${job.revision},${job.event_id},'private','active',${at},${expiry})`;
     if (job.source_kind === "manual")
       yield* store.record(job.bot_id, {
         homeEnvironmentId: store.home,
@@ -431,7 +455,8 @@ const make = Effect.fn("BotLearning.make")(function* (source: Source) {
           operationId: BotOperationId.make(job.event_id),
         },
       });
-    yield* sql`UPDATE bot_fact_intents SET status='saved',reason=NULL WHERE event_id=${job.event_id}`;
+    yield* sql`UPDATE bot_fact_intents SET status='saved',reason=NULL,
+      preference_key=${botPreferenceKey(job.body!)} WHERE event_id=${job.event_id}`;
   }, sql.withTransaction);
 
   const finish = Effect.fn("BotLearning.finish")(function* (
