@@ -39,7 +39,9 @@ vi.mock("react-native", () => ({
       {children}
     </button>
   ),
-  View: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+  View: ({ children, className }: { children?: ReactNode; className?: string }) => (
+    <div className={className}>{children}</div>
+  ),
   useWindowDimensions: () => ({ fontScale: 1 }),
 }));
 vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
@@ -113,7 +115,7 @@ vi.mock("./useOpenThreadLink", () => ({
 }));
 /* oxlint-enable deva/no-mock-soup-in-tests */
 
-import { ThreadCommsPill } from "./ThreadCommsSheet";
+import { ThreadCommsActivityStatusLine, ThreadCommsPill } from "./ThreadCommsSheet";
 
 const ENV = EnvironmentId.make("env-1");
 const PARENT = ThreadId.make("parent-1");
@@ -275,4 +277,183 @@ it("keeps the child heading link tappable when the answer exceeds single-card pa
   expect(linkButton).toBeDefined();
   await act(async () => linkButton!.click());
   expect(mocks.openThreadLink).toHaveBeenCalledExactlyOnceWith(scopeThreadRef(ENV, childId));
+});
+
+it("shows later successful Comms activity after a failed scheduled turn and clears stale pill errors", async () => {
+  const scheduledRun = RunId.make("run-sched-fail");
+  const failedCommsRun = RunId.make("run-comms-fail");
+  const okCommsRun = RunId.make("run-comms-ok");
+  const items: OrchestrationV2ProjectedTurnItem[] = [
+    {
+      ...makeCommsItem("m-sched", "Nightly check", {
+        origin: "system_event",
+        eventType: "scheduled",
+      }),
+      item: {
+        ...makeCommsItem("m-sched", "Nightly check", {
+          origin: "system_event",
+          eventType: "scheduled",
+        }).item,
+        runId: scheduledRun,
+        scheduledTaskId: "nightly" as never,
+      },
+    } as OrchestrationV2ProjectedTurnItem,
+    {
+      position: 1,
+      sourceThreadId: PARENT,
+      sourceItemId: TurnItemId.make("ti-sched-err"),
+      visibility: "local",
+      item: {
+        id: TurnItemId.make("ti-sched-err"),
+        type: "error",
+        threadId: PARENT,
+        runId: scheduledRun,
+        nodeId: null,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 1,
+        status: "failed",
+        title: "Provider error",
+        startedAt: NOW,
+        completedAt: NOW,
+        updatedAt: NOW,
+        failure: {
+          class: "provider_error",
+          message: "Process exited",
+          code: null,
+          retryable: null,
+        },
+      },
+    },
+    {
+      ...makeCommsItem("m-c1", "First update", {
+        origin: "system_event",
+        eventType: "thread.run_completed",
+      }),
+      position: 2,
+      item: {
+        ...makeCommsItem("m-c1", "First update", {
+          origin: "system_event",
+          eventType: "thread.run_completed",
+        }).item,
+        runId: failedCommsRun,
+      },
+    } as OrchestrationV2ProjectedTurnItem,
+    {
+      position: 3,
+      sourceThreadId: PARENT,
+      sourceItemId: TurnItemId.make("ti-c1-err"),
+      visibility: "local",
+      item: {
+        id: TurnItemId.make("ti-c1-err"),
+        type: "error",
+        threadId: PARENT,
+        runId: failedCommsRun,
+        nodeId: null,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 3,
+        status: "failed",
+        title: "Provider error",
+        startedAt: NOW,
+        completedAt: NOW,
+        updatedAt: NOW,
+        failure: {
+          class: "provider_error",
+          message: "Old comms failure",
+          code: null,
+          retryable: null,
+        },
+      },
+    },
+    {
+      ...makeCommsItem("m-c2", "Second update", {
+        origin: "system_event",
+        eventType: "thread.run_completed",
+      }),
+      position: 4,
+      item: {
+        ...makeCommsItem("m-c2", "Second update", {
+          origin: "system_event",
+          eventType: "thread.run_completed",
+        }).item,
+        runId: okCommsRun,
+      },
+    } as OrchestrationV2ProjectedTurnItem,
+  ];
+  const errorOnlyContainer = document.createElement("div");
+  const errorOnlyRoot = createRoot(errorOnlyContainer);
+  mocks.items = items.slice(0, 4);
+  await act(async () => errorOnlyRoot.render(<ThreadCommsPill detailRef={REF} />));
+  // When the latest Comms entry errored, the pill shows the danger dot.
+  expect(errorOnlyContainer.querySelector(".bg-danger")).not.toBeNull();
+  await act(async () => errorOnlyRoot.unmount());
+
+  const { container } = await mount(items);
+  // Stale Comms error is superseded by newer successful Comms turn: pill shows recency, no danger dot.
+  expect(container.textContent).toContain("Comms");
+  expect(container.textContent).toContain("04:30");
+  expect(container.querySelector(".bg-danger")).toBeNull();
+
+  // Opening Comms from the "Open Comms" status line marks updates seen and clears the unread dot.
+  const controlledRef = scopeThreadRef(ENV, ThreadId.make("parent-controlled-seen"));
+  const controlledContainer = document.createElement("div");
+  const controlledRoot = createRoot(controlledContainer);
+  let controlledOpen = false;
+  const renderControlled = () =>
+    controlledRoot.render(
+      <>
+        <ThreadCommsPill
+          detailRef={controlledRef}
+          open={controlledOpen}
+          onOpenChange={(next) => {
+            controlledOpen = next;
+          }}
+        />
+        <ThreadCommsActivityStatusLine
+          detailRef={controlledRef}
+          iconColor="#888"
+          onOpenComms={() => {
+            controlledOpen = true;
+          }}
+        />
+      </>,
+    );
+  mocks.items = items.slice(0, 4);
+  await act(async () => renderControlled());
+  mocks.items = items;
+  await act(async () => renderControlled());
+  expect(controlledContainer.querySelector(".bg-primary")).not.toBeNull();
+  const controlledOpenButton = [...controlledContainer.querySelectorAll("button")].find((node) =>
+    node.textContent?.includes("Open Comms"),
+  );
+  expect(controlledOpenButton).toBeDefined();
+  await act(async () => {
+    controlledOpenButton!.click();
+  });
+  await act(async () => renderControlled());
+  expect(controlledContainer.querySelector('section[aria-label="Comms"]')).not.toBeNull();
+  expect(controlledContainer.querySelector(".bg-primary")).toBeNull();
+  await act(async () => controlledRoot.unmount());
+
+  const onOpenComms = vi.fn();
+  const statusContainer = document.createElement("div");
+  await act(async () =>
+    createRoot(statusContainer).render(
+      <ThreadCommsActivityStatusLine detailRef={REF} iconColor="#888" onOpenComms={onOpenComms} />,
+    ),
+  );
+  expect(statusContainer.textContent).toContain("Active since then");
+  expect(statusContainer.textContent).toContain("1 Comms turn succeeded");
+  expect(statusContainer.textContent).toContain("Open Comms");
+  const openButton = [...statusContainer.querySelectorAll("button")].find((node) =>
+    node.textContent?.includes("Open Comms"),
+  );
+  expect(openButton).toBeDefined();
+  await act(async () => openButton!.click());
+  expect(onOpenComms).toHaveBeenCalledOnce();
 });

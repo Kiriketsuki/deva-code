@@ -268,7 +268,13 @@ import type { ThreadContentPresentation } from "./threadContentPresentation";
 import { resolveThreadFeedSubmissionAnchor } from "./thread-feed-scroll-position";
 import { useOpenLinkedThread } from "./useOpenLinkedThread";
 import { partitionThreadCommsTurnItems } from "@deva/client-runtime/thread-comms";
-import { ThreadCommsPill, useWorkflowOpeningMessageId } from "./ThreadCommsSheet";
+import {
+  buildCommsActivityStatusLine,
+  ThreadCommsActivityStatusLine,
+  ThreadCommsPill,
+  useWorkflowOpeningMessageId,
+} from "./ThreadCommsSheet";
+import { useMessageTimeFormatter } from "./useMessageTimeFormatter";
 import type { OrchestrationV2ProviderSession, ThreadToolOverrides } from "@deva/contracts";
 import { threadOpens } from "../../state/threadOpens";
 import { McpServerIconsProvider } from "./McpServerIconsContext";
@@ -487,11 +493,17 @@ const EMPTY_TIMELINE_SEQUENCE_ATOM = Atom.make(0).pipe(
  * their individual rows.
  */
 function ThreadTimelineFeed(
-  props: Omit<ComponentProps<typeof ThreadFeed>, "feed" | "contentLive"> & {
+  props: Omit<
+    ComponentProps<typeof ThreadFeed>,
+    "feed" | "contentLive" | "hasCommsOnlyActivity"
+  > & {
     readonly pendingCreationMessage: QueuedThreadMessage | null;
+    readonly onOpenComms?: () => void;
   },
 ) {
-  const { pendingCreationMessage, ...feedProps } = props;
+  const { pendingCreationMessage, onOpenComms, ...feedProps } = props;
+  const gt = useGT();
+  const formatTime = useMessageTimeFormatter();
   const resolve = useMessages();
   const locale = useLocale();
   const timelineVisibleTurnItems = useTimelineVisibleTurnItems(feedProps.detailRef);
@@ -518,11 +530,29 @@ function ThreadTimelineFeed(
       : [];
   const workflowOpeningMessageId = useWorkflowOpeningMessageId(feedProps.detailRef);
   const { hasMoreHistory } = useThreadHistory(feedProps.detailRef);
-  const { conversationItems } = partitionThreadCommsTurnItems(timelineVisibleTurnItems, {
-    hasMoreHistory,
-    currentThreadId: feedProps.threadId,
-    workflowOpeningMessageId,
-  });
+  const { conversationItems, commsEntries, afterConversation } = partitionThreadCommsTurnItems(
+    timelineVisibleTurnItems,
+    {
+      hasMoreHistory,
+      currentThreadId: feedProps.threadId,
+      workflowOpeningMessageId,
+    },
+  );
+  const commsLine =
+    Platform.OS !== "android" &&
+    feedProps.detailRef !== null &&
+    onOpenComms !== undefined &&
+    feedProps.contentPresentation.kind === "ready"
+      ? buildCommsActivityStatusLine(
+          feedProps.detailRef,
+          afterConversation,
+          formatTime,
+          gt,
+          onOpenComms,
+        )
+      : null;
+  const statusLines =
+    commsLine === null ? feedProps.statusLines : [...(feedProps.statusLines ?? []), commsLine];
   const baseFeed = buildThreadFeed(conversationItems, {
     anchoredMessages: pendingCreation,
     attempts: structure?.projection.attempts,
@@ -542,7 +572,15 @@ function ThreadTimelineFeed(
     pendingAcknowledgments,
     pendingCreation.length > 0 ? pendingCreationMessage : null,
   );
-  return <ThreadFeed {...feedProps} feed={feed} contentLive={contentLive} />;
+  return (
+    <ThreadFeed
+      {...feedProps}
+      statusLines={statusLines}
+      hasCommsOnlyActivity={conversationItems.length === 0 && commsEntries.length > 0}
+      feed={feed}
+      contentLive={contentLive}
+    />
+  );
 }
 
 /** Its own component, because the hook follows every project. */
@@ -686,6 +724,7 @@ function ThreadDetailBody(
   };
   const [anchorMessageId, setAnchorMessageId] = useState<MessageId | null>(null);
   const [isAtEnd, setIsAtEnd] = useState(true);
+  const [commsOpen, setCommsOpen] = useState(false);
   const [sendingWithKeyboard, setSendingWithKeyboard] = useState(false);
   if (sendingWithKeyboard && !isKeyboardVisible) setSendingWithKeyboard(false);
   const hasSidebarTabBar = useSidebarWorkspaceTabs() === "picker";
@@ -1909,6 +1948,9 @@ function ThreadDetailBody(
                     <ThreadTimelineFeed
                       {...feedProps}
                       pendingCreationMessage={props.pendingCreationMessage ?? null}
+                      onOpenComms={
+                        props.selectedThreadDetailRef ? () => setCommsOpen(true) : undefined
+                      }
                     />
                   )}
                 </McpServerIconsProvider>
@@ -2084,6 +2126,15 @@ function ThreadDetailBody(
                         ))}
                       </View>
                     ) : null}
+                    {Platform.OS === "android" &&
+                    contentPresentationKind === "ready" &&
+                    props.selectedThreadDetailRef ? (
+                      <ThreadCommsActivityStatusLine
+                        detailRef={props.selectedThreadDetailRef}
+                        iconColor={themeVariables["--color-icon-subtle"]}
+                        onOpenComms={() => setCommsOpen(true)}
+                      />
+                    ) : null}
                     {props.feedbackSubmissions.map((submission) => (
                       <ComposerFeedback
                         key={submission.id}
@@ -2219,6 +2270,8 @@ function ThreadDetailBody(
                     <ThreadCommsPill
                       key={selectedThreadKey}
                       detailRef={props.selectedThreadDetailRef}
+                      open={commsOpen}
+                      onOpenChange={setCommsOpen}
                     />
                   ) : null}
                   {isProviderSubagent ? (

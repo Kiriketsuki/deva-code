@@ -1,25 +1,30 @@
 import { scopeThreadRef, scopedThreadKey } from "@deva/client-runtime/environment";
 import {
   commsReplyText,
+  markThreadCommsSeen,
   threadCommsReadState,
   formatCommsBadgeCount,
   partitionThreadCommsTurnItems,
   parseCommsBodySections,
   readableCommsTitle,
   type ThreadCommsEntry,
+  type ThreadCommsTrailingSummary,
   type ThreadCommsWorkStep,
 } from "@deva/client-runtime/thread-comms";
 import type { MessageId, ScopedThreadRef, ThreadId } from "@deva/contracts";
 import { formatDuration } from "@deva/shared/orchestrationTimingCopy";
 import { useNavigate } from "@tanstack/react-router";
-import { Plural, T, useGT, useMessages, Var } from "gt-react";
+import { part, plural, Plural, T, useGT, useMessages, Var } from "gt-react";
 import {
   ActivityIcon,
   ArrowLeftRightIcon,
+  CheckCircle2Icon,
   ChevronDownIcon,
+  CircleAlertIcon,
   MessagesSquareIcon,
 } from "lucide-react";
 import { useRef, useState, useSyncExternalStore } from "react";
+import { useNowMinute } from "../../hooks/useNowMinute";
 import { useClientSettings } from "../../hooks/useSettings";
 import { openLinkedThreadRead } from "../../lib/sideChatPane";
 import {
@@ -28,11 +33,12 @@ import {
   useThreadHistory,
   useTimelineVisibleTurnItems,
 } from "../../state/entities";
-import { formatDayAwareTimestamp } from "../../timestampFormat";
+import { formatDayAwareTimestamp, formatRelativeTimeLabel } from "../../timestampFormat";
 import { CardText } from "../queues/CardText";
 import { Button } from "../ui/button";
 import { Popover, PopoverPopup, PopoverTitle, PopoverTrigger } from "../ui/popover";
 import { MarkdownThreadLink } from "./MarkdownThreadLink";
+import { ThreadStatusLine } from "./ThreadStatusLine";
 
 interface ThreadProps {
   threadDetailRef: ScopedThreadRef;
@@ -45,19 +51,94 @@ function scrollToLatest(list: HTMLDivElement | null) {
   if (list) list.scrollTop = list.scrollHeight;
 }
 
+export function ThreadCommsActivityLine({
+  threadDetailRef,
+  afterConversation,
+  onOpenComms,
+}: {
+  readonly threadDetailRef: ScopedThreadRef;
+  readonly afterConversation: ThreadCommsTrailingSummary;
+  readonly onOpenComms: () => void;
+}) {
+  const gt = useGT();
+  const messages = useMessages();
+  const nowMinute = useNowMinute();
+  const nowMs = Date.parse(`${nowMinute}:00.000Z`);
+  const time = formatRelativeTimeLabel(afterConversation.latestAt, nowMs, messages);
+  const succeededCount = afterConversation.succeededCount || afterConversation.count;
+  const label =
+    afterConversation.latestStatus === "running"
+      ? gt`${plural(
+          { count: afterConversation.count },
+          {
+            one: part`Working in Comms · ${{ count: afterConversation.count }} newer update`,
+            other: part`Working in Comms · ${{ count: afterConversation.count }} newer updates`,
+          },
+        )}`
+      : afterConversation.latestStatus === "failed"
+        ? gt`Latest Comms turn failed · ${{ time }}`
+        : afterConversation.supersedesConversationError
+          ? gt`${plural(
+              { count: succeededCount },
+              {
+                one: part`Active since then · ${{ count: succeededCount }} Comms turn succeeded · ${{ time }}`,
+                other: part`Active since then · ${{ count: succeededCount }} Comms turns succeeded · ${{ time }}`,
+              },
+            )}`
+          : gt`${plural(
+              { count: afterConversation.count },
+              {
+                one: part`${{ count: afterConversation.count }} newer Comms turn · ${{ time }}`,
+                other: part`${{ count: afterConversation.count }} newer Comms turns · ${{ time }}`,
+              },
+            )}`;
+  const icon =
+    afterConversation.latestStatus === "failed" ? (
+      <CircleAlertIcon />
+    ) : afterConversation.supersedesConversationError &&
+      afterConversation.latestStatus === "completed" ? (
+      <CheckCircle2Icon />
+    ) : (
+      <MessagesSquareIcon />
+    );
+  return (
+    <ThreadStatusLine
+      icon={icon}
+      label={label}
+      clockMinute={nowMinute}
+      actionLabel={gt`Open Comms`}
+      onAction={() => {
+        markThreadCommsSeen(scopedThreadKey(threadDetailRef), afterConversation.latestMessageId);
+        onOpenComms();
+      }}
+    />
+  );
+}
+
 export function ThreadCommsPopover({
   threadDetailRef,
   workflowOpeningMessageId,
   onOpenThread,
-}: ThreadProps & { workflowOpeningMessageId: MessageId | null }) {
+  open: controlledOpen,
+  onOpenChange,
+}: ThreadProps & {
+  workflowOpeningMessageId: MessageId | null;
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
+}) {
   const items = useTimelineVisibleTurnItems(threadDetailRef);
   const { hasMoreHistory } = useThreadHistory(threadDetailRef);
-  const { counts, commsEntries } = partitionThreadCommsTurnItems(items, {
+  const { counts, commsEntries, hasLatestError } = partitionThreadCommsTurnItems(items, {
     hasMoreHistory,
     currentThreadId: threadDetailRef.threadId,
     workflowOpeningMessageId,
   });
-  const [open, setOpen] = useState(false);
+  const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
+  const open = controlledOpen ?? uncontrolledOpen;
+  const setOpen = (next: boolean) => {
+    if (onOpenChange) onOpenChange(next);
+    else setUncontrolledOpen(next);
+  };
   const [filter, setFilter] = useState<Filter>("all");
   const listRef = useRef<HTMLDivElement | null>(null);
   const latest = commsEntries.at(-1)?.messageId ?? null;
@@ -83,6 +164,7 @@ export function ThreadCommsPopover({
         open={open}
         onOpenChange={(next) => {
           if (next) showUpdates();
+          else setFilter("all");
           setOpen(next);
         }}
       >
@@ -96,7 +178,7 @@ export function ThreadCommsPopover({
             <T>Comms</T>
           </span>
           <span className="tabular-nums">{formatCommsBadgeCount(counts.total)}</span>
-          {counts.errors > 0 ? (
+          {hasLatestError ? (
             <>
               <span className="size-1.5 rounded-full bg-destructive" />
               <span className="sr-only">
@@ -177,7 +259,10 @@ export function ThreadCommsPopover({
                       entry={entry}
                       threadDetailRef={threadDetailRef}
                       onOpenThread={onOpenThread}
-                      close={() => setOpen(false)}
+                      close={() => {
+                        setFilter("all");
+                        setOpen(false);
+                      }}
                     />
                   ) : null,
                 )}

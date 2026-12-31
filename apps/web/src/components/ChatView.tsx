@@ -1317,6 +1317,14 @@ export default function ChatView(props: ChatViewProps) {
     ? threadError
     : null;
   const [, setThreadErrorBannerDismissTick] = useState(0);
+  const [commsOpenThreadKey, setCommsOpenThreadKey] = useState<string | null>(null);
+  const commsOpen = commsOpenThreadKey === routeThreadKey;
+  const handleCommsOpenChange = (open: boolean) => {
+    setCommsOpenThreadKey(open ? routeThreadKey : null);
+  };
+  const openCommsStable = useStableCallback(() => {
+    setCommsOpenThreadKey(routeThreadKey);
+  });
   const threadErrorIsServerRuntimeError =
     localServerError === null && visibleThreadError === serverRuntime?.lastError;
   const defaultRuntimeMode = resolveProjectSettings(settings, activeThread?.projectId ?? null)
@@ -4421,6 +4429,8 @@ export default function ChatView(props: ChatViewProps) {
               workflowOpeningMessageId={
                 workflowOpening ? MessageId.make(workflowOpening.messageId) : null
               }
+              commsOpen={commsOpen}
+              onCommsOpenChange={handleCommsOpenChange}
               questionsCount={questionCount(openQuestions)}
               onOpenQuestions={expandQuestions}
               waitsCount={coordinatorQueuesWaitCount}
@@ -4515,6 +4525,7 @@ export default function ChatView(props: ChatViewProps) {
               <WorkspaceMutationIdContext value={workspaceMutationId}>
                 <ThreadTimeline
                   turnNavigationRef={turnNavigationRef}
+                  onOpenComms={isServerThread ? openCommsStable : undefined}
                   pendingApprovals={pendingApprovals}
                   heldApprovalRequestIds={heldApprovalRequestIds}
                   respondingRequestIds={respondingRequestIds}

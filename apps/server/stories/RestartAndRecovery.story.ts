@@ -997,4 +997,63 @@ describe("Regressions: Shared Session Error Before Restart (#617)", () => {
         );
       }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
   );
+
+  it.effect(
+    "cancels a Windows-shutdown-interrupted turn without a provider error and resumes after reboot",
+    () =>
+      Effect.gen(function* () {
+        const baseSql = yield* SqlClient.SqlClient;
+        const t1 = Thread.ref("windows-shutdown-terminal");
+        const t2 = Thread.ref("windows-shutdown-stream");
+
+        const server1 = Story.make({
+          name: "windows-shutdown-before-reboot",
+          continueThreadsAfterServerUpdate: true,
+          databaseLayer: Layer.succeed(SqlClient.SqlClient, baseSql),
+        });
+        yield* server1(
+          Story.runningTurn(t1, "nightly scheduled check"),
+          Story.runningTurn(t2, "shared stream work"),
+          Story.emit(Provider.turnShutdownInterrupted(t1)),
+          Story.emit(
+            Provider.streamFailed(t2, {
+              cause: { _tag: "CodexAppServerProcessExitedError", code: 1073807364 },
+            }),
+          ),
+          Story.runs(t1, ["cancelled"]),
+          Story.runs(t2, ["cancelled"]),
+          Story.projection(t1, (p) => {
+            assert.isEmpty(p.turnItems.filter((item) => item.type === "error"));
+            const notice = p.turnItems.find((item) => item.type === "system_notice");
+            assert.equal(notice?.title, "Server shut down");
+          }),
+          Story.projection(t2, (p) => {
+            assert.isEmpty(p.turnItems.filter((item) => item.type === "error"));
+            const notice = p.turnItems.find((item) => item.type === "system_notice");
+            assert.equal(notice?.title, "Server shut down");
+          }),
+          // No respawn while Windows finishes shutting down (< 20 s delay).
+          Story.advance("10 seconds"),
+          Story.runs(t1, ["cancelled"]),
+          Story.runs(t2, ["cancelled"]),
+        );
+
+        // After Windows finishes restarting, startup recovery runs and the durable continuation resumes both turns.
+        const server2 = Story.make({
+          name: "windows-shutdown-after-reboot",
+          continueThreadsAfterServerUpdate: true,
+          databaseLayer: Layer.succeed(SqlClient.SqlClient, baseSql),
+        });
+        yield* server2(
+          Story.reconcile("startup"),
+          Story.advance("30 seconds"),
+          Story.turnStarts(t1, /Continue where you left off/),
+          Story.emit(Provider.turnCompleted(t1)),
+          Story.turnStarts(t2, /Continue where you left off/),
+          Story.emit(Provider.turnCompleted(t2)),
+          Story.runs(t1, ["cancelled", "completed"]),
+          Story.runs(t2, ["cancelled", "completed"]),
+        );
+      }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+  );
 });

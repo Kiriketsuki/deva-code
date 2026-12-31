@@ -10924,6 +10924,38 @@
       "v": "v"
     }
   ],
+  "3bfff1fb82c65322": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Working in Comms · ", ["count"], " newer update"],
+        "other": ["Working in Comms · ", ["count"], " newer updates"]
+      }
+    ]
+  ],
+  "31b9c6dc9f55ef0a": ["Latest Comms turn failed · ", ["time"]],
+  "fd1470d66133478b": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Active since then · ", ["count"], " Comms turn succeeded · ", ["time"]],
+        "other": ["Active since then · ", ["count"], " Comms turns succeeded · ", ["time"]]
+      }
+    ]
+  ],
+  "773085d92d09ea3c": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " newer Comms turn · ", ["time"]],
+        "other": [["count"], " newer Comms turns · ", ["time"]]
+      }
+    ]
+  ],
+  "c7157a06900deddf": "Open Comms",
   "19e11fa79c883b1c": [["capability"], " denied by custom role"],
   "e0ca2e9d896df218": [["capability"], " denied"],
   "2e044d1a2a13d62f": "Effective permissions",
