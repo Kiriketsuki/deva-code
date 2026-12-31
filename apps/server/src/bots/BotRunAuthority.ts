@@ -2,7 +2,7 @@ import {
   BotExecutionContext,
   BotOwnerLink,
   isCompactionCommandMessage,
-  type ModelSelection,
+  ModelSelection,
   type MessageEnvelope,
   type CheckpointId,
   BotOrigin,
@@ -62,6 +62,7 @@ const grantSchema = Schema.Struct({
 });
 export type Grant = typeof grantSchema.Type;
 export const grantJson = Schema.fromJsonString(grantSchema);
+const decodeSelection = Schema.decodeEffect(Schema.fromJsonString(ModelSelection));
 const originJson = Schema.fromJsonString(BotOrigin);
 const denied = { _tag: "BotError", reason: "source_denied" } as const;
 const refuse = Effect.fail(denied);
@@ -515,19 +516,24 @@ export const make = Effect.fn("BotRunAuthority.make")(function* () {
   const checkAttempt = Effect.fn("BotRunAuthority.checkAttempt")(function* (
     id: ThreadId,
     attempt: Attempt,
+    phase: "live" | "launch" = "live",
   ) {
     const [row] = yield* sql<{
       messageId: MessageId;
       projectId: ProjectId;
       runtimeMode: RuntimeMode;
       interactionMode: ProviderInteractionMode;
+      selection: string;
     }>`
       SELECT b.message_id AS messageId,t.project_id AS projectId,
-        t.runtime_mode AS runtimeMode,t.interaction_mode AS interactionMode
+        t.runtime_mode AS runtimeMode,t.interaction_mode AS interactionMode,
+        json_extract(r.payload_json,'$.modelSelection') AS selection
       FROM bot_run_origins b JOIN orchestration_v2_projection_runs r ON b.run_id=r.run_id
       JOIN orchestration_v2_projection_threads t ON t.thread_id=b.thread_id
       WHERE b.thread_id=${id} AND r.thread_id=b.thread_id AND b.run_id=${attempt.runId}
-      AND b.attempt_id=${attempt.attemptId} AND r.status IN ('running','waiting')
+      AND b.attempt_id=${attempt.attemptId}
+      AND (r.status IN ('running','waiting') OR (${phase}='launch' AND r.status='starting'))
+      AND r.provider_instance_id=json_extract(r.payload_json,'$.modelSelection.instanceId')
       AND json_extract(r.payload_json,'$.activeAttemptId')=b.attempt_id
       AND json_extract(r.payload_json,'$.userMessageId')=b.message_id
       AND t.deleted_at IS NULL AND t.archived_at IS NULL`;
@@ -535,7 +541,10 @@ export const make = Effect.fn("BotRunAuthority.make")(function* () {
     const grant = yield* restore(
       id,
       { id: attempt.runId, activeAttemptId: attempt.attemptId, userMessageId: row.messageId },
-      row,
+      {
+        ...row,
+        modelSelection: yield* decodeSelection(row.selection),
+      },
     );
     if (!grant || grant.context.fence !== attempt.fence) return yield* refuse;
     return grant;
@@ -544,8 +553,9 @@ export const make = Effect.fn("BotRunAuthority.make")(function* () {
     threadId: ThreadId,
     attempt: Attempt,
     effect: Effect.Effect<A, E, R>,
+    phase: "live" | "launch" = "live",
   ) {
-    const grant = yield* checkAttempt(threadId, attempt);
+    const grant = yield* checkAttempt(threadId, attempt, phase);
     return yield* withAdmission(
       grant,
       effect.pipe(Effect.provideService(sessionAttempt, { threadId, ...attempt })),

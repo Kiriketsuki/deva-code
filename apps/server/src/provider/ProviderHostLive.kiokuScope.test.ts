@@ -7,7 +7,13 @@ import * as NodePath from "node:path";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
-import { ProviderDriverKind, ProviderInstanceId } from "@deva/contracts";
+import {
+  ProviderDriverKind,
+  ProviderInstanceId,
+  RunAttemptId,
+  RunId,
+  ThreadId,
+} from "@deva/contracts";
 import * as ProviderHost from "@deva/provider-core/server/ProviderHost";
 import * as HostProcess from "@deva/shared/HostProcess";
 import * as Effect from "effect/Effect";
@@ -20,6 +26,8 @@ import * as ServerConfig from "../config.ts";
 import * as KiokuMemoryService from "../memory/KiokuMemoryService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as ProviderHostLive from "./ProviderHostLive.ts";
+import * as BotProviderHost from "../bots/BotProviderHost.ts";
+import * as BotRunAuthority from "../bots/BotRunAuthority.ts";
 
 const git = (cwd: string, args: ReadonlyArray<string>) =>
   NodeChildProcess.execFileSync("git", args, { cwd, stdio: "ignore", windowsHide: true });
@@ -121,6 +129,47 @@ it.effect("R1: the host fills the account signals from the provider instance set
         expect(accountOf(yield* forInstance(undefined))).toEqual(["personal"]);
         // A Claude default instance inherits the host CLAUDE_CONFIG_DIR. Another driver does not.
         expect(accountOf(yield* forInstance("claudeAgent"))).toEqual(["aurrigo"]);
+        expect(accountOf(yield* forInstance("codex"))).toEqual(["personal"]);
+        const privateAttempt = {
+          threadId: ThreadId.make("private"),
+          runId: RunId.make("run"),
+          attemptId: RunAttemptId.make("attempt"),
+          fence: 1,
+        };
+        const scoped = forInstance("codex").pipe(
+          Effect.provideService(BotRunAuthority.sessionAttempt, privateAttempt),
+        );
+        expect((yield* Effect.flip(scoped)).reason).toBe("memory_unavailable");
+        const bound = Effect.provideService(BotProviderHost.current, {
+          ...privateAttempt,
+          host: {
+            getKiokuMemoryContext: () => Effect.succeed("private index"),
+            mcp: {
+              tools: ["deva_bot_memory_lookup"],
+              callTool: () => Effect.die("Unexpected lookup"),
+            },
+          },
+        });
+        expect(yield* scoped.pipe(bound)).toBe("private index");
+        expect(
+          yield* Effect.isFailure(
+            forInstance("codex", { allScopes: true }).pipe(
+              Effect.provideService(BotRunAuthority.sessionAttempt, privateAttempt),
+              bound,
+            ),
+          ),
+        ).toBe(true);
+        expect(
+          yield* Effect.isFailure(
+            forInstance("codex").pipe(
+              Effect.provideService(BotRunAuthority.sessionAttempt, {
+                ...privateAttempt,
+                fence: 2,
+              }),
+              bound,
+            ),
+          ),
+        ).toBe(true);
         expect(accountOf(yield* forInstance("codex"))).toEqual(["personal"]);
         // An adapter value wins over the settings lookup.
         expect(accountOf(yield* forInstance("claude-personal", { configDir: claudeHome }))).toEqual(

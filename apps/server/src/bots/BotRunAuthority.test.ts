@@ -1,5 +1,7 @@
 import {
   BotExecutionContext,
+  BotComputerId,
+  RunAttemptId,
   BotInvocationId,
   BotLinkId,
   CheckpointId,
@@ -42,6 +44,8 @@ import { OrchestrationEffectWorkerV2 } from "../orchestration-v2/EffectWorker.ts
 import { McpInvocationContext } from "../mcp/McpInvocationContext.ts";
 import { loadCaller } from "../mcp/threadAccess.ts";
 import { make, withAdmission } from "./BotRunAuthority.ts";
+import * as BotComputer from "./BotComputer.ts";
+import * as BotStore from "./BotStore.ts";
 
 const instanceId = ProviderInstanceId.make("sample");
 const modelSelection = { instanceId, model: "sample" };
@@ -555,4 +559,97 @@ it.effect("holds a revoked directive during recovery and starts an unrelated Own
       ),
     ),
   ),
+);
+
+it.effect(
+  "requires a private target lease and an isolated supervised profile with no fallback",
+  () =>
+    Effect.gen(function* () {
+      yield* seed;
+      const { ref, invocationId, fence } = grant.context;
+      const { definition } = yield* (yield* BotStore.make(ref.homeEnvironmentId)).get(ref.botId);
+      const approved = { ...grant, context: { ...grant.context, computerGeneration: 1 } };
+      const attempt = { fence, runId: RunId.make("run"), attemptId: RunAttemptId.make("attempt") };
+      const guest = { kind: "personal", computerId: BotComputerId.make("guest") } as const;
+      const host = { kind: "host", environmentId: ref.homeEnvironmentId } as const;
+      const profile = {
+        selection: modelSelection,
+        driver: adapter.driver,
+        revision: 1,
+        isolated: true,
+        nativeMemoryDisabled: true,
+        restrictedTools: true,
+        approvals: true,
+        stop: true,
+      };
+      const target = {
+        ref,
+        computer: guest,
+        online: true,
+        generation: 1,
+        trustedPrivateHost: false,
+        profile,
+        lease: { ...attempt, invocationId },
+        openSession: () => Effect.die("Unexpected launch"),
+      };
+      const fake = BotComputer.fakeGuest(target);
+      const computer = yield* BotComputer.BotComputer.pipe(
+        Effect.provide(BotComputer.layer(fake.resolve)),
+      );
+      const placed = { ...definition, resources: { ...definition.resources, computer: guest } };
+      const acquire = computer.acquire(approved, attempt, placed);
+      expect(yield* acquire).toEqual(target);
+      fake.setOnline(false);
+      expect((yield* Effect.flip(acquire)).reason).toBe("computer_offline");
+      for (const changed of [
+        { ...target, generation: 2 },
+        { ...target, computer: { ...guest, computerId: BotComputerId.make("other") } },
+        { ...target, lease: { ...target.lease, attemptId: RunAttemptId.make("old") } },
+        { ...target, lease: { ...target.lease, fence: 2 } },
+        { ...target, profile: { ...profile, nativeMemoryDisabled: false } },
+        { ...target, profile: { ...profile, isolated: false } },
+        { ...target, profile: { ...profile, restrictedTools: false } },
+        { ...target, profile: { ...profile, approvals: false } },
+        { ...target, profile: { ...profile, stop: false } },
+        ...["antigravity", "opencode", "pi", "acpRegistry"].map((name) => ({
+          ...target,
+          profile: { ...profile, driver: ProviderDriverKind.make(name) },
+        })),
+      ]) {
+        fake.replace(changed);
+        expect(yield* Effect.isFailure(acquire)).toBe(true);
+      }
+      fake.replace(target);
+      expect(yield* Effect.isFailure(computer.acquire(approved, attempt, definition))).toBe(true);
+      for (const route of [
+        { ...definition.route, mode: "auto" as const },
+        { ...definition.route, candidates: [modelSelection] },
+      ])
+        expect(
+          yield* Effect.isFailure(computer.acquire(approved, attempt, { ...placed, route })),
+        ).toBe(true);
+      const local = { ...definition, resources: { ...definition.resources, computer: host } };
+      let trustedPrivateHost = false;
+      const controller = yield* BotComputer.BotComputer.pipe(
+        Effect.provide(
+          BotComputer.layer(() =>
+            Effect.succeed({ ...target, computer: host, trustedPrivateHost }),
+          ),
+        ),
+      );
+      expect(yield* Effect.isFailure(controller.acquire(approved, attempt, local))).toBe(true);
+      trustedPrivateHost = true;
+      expect((yield* controller.acquire(approved, attempt, local)).computer).toEqual(host);
+      expect(yield* Effect.isFailure(controller.acquire(approved, attempt, placed))).toBe(true);
+      expect(yield* Effect.isFailure(controller.acquire(grant, attempt, local))).toBe(true);
+      expect(
+        yield* Effect.isFailure(
+          controller.acquire(
+            { ...approved, context: { ...approved.context, source: "channel" } },
+            attempt,
+            local,
+          ),
+        ),
+      ).toBe(true);
+    }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
