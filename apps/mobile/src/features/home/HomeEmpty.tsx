@@ -11,6 +11,7 @@ import type { HomeEmptyState } from "./home-empty-state";
 
 /** Home without a thread, a pending task or a folder. */
 export function HomeEmpty(props: {
+  readonly entries?: React.ReactNode;
   readonly state: HomeEmptyState;
   readonly hasConnections: boolean;
   /** False where the pane around this list draws the controls itself. */
@@ -44,6 +45,7 @@ export function HomeEmpty(props: {
         </View>
       ) : null}
       <View className="w-full max-w-[430px]">
+        {props.entries}
         <EmptyState
           title={state.title}
           detail={

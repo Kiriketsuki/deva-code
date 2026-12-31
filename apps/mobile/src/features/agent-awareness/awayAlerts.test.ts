@@ -62,6 +62,29 @@ describe("away notifications", () => {
     ).toEqual(new Set(["needs-you:/threads/env/recent"]));
   });
 
+  it("omits private reviews before alert selection and deep link creation", () => {
+    const review = {
+      ...request,
+      deepLink: {
+        ...request.deepLink,
+        needsYouId: CoordinatorNeedsYouId.make("bot-decision:offer"),
+      },
+    };
+    expect(
+      awayNotificationContent(environment, { items: [review], emittedAt }, mSource, () => true),
+    ).toBeNull();
+    expect(
+      awayNotificationContent(
+        environment,
+        { items: [review, failure], emittedAt },
+        mSource,
+        () => true,
+      ),
+    ).toEqual(
+      awayNotificationContent(environment, { items: [failure], emittedAt }, mSource, () => true),
+    );
+  });
+
   it("routes one batch to its most urgent thread and opens its card once", () => {
     const content = awayNotificationContent(
       environment,

@@ -68,6 +68,7 @@ export function awayNotificationContent(
   accept: (path: string, kind: AlertKind) => boolean,
 ) {
   const items = batch.items.filter((item) => {
+    if (item.deepLink.needsYouId?.startsWith("bot-decision:")) return false;
     const path = encodeThreadDeepLink({ environmentId, threadId: item.deepLink.threadId });
     return path !== null && accept(path, item.kind);
   });

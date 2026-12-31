@@ -111,10 +111,11 @@ export function useThreadQuestions({
     : AsyncResult.isSuccess(snapshot)
       ? snapshot.value.needsYou
       : null;
-  const items = needsYou
+  const visible = needsYou?.filter((item) => !item.id.startsWith("bot-decision:"));
+  const items = visible
     ? requestId
-      ? openThreadQuestions(needsYou, threadId).filter((item) => item.id === requestId)
-      : openNormalThreadQuestions(needsYou, threadId)
+      ? openThreadQuestions(visible, threadId).filter((item) => item.id === requestId)
+      : openNormalThreadQuestions(visible, threadId)
     : null;
   const [previous, setDrafts] = useAtom(draftsByThread(key));
   const drafts = items ? reconcileDrafts(items, previous) : previous;
