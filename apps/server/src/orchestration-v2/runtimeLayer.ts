@@ -1,4 +1,5 @@
 import * as BotChatHome from "../bots/BotChatHome.ts";
+import * as BotViews from "../bots/BotViews.ts";
 import * as BotChatRuntime from "../bots/BotChatRuntime.ts";
 import * as WorktreeBranchSync from "./WorktreeBranchSync.ts";
 import * as UsageLimitRecoveryWorker from "./UsageLimitRecoveryWorker.ts";
@@ -564,7 +565,8 @@ export const layerProduction = Layer.unwrap(
     const money = yield* Effect.serviceOption(MoneyManager);
     if (Option.isNone(money))
       return yield* Effect.die("Private chats require the home budget service.");
-    return BotChatRuntime.layerStarted.pipe(
+    return BotViews.layer(home).pipe(
+      Layer.provideMerge(BotChatRuntime.layerStarted),
       Layer.provideMerge(production),
       Layer.provide(Layer.succeed(MoneyManager, money.value)),
       Layer.provide(Scheduler.layer),

@@ -1,4 +1,9 @@
-import { AuthSessionId, type BotInvocationId, type EnvironmentId } from "@deva/contracts";
+import {
+  AuthSessionId,
+  type BotCapabilities,
+  type BotInvocationId,
+  type EnvironmentId,
+} from "@deva/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -23,6 +28,7 @@ import { bounded } from "./botMemoryViews.ts";
 
 type Memory = Parameters<typeof BotMemoryControls.layer>[0];
 export interface Home extends ParametersOfService, Omit<Memory, "invocation" | "resolve"> {
+  readonly capabilities?: BotCapabilities;
   readonly decisions?: NonNullable<Parameters<typeof BotDecisions.layer>[0]["decisions"]>;
   readonly home: EnvironmentId;
   readonly locations: Parameters<typeof BotMemory.layer>[0];

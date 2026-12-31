@@ -157,6 +157,7 @@ import {
   type PullRequestRef,
   WS_METHODS,
   WsRpcGroup,
+  BotRpcGroup,
 } from "@deva/contracts";
 import {
   HttpRouter,
@@ -329,7 +330,8 @@ import * as EventLoopMonitor from "./observability/EventLoopMonitor.ts";
 import * as BackgroundPolicy from "./background/BackgroundPolicy.ts";
 import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
 import * as RpcAuthorization from "./auth/RpcAuthorization.ts";
-import { BotPolicy } from "./bots/BotPolicy.ts";
+import { BotViews } from "./bots/BotViews.ts";
+import * as BotRpc from "./bots/BotRpc.ts";
 import * as RpcInstrumentation from "./observability/RpcInstrumentation.ts";
 import * as ProcessDiagnostics from "./diagnostics/ProcessDiagnostics.ts";
 import * as ProcessResourceMonitor from "./diagnostics/ProcessResourceMonitor.ts";
@@ -1305,6 +1307,7 @@ function projectFileFailureContext(
 const PROVIDER_STATUS_DEBOUNCE_MS = 200;
 
 // Middleware added later wraps middleware added earlier, so instrumentation wraps authorization.
+const botGroup = BotRpcGroup.middleware(RpcInstrumentation.RpcInstrumentation);
 const ServerWsRpcGroup = WsRpcGroup.middleware(RpcInstrumentation.RpcInstrumentation);
 
 type ServerWsRpc = RpcGroup.Rpcs<typeof ServerWsRpcGroup>;
@@ -2508,6 +2511,7 @@ export const layerServerConfigWsRpc = (options: {
       const eventLoopMonitor = yield* EventLoopMonitor.EventLoopMonitor;
       const hostResources = yield* HostResources.HostResources;
       const humanPresenceOption = yield* Effect.serviceOption(HumanPresenceService.HumanPresence);
+      const botViews = Option.getOrUndefined(yield* Effect.serviceOption(BotViews));
       const canManageProviders = currentSession.scopes.includes(AuthProvidersManageScope);
       const withMcpFailures = (
         providers: ReadonlyArray<ServerProvider>,
@@ -2592,12 +2596,16 @@ export const layerServerConfigWsRpc = (options: {
 
         return {
           environment:
-            directFileAttachments && environment.capabilities.fileAttachments !== undefined
+            (directFileAttachments && environment.capabilities.fileAttachments !== undefined) ||
+            botViews?.capabilities?.core
               ? {
                   ...environment,
                   capabilities: {
                     ...environment.capabilities,
-                    fileAttachments: directFileAttachments,
+                    ...(botViews?.capabilities?.core ? { bots: botViews.capabilities } : {}),
+                    ...(directFileAttachments && environment.capabilities.fileAttachments
+                      ? { fileAttachments: directFileAttachments }
+                      : {}),
                   },
                 }
               : environment,
@@ -5751,6 +5759,8 @@ export interface WsConnectionContext {
   readonly session: EnvironmentAuth.AuthenticatedSession;
   readonly settingsClient: ServerSettings.SettingsClient;
   readonly directFileAttachments?: ExecutionEnvironmentCapabilities["fileAttachments"] | undefined;
+  readonly bots?: BotViews["Service"];
+  readonly source?: "mobile" | "web";
   readonly middleware: Layer.Layer<RpcScopeAuthorization | RpcInstrumentation.RpcInstrumentation>;
 }
 
@@ -5814,12 +5824,12 @@ export const makeWsRoute = <E, R>(
                 .pipe(Effect.asVoid);
             }
           : undefined;
-      const botPolicy = yield* Effect.serviceOption(BotPolicy);
+      const bots = Option.getOrUndefined(yield* Effect.serviceOption(BotViews));
       const middleware = Layer.merge(
         RpcAuthorization.layer(
           session.scopes,
           onAuthorized,
-          Option.isSome(botPolicy) ? { session, policy: botPolicy.value } : undefined,
+          bots?.capabilities?.core ? { session, policy: bots.policy } : undefined,
         ),
         RpcInstrumentation.makeRpcInstrumentationLayer({
           userAgent: request.headers["user-agent"],
@@ -5827,6 +5837,8 @@ export const makeWsRoute = <E, R>(
         }),
       );
       const connection: WsConnectionContext = {
+        ...(bots?.capabilities?.core ? { bots } : {}),
+        source: clientSurface === "mobile" ? "mobile" : "web",
         session,
         settingsClient: readSettingsClient(url.value),
         directFileAttachments: isDirectRouteRequest(request)
@@ -5901,7 +5913,16 @@ export const layer = Layer.unwrap(
     const externalThreadImporter = yield* ExternalThreadImportService.ExternalThreadImportService;
     const sql = yield* SqlClient.SqlClient;
     return makeWsRoute((connection) =>
-      RpcServer.make(ServerWsRpcGroup, WS_RPC_SERVER_OPTIONS).pipe(
+      (connection.bots
+        ? RpcServer.make(ServerWsRpcGroup.merge(botGroup), WS_RPC_SERVER_OPTIONS).pipe(
+            Effect.provide(
+              botGroup.toLayer(
+                BotRpc.handlers(connection.session, connection.source ?? "web", connection.bots),
+              ),
+            ),
+          )
+        : RpcServer.make(ServerWsRpcGroup, WS_RPC_SERVER_OPTIONS)
+      ).pipe(
         Effect.provide(
           Layer.merge(
             connection.middleware,

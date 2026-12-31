@@ -1,6 +1,7 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Bind opaque cursors and citations to one authorized view.
 import * as NodeCrypto from "node:crypto";
 
+import { botPage } from "./botPage.ts";
 import {
   BotFactDetail,
   RunId,
@@ -142,11 +143,9 @@ export const makeViews = Effect.fn("BotMemoryViews.make")(function* (source: Vie
     return yield* sql.withTransaction(
       Effect.gen(function* () {
         const view = yield* access(session, input);
+        const snapshot = digest([view.stamp, yield* store.watermark(input.botId)]);
         const [stamp, after] = input.cursor?.split(":") ?? [];
-        if (
-          input.cursor &&
-          (stamp !== view.stamp || !after || input.cursor !== stamp + ":" + after)
-        )
+        if (input.cursor && (stamp !== snapshot || !after || input.cursor !== stamp + ":" + after))
           return yield* failure("revision_conflict");
         const rows =
           yield* sql<Row>`SELECT * FROM bot_fact_data WHERE ${visible(view, yield* DateTime.now)}
@@ -156,11 +155,13 @@ export const makeViews = Effect.fn("BotMemoryViews.make")(function* (source: Vie
           const { text: _text, ...summary } = yield* detail(view, row);
           items.push(summary);
         }
-        return {
+        return botPage(
+          view.head.epoch,
           items,
-          sequence: view.head.epoch,
-          ...(rows.length > 20 ? { nextCursor: view.stamp + ":" + rows[19]!.fact_id } : {}),
-        } satisfies BotFacts;
+          rows.length > 20,
+          (n) => snapshot + ":" + rows[n - 1]!.fact_id,
+          true,
+        ) satisfies BotFacts;
       }),
     );
   }, Effect.mapError(bounded));

@@ -1,3 +1,4 @@
+import { botPage } from "./botPage.ts";
 import {
   BotAudit,
   BotDefinition,
@@ -43,8 +44,8 @@ export const make = Effect.fn("BotStore.make")(function* (home: EnvironmentId) {
 
   const heads = Effect.fn("BotStore.heads")(
     function* (activeOnly: boolean) {
-      return yield* sql<Head>`
-      SELECT bot_id AS botId, revision, active_revision AS activeRevision, epoch, state, updated_at AS updatedAt
+      return yield* sql<Head & { changeRevision: number }>`
+      SELECT bot_id AS botId, COALESCE((SELECT revision FROM bot_changes c WHERE c.home_id=bots.home_id AND c.bot_id=bots.bot_id),0) AS changeRevision, revision, active_revision AS activeRevision, epoch, state, updated_at AS updatedAt
       FROM bots WHERE home_id = ${home} ${activeOnly ? sql`AND state = 'active'` : sql``}
       ORDER BY bot_id
     `;
@@ -170,18 +171,33 @@ export const make = Effect.fn("BotStore.make")(function* (home: EnvironmentId) {
       WHERE home_id = ${home} AND bot_id = ${botId} AND sequence > ${after} AND sequence <= ${sequence}
       ORDER BY sequence LIMIT 26
     `;
-      return yield* decodeAudit({
+      const page = yield* decodeAudit({
         sequence,
         items: rows.slice(0, 25),
         ...(rows.length > 25
           ? { nextCursor: String(sequence) + "." + String(rows[24]?.sequence) }
           : {}),
       });
+      return botPage(
+        sequence,
+        page.items,
+        rows.length > 25,
+        (n) => String(sequence) + "." + String(rows[n - 1]!.sequence),
+      );
     },
     Effect.mapError(() => unavailable),
   );
 
-  return { home, heads, get, receipt, record, save, auditSequence, audit };
+  const watermark = Effect.fn("BotStore.watermark")(
+    function* (botId: BotId) {
+      const [row] = yield* sql<{
+        revision: number;
+      }>`SELECT revision FROM bot_changes WHERE home_id=${home} AND bot_id=${botId}`;
+      return row?.revision ?? 0;
+    },
+    Effect.mapError(() => unavailable),
+  );
+  return { home, watermark, heads, get, receipt, record, save, auditSequence, audit };
 });
 
 export class BotStore extends Context.Service<BotStore, Effect.Success<ReturnType<typeof make>>>()(

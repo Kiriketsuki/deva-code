@@ -1,6 +1,7 @@
 // oxlint-disable effecttsgo/node-builtin-import -- synchronous identifiers and SHA-256 over canonical command payloads
 import * as NodeCrypto from "node:crypto";
 
+import { botPage } from "./botPage.ts";
 import {
   BotId,
   BotOperationId,
@@ -8,6 +9,8 @@ import {
   WS_METHODS,
   type BotCreateInput,
   type BotDefinition,
+  type BotDecisionId,
+  type BotDirectiveId,
   type BotDirectOwnerInput,
   type BotDirectory,
   type BotError,
@@ -450,11 +453,12 @@ const make = Effect.fn("BotService.make")(function* (checks: HomeChecks) {
         visible.map((link) => link.linkId),
       ]);
       const offset = yield* offsetFor(input.cursor, stamp);
-      return {
-        sequence: row.revision,
-        items: visible.slice(offset, offset + 25),
-        ...(visible.length > offset + 25 ? { nextCursor: stamp + "." + String(offset + 25) } : {}),
-      } satisfies BotOwners;
+      return botPage(
+        row.revision,
+        visible.slice(offset, offset + 26),
+        false,
+        (n) => stamp + "." + String(offset + n),
+      ) satisfies BotOwners;
     },
     sql.withTransaction,
     Effect.mapError(bounded),
@@ -484,6 +488,20 @@ const make = Effect.fn("BotService.make")(function* (checks: HomeChecks) {
       });
       const row = yield* store.receipt({ ...input, principalId });
       if (!row) return yield* failure("not_found");
+      if (row.botId && input.method === WS_METHODS.botsDirectOwner && row.result.invocationId) {
+        const [ids] = yield* sql<{ directiveId: BotDirectiveId; decisionId: BotDecisionId | null }>`
+          SELECT directive_id AS directiveId,decision_id AS decisionId FROM bot_directives
+          WHERE home_id=${homeEnvironmentId} AND bot_id=${row.botId} AND invocation_id=${row.result.invocationId}`;
+        if (ids) return { ...row.result, ...ids };
+      }
+      if (row.botId && input.method === WS_METHODS.botsUnlinkOwner && row.result.operationId) {
+        const [pending] = yield* sql<{
+          count: number;
+        }>`SELECT COUNT(*) AS count FROM bot_directives d
+          JOIN bot_invocations i USING(invocation_id)
+          WHERE d.home_id=${homeEnvironmentId} AND d.bot_id=${row.botId} AND d.link_id=${row.result.operationId} AND i.status='stopping'`;
+        return { ...row.result, outstandingStops: pending?.count ?? 0 };
+      }
       return row.result;
     },
     sql.withTransaction,
@@ -523,18 +541,31 @@ const make = Effect.fn("BotService.make")(function* (checks: HomeChecks) {
   );
 
   const list = Effect.fn("BotService.list")(
-    function* (session: Session, input: BotListInput) {
+    function* (
+      session: Session,
+      input: BotListInput,
+      counts?: ReadonlyMap<
+        BotId,
+        { queued: number; pendingDecisions: number; openWork: boolean; stopping: boolean }
+      >,
+    ) {
       const method = WS_METHODS.botsList;
       const actor = yield* policy.authorize(session, { method, input });
       const visible = yield* Effect.filter(yield* store.heads(false), (head) =>
         Effect.isSuccess(policy.authorize(session, { method, input, target: ref(head.botId) })),
       );
-      const stamp = digest([actor.principalId, homeEnvironmentId, visible]);
+      const stamp = digest([
+        actor.principalId,
+        homeEnvironmentId,
+        visible,
+        counts ? [...counts] : [],
+      ]);
       const offset = yield* offsetFor(input.cursor, stamp);
       const items: BotSummary[] = [];
       for (const head of visible.slice(offset, offset + 25)) {
         const { definition } = yield* store.get(head.botId, head.activeRevision ?? head.revision);
-        const work = yield* activity(definition.ref);
+        const work = counts ? counts.get(head.botId) : yield* activity(definition.ref);
+        if (!work) return yield* failure("policy_changed");
         const check = yield* inspect(actor.principalId, definition);
         const stopping =
           work.stopping ||
@@ -552,17 +583,20 @@ const make = Effect.fn("BotService.make")(function* (checks: HomeChecks) {
           ...(check.reasons[0] ? { reason: check.reasons[0] } : {}),
         });
       }
-      return {
-        sequence: visible.reduce((sum, head) => sum + head.revision, 0),
+      return botPage(
+        visible.reduce((sum, head) => sum + head.changeRevision, 0),
         items,
-        ...(visible.length > offset + 25 ? { nextCursor: stamp + "." + String(offset + 25) } : {}),
-      } satisfies BotDirectory;
+        visible.length > offset + items.length,
+        (n) => stamp + "." + String(offset + n),
+      ) satisfies BotDirectory;
     },
     sql.withTransaction,
     Effect.mapError(bounded),
   );
 
   return {
+    policy,
+    inspect,
     linkOwner,
     unlinkOwner,
     listOwners,
