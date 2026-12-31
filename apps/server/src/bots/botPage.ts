@@ -7,6 +7,7 @@ export function botPage<A>(
   more: boolean,
   cursor: (count: number) => string,
   memory = false,
+  metadata: { saveFailed?: boolean } = {},
 ) {
   const limit = memory ? 20 : 25;
   const bytes = memory ? 12 * 1024 : 16 * 1024;
@@ -15,11 +16,13 @@ export function botPage<A>(
   for (const row of rows.slice(0, limit)) {
     items.push(row);
     const next = more || items.length < rows.length ? cursor(items.length) : undefined;
-    if (utf8ByteLength(JSON.stringify({ sequence, items, nextCursor: next })) > bytes) {
+    if (
+      utf8ByteLength(JSON.stringify({ ...metadata, sequence, items, nextCursor: next })) > bytes
+    ) {
       items.pop();
       break;
     }
     nextCursor = next;
   }
-  return { sequence, items, ...(nextCursor ? { nextCursor } : {}) };
+  return { ...metadata, sequence, items, ...(nextCursor ? { nextCursor } : {}) };
 }

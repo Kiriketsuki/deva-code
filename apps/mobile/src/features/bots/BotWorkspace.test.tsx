@@ -1,3 +1,4 @@
+import { memoryHome } from "../../../../../packages/client-runtime/testkit/BotMemoryHome";
 import { EnvironmentRegistry, EnvironmentSupervisor } from "@deva/client-runtime/connection";
 import * as Layer from "effect/Layer";
 import { layerRemoteHttpClient, type RpcSession } from "@deva/client-runtime/rpc";
@@ -134,13 +135,14 @@ vi.mock("../../state/entities", () => {
 const environmentId = EnvironmentId.make("home");
 const ref = { homeEnvironmentId: environmentId, botId: "office" };
 const setup = Effect.fn("BotTest.setup")(function* (enabled = true) {
+  const memory = memoryHome();
   const subscriptions: string[] = [];
   const owners: BotLinkOwnerInput[] = [];
   const directives: BotDirectOwnerInput[] = [];
   const decisions: BotDecideInput[] = [];
   const sends: BotSendInput[] = [];
   const stops: BotStopInput[] = [];
-  let generation = 1;
+
   let state: BotState = "draft";
   let revision = 1;
   let status = "pending";
@@ -154,6 +156,7 @@ const setup = Effect.fn("BotTest.setup")(function* (enabled = true) {
   const approval = Promise.withResolvers<void>();
   const socket = {
     client: {
+      ...memory.client,
       "bots.subscribe": ({ view }: { view: string }) => {
         subscriptions.push(view);
         return view === "counts"
@@ -185,8 +188,9 @@ const setup = Effect.fn("BotTest.setup")(function* (enabled = true) {
           revision,
           state,
           audienceId: "private",
-          resources: { computer: settings?.computer, memory: { generation } },
+          resources: { computer: settings?.computer, memory: { ...memory.resource } },
           allowedActions: [
+            ...Object.keys(memory.client),
             "bots.update",
             "bots.setState",
             "bots.preview",
@@ -286,9 +290,11 @@ const setup = Effect.fn("BotTest.setup")(function* (enabled = true) {
             })),
           ],
         }),
-      "bots.getInvocation": () => Effect.succeed({ text: sends[0]?.text }),
+      "bots.getInvocation": () =>
+        Effect.succeed({ text: sends[0]?.text, execution: { runId: "source" } }),
       "bots.send": (input: BotSendInput) => {
         sends.push(input);
+        memory.learn(input.text);
         return Effect.succeed({
           commandId: input.commandId,
           outcome: "accepted",
@@ -352,7 +358,15 @@ const setup = Effect.fn("BotTest.setup")(function* (enabled = true) {
         environment: {
           environmentId,
           capabilities: enabled
-            ? { bots: { version: 1, core: true, ownerLinks: true, nativeDecisions: true } }
+            ? {
+                bots: {
+                  version: 1,
+                  core: true,
+                  ownerLinks: true,
+                  nativeDecisions: true,
+                  privateMemory: true,
+                },
+              }
             : {},
         },
       },
@@ -367,12 +381,14 @@ const setup = Effect.fn("BotTest.setup")(function* (enabled = true) {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const container = document.createElement("div");
   const root = createRoot(container);
-  const control = (name: string) =>
-    [...container.querySelectorAll("button")].find(
+  const control = (name: string, last = false) => {
+    const buttons = [...container.querySelectorAll("button")];
+    return (last ? buttons.reverse() : buttons).find(
       (b) => (b.getAttribute("aria-label") ?? b.textContent) === name,
     );
-  const press = async (name: string) => {
-    const target = control(name);
+  };
+  const press = async (name: string, last = false) => {
+    const target = control(name, last);
     expect(target?.disabled, name + " in " + container.textContent).toBe(false);
     await act(async () => {
       target!.click();
@@ -389,8 +405,9 @@ const setup = Effect.fn("BotTest.setup")(function* (enabled = true) {
     });
   return {
     registry,
+    memory,
     rotate: () => {
-      generation++;
+      memory.resource.generation++;
       registry.get(botHomeAtom(environmentId))!.atoms.invalidate(registry);
     },
     control,
@@ -592,6 +609,90 @@ it.live(
         expect(h.text()).toContain("another device already decided");
         expect(h.decisions).toHaveLength(1);
         expect(h.control("Approve")).toBeUndefined();
+      });
+    }),
+);
+it.live(
+  "inspects private learning, rejects stale edits and confirms storage operations on the phone",
+  () =>
+    Effect.gen(function* () {
+      using h = yield* setup();
+      yield* Effect.promise(async () => {
+        const { press, fill, memory } = h;
+        await activate(h);
+        await press("Chat");
+        await fill("Private message", "Prefer short answers");
+        await press("Send");
+        expect(memory.reads).toEqual([]);
+        await press("Activity");
+        await press("Details", true);
+        expect(h.text()).toContain("Source message revision 3");
+        expect(h.text()).toContain("could not save a fact");
+        expect(memory.reads.at(-1)?.sourceRunId).toBe("source");
+        await press("Memory");
+        await press("Load more");
+        expect(memory.reads.slice(-2).map((r) => r.cursor)).toEqual(["old", undefined]);
+        await press("Inspect fact");
+        expect(h.field("Correct fact").value).toBe("Prefer short answers");
+        await fill("Correct fact", "Too late");
+        memory.concurrentEdit();
+        await press("Save correction");
+        expect(h.text()).toContain("Another device changed");
+        await press("Inspect fact");
+        expect(h.field("Correct fact").value).toBe("Another preference");
+        await fill("Correct fact", "Prefer summaries");
+        await press("Save correction");
+        expect(memory.edits.map((e) => e.factRevision)).toEqual([1, 2]);
+        await press("Retire fact");
+        expect(h.control("Inspect fact")).toBeUndefined();
+        await press("Reactivate fact");
+        await press("Stop learning");
+        expect(memory.resource).toMatchObject({ learning: "off", recall: true });
+        await press("Pause recall");
+        expect(memory.resource.recall).toBe(false);
+        await press("Preview clear");
+        expect(h.text()).toContain("previous chat transcripts");
+        await press("Hardware back", true);
+        expect(h.control("Clear memory")).toBeUndefined();
+        await press("Preview purge");
+        expect(h.text()).toContain("Managed backups: copy");
+        await press("Cancel");
+        expect(memory.clears).toEqual([]);
+        expect(memory.purges).toEqual([]);
+        await press("Export memory");
+        expect(h.field("Archive ID").value).toBe("copy");
+        await press("Preview restore");
+        expect(memory.restores).toEqual([]);
+        expect(h.text()).toContain("Source copy: copy");
+        await press("Restore memory");
+        expect(memory.restores).toEqual([
+          {
+            commandId: expect.any(String),
+            botId: "office",
+            generation: 1,
+            expectedRevision: 3,
+            archiveId: "copy",
+            confirmationDigest: "scope-3",
+          },
+        ]);
+        expect(memory.restores[0]).toEqual({
+          ...memory.previews[2],
+          confirmationDigest: "scope-3",
+        });
+        expect(memory.reads.at(-1)).toMatchObject({ generation: 2, expectedRevision: 4 });
+        await press("Preview purge");
+        await press("Purge memory");
+        expect(h.text()).toContain("Cleanup incomplete");
+        expect(memory.purges).toEqual([{ ...memory.previews[3], confirmationDigest: "scope-4" }]);
+        await h.phase("background");
+        await h.phase("active");
+        expect(memory.purges).toHaveLength(1);
+        await press("Create empty memory");
+        expect(h.text()).toContain("No visible facts");
+        await fill("New fact", "Plan weekly");
+        await press("Save fact");
+        await press("Inspect fact");
+        expect(h.text()).toContain("Plan weekly");
       });
     }),
 );

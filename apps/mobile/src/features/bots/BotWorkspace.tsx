@@ -1,3 +1,4 @@
+import { BotMemory } from "./BotMemory";
 import { Modal, ScrollView, View } from "react-native";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
@@ -316,15 +317,7 @@ function Profile({ home, page }: { home: Home; page: Extract<BotPage, { kind: "p
             }}
           />
         )}
-        {current === "memory" && (
-          <View className="gap-3">
-            <Text
-              accessibilityRole="header"
-              className="font-t3-medium text-lg"
-            >{gt`Private memory`}</Text>
-            <Text>{gt`Generation ${{ number: String(generation) }}`}</Text>
-          </View>
-        )}
+        {current === "memory" && <BotMemory {...props} />}
       </View>
     </View>
   );

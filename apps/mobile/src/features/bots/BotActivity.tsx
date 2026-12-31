@@ -7,6 +7,7 @@ import * as DateTime from "effect/DateTime";
 import { useGT, msg, useMessages } from "gt-react-native";
 import { useState } from "react";
 import { BotMessage, More, operationLabels, Choice, Field } from "./BotControls";
+import { RunMemory } from "./BotMemory";
 import { validText } from "./BotEditor";
 import { type ProfileProps } from "./BotOwners";
 import { bots, commandId, type PrivateViews, type Selection, useBotCommands } from "./botState";
@@ -44,7 +45,13 @@ const runLabels = {
   interrupted: msg("Interrupted"),
   uncertain: msg("Uncertain"),
 };
-function Invocation({ views, item }: { views: PrivateViews; item: BotInvocationSummary }) {
+function Invocation({
+  home,
+  profile,
+  views,
+  item,
+  chat,
+}: ProfileProps & { item: BotInvocationSummary; chat: boolean }) {
   const [query] = useState(() =>
     views.query("bots.getInvocation", { botId: item.ref.botId, invocationId: item.invocationId }),
   );
@@ -54,6 +61,11 @@ function Invocation({ views, item }: { views: PrivateViews; item: BotInvocationS
     <>
       <Text className="rounded-lg bg-subtle-strong p-3">{result.value.text}</Text>
       {result.value.result && <Text>{result.value.result}</Text>}
+      {!chat &&
+        home.capabilities?.privateMemory &&
+        profile.allowedActions.includes("bots.memory.list") && (
+          <RunMemory {...{ home, profile, views }} detail={result.value} />
+        )}
     </>
   );
 }
@@ -173,7 +185,7 @@ function Run({
       {item.reason && <BotMessage reason={item.reason} />}
       {(chat || expanded) &&
         (isChat ? (
-          <Invocation {...{ views, item }} />
+          <Invocation {...{ home, profile, views, item, chat }} />
         ) : item.source === "directive" ? (
           <Directive {...{ views, item }} />
         ) : null)}

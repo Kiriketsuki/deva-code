@@ -21,6 +21,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 
 import type { AuthenticatedSession as Session } from "../auth/EnvironmentAuth.ts";
+import { isInteractiveSession } from "../auth/SessionStore.ts";
 import type { Home } from "./BotChatHome.ts";
 import { BotChatRuntime } from "./BotChatRuntime.ts";
 import { BotDecisions } from "./BotDecisions.ts";
@@ -74,6 +75,14 @@ const make = Effect.fn("BotViews.make")(function* ({
       if (!access) return yield* failure("source_denied");
       const resource = profile.resources.memory;
       const edit = { ...input, expectedRevision: profile.revision, commandId: "check" };
+      const scopeInput = {
+        ...input,
+        generation: resource.generation,
+        expectedRevision: resource.revision,
+      };
+      const operation = { ...scopeInput, commandId: "check" };
+      const fact = { ...operation, factId: "check", factRevision: 1 };
+      const confirmed = { ...operation, confirmationDigest: "check" };
       const preview =
         (profile.state === "draft" || profile.state === "paused") &&
         profile.allowedActions.includes(WS_METHODS.botsPreview)
@@ -93,14 +102,40 @@ const make = Effect.fn("BotViews.make")(function* ({
           : []),
         { method: WS_METHODS.botsListInvocations, input },
         { method: WS_METHODS.botsListOwners, input },
-        {
-          method: WS_METHODS.botsMemoryList,
-          input: { ...input, generation: resource.generation, expectedRevision: resource.revision },
-        },
-        {
-          method: WS_METHODS.botsMemoryExport,
-          input: { ...edit, expectedRevision: resource.revision, generation: resource.generation },
-        },
+        ...(supports(WS_METHODS.botsMemoryList)
+          ? [
+              { method: WS_METHODS.botsMemoryList, input: scopeInput },
+              { method: WS_METHODS.botsMemoryGet, input: { ...scopeInput, factId: "check" } },
+              ...(isInteractiveSession(session)
+                ? [
+                    { method: WS_METHODS.botsMemorySave, input: { ...operation, text: "check" } },
+                    { method: WS_METHODS.botsMemoryEdit, input: { ...fact, text: "check" } },
+                    { method: WS_METHODS.botsMemoryRetire, input: fact },
+                    { method: WS_METHODS.botsMemoryReactivate, input: fact },
+                    {
+                      method: WS_METHODS.botsMemorySetPolicy,
+                      input: { ...operation, learning: resource.learning, recall: resource.recall },
+                    },
+                    { method: WS_METHODS.botsMemoryConfirm, input: operation },
+                    { method: WS_METHODS.botsMemoryExport, input: operation },
+                    { method: WS_METHODS.botsMemoryClear, input: confirmed },
+                    {
+                      method: WS_METHODS.botsMemoryPurge,
+                      input: {
+                        ...confirmed,
+                        generations: [resource.generation],
+                        managedBackups: true,
+                      },
+                    },
+                    {
+                      method: WS_METHODS.botsMemoryRestore,
+                      input: { ...confirmed, archiveId: "check" },
+                    },
+                    { method: WS_METHODS.botsMemoryProvisionEmpty, input: operation },
+                  ]
+                : []),
+            ]
+          : []),
         ...(profile.state === "archived"
           ? [{ method: WS_METHODS.botsSetState, input: { ...edit, state: "paused" } }]
           : []),

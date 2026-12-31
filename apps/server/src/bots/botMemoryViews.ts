@@ -50,6 +50,8 @@ export interface ViewSource extends Access {
 }
 
 interface Row {
+  status: BotFact["status"];
+  source_revision: number | null;
   fact_id: BotFactId;
   revision: number;
   text: string;
@@ -117,11 +119,16 @@ export const makeViews = Effect.fn("BotMemoryViews.make")(function* (source: Vie
       generation: view.resource.generation,
       revision: row.revision,
       sourceKind: row.source_kind,
-      ...(run ? { sourceRunId: run } : {}),
+      ...(run
+        ? {
+            sourceRunId: run,
+            ...(row.source_revision ? { sourceRevision: row.source_revision } : {}),
+          }
+        : {}),
       audienceId: view.grant.audienceId,
       ...(row.project_id ? { projectId: row.project_id } : {}),
       sensitivity: "private",
-      status: "active",
+      status: row.status,
       updatedAt: row.updated_at,
       text: row.text,
       ...(row.expires_at ? { expiresAt: row.expires_at } : {}),
@@ -143,12 +150,45 @@ export const makeViews = Effect.fn("BotMemoryViews.make")(function* (source: Vie
     return yield* sql.withTransaction(
       Effect.gen(function* () {
         const view = yield* access(session, input);
-        const snapshot = digest([view.stamp, yield* store.watermark(input.botId)]);
+        const { sourceRunId, includeRetired } = input;
+        if (sourceRunId && !(yield* source.canReadRun(view.principalId, sourceRunId)))
+          return yield* failure("source_denied");
+        if (includeRetired) {
+          const principal = yield* policy.authorize(session, {
+            method: WS_METHODS.botsMemoryReactivate,
+            target: view.head.definition.ref,
+            input: {
+              botId: input.botId,
+              expectedRevision: input.expectedRevision,
+              generation: input.generation,
+              commandId: "check",
+              factId: "check",
+              factRevision: 1,
+            },
+          });
+          if (principal.kind !== "nativeHuman") return yield* failure("source_denied");
+        }
+        const snapshot = digest([
+          view.stamp,
+          sourceRunId ?? null,
+          !!includeRetired,
+          yield* store.watermark(input.botId),
+        ]);
         const [stamp, after] = input.cursor?.split(":") ?? [];
         if (input.cursor && (stamp !== snapshot || !after || input.cursor !== stamp + ":" + after))
           return yield* failure("revision_conflict");
+        const fromRun = sourceRunId
+          ? sql`AND source_kind='private_auto' AND source_id=${sourceRunId}`
+          : sql``;
+        const [failureRow] = yield* sql`SELECT 1 FROM bot_fact_intents
+          WHERE home_id=${store.home} AND bot_id=${input.botId} AND store_id=${view.resource.storeId}
+          AND generation=${input.generation} AND audience_id=${view.grant.audienceId}
+          AND principal_id=${view.principalId} AND status IN ('failed','quarantined')
+          AND (project_id IS NULL ${view.projects.length ? sql`OR ${sql.in("project_id", view.projects)}` : sql``})
+          ${fromRun} LIMIT 1`;
         const rows =
-          yield* sql<Row>`SELECT * FROM bot_fact_data WHERE ${visible(view, yield* DateTime.now)}
+          yield* sql<Row>`SELECT *,json_extract(evidence_json,'$.messageRevision') AS source_revision FROM bot_fact_current WHERE ${visible(view, yield* DateTime.now)}
+        ${includeRetired ? sql`` : sql`AND status='active'`} ${fromRun}
         AND fact_id>${after ?? ""} ORDER BY fact_id LIMIT 21`;
         const items: BotFact[] = [];
         for (const row of rows.slice(0, 20)) {
@@ -161,6 +201,7 @@ export const makeViews = Effect.fn("BotMemoryViews.make")(function* (source: Vie
           rows.length > 20,
           (n) => snapshot + ":" + rows[n - 1]!.fact_id,
           true,
+          failureRow ? { saveFailed: true } : {},
         ) satisfies BotFacts;
       }),
     );
@@ -174,7 +215,7 @@ export const makeViews = Effect.fn("BotMemoryViews.make")(function* (source: Vie
       Effect.gen(function* () {
         const view = yield* access(session, input);
         const [row] =
-          yield* sql<Row>`SELECT * FROM bot_fact_data WHERE ${visible(view, yield* DateTime.now)} AND fact_id=${input.factId}`;
+          yield* sql<Row>`SELECT *,json_extract(evidence_json,'$.messageRevision') AS source_revision FROM bot_fact_data WHERE ${visible(view, yield* DateTime.now)} AND fact_id=${input.factId}`;
         if (!row) return yield* failure("not_found");
         return yield* detail(view, row);
       }),

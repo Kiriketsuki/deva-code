@@ -862,6 +862,84 @@ it.effect(
         expect(turns[2]!.turn.message.text).toBe("Check progress.");
         expect(indexes[2]).toContain("I prefer short answers.");
         expect(indexes[2]).not.toContain("List changes.");
+        yield* finish(turns[2]!);
+        yield* chat.recover(third.invocationId);
+        const views = yield* BotViews.BotViews;
+        const connect = (source: "mobile" | "web") =>
+          RpcTest.makeClient(BotRpcGroup).pipe(
+            Effect.provide(
+              Layer.merge(
+                BotRpcGroup.toLayer(BotRpc.handlers(session, source, views)),
+                RpcAuthorization.layer(session.scopes, undefined, {
+                  session,
+                  policy: views.policy,
+                }),
+              ),
+            ),
+          );
+        const web = yield* connect("web");
+        const phone = yield* connect("mobile");
+        const profile = yield* web["bots.get"]({ botId });
+        expect(profile.allowedActions).toEqual(
+          expect.arrayContaining([
+            "bots.memory.list",
+            "bots.memory.get",
+            "bots.memory.edit",
+            "bots.memory.reactivate",
+            "bots.memory.confirm",
+            "bots.memory.restore",
+            "bots.memory.provisionEmpty",
+          ]),
+        );
+        const resource = {
+          botId,
+          generation: profile.resources.memory.generation,
+          expectedRevision: profile.resources.memory.revision,
+        };
+        const learned = yield* web["bots.memory.list"]({
+          ...resource,
+          includeRetired: true,
+          sourceRunId: turns[0]!.turn.runId,
+        });
+        expect(learned.items).toMatchObject([
+          { sourceKind: "private_auto", revision: 1, sourceRevision: 1 },
+        ]);
+        const key = { ...resource, factId: learned.items[0]!.factId };
+        for (const client of [web, phone])
+          expect((yield* client["bots.memory.get"](key)).text).toBe("I prefer short answers.");
+        yield* web["bots.memory.edit"]({
+          ...key,
+          commandId: command("correction"),
+          text: "I prefer summaries.",
+          factRevision: 1,
+        });
+        expect(
+          yield* Effect.flip(
+            phone["bots.memory.edit"]({
+              ...key,
+              commandId: command("stale"),
+              text: "I prefer long answers.",
+              factRevision: 1,
+            }),
+          ),
+        ).toMatchObject({ _tag: "BotError", reason: "revision_conflict" });
+        const corrected = yield* phone["bots.memory.get"](key);
+        expect(corrected.text).toBe("I prefer summaries.");
+        yield* phone["bots.memory.retire"]({
+          ...key,
+          commandId: command("retire"),
+          factRevision: corrected.revision,
+        });
+        // The fourth turn falls outside the three-message burst window.
+        yield* TestClock.adjust("10 seconds");
+        const fresh = yield* send("fresh", "new", "List changes.");
+        yield* chat.process(fresh.invocationId);
+        yield* worker.drain();
+        expect(indexes).toHaveLength(4);
+        expect(indexes[3]).not.toContain("I prefer");
+        expect(
+          (yield* web["bots.memory.list"]({ ...resource, includeRetired: true })).items,
+        ).toMatchObject([{ status: "retired", revision: 3 }]);
       }).pipe(Effect.provide(layer));
     }).pipe(Effect.provide(NodeServices.layer)),
 );
