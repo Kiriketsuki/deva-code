@@ -128,6 +128,18 @@ export const make = Effect.fn("BotStore.make")(function* (home: EnvironmentId) {
         RETURNING revision
       `.pipe(Effect.mapError(() => unavailable));
       if (!rows.length) return yield* Effect.fail(conflict);
+      if (state === "paused") {
+        // Only work that never left the queue can return its reservation on pause.
+        yield* sql`UPDATE bot_usage SET state='refunded' WHERE state='reserved' AND invocation_id IN
+          (SELECT invocation_id FROM bot_invocations WHERE home_id=${home} AND bot_id=${botId}
+            AND status IN ('queued','held'))`.pipe(Effect.mapError(() => unavailable));
+        yield* sql`UPDATE bot_invocations SET
+          status=CASE WHEN lease_owner IS NULL THEN 'cancelled' ELSE 'stopping' END,
+          reason=NULL,input=NULL,due_at=0 WHERE home_id=${home} AND bot_id=${botId}
+          AND (status IN ('queued','held') OR lease_owner IS NOT NULL)`.pipe(
+          Effect.mapError(() => unavailable),
+        );
+      }
     }
     yield* sql`
       INSERT INTO bot_revisions (home_id, bot_id, revision, definition_json)
@@ -139,26 +151,37 @@ export const make = Effect.fn("BotStore.make")(function* (home: EnvironmentId) {
     `.pipe(Effect.mapError(() => unavailable));
   });
 
+  const auditSequence = Effect.fn("BotStore.auditSequence")(
+    function* (botId: BotId) {
+      const [row] = yield* sql<{ latest: number }>`SELECT MAX(sequence) AS latest FROM bot_audit
+      WHERE home_id = ${home} AND bot_id = ${botId}`;
+      return row?.latest ?? 0;
+    },
+    Effect.mapError(() => unavailable),
+  );
+
   const audit = Effect.fn("BotStore.audit")(
     function* (botId: BotId, sequence: number, after: number) {
-      const rows = yield* sql<{ revision: number }>`
-      SELECT revision, command_id AS commandId, method AS operation, 'nativeHuman' AS source,
-        'applied' AS outcome, at FROM bot_audit
-      WHERE home_id = ${home} AND bot_id = ${botId} AND revision > ${after}
+      const rows = yield* sql<{ sequence: number }>`
+      SELECT sequence, command_id AS commandId, method AS operation, 'nativeHuman' AS source,
+        COALESCE((SELECT json_extract(r.result_json,'$.outcome') FROM bot_receipts r
+          WHERE r.home_id=bot_audit.home_id AND r.principal_id=bot_audit.principal_id
+          AND r.method=bot_audit.method AND r.command_id=bot_audit.command_id),'applied') AS outcome, at FROM bot_audit
+      WHERE home_id = ${home} AND bot_id = ${botId} AND sequence > ${after} AND sequence <= ${sequence}
       ORDER BY sequence LIMIT 26
     `;
       return yield* decodeAudit({
         sequence,
         items: rows.slice(0, 25),
         ...(rows.length > 25
-          ? { nextCursor: String(sequence) + "." + String(rows[24]?.revision) }
+          ? { nextCursor: String(sequence) + "." + String(rows[24]?.sequence) }
           : {}),
       });
     },
     Effect.mapError(() => unavailable),
   );
 
-  return { home, heads, get, receipt, record, save, audit };
+  return { home, heads, get, receipt, record, save, auditSequence, audit };
 });
 
 export class BotStore extends Context.Service<BotStore, Effect.Success<ReturnType<typeof make>>>()(

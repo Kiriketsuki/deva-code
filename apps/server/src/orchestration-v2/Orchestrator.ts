@@ -2072,7 +2072,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       return;
     }
     const budget = yield* money.value
-      .check(threadId, selection.instanceId, selection.model, "message.dispatch", human)
+      .check(
+        threadId,
+        selection.instanceId,
+        selection.model,
+        "message.dispatch",
+        human && !(yield* BotRunAuthority.admission),
+      )
       .pipe(Effect.mapError((cause) => new OrchestratorDispatchError({ ...fields, cause })));
     if (queueOnDenial) return budget;
     if (budget) return yield* new OrchestratorDispatchError({ ...fields, budget });

@@ -135,6 +135,25 @@ export const make = Effect.fn("BotPolicy.make")(function* (source: PolicySource)
   const sessions = yield* AuthSessionRepository;
   const sql = yield* SqlClient.SqlClient;
 
+  // Execution checks use the durable invocation and target after v2 takes the message.
+  const checkGrant = Effect.fn("BotPolicy.checkGrant")(function* (
+    principalId: BotPrincipalId,
+    scopes: readonly AuthEnvironmentScope[],
+    method: BotRpcMethod,
+    input: BotInput,
+    target?: BotRef,
+  ) {
+    const grant = yield* source.resolve(principalId, method, input, target);
+    if (
+      target &&
+      (grant?.ref?.homeEnvironmentId !== target.homeEnvironmentId ||
+        grant.ref.botId !== target.botId)
+    )
+      return yield* Effect.fail(denied);
+    if (!grant || !permits(grant, principalId, scopes, method, input))
+      return yield* Effect.fail(denied);
+  });
+
   const authorize = Effect.fn("BotPolicy.authorize")(function* (
     session: AuthenticatedSession,
     { method, input, target }: Call,
@@ -170,15 +189,7 @@ export const make = Effect.fn("BotPolicy.make")(function* (source: PolicySource)
     const scopes = session.scopes.filter((scope) => row.value.scopes.includes(scope));
     if (!required.every((scope) => scopes.includes(scope))) return yield* Effect.fail(denied);
     const principalId = BotPrincipalId.make(sessionId);
-    const grant = yield* source.resolve(principalId, method, input, target);
-    if (
-      target &&
-      (grant?.ref?.homeEnvironmentId !== target.homeEnvironmentId ||
-        grant.ref.botId !== target.botId)
-    )
-      return yield* Effect.fail(denied);
-    if (!grant || !permits(grant, principalId, scopes, method, input))
-      return yield* Effect.fail(denied);
+    yield* checkGrant(principalId, scopes, method, input, target);
     return human
       ? ({
           kind: "nativeHuman",
@@ -243,7 +254,7 @@ export const make = Effect.fn("BotPolicy.make")(function* (source: PolicySource)
     return yield* write(principal, input);
   }, sql.withTransaction);
 
-  return { authorize, allowedActions, commit, decideFromDm };
+  return { authorize, checkGrant, allowedActions, commit, decideFromDm };
 });
 
 /** Admission supplies a live check of the source, role, resources and exact Owner link. */

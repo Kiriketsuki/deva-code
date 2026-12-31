@@ -53,7 +53,7 @@ const grantSchema = Schema.Struct({
   }),
 });
 export type Grant = typeof grantSchema.Type;
-const grantJson = Schema.fromJsonString(grantSchema);
+export const grantJson = Schema.fromJsonString(grantSchema);
 const originJson = Schema.fromJsonString(BotOrigin);
 const denied = { _tag: "BotError", reason: "source_denied" } as const;
 const refuse = Effect.fail(denied);
