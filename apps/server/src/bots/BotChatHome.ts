@@ -10,6 +10,7 @@ import { AuthSessionRepository } from "../persistence/AuthSessions.ts";
 import * as BotAdmission from "./BotAdmission.ts";
 import * as BotChatRecords from "./BotChatRecords.ts";
 import * as BotComputer from "./BotComputer.ts";
+import * as BotDecisions from "./BotDecisions.ts";
 import * as BotLearning from "./BotLearning.ts";
 import * as BotMemory from "./BotMemory.ts";
 import * as BotMemoryControls from "./BotMemoryControls.ts";
@@ -20,6 +21,7 @@ import { bounded } from "./botMemoryViews.ts";
 
 type Memory = Parameters<typeof BotMemoryControls.layer>[0];
 export interface Home extends ParametersOfService, Omit<Memory, "invocation" | "resolve"> {
+  readonly decisions?: NonNullable<Parameters<typeof BotDecisions.layer>[0]["decisions"]>;
   readonly home: EnvironmentId;
   readonly locations: Parameters<typeof BotMemory.layer>[0];
   readonly binding: Parameters<typeof BotAdmission.layer>[0]["binding"];
@@ -98,6 +100,7 @@ export const layer = (options: Home) => {
     Layer.provideMerge(BotComputer.layer(options.computer)),
     Layer.provideMerge(views),
     Layer.provideMerge(records),
+    Layer.provideMerge(BotDecisions.layer(options)),
     Layer.provideMerge(BotService.layer(options)),
     Layer.provideMerge(BotMemory.layer(options.locations)),
     Layer.provideMerge(BotStore.layer(options.home)),

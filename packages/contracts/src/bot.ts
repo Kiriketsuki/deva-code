@@ -379,6 +379,8 @@ const decision = {
 };
 // A card can name the target without returning the provider session or the frozen routing data.
 export const BotDecisionCard = Schema.Struct({
+  source: Schema.optionalKey(Schema.Literals(["nativeHuman", "verifiedDm"])),
+  deliveryStatus: Schema.optionalKey(BotDeliveryStatus),
   ...decision,
   ref: BotRef,
   target: Schema.Union([

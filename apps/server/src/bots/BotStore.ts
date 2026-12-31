@@ -163,7 +163,7 @@ export const make = Effect.fn("BotStore.make")(function* (home: EnvironmentId) {
   const audit = Effect.fn("BotStore.audit")(
     function* (botId: BotId, sequence: number, after: number) {
       const rows = yield* sql<{ sequence: number }>`
-      SELECT sequence, command_id AS commandId, method AS operation, 'nativeHuman' AS source,
+      SELECT sequence, command_id AS commandId, method AS operation, COALESCE(json_extract(decision_json,'$.source'),'nativeHuman') AS source,
         COALESCE((SELECT json_extract(r.result_json,'$.outcome') FROM bot_receipts r
           WHERE r.home_id=bot_audit.home_id AND r.principal_id=bot_audit.principal_id
           AND r.method=bot_audit.method AND r.command_id=bot_audit.command_id),'applied') AS outcome, at FROM bot_audit
