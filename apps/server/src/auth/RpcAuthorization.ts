@@ -38,6 +38,8 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as Layer from "effect/Layer";
 import type * as RpcGroup from "effect/rpc/RpcGroup";
+import { isBotMethod, type BotPolicy } from "../bots/BotPolicy.ts";
+import type { AuthenticatedSession } from "./EnvironmentAuth.ts";
 import { isProviderSignOutPrompt } from "../orchestration-v2/CommandPolicy.ts";
 
 type WsRpcMethod = RpcGroup.Rpcs<typeof WsRpcGroup>["_tag"];
@@ -416,12 +418,26 @@ const requiredScopesForRpcCall = (
 export const layer = (
   scopes: ReadonlyArray<AuthEnvironmentScope>,
   onAuthorized?: (method: string, payload: unknown) => Effect.Effect<void>,
+  bots?: { readonly session: AuthenticatedSession; readonly policy: BotPolicy["Service"] },
 ) =>
   Layer.succeed(RpcScopeAuthorization)((effect, { rpc, payload }) => {
     const requiredScopes = requiredScopesForRpcCall(rpc._tag, payload);
     const requiredScope = requiredScopes.find((scope) => !scopes.includes(scope));
     if (requiredScope !== undefined) return Effect.fail(rpcAuthorizationError(requiredScope));
-    return onAuthorized === undefined
-      ? effect
-      : Effect.tap(effect, () => onAuthorized(rpc._tag, payload));
+    const authorized =
+      onAuthorized === undefined
+        ? effect
+        : Effect.tap(effect, () => onAuthorized(rpc._tag, payload));
+    if (isBotMethod(rpc._tag)) {
+      const refused = new EnvironmentAuthorizationError({
+        message: "This session cannot access the requested Bot operation.",
+        requiredScope: requiredScopes[0]!,
+      });
+      if (!bots) return Effect.fail(refused);
+      return bots.policy.authorize(bots.session, { method: rpc._tag, input: payload }).pipe(
+        Effect.mapError(() => refused),
+        Effect.andThen(authorized),
+      );
+    }
+    return authorized;
   });

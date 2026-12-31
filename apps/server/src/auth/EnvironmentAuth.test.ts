@@ -78,6 +78,56 @@ const requestMetadata = {
 it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
   "EnvironmentAuth.layer",
   (it) => {
+    it.effect(
+      "keeps issuance across HTTP and socket tickets regardless of subject and device labels",
+      () =>
+        Effect.gen(function* () {
+          const auth = yield* EnvironmentAuth.EnvironmentAuth;
+          const paired = yield* auth.issuePairingCredential();
+          const access = yield* auth.exchangeBootstrapCredentialForAccessToken(
+            paired.credential,
+            undefined,
+            { deviceType: "bot", label: "automation" },
+          );
+          const custom = yield* auth.issueSession({ subject: "one-time-token", label: "desktop" });
+          const cli = yield* auth.issueSession();
+          const startup = yield* auth.issueStartupPairingCredential();
+          const admin = yield* auth.exchangeBootstrapCredentialForAccessToken(
+            startup.credential,
+            undefined,
+            requestMetadata,
+          );
+          const unknown = yield* auth.createPairingLink({ subject: "unrecognized" });
+          const other = yield* auth.exchangeBootstrapCredentialForAccessToken(
+            unknown.credential,
+            undefined,
+            requestMetadata,
+          );
+          for (const [token, issuance] of [
+            [access.access_token, "interactive"],
+            [custom.token, "headless"],
+            [cli.token, "headless"],
+            [admin.access_token, "bootstrap"],
+            [other.access_token, "unknown"],
+          ] as const) {
+            const session = yield* auth.authenticateHttpRequest(makeBearerRequest(token));
+            expect(session.issuance).toBe(issuance);
+            const { ticket } = yield* auth.issueWebSocketTicket(session, { use: "rpc" });
+            const upgraded = yield* auth.authenticateWebSocketUpgrade(
+              {
+                method: "GET",
+                url: `/ws?wsTicket=${Redacted.value(ticket)}`,
+                cookies: {},
+                headers: { host: "app" },
+              } as never,
+              "rpc",
+            );
+            expect(upgraded.issuance).toBe(issuance);
+            expect(upgraded.sessionId).toBe(session.sessionId);
+          }
+        }).pipe(Effect.provide(layerEnvironmentAuth())),
+    );
+
     it.effect("exchanges the reusable dev token for a local scoped OAuth session", () =>
       Effect.gen(function* () {
         const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
@@ -114,6 +164,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
           makeBearerRequest(secondBearer.access_token),
         );
         expect(firstSession.subject).toBe("reusable-dev-token-child");
+        expect(firstSession.issuance).toBe("bootstrap");
         expect(secondSession.subject).toBe("reusable-dev-token-child");
         expect((yield* sessions.verify(token)).subject).toBe("reusable-dev-token");
         const before = yield* serverAuth.listClientSessions(firstSession.sessionId);
@@ -198,7 +249,9 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
           expect(
             (yield* serverAuth.listPairingLinks()).some((link) => link.connectDeviceRequest),
           ).toBe(false);
-          yield* exchange(requested.credential);
+          const connected = yield* exchange(requested.credential);
+          const sessions = yield* SessionStore.SessionStore;
+          expect((yield* sessions.verify(connected.access_token)).issuance).toBe("interactive");
           expect(
             (yield* serverAuth.listConnectDevices()).map((device) => device.proofKeyThumbprint),
           ).toEqual([deviceKey]);
@@ -319,6 +372,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
         );
         expect(renewed.scope).toBe("orchestration:read");
         const verified = yield* sessions.verify(renewed.access_token);
+        expect(verified.issuance).toBe("interactive");
         expect(verified.sessionId).toBe(sessionId);
         expect(yield* sessionExpiry(sessionId)).toBe(pairedAt + 50 * 24 * 60 * 60 * 1000);
 
@@ -454,6 +508,9 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
         const idle = yield* issue(true);
         const revoked = yield* issue(true);
         const outside = yield* issue(false);
+        const sessions = yield* SessionStore.SessionStore;
+        expect((yield* sessions.verify(used.token)).issuance).toBe("peer");
+        expect((yield* sessions.verify(outside.token)).issuance).toBe("mcp");
 
         // Within a day of its full lifetime, a call leaves the session row alone.
         yield* TestClock.adjust("12 hours");
@@ -717,6 +774,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
 
         expect(verified.scopes).toEqual(AuthAdministrativeClientScopes);
         expect(verified.subject).toBe("administrative-bootstrap");
+        expect(verified.issuance).toBe("bootstrap");
       }).pipe(Effect.provide(layerEnvironmentAuth())),
     );
 
@@ -994,6 +1052,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
           key.sign({ method: "GET", url: socketUrl, token: Redacted.value(rpc.ticket), iat }),
         );
         expect(signed.sessionId).toBe(session.sessionId);
+        expect(signed.issuance).toBe("interactive");
 
         const wrongKey = yield* Effect.flip(
           upgrade(

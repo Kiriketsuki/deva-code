@@ -43,7 +43,28 @@ import {
   resolveSessionCookieName,
 } from "./utils.ts";
 
+const sessionIssuances = [
+  "interactive",
+  "headless",
+  "bootstrap",
+  "mcp",
+  "peer",
+  "unknown",
+] as const;
+export type SessionIssuance = (typeof sessionIssuances)[number];
+
+// Both signed credentials carry the same server-generated ID as the session row.
+// Old UUIDs have no issuance evidence and retain only ordinary scope access.
+export function sessionIssuance(sessionId: AuthSessionId): SessionIssuance {
+  if (sessionId.startsWith(REUSABLE_DEV_SESSION_PREFIX)) return "bootstrap";
+  return sessionIssuances.find((kind) => sessionId.startsWith(`${kind}:`)) ?? "unknown";
+}
+
+export const isInteractiveSession = (session: Pick<VerifiedSession, "issuance">) =>
+  session.issuance === "interactive";
+
 export interface IssuedSession {
+  readonly issuance: SessionIssuance;
   readonly sessionId: AuthSessionId;
   readonly token: string;
   readonly method: ServerAuthSessionMethod;
@@ -54,6 +75,7 @@ export interface IssuedSession {
 }
 
 export interface VerifiedSession {
+  readonly issuance: SessionIssuance;
   readonly sessionId: AuthSessionId;
   readonly token: string;
   readonly method: ServerAuthSessionMethod;
@@ -404,6 +426,7 @@ export class SessionStore extends Context.Service<
     readonly cookieName: string;
     readonly legacyCookieName: string | undefined;
     readonly issue: (input?: {
+      readonly issuance?: SessionIssuance;
       readonly ttl?: Duration.Duration;
       readonly subject?: string;
       readonly method?: ServerAuthSessionMethod;
@@ -726,11 +749,11 @@ const make = Effect.gen(function* () {
   });
   const issue: SessionStore["Service"]["issue"] = Effect.fn("SessionStore.issue")(
     function* (input) {
-      const sessionId = AuthSessionId.make(
-        yield* random
-          .uuidV4()
-          .pipe(Effect.mapError((cause) => new SessionCredentialIssueError({ cause }))),
-      );
+      const uuid = yield* random
+        .uuidV4()
+        .pipe(Effect.mapError((cause) => new SessionCredentialIssueError({ cause })));
+      const issuance = input?.peerLink ? "peer" : (input?.issuance ?? "unknown");
+      const sessionId = AuthSessionId.make(issuance === "unknown" ? uuid : `${issuance}:${uuid}`);
       const issuedAt = yield* DateTime.now;
       const expiresAt = DateTime.add(issuedAt, {
         milliseconds: Duration.toMillis(input?.ttl ?? DEFAULT_SESSION_TTL),
@@ -812,6 +835,7 @@ const make = Effect.gen(function* () {
       );
 
       return {
+        issuance,
         sessionId,
         token,
         method: claims.method,
@@ -852,6 +876,7 @@ const make = Effect.gen(function* () {
           });
         }
         return {
+          issuance: sessionIssuance(row.value.sessionId),
           sessionId: row.value.sessionId,
           token,
           method: row.value.method,
@@ -918,6 +943,7 @@ const make = Effect.gen(function* () {
       }
 
       return {
+        issuance: sessionIssuance(claims.sid),
         sessionId: claims.sid,
         token,
         method: claims.method,
@@ -1031,6 +1057,7 @@ const make = Effect.gen(function* () {
       );
       if (Option.isSome(session)) yield* emitUpsert(session.value);
       return {
+        issuance: sessionIssuance(claims.sid),
         sessionId: claims.sid,
         token: renewedToken,
         method: claims.method,
@@ -1140,6 +1167,7 @@ const make = Effect.gen(function* () {
     }
 
     return {
+      issuance: sessionIssuance(row.value.sessionId),
       sessionId: row.value.sessionId,
       token,
       method: row.value.method,
@@ -1324,6 +1352,8 @@ const make = Effect.gen(function* () {
           if (
             Option.isNone(successor) ||
             successor.value.subject !== original.value.subject ||
+            sessionIssuance(successor.value.sessionId) !==
+              sessionIssuance(original.value.sessionId) ||
             !original.value.scopes.every((scope) => successor.value.scopes.includes(scope))
           ) {
             return;

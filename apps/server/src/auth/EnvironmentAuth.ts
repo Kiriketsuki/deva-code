@@ -98,6 +98,24 @@ const RENEWABLE_ACCESS_TOKEN_TTL = Duration.hours(1);
 const RENEWABLE_SESSION_WINDOW = Duration.days(30);
 const PAIRING_LINK_SUBJECT = "one-time-token";
 
+function grantIssuance(grant: {
+  readonly method: PairingGrantStore.BootstrapGrant["method"] | "reusable-dev-token";
+  readonly subject: string;
+}): SessionStore.SessionIssuance {
+  if (grant.method === "desktop-bootstrap") return "interactive";
+  if (
+    grant.method === "reusable-dev-token" ||
+    grant.subject === INTERNAL_ADMINISTRATIVE_BOOTSTRAP_SUBJECT
+  )
+    return "bootstrap";
+  if (
+    grant.method === "one-time-token" &&
+    (grant.subject === PAIRING_LINK_SUBJECT || grant.subject === CLOUD_CONNECT_SUBJECT)
+  )
+    return "interactive";
+  return "unknown";
+}
+
 export interface McpClientSession {
   readonly sessionId: AuthSessionId;
   readonly label: string;
@@ -115,6 +133,7 @@ export const clientSessionLabel = (client: AuthClientMetadata | undefined): stri
     "Deva Code client");
 
 export interface AuthenticatedSession {
+  readonly issuance: SessionStore.SessionIssuance;
   readonly sessionId: AuthSessionId;
   readonly subject: string;
   readonly method: ServerAuthSessionMethod;
@@ -885,6 +904,7 @@ export const make = Effect.gen(function* () {
       Effect.flatMap(rejectMcpClientAudience),
       Effect.map((session) => ({
         sessionId: session.sessionId,
+        issuance: session.issuance,
         subject: session.subject,
         method: session.method,
         scopes: session.scopes,
@@ -1053,6 +1073,7 @@ export const make = Effect.gen(function* () {
       sessions
         .issue({
           method: "browser-session-cookie",
+          issuance: grantIssuance(grant),
           subject: grant.subject,
           scopes: grant.scopes,
           ...(previousSession?.method === "browser-session-cookie"
@@ -1211,6 +1232,7 @@ export const make = Effect.gen(function* () {
               const issue = sessions
                 .issue({
                   method: input?.proofKeyThumbprint ? "dpop-access-token" : "bearer-access-token",
+                  issuance: grantIssuance(grant),
                   subject: grant.subject,
                   scopes: grantedScopes,
                   ...(input?.proofKeyThumbprint
@@ -1419,6 +1441,7 @@ export const make = Effect.gen(function* () {
   const issueSession: EnvironmentAuth["Service"]["issueSession"] = (input) =>
     sessions
       .issue({
+        issuance: "headless",
         subject: input?.subject ?? DEFAULT_SESSION_SUBJECT,
         method: "bearer-access-token",
         scopes: input?.scopes ?? AuthStandardClientScopes,
@@ -1663,6 +1686,7 @@ export const make = Effect.gen(function* () {
           }
           return {
             sessionId: session.sessionId,
+            issuance: session.issuance,
             subject: session.subject,
             method: session.method,
             scopes: session.scopes,
@@ -1753,6 +1777,7 @@ export const make = Effect.gen(function* () {
   const issueMcpClientSession: EnvironmentAuth["Service"]["issueMcpClientSession"] = (input) => {
     const issue = sessions
       .issue({
+        issuance: input.peerLink ? "peer" : "mcp",
         subject: MCP_CLIENT_SUBJECT,
         method: "bearer-access-token",
         scopes: mcpClientScopes(input.access),

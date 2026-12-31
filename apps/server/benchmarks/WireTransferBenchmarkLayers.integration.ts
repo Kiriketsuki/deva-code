@@ -487,6 +487,7 @@ export function makeWireBenchmarkServicesLayer(input: WireBenchmarkServicesInput
             Effect.succeed({
               sessionId: AuthSessionId.make(`wire-bench-${input.mode}`),
               subject: input.sessionSubject,
+              issuance: "interactive",
               method: "bearer-access-token",
               scopes: [...AuthEnvironmentScope.literals],
             }),

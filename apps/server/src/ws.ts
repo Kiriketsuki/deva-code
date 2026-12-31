@@ -328,8 +328,8 @@ import * as DefectReporter from "./observability/DefectReporter.ts";
 import * as EventLoopMonitor from "./observability/EventLoopMonitor.ts";
 import * as BackgroundPolicy from "./background/BackgroundPolicy.ts";
 import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
-import * as AuthPairingLinks from "./persistence/AuthPairingLinks.ts";
 import * as RpcAuthorization from "./auth/RpcAuthorization.ts";
+import { BotPolicy } from "./bots/BotPolicy.ts";
 import * as RpcInstrumentation from "./observability/RpcInstrumentation.ts";
 import * as ProcessDiagnostics from "./diagnostics/ProcessDiagnostics.ts";
 import * as ProcessResourceMonitor from "./diagnostics/ProcessResourceMonitor.ts";
@@ -1321,27 +1321,12 @@ const pickServerWsRpcGroup = <const Tags extends ReadonlyArray<ServerWsRpc["_tag
   );
 };
 
-const NON_HUMAN_WS_SESSION_SUBJECTS = new Set([
-  "cli-issued-session",
-  EnvironmentAuth.INTERNAL_ADMINISTRATIVE_BOOTSTRAP_SUBJECT,
-  "mcp-client",
-]);
-
-export function isHumanWsSessionSubject(subject: string): boolean {
-  if (NON_HUMAN_WS_SESSION_SUBJECTS.has(subject)) return false;
-  if (
-    subject.startsWith(AuthPairingLinks.MCP_APPROVAL_SUBJECT_PREFIX) ||
-    subject.startsWith(AuthPairingLinks.PEER_LINK_PAIRING_SUBJECT_PREFIX)
-  ) {
-    return false;
-  }
-  return true;
-}
+type SessionOrigin = Pick<EnvironmentAuth.AuthenticatedSession, "issuance">;
 
 /** Asks the one decision for a socket session. A session that is no person is refused. */
 export const assertSessionChangesConstitution = Effect.fn("ws.assertSessionChangesConstitution")(
-  function* (subject: string, threadId: ThreadId) {
-    const kind = isHumanWsSessionSubject(subject) ? "person" : "foreign";
+  function* (session: SessionOrigin, threadId: ThreadId) {
+    const kind = SessionStore.isInteractiveSession(session) ? "person" : "foreign";
     const now = DateTime.formatIso(yield* DateTime.now);
     const decision = decideConstitutionChange({ kind }, threadId, now);
     if ("allow" in decision) return;
@@ -1355,11 +1340,11 @@ export const assertSessionChangesConstitution = Effect.fn("ws.assertSessionChang
 export function updateMoneyForSession(
   money: MoneyManager["Service"],
   input: Parameters<MoneyManager["Service"]["update"]>[0],
-  subject: string,
+  session: SessionOrigin,
   resume: Orchestrator.OrchestratorV2Shape["resumeQueuedRuns"],
 ) {
   return money
-    .update(input, isHumanWsSessionSubject(subject))
+    .update(input, SessionStore.isInteractiveSession(session))
     .pipe(
       Effect.tap(() =>
         input.type === "poll" || input.type === "override"
@@ -1369,8 +1354,12 @@ export function updateMoneyForSession(
     );
 }
 
-export function wsMessageEnvelope(subject: string, channel: "web" | "mobile", requested?: boolean) {
-  if (!isHumanWsSessionSubject(subject))
+export function wsMessageEnvelope(
+  session: SessionOrigin,
+  channel: "web" | "mobile",
+  requested?: boolean,
+) {
+  if (!SessionStore.isInteractiveSession(session))
     return { origin: "system_event", eventType: "session_message" } as const;
   return {
     origin: "human",
@@ -3514,10 +3503,7 @@ export const layerOrchestrationDispatchWsRpc = (options: {
                     ? threadLaunch.retryPreparation(command)
                     : Effect.gen(function* () {
                         if (command.type === "thread.tool-overrides.set") {
-                          yield* assertSessionChangesConstitution(
-                            currentSession.subject,
-                            command.threadId,
-                          );
+                          yield* assertSessionChangesConstitution(currentSession, command.threadId);
                         }
                         const channel =
                           "creationSource" in command && command.creationSource === "mobile"
@@ -3536,12 +3522,12 @@ export const layerOrchestrationDispatchWsRpc = (options: {
                             : command;
                         return yield* ThreadMessageIntake.dispatchCommand(
                           ThreadManagementService.withCreationProvenance(named, {
-                            createdBy: isHumanWsSessionSubject(currentSession.subject)
+                            createdBy: SessionStore.isInteractiveSession(currentSession)
                               ? "user"
                               : "agent",
                             creationSource: channel,
                             envelope: wsMessageEnvelope(
-                              currentSession.subject,
+                              currentSession,
                               channel,
                               command.type === "message.dispatch" && command.allowMergeOverride,
                             ),
@@ -3556,7 +3542,7 @@ export const layerOrchestrationDispatchWsRpc = (options: {
                     Effect.provide(intakeContext),
                     Effect.provideService(
                       Orchestrator.HumanSpendRequest,
-                      isHumanWsSessionSubject(currentSession.subject),
+                      SessionStore.isInteractiveSession(currentSession),
                     ),
                     Effect.provideService(
                       CanRememberProjectApproval,
@@ -3685,8 +3671,7 @@ const layerWsRpc = (
         const threadConstitutions = yield* ThreadConstitutionService.ThreadConstitutionService;
         const governance = yield* ThreadGovernanceService.ThreadGovernanceService;
         const governanceEvents = yield* GovernanceEventSink.GovernanceEventSink;
-        // Every WebSocket call comes from the signed-in user, so it carries the user actor.
-        const sessionActor = isHumanWsSessionSubject(currentSession.subject)
+        const sessionActor = SessionStore.isInteractiveSession(currentSession)
           ? ({ kind: "user" } as const)
           : ({ kind: "agent" } as const);
         // Hierarchy services bind an agent actor to its thread. A non-human socket has no thread.
@@ -3994,7 +3979,7 @@ const layerWsRpc = (
             threadManagement.sendQueuedMessages(input).pipe(
               Effect.provideService(
                 Orchestrator.HumanSpendRequest,
-                isHumanWsSessionSubject(currentSession.subject),
+                SessionStore.isInteractiveSession(currentSession),
               ),
               Effect.mapError((cause) =>
                 dispatchCommandError(input.commandId, "queue.resume", cause),
@@ -4201,7 +4186,7 @@ const layerWsRpc = (
                                   ? {}
                                   : { context: input.initialMessage.context }),
                                 envelope: wsMessageEnvelope(
-                                  currentSession.subject,
+                                  currentSession,
                                   channel,
                                   input.initialMessage.allowMergeOverride,
                                 ),
@@ -4527,9 +4512,7 @@ const layerWsRpc = (
             ),
           [WS_METHODS.threadConstitutionUpdate]: (input) =>
             Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
-              Effect.andThen(
-                assertSessionChangesConstitution(currentSession.subject, input.threadId),
-              ),
+              Effect.andThen(assertSessionChangesConstitution(currentSession, input.threadId)),
               Effect.andThen(threadConstitutions.update(input, sessionActor)),
               Effect.tap((constitution) =>
                 serverCommandId("constitution-summary").pipe(
@@ -4546,9 +4529,7 @@ const layerWsRpc = (
             ),
           [WS_METHODS.threadConstitutionSyncDefault]: (input) =>
             Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
-              Effect.andThen(
-                assertSessionChangesConstitution(currentSession.subject, input.threadId),
-              ),
+              Effect.andThen(assertSessionChangesConstitution(currentSession, input.threadId)),
               Effect.andThen(threadConstitutions.syncDefault(input, sessionActor)),
               Effect.tap((constitution) =>
                 serverCommandId("constitution-summary").pipe(
@@ -5084,7 +5065,7 @@ const layerWsRpc = (
             updateMoneyForSession(
               money,
               input,
-              currentSession.subject,
+              currentSession,
               orchestrationEngine.resumeQueuedRuns,
             ),
           [WS_METHODS.serverGetUsageSummary]: (input) => usage.readSummary(input),
@@ -5822,7 +5803,7 @@ export const makeWsRoute = <E, R>(
       );
       const humanPresenceOption = yield* Effect.serviceOption(HumanPresenceService.HumanPresence);
       const onAuthorized =
-        Option.isSome(humanPresenceOption) && isHumanWsSessionSubject(session.subject)
+        Option.isSome(humanPresenceOption) && SessionStore.isInteractiveSession(session)
           ? (method: string, payload: unknown) => {
               const interaction = classifyHumanWsInteraction(method, payload);
               if (interaction === null) return Effect.void;
@@ -5833,8 +5814,13 @@ export const makeWsRoute = <E, R>(
                 .pipe(Effect.asVoid);
             }
           : undefined;
+      const botPolicy = yield* Effect.serviceOption(BotPolicy);
       const middleware = Layer.merge(
-        RpcAuthorization.layer(session.scopes, onAuthorized),
+        RpcAuthorization.layer(
+          session.scopes,
+          onAuthorized,
+          Option.isSome(botPolicy) ? { session, policy: botPolicy.value } : undefined,
+        ),
         RpcInstrumentation.makeRpcInstrumentationLayer({
           userAgent: request.headers["user-agent"],
           surface: clientSurface,
