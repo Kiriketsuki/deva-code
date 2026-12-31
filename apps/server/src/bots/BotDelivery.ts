@@ -54,9 +54,12 @@ export const make = Effect.fn("BotDelivery.make")(function* (
     if (!adapter) return yield* failure("capability_missing");
     const { key, status, action } = yield* claim(id, part);
     if (status !== "ready" && status !== "sending" && status !== "uncertain") return status;
-    const recover = adapter
-      .lookup(key)
-      .pipe(Effect.orElseSucceed(() => ({ status: "uncertain" }) as const));
+    const recover = adapter.lookup(key).pipe(
+      Effect.map((result) =>
+        result.status === "sent" ? result : ({ status: "uncertain" } as const),
+      ),
+      Effect.orElseSucceed(() => ({ status: "uncertain" }) as const),
+    );
     let result: Receipt = action
       ? yield* adapter
           .send(key, action, part)

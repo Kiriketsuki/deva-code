@@ -14528,6 +14528,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           });
         }
       }
+      const approval = yield* BotRunAuthority.approval;
       yield* Ref.update(effects, (existing) => [
         ...existing,
         {
@@ -14536,6 +14537,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           threadId: command.threadId,
           request: {
             type: "runtime-request.respond",
+            ...(approval
+              ? { bot: { decisionId: approval.decisionId, runId: approval.runId } }
+              : {}),
             providerSessionId,
             requestId: command.requestId,
             ...(command.decision === undefined ? {} : { decision: command.decision }),

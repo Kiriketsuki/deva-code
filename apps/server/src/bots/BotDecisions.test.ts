@@ -162,6 +162,7 @@ function fixture() {
     postFailure: false,
     editFailure: false,
     sendFailure: false,
+    lookupFailure: false,
     sweep: Effect.void,
   };
   const layer = BotDecisions.layer({
@@ -224,7 +225,7 @@ function fixture() {
           Effect.sync(() =>
             state.receipt && state.sent.includes(key)
               ? ({ status: "sent", messageId: "remote-result" } as const)
-              : ({ status: "uncertain" } as const),
+              : ({ status: state.lookupFailure ? "failed" : "uncertain" } as const),
           ),
       },
     },
@@ -380,6 +381,9 @@ it.effect(
       expect(state.handles[0]).not.toEqual(state.handles[1]);
       expect(yield* service.deliver(card.decisionId, 0)).toBe("uncertain");
       expect((yield* read).deliveryStatus).toBe("uncertain");
+      state.lookupFailure = true;
+      yield* sql`UPDATE bot_deliveries SET status='sending' WHERE decision_id=${card.decisionId}`;
+      expect(yield* service.deliver(card.decisionId, 0)).toBe("uncertain");
       state.receipt = true;
       expect(yield* service.deliver(card.decisionId, 0)).toBe("sent");
       expect(yield* service.deliver(card.decisionId, 0)).toBe("sent");

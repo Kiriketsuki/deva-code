@@ -81,6 +81,7 @@ export const bounded = (error: { readonly _tag: string }): BotError =>
 export const make = Effect.fn("BotDecisionDm.make")(function* (
   resolve: Parameters<typeof BotPolicy.make>[0]["resolve"],
   adapter?: DmAdapter,
+  runtimeEnabled = false,
 ) {
   const sql = yield* SqlClient.SqlClient;
   const store = yield* BotStore;
@@ -146,7 +147,7 @@ export const make = Effect.fn("BotDecisionDm.make")(function* (
         !observed ||
         observed.bindingId !== input.bindingId ||
         head.state !== "active" ||
-        input.actions.includes("runtime") ||
+        (!runtimeEnabled && input.actions.includes("runtime")) ||
         !DateTime.isGreaterThan(input.expiresAt, yield* DateTime.now)
       )
         return yield* failure("source_denied");

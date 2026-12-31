@@ -169,6 +169,7 @@ describe("V2 preview upgrade", () => {
         [188, "BotMemoryArchives"],
         [189, "BotPrivateChats"],
         [190, "BotDecisionsAndDelivery"],
+        [191, "BotRuntimeApprovals"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(yield* sql`SELECT * FROM orchestration_v2_legacy_imports`, imports);

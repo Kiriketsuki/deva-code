@@ -9,12 +9,16 @@ import * as ProviderAdapter from "@deva/provider-core/server/ProviderAdapter";
 import { modelSelectionsEqual } from "@deva/shared/model";
 import { stableStringify } from "@deva/shared/relaySigning";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 
 import type { AuthenticatedSession } from "../auth/EnvironmentAuth.ts";
+import { BotDecisions } from "./BotDecisions.ts";
+import * as Approvals from "./BotRuntimeApprovals.ts";
 import * as BotComputer from "./BotComputer.ts";
 import * as BotMemoryControls from "./BotMemoryControls.ts";
 import * as BotProviderHost from "./BotProviderHost.ts";
@@ -34,6 +38,7 @@ const make = Effect.fn("BotProviderSessions.make")(function* (
   wake?: Wake,
 ) {
   const sql = yield* SqlClient.SqlClient;
+  const decisions = Option.getOrUndefined(yield* Effect.serviceOption(BotDecisions));
   const authority = yield* BotRunAuthority.make();
   const computers = yield* BotComputer.BotComputer;
   const memory = yield* BotMemoryControls.BotMemoryControls;
@@ -271,6 +276,23 @@ const make = Effect.fn("BotProviderSessions.make")(function* (
                 }),
               ),
             );
+      const nonce = decisions
+        ? yield* decisions.attach(providerSessionId, {
+            grant,
+            attempt,
+            operatorExpiry: DateTime.toEpochMillis(
+              initial.session.expiresAt ?? grant.context.expiresAt,
+            ),
+            validate: Effect.fn("BotProviderSessions.approvalFence")(function* (
+              turnId: string,
+              providerThread: string,
+            ) {
+              if (!valid || turnId !== providerTurnId || loaded?.id !== providerThread)
+                return yield* failure("approval_stale");
+              yield* validateFence();
+            }),
+          })
+        : undefined;
       // Never forward optional adapter capabilities, inherited MCP servers or native history.
       return {
         instanceId: selection.instanceId,
@@ -379,7 +401,27 @@ const make = Effect.fn("BotProviderSessions.make")(function* (
         interruptTurn: (value) =>
           same(value.providerThread) ? runtime.interruptTurn(value) : denied,
         steerTurn: () => denied,
-        respondToRuntimeRequest: () => denied,
+        ...(nonce ? { [Approvals.processKey]: nonce } : {}),
+        respondToRuntimeRequest: Effect.fn("BotProviderSessions.respond")(function* (answer) {
+          const permit = yield* Approvals.delivery;
+          if (
+            !permit ||
+            !nonce ||
+            permit.nonce !== nonce ||
+            !valid ||
+            answer.requestId !== permit.requestId ||
+            answer.decision !== permit.decision ||
+            answer.answers ||
+            answer.feedback !== undefined
+          )
+            return yield* denied;
+          yield* permit.claim.pipe(Effect.mapError(error));
+          if (!valid) return yield* denied;
+          yield* runtime.respondToRuntimeRequest({
+            requestId: answer.requestId,
+            decision: permit.decision,
+          });
+        }),
         readThreadSnapshot: () => denied,
         rollbackThread: () => denied,
         forkThread: () => denied,

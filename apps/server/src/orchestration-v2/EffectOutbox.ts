@@ -1,4 +1,5 @@
 import {
+  BotDecisionId,
   CheckpointId,
   CheckpointScopeId,
   CommandId,
@@ -98,6 +99,7 @@ export const OrchestrationEffectRequestV2 = Schema.Union([
   }),
   Schema.Struct({
     type: Schema.Literal("runtime-request.respond"),
+    bot: Schema.optionalKey(Schema.Struct({ decisionId: BotDecisionId, runId: RunId })),
     providerSessionId: ProviderSessionId,
     requestId: RuntimeRequestId,
     decision: Schema.optional(ProviderApprovalDecision),
