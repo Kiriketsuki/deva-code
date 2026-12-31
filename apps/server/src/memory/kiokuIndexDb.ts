@@ -332,10 +332,17 @@ export function writeIndexDatabase(
   state: RawKiokuState,
   segmentRows: ReadonlyArray<IndexSegmentRow>,
   signature: string,
+  replace = false,
 ): void {
-  db.exec(SCHEMA_SQL);
   db.exec("BEGIN IMMEDIATE");
   try {
+    // A private assignment pins the index inode. Rebuild its known schema atomically in place.
+    if (replace) {
+      for (const [, name] of SCHEMA_SQL.matchAll(/^CREATE (?:VIRTUAL )?TABLE (\w+)/gm)) {
+        db.exec("DROP TABLE IF EXISTS " + name);
+      }
+    }
+    db.exec(SCHEMA_SQL);
     insertStateRows(db, "st_facts", state.facts);
     insertStateRows(db, "st_problems", state.problems);
     insertStateRows(db, "st_attempts", state.attempts);

@@ -243,6 +243,71 @@ export const appendEventsLocked = Effect.fn("KiokuStorage.appendEventsLocked")(f
   });
 });
 
+// The fold deduplicates by ID. Compare every raw line before it can hide a conflicting retry.
+export function reconcilePrivateEvent(
+  repoDir: string,
+  line: string,
+  expected: ReadonlyMap<string, { digest: string; required: boolean }>,
+  append: boolean,
+  platform: NodeJS.Platform,
+) {
+  const files = listSegmentPaths(repoDir);
+  const seen = new Set<string>();
+  const payload = Buffer.from(line);
+  let target: string | undefined;
+  let offset = 0;
+  for (const file of files) {
+    const bytes = NodeFS.readFileSync(file);
+    let start = 0;
+    while (start < bytes.length) {
+      const end = bytes.indexOf(10, start);
+      if (end === -1) {
+        const tail = bytes.subarray(start);
+        if (
+          !append ||
+          file !== files.at(-1) ||
+          target ||
+          !payload.subarray(0, tail.length).equals(tail)
+        )
+          return false;
+        target = file;
+        offset = tail.length;
+        break;
+      }
+      const raw = bytes.subarray(start, end + 1);
+      const digest = NodeCrypto.createHash("sha256").update(raw).digest("hex");
+      const known = expected.get(digest);
+      if (!known || seen.has(digest)) return false;
+      seen.add(digest);
+      if (raw.equals(payload)) {
+        target = file;
+        offset = payload.length;
+      }
+      start = end + 1;
+    }
+  }
+  for (const record of expected.values()) {
+    if (record.required && !seen.has(record.digest)) return false;
+  }
+  if (!append) return offset === payload.length;
+  const fd = NodeFS.openSync(target ?? selectTargetSegment(repoDir), "a", 0o600);
+  try {
+    if (offset < payload.length) NodeFS.writeFileSync(fd, payload.subarray(offset));
+    NodeFS.fsyncSync(fd);
+  } finally {
+    NodeFS.closeSync(fd);
+  }
+  if (platform !== "win32") {
+    const directory = NodeFS.openSync(repoDir, "r");
+    try {
+      NodeFS.fsyncSync(directory);
+    } finally {
+      NodeFS.closeSync(directory);
+    }
+  }
+  return true;
+}
+
 function writeIndexFile(
   tmpPath: string,
   events: ReadonlyArray<KiokuEvent>,
@@ -320,7 +385,7 @@ export const syncIndexAndLoadState = Effect.fn("KiokuStorage.syncIndexAndLoadSta
   const finish = (view: RawKiokuView): Effect.Effect<FoldedKiokuState, KiokuMemoryError> =>
     loadOverlay(repoDir, "loadState").pipe(Effect.map((overlay) => toFoldedState(view, overlay)));
 
-  if (!options.forceRebuild || options.lockOptions?.existingOnly) {
+  if (!options.forceRebuild) {
     const saved = readIndexState(dbPath, signature);
     if (saved !== null) return yield* finish(saved);
     if (options.lockOptions?.existingOnly) {
@@ -341,6 +406,19 @@ export const syncIndexAndLoadState = Effect.fn("KiokuStorage.syncIndexAndLoadSta
             if (saved !== null) return { view: saved, tmpPath: null };
           }
           const { events, broken, segmentRows } = readAllSegments(repoDir);
+          if (options.lockOptions?.existingOnly) {
+            NodeFS.accessSync(dbPath);
+            const db = new NodeSqlite.DatabaseSync(dbPath);
+            try {
+              db.exec("PRAGMA synchronous = EXTRA");
+              writeIndexDatabase(db, foldRawEvents(events, broken), segmentRows, currentSig, true);
+            } finally {
+              db.close();
+            }
+            const view = readIndexState(dbPath, currentSig);
+            if (!view) throw new Error("Cannot verify private index.");
+            return { view, tmpPath: null };
+          }
           const tmpPath = NodePath.join(repoDir, `${KIOKU_DB_NAME}-tmp${process.pid}`);
           const view = writeIndexFile(tmpPath, events, broken, segmentRows, currentSig);
           return { view, tmpPath };
