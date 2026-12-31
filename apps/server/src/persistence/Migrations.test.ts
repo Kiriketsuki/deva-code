@@ -298,11 +298,34 @@ describe("runMigrations", () => {
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 
+  it.effect("backfills the same preference key across batches of saved Bot revisions", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations({ toMigrationInclusive: 184 });
+      yield* sql`INSERT INTO bots VALUES ('home','bot',1,NULL,0,'paused','2026-12-31')`;
+      yield* sql`INSERT INTO bot_memory_provisions VALUES ('home','bot','store',1,'create')`;
+      yield* sql`
+        WITH RECURSIVE versions(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM versions WHERE n<257)
+        INSERT INTO bot_fact_intents
+          (home_id,bot_id,store_id,generation,audience_id,source_kind,source_id,ordinal,principal_id,
+           method,input_digest,policy_revision,active_revision,epoch,fact_id,revision,event_id,
+           event_ts,event_digest,body,status)
+        SELECT 'home','bot','store',1,'private','manual','command-'||n,0,'manager',
+          'bots.memory.edit','input',1,1,0,'fact',n,'event-'||n,'2026-12-31','digest',
+          CASE WHEN n=257 THEN 'I prefer dark themes.' ELSE 'Dark theme.' END,'saved' FROM versions`;
+      yield* runMigrations({ toMigrationInclusive: 185 });
+      assert.deepStrictEqual(
+        yield* sql`SELECT count(preference_key) AS saved, count(DISTINCT preference_key) AS subjects FROM bot_fact_intents`,
+        [{ saved: 257, subjects: 1 }],
+      );
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
   it.effect("keeps old PR waits due and quiet until the first open result", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
-      assert.strictEqual(BUILD_MIGRATION_HEAD, 184);
-      assert.deepStrictEqual(migrationManifest.at(-1), [184, "BotFactLearning"]);
+      assert.strictEqual(BUILD_MIGRATION_HEAD, 185);
+      assert.deepStrictEqual(migrationManifest.at(-1), [185, "BotMemoryControls"]);
       yield* runMigrations({ toMigrationInclusive: 178 });
       yield* sql`
         INSERT INTO coordinator_wait_items (
@@ -316,6 +339,7 @@ describe("runMigrations", () => {
         [182, "BotRunAuthority"],
         [183, "BotMemoryStores"],
         [184, "BotFactLearning"],
+        [185, "BotMemoryControls"],
       ]);
       assert.deepStrictEqual(
         yield* sql`SELECT status, wake_on_resolve, pr_armed, pr_check_after FROM coordinator_wait_items`,

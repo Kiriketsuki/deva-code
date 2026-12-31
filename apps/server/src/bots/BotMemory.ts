@@ -63,7 +63,8 @@ const make = Effect.fn("BotMemory.make")(function* (locations: Effect.Effect<Loc
       FROM bot_memory_provisions p LEFT JOIN bot_memory_assignments a
         USING (home_id,bot_id,generation)
       WHERE p.home_id=${store.home} AND p.bot_id=${definition.ref.botId}
-        AND p.store_id=${storeId} AND p.generation=${generation}`;
+        AND p.store_id=${storeId} AND p.generation=${generation} AND p.retained_identity IS NULL
+        AND NOT EXISTS (SELECT 1 FROM bot_memory_revocations r WHERE r.store_id=p.store_id)`;
       if (!row || definition.ref.homeEnvironmentId !== store.home)
         return yield* Effect.fail(unavailable);
       return row;
@@ -91,10 +92,18 @@ const make = Effect.fn("BotMemory.make")(function* (locations: Effect.Effect<Loc
   });
 
   const open = Effect.fn("BotMemory.open")(
-    function* (botId: BotId, create: boolean) {
-      const row = yield* lookup((yield* store.get(botId)).definition);
+    function* (
+      botId: BotId,
+      create: boolean,
+      stage?: {
+        row: Provision;
+        publish: (identity: string) => Effect.Effect<void, BotError>;
+      },
+    ) {
+      const row = stage?.row ?? (yield* lookup((yield* store.get(botId)).definition));
       const pending = row.identity === null;
-      if (pending && !create) return yield* Effect.fail(unavailable);
+      if (pending && (!create || (!stage && row.generation !== 1)))
+        return yield* Effect.fail(unavailable);
       const directory = yield* resolve(botId, row);
       if (pending) yield* disk(directory.prepare);
       else if ((yield* disk(directory.verify)) !== row.identity)
@@ -133,20 +142,22 @@ const make = Effect.fn("BotMemory.make")(function* (locations: Effect.Effect<Loc
             return yield* Effect.fail(unavailable);
           const latest = yield* resolve(botId, row);
           if ((yield* disk(latest.verify)) !== identity) return yield* Effect.fail(unavailable);
-          yield* sql.withTransaction(
-            Effect.gen(function* () {
-              const current = yield* lookup((yield* store.get(botId)).definition);
-              if (
-                row.operationId !== current.operationId ||
-                (!pending && current.identity !== identity)
-              )
-                return yield* Effect.fail(unavailable);
-              if (current.identity === null) {
-                yield* sql`INSERT INTO bot_memory_assignments (home_id,bot_id,generation,identity)
+          if (stage) yield* stage.publish(identity);
+          else
+            yield* sql.withTransaction(
+              Effect.gen(function* () {
+                const current = yield* lookup((yield* store.get(botId)).definition);
+                if (
+                  row.operationId !== current.operationId ||
+                  (!pending && current.identity !== identity)
+                )
+                  return yield* Effect.fail(unavailable);
+                if (current.identity === null) {
+                  yield* sql`INSERT INTO bot_memory_assignments (home_id,bot_id,generation,identity)
             VALUES (${store.home},${botId},${row.generation},${identity})`;
-              } else if (current.identity !== identity) return yield* Effect.fail(unavailable);
-            }),
-          );
+                } else if (current.identity !== identity) return yield* Effect.fail(unavailable);
+              }),
+            );
           const host = "b-" + row.storeId;
           return {
             storeId: row.storeId,
@@ -162,6 +173,39 @@ const make = Effect.fn("BotMemory.make")(function* (locations: Effect.Effect<Loc
       );
     },
 
+    Effect.mapError((error) => (error._tag === "BotError" ? error : unavailable)),
+  );
+
+  const stageEmpty = Effect.fn("BotMemory.stageEmpty")(function* (
+    botId: BotId,
+    row: Provision,
+    publish: (identity: string) => Effect.Effect<void, BotError>,
+  ) {
+    yield* provisioning.withPermits(1)(open(botId, true, { row, publish }));
+  });
+
+  const removeRevoked = Effect.fn("BotMemory.removeRevoked")(
+    function* (botId: BotId, generation: number) {
+      const [row] =
+        yield* sql<Provision>`SELECT store_id AS storeId,generation,operation_id AS operationId,identity
+      FROM bot_memory_revocations WHERE home_id=${store.home} AND bot_id=${botId} AND generation=${generation}
+      AND identity IS NOT NULL`;
+      if (!row) return;
+      const directory = yield* resolve(botId, row);
+      if (yield* disk(directory.exists)) {
+        if ((yield* disk(directory.verify)) !== row.identity)
+          return yield* Effect.fail(unavailable);
+        yield* bindKiokuStorage(directory.root, true).withLogLock(
+          "botPurge",
+          Effect.gen(function* () {
+            const latest = yield* resolve(botId, row);
+            yield* disk(() => latest.remove(row.identity));
+          }),
+        );
+      }
+      yield* sql`UPDATE bot_memory_revocations SET identity=NULL,operation_id=NULL
+      WHERE store_id=${row.storeId} AND home_id=${store.home}`;
+    },
     Effect.mapError(() => unavailable),
   );
 
@@ -191,7 +235,13 @@ const make = Effect.fn("BotMemory.make")(function* (locations: Effect.Effect<Loc
     const { root } = yield* resolve(botId, row);
     const verify = Effect.gen(function* () {
       const directory = yield* resolve(botId, row);
-      if (directory.root !== root || (yield* disk(directory.verify)) !== row.identity)
+      const current = yield* lookup((yield* store.get(botId)).definition);
+      if (
+        current.operationId !== row.operationId ||
+        current.identity !== row.identity ||
+        directory.root !== root ||
+        (yield* disk(directory.verify)) !== row.identity
+      )
         return yield* Effect.fail(unavailable);
     }).pipe(Effect.mapError(() => unavailable));
     yield* verify;
@@ -209,7 +259,7 @@ const make = Effect.fn("BotMemory.make")(function* (locations: Effect.Effect<Loc
       }),
     );
   });
-  return { reserve, assigned, provisionEmpty, openExisting, withWriter };
+  return { reserve, assigned, provisionEmpty, openExisting, withWriter, stageEmpty, removeRevoked };
 });
 
 export class BotMemory extends Context.Service<
