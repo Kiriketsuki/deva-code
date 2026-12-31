@@ -1,4 +1,5 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Inspect temporary native stores, junctions and hard links.
+import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
@@ -43,6 +44,7 @@ import * as AuthSessions from "../persistence/AuthSessions.ts";
 import { runMigrations } from "../persistence/Migrations.ts";
 import * as Sqlite from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { sealArchive } from "./botMemoryArchive.ts";
 import * as BotLearning from "./BotLearning.ts";
 import * as BotMemoryControls from "./BotMemoryControls.ts";
 import * as BotMemory from "./BotMemory.ts";
@@ -618,6 +620,9 @@ function learningFixture(directory?: string) {
       | { context: BotExecutionContext; storeId: BotStoreId; grantRevision: number }
       | undefined,
     copies: new Set<string>(),
+    key: NodeCrypto.createSecretKey(NodeCrypto.randomBytes(32)),
+    archives: new Map<string, Buffer>(),
+    onRead: () => {},
     stage: "",
     action: Effect.void as Effect.Effect<void, import("@deva/contracts").BotError>,
   };
@@ -647,9 +652,21 @@ function learningFixture(directory?: string) {
       ...source,
       invocation: () => Effect.succeed(control.lease),
       canReadRun: () => Effect.succeed(control.runVisible),
+      recoveryKey: () => Effect.succeed(control.key),
+      writeBackup: (_, id, bytes) =>
+        Effect.sync(() => {
+          control.archives.set(id, bytes);
+          control.copies.add(id);
+        }),
+      readBackup: (_, id) =>
+        Effect.sync(() => {
+          control.onRead();
+          return control.archives.get(id) ?? Buffer.alloc(0);
+        }),
       removeBackup: (_, id) =>
         Effect.sync(() => {
           control.copies.delete(id);
+          control.archives.delete(id);
         }),
     }).pipe(
       Layer.provideMerge(BotLearning.layer(source)),
@@ -1608,3 +1625,447 @@ it.effect(
     }).pipe(Effect.provide(layer.pipe(Layer.provideMerge(Sqlite.layerMemory))));
   },
 );
+
+function backupContents(bytes: Buffer, key: NodeCrypto.KeyObject) {
+  const header = Buffer.from("BotMemory\x01");
+  const decipher = NodeCrypto.createDecipheriv(
+    "aes-256-gcm",
+    key,
+    bytes.subarray(header.length, header.length + 12),
+  );
+  decipher.setAAD(header);
+  decipher.setAuthTag(bytes.subarray(-16));
+  const raw = Buffer.concat([
+    decipher.update(bytes.subarray(header.length + 12, -16)),
+    decipher.final(),
+  ]).toString("utf8");
+  return JSON.parse(raw) as Parameters<typeof sealArchive>[0];
+}
+
+it.effect(
+  "restores private history and applies later retirements without resuming work or access",
+  () => {
+    const { start, open, turn, control, admit } = learningFixture();
+    return Effect.gen(function* () {
+      const { resource, botId, session, controls, root, learning, sql } = yield* start;
+      const store = yield* BotStore.BotStore;
+      yield* learning.completed(turn.evidence);
+      yield* learning.drain();
+      const learned = (yield* controls.list(session, resource)).items[0]!;
+      yield* controls.save(session, { ...resource, commandId: command("save"), text: "Coffee." });
+      const saved = (yield* controls.list(session, resource)).items.find(
+        (row) => row.factId !== learned.factId,
+      )!;
+      yield* controls.edit(session, {
+        ...resource,
+        commandId: command("correct"),
+        factId: saved.factId,
+        factRevision: 1,
+        text: "Tea.",
+      });
+      yield* controls.save(session, {
+        ...resource,
+        commandId: command("retired"),
+        text: "Dark theme.",
+      });
+      const retired = (yield* controls.list(session, resource)).items.find(
+        (row) => row.factId !== learned.factId && row.factId !== saved.factId,
+      )!;
+      yield* controls.retire(session, {
+        ...resource,
+        commandId: command("hide"),
+        factId: retired.factId,
+        factRevision: 1,
+      });
+      yield* controls.save(session, {
+        ...resource,
+        commandId: command("later"),
+        text: "Daily updates.",
+      });
+      const [later] = yield* sql<{
+        fact_id: typeof learned.factId;
+      }>`SELECT fact_id FROM bot_fact_data WHERE text='Daily updates.'`;
+      const log = NodePath.join(root, "events.jsonl");
+      const entries = NodeFS.readFileSync(log, "utf8").trimEnd().split("\n");
+      NodeFS.writeFileSync(log, entries.slice(0, 2).join("\n") + "\n");
+      NodeFS.writeFileSync(
+        NodePath.join(root, "events-0002.jsonl"),
+        entries.slice(2).join("\n") + "\n",
+        { mode: 0o600 },
+      );
+      const firstEvent = JSON.parse(entries[0]!) as { id: string; ts: string };
+      const overlay =
+        JSON.stringify({
+          v: 1,
+          kind: "fact_type",
+          id: firstEvent.id,
+          ts: firstEvent.ts,
+          fact_type: "decision",
+        }) + "\n";
+      NodeFS.writeFileSync(NodePath.join(root, "deva-meta.jsonl"), overlay, { mode: 0o600 });
+      yield* bindKiokuStorage(root, true).load(true);
+      const former = yield* seed("former");
+      yield* sql`INSERT INTO orchestration_v2_projection_provider_sessions
+        (provider_session_id,provider,status,updated_at,payload_json)
+        VALUES ('old-session','replay','active','2026-01-01','{"credential":"excluded"}')`;
+      yield* sql`INSERT INTO coordinator_decisions
+        (decision_id,thread_id,actor,category,title,chosen_option,rationale,alternatives_json,status,steer_status,created_at,updated_at)
+        VALUES ('old-decision','chat','user','other','Proposal','one','sample','[]','active','pending','2026-01-01','2026-01-01')`;
+      const request = { ...resource, commandId: command("backup") };
+      const receipt = yield* controls.export(session, request);
+      expect(yield* controls.export(session, request)).toEqual(receipt);
+      expect(
+        (yield* Effect.flip(controls.export(session, { ...request, generation: 2 }))).reason,
+      ).toBe("command_conflict");
+      expect(control.archives.size).toBe(1);
+      const archiveId = receipt.operationId!;
+      const bytes = control.archives.get(archiveId)!;
+      expect(bytes.includes("Tea.")).toBe(false);
+      const archive = backupContents(bytes, control.key);
+      const old = (yield* store.get(botId)).definition.resources.memory;
+      expect(archive.manifest).toMatchObject({
+        homeEnvironmentId: home,
+        botId,
+        storeId: old.storeId,
+        generation: 1,
+        version: 1,
+        facts: 4,
+      });
+      expect(archive.files.map((entry) => entry.name)).toEqual([
+        "events.jsonl",
+        "events-0002.jsonl",
+        "deva-meta.jsonl",
+        "policy.jsonl",
+      ]);
+      const plain = JSON.stringify(archive);
+      for (const excluded of [
+        root,
+        session.sessionId,
+        "principal_id",
+        "kioku.db",
+        ".lock",
+        ".git",
+        "provider",
+        "grant",
+        "password",
+        "credential",
+        "pending",
+        "queue",
+        "session",
+        "accountMap",
+        "old-decision",
+        "old-session",
+      ])
+        expect(plain).not.toContain(excluded);
+      yield* controls.retire(session, {
+        ...resource,
+        commandId: command("later-hide"),
+        factId: later!.fact_id,
+        factRevision: 1,
+      });
+      yield* (yield* AuthSessions.AuthSessionRepository).revoke({
+        sessionId: former.sessionId,
+        revokedAt: yield* DateTime.now,
+      });
+      yield* sql`DELETE FROM orchestration_v2_projection_provider_sessions WHERE provider_session_id='old-session'`;
+      yield* sql`DELETE FROM coordinator_decisions WHERE decision_id='old-decision'`;
+      yield* controls.save(session, {
+        ...resource,
+        commandId: command("post-export"),
+        text: "Quiet notifications.",
+      });
+      const [extra] = yield* sql<{
+        fact_id: typeof learned.factId;
+      }>`SELECT fact_id FROM bot_fact_data WHERE text='Quiet notifications.'`;
+      yield* controls.retire(session, {
+        ...resource,
+        commandId: command("hide-new"),
+        factId: extra!.fact_id,
+        factRevision: 1,
+      });
+      const view = yield* controls.openView(session, yield* admit("before-restore"));
+      const pending = yield* learning.remember(session, {
+        ...resource,
+        commandId: command("pending"),
+        text: "Later.",
+      });
+      const restore = { ...resource, commandId: command("restore"), archiveId };
+      const { confirmationDigest } = yield* controls.confirm(session, restore);
+      const input = { ...restore, confirmationDigest };
+      control.runVisible = false;
+      const applied = yield* controls.restore(session, input);
+      expect(yield* controls.restore(session, input)).toEqual(applied);
+      expect(
+        (yield* Effect.flip(controls.restore(session, { ...input, archiveId: "other" }))).reason,
+      ).toBe("command_conflict");
+      expect((yield* learning.commitLearnedFact(pending.eventId)).status).toBe("skipped");
+      expect(yield* Effect.isFailure(view.validate())).toBe(true);
+      const head = yield* store.get(botId);
+      expect(head.definition.resources.memory.storeId).not.toBe(old.storeId);
+      const next = { botId, expectedRevision: 2, generation: 2 };
+      expect((yield* controls.list(session, next)).items).toHaveLength(2);
+      expect(yield* Effect.isFailure(controls.list(former, next))).toBe(true);
+      expect(yield* sql`SELECT 1 FROM orchestration_v2_projection_provider_sessions`).toEqual([]);
+      expect(yield* sql`SELECT 1 FROM coordinator_decisions`).toEqual([]);
+      const get = { ...next, factId: learned.factId };
+      expect((yield* controls.get(session, get)).sourceRunId).toBeUndefined();
+      control.runVisible = true;
+      expect(yield* controls.get(session, get)).toMatchObject({
+        sourceRunId: turn.evidence.runId,
+        projectId: turn.projectId,
+        text: turn.send.text,
+      });
+      expect(yield* controls.get(session, { ...next, factId: saved.factId })).toMatchObject({
+        text: "Tea.",
+        revision: 2,
+      });
+      expect(yield* sql`SELECT status FROM bot_fact_current WHERE status='retired'`).toHaveLength(
+        2,
+      );
+      const restored = NodeFS.readdirSync(NodePath.dirname(root))
+        .map((name) => NodePath.join(NodePath.dirname(root), name))
+        .find((path) => path !== root)!;
+      expect(NodeFS.readFileSync(NodePath.join(restored, "deva-meta.jsonl"), "utf8")).toBe(overlay);
+      expect(NodeFS.existsSync(NodePath.join(restored, "events-0002.jsonl"))).toBe(true);
+      const index = yield* bindKiokuStorage(restored, true).load();
+      expect(index.facts.get(saved.factId)?.body).toBe("Tea.");
+      Object.assign(turn, {
+        epoch: head.epoch,
+        revision: head.activeRevision,
+        generation: 2,
+        policyRevision: 2,
+      });
+      for (const text of [
+        "I like dark themes.",
+        "I like coffee.",
+        "I prefer daily updates.",
+        "I prefer quiet notifications.",
+      ]) {
+        turn.send.text = text;
+        turn.evidence.runId = RunId.make("retry-" + text.length);
+        turn.evidence.end = text.length;
+        const job = yield* learning.completed(turn.evidence);
+        if (!("eventId" in job)) return yield* Effect.die("Missing retry");
+        expect((yield* learning.commitLearnedFact(job.eventId)).status).toBe("skipped");
+      }
+      yield* controls.edit(session, {
+        ...next,
+        commandId: command("edit-again"),
+        factId: saved.factId,
+        factRevision: 2,
+        text: "Green tea.",
+      });
+      expect((yield* controls.get(session, { ...next, factId: saved.factId })).revision).toBe(3);
+    }).pipe(Effect.provide(open()));
+  },
+);
+
+it.effect(
+  "rejects incomplete, foreign and invalid archives before replacing the active store",
+  () => {
+    const { start, open, control } = learningFixture();
+    return Effect.gen(function* () {
+      const { resource, botId, session, controls, sql, root } = yield* start;
+      const store = yield* BotStore.BotStore;
+      const before = yield* store.get(botId);
+      yield* controls.save(session, { ...resource, commandId: command("save"), text: "Tea." });
+      const archiveId = (yield* controls.export(session, {
+        ...resource,
+        commandId: command("export"),
+      })).operationId!;
+      const bytes = control.archives.get(archiveId)!;
+      const { manifest, files } = backupContents(bytes, control.key);
+      const request = { ...resource, commandId: command("restore"), archiveId };
+      const { confirmationDigest } = yield* controls.confirm(session, request);
+      const other = yield* (yield* BotService.BotService).create(session, {
+        ...create,
+        commandId: command("another"),
+      });
+      expect(
+        yield* Effect.isFailure(
+          controls.restore(session, {
+            ...request,
+            confirmationDigest,
+            botId: BotId.make(other.operationId!),
+          }),
+        ),
+      ).toBe(true);
+      const roots = NodeFS.readdirSync(NodePath.dirname(root));
+      const input = { ...request, confirmationDigest };
+      for (const damaged of [
+        bytes.subarray(0, -3),
+        Buffer.from(bytes).fill(0, bytes.length - 16),
+      ]) {
+        control.archives.set(archiveId, damaged);
+        expect(yield* Effect.isFailure(controls.restore(session, input))).toBe(true);
+      }
+      control.archives.set(archiveId, bytes);
+      const first = files[0]!;
+      const invalid = [
+        { manifest: { ...manifest, homeEnvironmentId: "another" }, files },
+        { manifest: { ...manifest, botId: other.operationId! }, files },
+        { manifest: { ...manifest, facts: 0 }, files },
+        { manifest: { ...manifest, entries: manifest.entries.slice(0, 1) }, files: [first] },
+        { manifest, files: [{ ...first, link: "external" }, files[1]!] },
+      ];
+      for (const entry of [
+        { ...first, name: "../events.jsonl" },
+        { ...first, name: "kioku.db" },
+        { ...first, name: "deva-meta.jsonl" },
+        { ...first, text: first.text.replace("Tea.", "Tea!") },
+        { ...first, text: first.text.slice(0, -1) },
+        { ...first, text: first.text + first.text },
+        { ...files[1]!, text: "" },
+        {
+          ...files[1]!,
+          text: files[1]!.text.replace('"sensitivity":"private"', '"sensitivity":"public"'),
+        },
+      ]) {
+        const index = entry.name === "policy.jsonl" ? 1 : 0;
+        const updated = {
+          name: entry.name,
+          bytes: Buffer.byteLength(entry.text),
+          records: entry.text.split("\n").length - 1,
+          sha256: NodeCrypto.createHash("sha256").update(entry.text).digest("hex"),
+        };
+        invalid.push({
+          manifest: { ...manifest, entries: manifest.entries.with(index, updated) },
+          files: files.with(index, entry),
+        });
+      }
+      for (const example of invalid) {
+        const sealed = sealArchive(example, control.key);
+        control.archives.set(sealed.archiveId, sealed.bytes);
+        yield* sql`INSERT INTO bot_memory_backups VALUES(${before.definition.resources.memory.storeId},${sealed.archiveId})`;
+        const restore = { ...request, archiveId: sealed.archiveId };
+        const preview = yield* controls.confirm(session, restore);
+        expect(
+          (yield* Effect.flip(
+            controls.restore(session, {
+              ...restore,
+              confirmationDigest: preview.confirmationDigest,
+            }),
+          )).reason,
+        ).toBe("memory_unavailable");
+      }
+      expect(yield* store.get(botId)).toEqual(before);
+      expect(NodeFS.readdirSync(NodePath.dirname(root))).toEqual(roots);
+      expect((yield* controls.list(session, resource)).items).toHaveLength(1);
+      expect(
+        yield* sql`SELECT * FROM bot_receipts WHERE method=${WS_METHODS.botsMemoryRestore}`,
+      ).toHaveLength(0);
+    }).pipe(Effect.provide(open()));
+  },
+);
+
+it.effect(
+  "rechecks archive rights and rolls back staging after an authority or receipt failure",
+  () => {
+    const { start, open, control } = learningFixture();
+    return Effect.gen(function* () {
+      const { session, controls, resource, root, sql, botId } = yield* start;
+      const backup = { ...resource, commandId: command("export") };
+      const archiveId = (yield* controls.export(session, backup)).operationId!;
+      const restore = { ...resource, commandId: command("restore"), archiveId };
+      const { confirmationDigest } = yield* controls.confirm(session, restore);
+      const input = { ...restore, confirmationDigest };
+      for (const issuance of ["headless", "peer", "mcp", "unknown"] as const) {
+        expect(yield* Effect.isFailure(controls.export({ ...session, issuance }, backup))).toBe(
+          true,
+        );
+        expect(yield* Effect.isFailure(controls.restore({ ...session, issuance }, input))).toBe(
+          true,
+        );
+      }
+      for (const scope of ["settings:write", "orchestration:operate"] as const) {
+        const narrow = { ...session, scopes: [scope] };
+        expect(yield* Effect.isFailure(controls.export(narrow, backup))).toBe(true);
+        expect(yield* Effect.isFailure(controls.restore(narrow, input))).toBe(true);
+      }
+      const store = yield* BotStore.BotStore;
+      const before = yield* store.get(botId);
+      control.onRead = () => {
+        control.allowed = false;
+      };
+      expect((yield* Effect.flip(controls.restore(session, input))).reason).toBe("source_denied");
+      control.allowed = true;
+      control.onRead = () => {};
+      yield* sql`CREATE TRIGGER fail_restore BEFORE INSERT ON bot_receipts BEGIN SELECT RAISE(ABORT,'receipt failure'); END`;
+      expect(yield* Effect.isFailure(controls.restore(session, input))).toBe(true);
+      yield* sql`DROP TRIGGER fail_restore`;
+      yield* controls.save(session, { ...resource, commandId: command("changed"), text: "Tea." });
+      expect((yield* Effect.flip(controls.restore(session, input))).reason).toBe("approval_stale");
+      expect(NodeFS.readdirSync(NodePath.dirname(root))).toEqual([NodePath.basename(root)]);
+      expect(yield* store.get(botId)).toEqual(before);
+      expect(yield* sql`SELECT generation FROM bot_memory_provisions`).toEqual([{ generation: 1 }]);
+      expect((yield* controls.list(session, resource)).items).toHaveLength(1);
+    }).pipe(Effect.provide(open()));
+  },
+);
+
+it.effect("excludes a pending append and blocks archives of a purged ancestor", () => {
+  const { start, open, control, turn } = learningFixture();
+  return Effect.gen(function* () {
+    const { resource, session, learning, controls, sql } = yield* start;
+    yield* controls.save(session, {
+      ...resource,
+      commandId: command("first"),
+      text: "Daily updates.",
+    });
+    control.stage = "append";
+    control.action = Effect.fail({ _tag: "BotError", reason: "memory_unavailable" });
+    yield* learning.completed(turn.evidence);
+    yield* learning.drain();
+    expect(
+      yield* sql`SELECT status FROM bot_fact_intents WHERE source_kind='private_auto'`,
+    ).toEqual([{ status: "failed" }]);
+    const archiveId = (yield* controls.export(session, {
+      ...resource,
+      commandId: command("export"),
+    })).operationId!;
+    const plain = backupContents(control.archives.get(archiveId)!, control.key);
+    expect(JSON.stringify(plain)).not.toContain(turn.send.text);
+    const restore = { ...resource, commandId: command("restore"), archiveId };
+    const { confirmationDigest } = yield* controls.confirm(session, restore);
+    yield* controls.restore(session, { ...restore, confirmationDigest });
+    const next = { ...resource, generation: 2, expectedRevision: 2 };
+    const child = (yield* controls.export(session, { ...next, commandId: command("export-again") }))
+      .operationId!;
+    const purge = { ...next, generations: [1], managedBackups: false, commandId: command("purge") };
+    const preview = yield* controls.confirm(session, purge);
+    expect(
+      (yield* controls.purge(session, { ...purge, confirmationDigest: preview.confirmationDigest }))
+        .outcome,
+    ).toBe("applied");
+    const current = { ...next, expectedRevision: 3 };
+    for (const copy of [archiveId, child]) {
+      expect(control.archives.has(copy)).toBe(true);
+      expect(
+        (yield* Effect.flip(
+          controls.confirm(session, { ...current, archiveId: copy, commandId: command("retry") }),
+        )).reason,
+      ).toBe("memory_unavailable");
+      expect(
+        yield* Effect.isFailure(
+          controls.restore(session, {
+            ...current,
+            archiveId: copy,
+            commandId: command("retry"),
+            confirmationDigest,
+          }),
+        ),
+      ).toBe(true);
+    }
+    expect((yield* controls.list(session, current)).items).toHaveLength(1);
+    const remove = {
+      ...current,
+      generations: [1],
+      managedBackups: true,
+      commandId: command("remove"),
+    };
+    const confirm = yield* controls.confirm(session, remove);
+    expect(confirm.backups).toEqual([archiveId]);
+    yield* controls.purge(session, { ...remove, confirmationDigest: confirm.confirmationDigest });
+    expect(control.archives.has(archiveId)).toBe(false);
+  }).pipe(Effect.provide(open()));
+});
