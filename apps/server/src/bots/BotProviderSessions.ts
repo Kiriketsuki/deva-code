@@ -1,11 +1,13 @@
 import type {
   BotError,
+  BotInvocationId,
   ModelSelection,
   OrchestrationV2ProviderThread,
   ThreadId,
 } from "@deva/contracts";
 import * as ProviderAdapter from "@deva/provider-core/server/ProviderAdapter";
 import { modelSelectionsEqual } from "@deva/shared/model";
+import { stableStringify } from "@deva/shared/relaySigning";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -26,7 +28,11 @@ type ResolveOperator = (
 type Runtime = ProviderAdapter.ProviderAdapterSessionRuntime;
 type Policy = ProviderAdapter.ProviderAdapterRuntimePolicy;
 
-const make = Effect.fn("BotProviderSessions.make")(function* (operator: ResolveOperator) {
+type Wake = (id: BotInvocationId) => Effect.Effect<void>;
+const make = Effect.fn("BotProviderSessions.make")(function* (
+  operator: ResolveOperator,
+  wake?: Wake,
+) {
   const sql = yield* SqlClient.SqlClient;
   const authority = yield* BotRunAuthority.make();
   const computers = yield* BotComputer.BotComputer;
@@ -101,6 +107,36 @@ const make = Effect.fn("BotProviderSessions.make")(function* (operator: ResolveO
           Effect.tapError(() => invalidate),
         );
     const host = yield* BotProviderHost.make(view, selection.instanceId, checked);
+    const memoryUsed = () => checked(view.memoryUsed());
+    const id = grant.context.invocationId;
+    // Commit before handing off. A lost start acknowledgement must never dispatch twice.
+    const begin = sql
+      .withTransaction(
+        Effect.gen(function* () {
+          yield* validateFence();
+          yield* sql`INSERT INTO bot_private_attempts(invocation_id,run_id,attempt_id,fence)
+          SELECT invocation_id,${attempt.runId},${attempt.attemptId},${attempt.fence}
+          FROM bot_invocations WHERE invocation_id=${id} AND fence=${attempt.fence}`;
+        }),
+      )
+      .pipe(Effect.mapError(bounded));
+    const record = Effect.fn("BotProviderSessions.record")(
+      function* (status: string, used: string | null) {
+        if (used !== null) yield* validateFence();
+        yield* sql`UPDATE bot_private_attempts SET terminal=${status},memory_used_json=${used}
+        WHERE invocation_id=${id} AND fence=${attempt.fence} AND run_id=${attempt.runId}
+        AND attempt_id=${attempt.attemptId} AND terminal IS NULL`;
+      },
+      sql.withTransaction,
+      Effect.mapError(bounded),
+    );
+    const complete = Effect.fn("BotProviderSessions.complete")(function* () {
+      const facts = yield* memoryUsed();
+      yield* record(
+        "completed",
+        stableStringify(facts.map(({ factId, revision }) => ({ factId, revision }))),
+      );
+    });
     const driver = target.profile.driver;
     const suppression: Readonly<Record<string, false | "1">> =
       driver === "claudeAgent"
@@ -200,6 +236,8 @@ const make = Effect.fn("BotProviderSessions.make")(function* (operator: ResolveO
         owns(row) &&
         loaded?.id === row.id &&
         digest(row.nativeThreadRef) === digest(loaded.nativeThreadRef);
+      let ordinal: number | undefined;
+      let providerTurnId: string | undefined;
       const turn = (
         send: Runtime["startTurn"] | undefined,
         value: ProviderAdapter.ProviderAdapterTurnInput,
@@ -220,10 +258,18 @@ const make = Effect.fn("BotProviderSessions.make")(function* (operator: ResolveO
         value.message.text.trimStart().startsWith("/")
           ? denied
           : guarded(
-              Effect.suspend(() => {
-                const { appContext: _context, threadConstitution: _constitution, ...turn } = value;
-                return send({ ...turn, runtimePolicy });
-              }),
+              begin.pipe(
+                Effect.mapError(error),
+                Effect.andThen(() => {
+                  ordinal = value.runOrdinal;
+                  const {
+                    appContext: _context,
+                    threadConstitution: _constitution,
+                    ...turn
+                  } = value;
+                  return send({ ...turn, runtimePolicy });
+                }),
+              ),
             );
       // Never forward optional adapter capabilities, inherited MCP servers or native history.
       return {
@@ -243,10 +289,47 @@ const make = Effect.fn("BotProviderSessions.make")(function* (operator: ResolveO
                 event.providerTurn.model !== selection.model)
             )
               return invalidate.pipe(Effect.andThen(denied));
-            if (event.type === "turn.terminal" || event.type === "message.updated")
-              return validate().pipe(Effect.mapError(error));
             return Effect.void;
           }),
+          Stream.filterEffect((event) =>
+            event.type === "turn.terminal" ||
+            event.type === "provider_turn.updated" ||
+            event.type === "provider_thread.updated" ||
+            event.type === "provider_session.updated"
+              ? Effect.succeed(true)
+              : Effect.isSuccess(validate()),
+          ),
+          // A revoked turn must still report that it stopped. Never release its late answer.
+          Stream.mapEffect(
+            Effect.fn("BotProviderSessions.terminal")(function* (event) {
+              if (
+                event.type === "provider_turn.updated" &&
+                event.providerTurn.runAttemptId === attempt.attemptId &&
+                event.providerTurn.providerThreadId === loaded?.id
+              )
+                providerTurnId = event.providerTurn.id;
+              if (event.type !== "turn.terminal") return event;
+              if (
+                event.providerThreadId !== loaded?.id ||
+                event.runOrdinal !== ordinal ||
+                event.providerTurnId !== providerTurnId
+              )
+                return yield* denied;
+              const revoked =
+                event.status === "completed" && !(yield* Effect.isSuccess(complete()));
+              if (revoked || event.status !== "completed")
+                yield* record(revoked ? "interrupted" : event.status, null).pipe(
+                  Effect.mapError(error),
+                );
+              if (wake) yield* wake(id);
+              if (!revoked || event.status !== "completed") return event;
+              return {
+                ...event,
+                status: "interrupted" as const,
+                threadDisposition: "broken" as const,
+              };
+            }),
+          ),
         ),
         ensureThread: (value) => {
           if (
@@ -305,10 +388,11 @@ const make = Effect.fn("BotProviderSessions.make")(function* (operator: ResolveO
     return {
       threadId,
       driver,
+      guest: target.computer.kind !== "host",
       validate,
       openSession,
       host,
-      memoryUsed: () => checked(view.memoryUsed()),
+      memoryUsed,
       validateFence,
     };
   }, Effect.mapError(bounded));
@@ -320,5 +404,5 @@ export class BotProviderSessions extends Context.Service<
   Effect.Success<ReturnType<typeof make>>
 >()("deva/bots/BotProviderSessions") {}
 export type Binding = Effect.Success<ReturnType<BotProviderSessions["Service"]["bind"]>>;
-export const layer = (operator: ResolveOperator) =>
-  Layer.effect(BotProviderSessions, make(operator));
+export const layer = (operator: ResolveOperator, wake?: Wake) =>
+  Layer.effect(BotProviderSessions, make(operator, wake));

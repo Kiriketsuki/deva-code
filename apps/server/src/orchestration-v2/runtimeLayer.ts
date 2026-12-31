@@ -1,6 +1,12 @@
+import * as BotChatHome from "../bots/BotChatHome.ts";
+import * as BotChatRuntime from "../bots/BotChatRuntime.ts";
 import * as WorktreeBranchSync from "./WorktreeBranchSync.ts";
 import * as UsageLimitRecoveryWorker from "./UsageLimitRecoveryWorker.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import { MoneyManager } from "../usage/MoneyManager.ts";
+import * as AuthSessions from "../persistence/AuthSessions.ts";
 import * as Layer from "effect/Layer";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as OrchestrationCommandReceipts from "../persistence/OrchestrationCommandReceipts.ts";
@@ -520,7 +526,7 @@ export const layer = layerCore.pipe(Layer.provideMerge(layerLeaves));
 
 export const layerScheduledTask = layerScheduledTaskProvided.pipe(Layer.provide(layerLeaves));
 
-export const layerProduction = Layer.mergeAll(
+const production = Layer.mergeAll(
   WorktreeBranchSync.layer.pipe(Layer.provide(layerThreadManagementProvided)),
   layerCore,
   layerManagedProjectFoldersProvided,
@@ -548,4 +554,21 @@ export const layerProduction = Layer.mergeAll(
   Layer.provideMerge(layerProjectService),
   Layer.provide(Scheduler.layer),
   Layer.provideMerge(layerEventInfrastructure),
+);
+
+// Install the policy before v2 captures its optional execution services.
+export const layerProduction = Layer.unwrap(
+  Effect.gen(function* () {
+    const home = yield* BotChatHome.configuration;
+    if (!home) return production;
+    const money = yield* Effect.serviceOption(MoneyManager);
+    if (Option.isNone(money))
+      return yield* Effect.die("Private chats require the home budget service.");
+    return BotChatRuntime.layerStarted.pipe(
+      Layer.provideMerge(production),
+      Layer.provide(Layer.succeed(MoneyManager, money.value)),
+      Layer.provide(Scheduler.layer),
+      Layer.provideMerge(BotChatHome.layer(home).pipe(Layer.provide(AuthSessions.layer))),
+    );
+  }),
 );

@@ -2182,10 +2182,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     readonly adapter: ProviderAdapter.ProviderAdapter["Service"];
     readonly providerInstanceId: ProviderInstanceId;
     readonly threadId: ThreadId;
+    readonly privateSession?: boolean;
   }) =>
     input.adapter.getCapabilities().pipe(
       Effect.flatMap((capabilities) =>
-        capabilities.sessions.supportsMultipleProviderThreadsPerSession
+        Effect.map(
+          BotRunAuthority.admission,
+          (grant) =>
+            capabilities.sessions.supportsMultipleProviderThreadsPerSession &&
+            !grant &&
+            !input.privateSession,
+        ),
+      ),
+      Effect.flatMap((shared) =>
+        shared
           ? Effect.succeed(
               idAllocator.derive.providerSession({
                 providerInstanceId: input.providerInstanceId,
@@ -3048,12 +3058,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             );
       // Revalidate a held directive independently. A revoked grant cannot abort an Owner send.
       if (storedQueuedRun && protectedQueue.has(storedQueuedRun.id)) {
-        yield* projectionStore.botAuthority
+        const restored = yield* projectionStore.botAuthority
           .restore(threadId, storedQueuedRun, projection.thread)
           .pipe(Effect.result);
-        // No driver currently isolates a protected attempt, even with a valid grant.
-        if (options?.queuedRunId) return;
-        storedQueuedRun = nextOrdinary();
+        if (
+          Result.isFailure(restored) ||
+          !restored.success ||
+          restored.success.context.source === "directive"
+        ) {
+          if (options?.queuedRunId) return;
+          storedQueuedRun = nextOrdinary();
+        }
       }
       while (
         storedQueuedRun !== undefined &&
@@ -3093,7 +3108,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const restored = yield* projectionStore.botAuthority
         .restore(threadId, storedQueuedRun, projection.thread)
         .pipe(Effect.result);
-      if (Result.isFailure(restored) || restored.success) return;
+      if (
+        Result.isFailure(restored) ||
+        (restored.success &&
+          restored.success.context.source !== "web" &&
+          restored.success.context.source !== "mobile")
+      )
+        return;
       const queuedMessage = projection.messages.find(
         (candidate) => candidate.id === storedQueuedRun.userMessageId,
       );
@@ -3631,6 +3652,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             providerSessionIdFor({
               adapter,
               providerInstanceId: queuedRun.providerInstanceId,
+              privateSession: !!restored.success,
               threadId,
             }),
           ),
@@ -3788,6 +3810,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               queuedRunsInDeliveryOrder(projection),
               projection.messages,
               (run) =>
+                !restored.success &&
                 !protectedQueue.has(run.id) &&
                 modelSelectionsEqual(queuedRunModelSelection(projection, run), modelSelection),
             );

@@ -16,6 +16,7 @@ import {
   ThreadId,
   WS_METHODS,
   type BotError,
+  type BotRetryInput,
   type BotId,
   type BotReason,
   type BotReceipt,
@@ -61,6 +62,7 @@ const binding = Schema.Struct({
   audienceId: BotAudienceId,
   target: BotWorkspace,
   policyDigest: Schema.NonEmptyString.check(Schema.isMaxLength(256)),
+  grantRevision: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThan(0))),
   computerGeneration: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThan(0))),
   ownerThreadId: Schema.optionalKey(ThreadId),
 });
@@ -81,6 +83,7 @@ interface Checks {
     scopes: readonly AuthEnvironmentScope[],
   ) => Effect.Effect<Omit<Binding, "source" | "link"> | undefined, BotError>;
   // Signal a worker after commit. The scheduler recovers missed signals.
+  readonly privateWorker?: boolean;
   readonly wake: (id: BotInvocationId) => Effect.Effect<void>;
 }
 
@@ -89,6 +92,9 @@ interface Row {
   botId: BotId;
   principalId: BotPrincipalId;
   sourceKey: CommandId;
+  retryOf: BotInvocationId | null;
+  kind: string;
+  projectId: BotWorkspace["projectId"];
   sequence: number;
   conversationId: BotConversationId;
   generation: number;
@@ -100,6 +106,7 @@ interface Row {
   binding: string;
   status: BotInvocationStatus;
   reason: BotReason | null;
+  receivedAt: number;
   dueAt: number;
   expiresAt: number;
   leaseUntil: number | null;
@@ -112,10 +119,16 @@ interface Row {
 }
 type Ticket = Pick<Row, "invocationId" | "fence">;
 type Evidence =
-  | { outcome: "unknown" }
-  | { outcome: "not_started"; retry?: boolean }
+  | { outcome: "unknown" | "uncertain" }
+  | { outcome: "not_started"; retry?: boolean; retryAfterMs?: number }
   | {
-      outcome: "running" | "waiting_for_human" | "succeeded" | "failed" | "interrupted";
+      outcome:
+        | "submitted"
+        | "running"
+        | "waiting_for_human"
+        | "succeeded"
+        | "failed"
+        | "interrupted";
       runId: RunId;
     };
 
@@ -127,10 +140,10 @@ const make = Effect.fn("BotAdmission.make")(function* (checks: Checks) {
   const sessions = yield* AuthSessions.AuthSessionRepository;
   const read = Effect.fn("BotAdmission.read")(function* (id: BotInvocationId) {
     const [row] = yield* sql<Row>`
-      SELECT i.invocation_id AS invocationId,i.bot_id AS botId,i.principal_id AS principalId,i.source_key AS sourceKey,i.sequence,
-        i.conversation_id AS conversationId,i.generation,c.thread_id AS threadId,c.closed,
+      SELECT i.invocation_id AS invocationId,i.bot_id AS botId,i.principal_id AS principalId,i.source_key AS sourceKey,i.retry_of AS retryOf,c.kind,i.sequence,
+        i.conversation_id AS conversationId,i.generation,c.thread_id AS threadId,c.project_id AS projectId,c.closed,
         i.command_id AS commandId,i.message_id AS messageId,i.revision,i.epoch,i.binding_json AS binding,
-        i.status,i.reason,i.due_at AS dueAt,i.expires_at AS expiresAt,i.lease_until AS leaseUntil,
+        i.status,i.reason,i.received_at AS receivedAt,i.due_at AS dueAt,i.expires_at AS expiresAt,i.lease_until AS leaseUntil,
         i.lease_owner AS leaseOwner,i.fence,i.grant_json AS grant,i.run_id AS runId,i.input
       FROM bot_invocations i JOIN bot_conversations c USING(home_id,bot_id,conversation_id,generation)
       WHERE i.home_id=${home} AND i.invocation_id=${id}`;
@@ -227,6 +240,7 @@ const make = Effect.fn("BotAdmission.make")(function* (checks: Checks) {
   const admit = Effect.fn("BotAdmission.admit")(function* (
     session: AuthenticatedSession,
     request: Request,
+    retry?: BotRetryInput,
   ) {
     const { input, source } = request;
     if (
@@ -236,19 +250,50 @@ const make = Effect.fn("BotAdmission.make")(function* (checks: Checks) {
     )
       return yield* fail("invalid_input");
     const { botId, commandId } = input;
-    const method = source === "directive" ? WS_METHODS.botsDirectOwner : WS_METHODS.botsSend;
+    const method = retry
+      ? WS_METHODS.botsRetry
+      : source === "directive"
+        ? WS_METHODS.botsDirectOwner
+        : WS_METHODS.botsSend;
     const target = { homeEnvironmentId: home, botId };
     const committed = yield* policy.commit(
       session,
-      { method, input, target },
+      { method, input: retry ?? input, target },
       ({ principalId, scopes }) =>
         Effect.gen(function* () {
           const key = { principalId, method, commandId };
-          const inputDigest = digest(request);
+          const inputDigest = digest(retry ? { retry, source } : request);
           const prior = yield* store.receipt(key);
           if (prior) {
             if (prior.inputDigest !== inputDigest) return yield* fail("command_conflict");
             return { result: prior.result };
+          }
+          if (retry) {
+            const previous = yield* read(retry.invocationId);
+            if (
+              previous.botId !== botId ||
+              previous.principalId !== principalId ||
+              previous.kind !== "private" ||
+              previous.closed ||
+              previous.leaseOwner ||
+              !["failed", "interrupted"].includes(previous.status) ||
+              !previous.runId ||
+              !("conversation" in input) ||
+              input.conversation === "new" ||
+              input.conversation.conversationId !== previous.conversationId ||
+              input.conversation.generation !== previous.generation ||
+              retry.commandId !== commandId ||
+              retry.botId !== botId ||
+              (source !== "web" && source !== "mobile") ||
+              !(yield* sql`SELECT 1 FROM orchestration_v2_projection_messages
+               WHERE thread_id=${previous.threadId} AND message_id=${previous.messageId}
+                 AND run_id=${previous.runId} AND role='user' AND json_extract(payload_json,'$.text')=${input.text}`)
+                .length ||
+              (yield* sql`SELECT 1 FROM bot_invocations WHERE retry_of=${retry.invocationId}`)
+                .length
+            )
+              return yield* fail("revision_conflict");
+            yield* policy.authorize(session, { method: WS_METHODS.botsSend, input, target });
           }
           const encoded = yield* resolve(
             {
@@ -330,11 +375,11 @@ const make = Effect.fn("BotAdmission.make")(function* (checks: Checks) {
           });
           yield* sql`INSERT INTO bot_invocations
           (invocation_id,home_id,bot_id,conversation_id,generation,sequence,principal_id,method,source_key,
-           revision,epoch,binding_json,command_id,message_id,input,status,received_at,due_at,expires_at)
+           revision,epoch,binding_json,command_id,message_id,input,status,received_at,due_at,expires_at,retry_of)
           VALUES (${invocationId},${home},${botId},${conversationId},${generation},${chat.sequence},
             ${principalId},${method},${commandId},${revision},${epoch},${encoded},
             ${NodeCrypto.randomUUID()},${NodeCrypto.randomUUID()},${"brief" in input ? input.brief : input.text},
-            'queued',${now},${now},${now + 15 * minute})`;
+            'queued',${now},${now},${now + 15 * minute},${retry?.invocationId ?? null})`;
           yield* sql`INSERT INTO bot_usage
           (invocation_id,home_id,bot_id,instance_id,model,state,charged_at) VALUES
           (${invocationId},${home},${botId},${route.primary.instanceId},${route.primary.model},'reserved',${now})`;
@@ -532,7 +577,7 @@ const make = Effect.fn("BotAdmission.make")(function* (checks: Checks) {
             return yield* Effect.fail(access.failure);
           }
           yield* sql`UPDATE bot_invocations SET status='queued',reason=NULL,lease_owner=NULL,lease_until=NULL,
-          grant_json=NULL,due_at=${now},expires_at=MIN(expires_at,received_at+${15 * minute})
+          grant_json=NULL,due_at=${now + (evidence.retryAfterMs ?? 0)},expires_at=MIN(expires_at,received_at+${15 * minute})
           WHERE invocation_id=${id} AND fence=${row.fence}`;
         } else yield* finish(row, row.expiresAt <= now ? "expired" : "cancelled");
         return;
@@ -549,7 +594,7 @@ const make = Effect.fn("BotAdmission.make")(function* (checks: Checks) {
         (!row.runId || row.runId === accepted.runId);
       if ("runId" in evidence && (!exact || accepted.runId !== evidence.runId))
         return yield* fail("revision_conflict");
-      if (!exact) {
+      if (!exact || evidence.outcome === "uncertain") {
         yield* sql`UPDATE bot_invocations SET status=CASE WHEN status='stopping' THEN status ELSE 'uncertain' END,reason='execution_uncertain',due_at=${now + minute}
         WHERE invocation_id=${id} AND fence=${row.fence}`;
         return;
@@ -572,7 +617,7 @@ const make = Effect.fn("BotAdmission.make")(function* (checks: Checks) {
       }
       const next = row.status === "stopping" || now >= row.expiresAt ? "stopping" : state;
       yield* sql`UPDATE bot_invocations SET status=${next},reason=NULL,lease_until=expires_at,
-      due_at=${next === "stopping" ? now + minute : row.expiresAt} WHERE invocation_id=${id} AND fence=${row.fence}`;
+      due_at=${checks.privateWorker && row.kind === "private" ? Math.min(row.expiresAt, now + 5000) : next === "stopping" ? now + minute : row.expiresAt} WHERE invocation_id=${id} AND fence=${row.fence}`;
     },
     sql.withTransaction,
     Effect.mapError(bounded),
@@ -598,6 +643,10 @@ const make = Effect.fn("BotAdmission.make")(function* (checks: Checks) {
       SELECT invocation_id AS invocationId,fence FROM bot_invocations
       WHERE home_id=${home} AND lease_owner IS NOT NULL AND due_at<=${now} LIMIT 2`;
     for (const ticket of rows) {
+      if (checks.privateWorker && (yield* read(ticket.invocationId)).kind === "private") {
+        yield* checks.wake(ticket.invocationId);
+        continue;
+      }
       yield* reconcile(ticket, { outcome: "unknown" }).pipe(
         Effect.catchIf(
           (error) => error.reason === "revision_conflict",
@@ -639,7 +688,29 @@ const make = Effect.fn("BotAdmission.make")(function* (checks: Checks) {
     const scheduler = yield* Scheduler.Scheduler;
     yield* scheduler.register("bot-admission", sweep());
   });
-  return { admit, read, claim, permits, withClaim, reconcile, stop, register };
+  const privateBinding = Effect.fn("BotAdmission.privateBinding")(function* (
+    botId: BotId,
+    principalId: BotPrincipalId,
+    scopes: readonly AuthEnvironmentScope[],
+    source: "web" | "mobile",
+  ) {
+    const data = yield* decodeBinding(yield* resolve({ botId, principalId, source }, scopes));
+    yield* active(botId, data);
+    return data;
+  }, Effect.mapError(bounded));
+  return {
+    admit,
+    read,
+    claim,
+    permits,
+    withClaim,
+    reconcile,
+    stop,
+    register,
+    policy,
+    validate,
+    privateBinding,
+  };
 });
 
 export class BotAdmission extends Context.Service<

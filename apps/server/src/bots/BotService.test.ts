@@ -2089,6 +2089,7 @@ it.effect("excludes a pending append and blocks archives of a purged ancestor", 
 
 it.effect.each([
   ["acpRegistry", "launch"],
+  ["acpRegistry", "replace"],
   ["acpRegistry", "epoch"],
   ["codex", "computer"],
   ["claudeAgent", "model"],
@@ -2183,6 +2184,7 @@ it.effect.each([
     };
     const now = yield* DateTime.now;
     const calls: string[] = [];
+    let opens = 0;
     target = {
       ref: context.ref,
       computer: { kind: "host", environmentId: home },
@@ -2194,7 +2196,8 @@ it.effect.each([
       openSession: (input) =>
         Effect.gen(function* () {
           expect(yield* BotRunAuthority.sessionAttempt).toEqual({ ...attempt, threadId });
-          expect(input.contextIndex).toContain("Green tea.");
+          if (++opens === 1) expect(input.contextIndex).toContain("Green tea.");
+          else expect(input.contextIndex).toBe("[]");
           expect(input.contextIndex).not.toContain("hidden");
           expect(Buffer.byteLength(input.contextIndex)).toBeLessThanOrEqual(1600);
           expect(input.standingAuthority).toBe("ask-first");
@@ -2318,6 +2321,21 @@ it.effect.each([
     expect(yield* Effect.isFailure(manager.open(input))).toBe(true);
     const bot = yield* bind;
     const runtime = yield* manager.open({ ...input, bot });
+    if (change === "replace") {
+      const next = yield* bind;
+      yield* manager.holdForTurnStart(
+        { providerSessionId, providerThreadId: existingProviderThread.id, runOrdinal: 1 },
+        Effect.gen(function* () {
+          expect(yield* Effect.isFailure(manager.open({ ...input, bot: next }))).toBe(true);
+          yield* bot.validate();
+        }),
+      );
+      expect(yield* manager.open({ ...input, bot: next })).not.toBe(runtime);
+      expect(opens).toBe(2);
+      expect(yield* Effect.isFailure(bot.validate())).toBe(true);
+      yield* next.validate();
+      return;
+    }
     const providerThread = yield* runtime.ensureThread({ ...input, existingProviderThread });
     const { mcp } = bot.host;
     const lookup = mcp.tools[0];
