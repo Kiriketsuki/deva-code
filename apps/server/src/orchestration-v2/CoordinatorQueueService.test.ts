@@ -5,6 +5,7 @@ import {
   resolveMessageEnvelope,
   CommandId,
   CoordinatorNeedsYouId,
+  CoordinatorDecisionId,
   MessageId,
   ProjectId,
   PullRequestOperationError,
@@ -1612,5 +1613,49 @@ it.effect("rejects invalid questions and answers before committing any decision"
       "CoordinatorQueueValidationError",
     );
     assert.deepStrictEqual(yield* service.listDecisions({ threadId }), []);
+  }).pipe(Effect.provide(makeHarnessLayer())),
+);
+
+it.effect("rejects Bot references before any legacy batch, override or steer", () =>
+  Effect.gen(function* () {
+    const service = yield* CoordinatorQueueService.CoordinatorQueueService;
+    const recorder = yield* SentCallsRecorder;
+    const threadId = ThreadId.make("thread-owner-1");
+    const question = {
+      threadId,
+      title: "Release",
+      summary: "Check the release.",
+      category: "product" as const,
+      options: [{ id: "ship", label: "Ship" }],
+    };
+    const item = yield* service.addNeedsYou(question);
+    const id = CoordinatorNeedsYouId.make("bot-decision:sample");
+    const maker = { kind: "user" } as const;
+    const choice = { id, chosenOptionId: "ship" };
+    const ordinary = { ...choice, id: item.id };
+    const failed = yield* Effect.all([
+      Effect.flip(service.addNeedsYou({ ...question, id })),
+      Effect.flip(service.answerNeedsYouBatch({ threadId, maker, items: [ordinary, choice] })),
+      Effect.flip(service.resolveNeedsYou({ ...choice, maker })),
+      Effect.flip(service.dismissNeedsYou({ id, maker })),
+      Effect.flip(
+        service.overrideDecision({
+          id: CoordinatorDecisionId.make(id),
+          overrideChoice: "ship",
+          maker,
+        }),
+      ),
+      Effect.flip(service.retrySteer({ targetKind: "needs_you", id, maker })),
+      Effect.flip(
+        service.retrySteer({ targetKind: "decision", id: CoordinatorDecisionId.make(id), maker }),
+      ),
+    ]);
+    for (const error of failed) assert.strictEqual(error._tag, "CoordinatorQueueValidationError");
+    assert.deepStrictEqual(yield* service.listDecisions({ threadId }), []);
+    assert.deepStrictEqual(yield* recorder.getCalls, []);
+    assert.strictEqual(
+      (yield* service.resolveNeedsYou({ ...ordinary, maker })).item.status,
+      "resolved",
+    );
   }).pipe(Effect.provide(makeHarnessLayer())),
 );

@@ -29,6 +29,7 @@ import * as ThreadMessageIntake from "../orchestration-v2/ThreadMessageIntake.ts
 import { forkParked } from "../serverActivation.ts";
 import { BotAdmission } from "./BotAdmission.ts";
 import { ChatWakes } from "./BotChatHome.ts";
+import { BotDecisions } from "./BotDecisions.ts";
 import { BotChatRecords } from "./BotChatRecords.ts";
 import { BotLearning } from "./BotLearning.ts";
 import type { Grant } from "./BotRunAuthority.ts";
@@ -68,6 +69,7 @@ const make = Effect.fn("BotChatRuntime.make")(function* () {
   const service = yield* BotService;
   const threads = yield* ThreadManagementService;
   const records = yield* BotChatRecords;
+  const decisions = yield* BotDecisions;
   const learning = yield* BotLearning;
   const queue = yield* ChatWakes;
   const home = store.home;
@@ -235,6 +237,7 @@ const make = Effect.fn("BotChatRuntime.make")(function* () {
   });
   const start = Effect.fn("BotChatRuntime.start")(function* () {
     yield* admission.register();
+    yield* decisions.register();
     yield* forkParked(
       Queue.take(queue).pipe(
         Effect.flatMap((id) => process(id).pipe(Effect.ignore)),

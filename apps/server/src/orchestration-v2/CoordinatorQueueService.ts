@@ -72,6 +72,7 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 
+import { BotDecisions } from "../bots/BotDecisions.ts";
 import {
   parseAttachmentFileExtension,
   parseThreadSegmentFromAttachmentId,
@@ -622,6 +623,24 @@ function missingCardEvidence(input: AddNeedsYouInput) {
   }
   return null;
 }
+
+// Only capable clients request this page. Legacy queue snapshots and actor types stay unchanged.
+export const listBotNeedsYou = Effect.fn("CoordinatorQueueService.listBotNeedsYou")(function* (
+  ...args: Parameters<BotDecisions["Service"]["inbox"]>
+) {
+  const page = yield* (yield* BotDecisions).inbox(...args);
+  return {
+    ...page,
+    items: page.items.map((item) => ({
+      ...item,
+      kind: "botDecision" as const,
+      id: CoordinatorNeedsYouId.make(item.decisionId),
+    })),
+  };
+});
+
+const botReference = (id: string) => id.startsWith("bot-decision:");
+const readOnlyBot = () => invalid("id", "Use the Bot decision card for this request.");
 
 const invalid = (field: string, reason: string) =>
   new CoordinatorQueueValidationError({ field, reason });
@@ -1568,6 +1587,7 @@ const make = Effect.gen(function* () {
   const addNeedsYou: CoordinatorQueueService["Service"]["addNeedsYou"] = Effect.fn(
     "CoordinatorQueueService.addNeedsYou",
   )(function* (input) {
+    if (input.id && botReference(input.id)) return yield* readOnlyBot();
     if (input.id !== undefined && parseMergeApprovalNeedsYouId(input.id) !== null) {
       return yield* invalid("id", "Merge approval ids are reserved for Merge rules.");
     }
@@ -1972,6 +1992,7 @@ const make = Effect.gen(function* () {
       readonly threadId?: ThreadId;
     },
   ) {
+    if (batch.items.some(({ id }) => botReference(id))) return yield* readOnlyBot();
     const first = batch.items[0];
     if (!first) return yield* invalid("items", "Provide at least one answer.");
     for (const input of batch.items) {
@@ -2358,6 +2379,7 @@ const make = Effect.gen(function* () {
   const dismissNeedsYou: CoordinatorQueueService["Service"]["dismissNeedsYou"] = Effect.fn(
     "CoordinatorQueueService.dismissNeedsYou",
   )(function* (input) {
+    if (botReference(input.id)) return yield* readOnlyBot();
     const card = yield* readProposalCard(input.id);
     if (card !== undefined) {
       const discard = { id: input.id, chosenOptionId: CONSTITUTION_PROPOSAL_OPTION.discard };
@@ -2600,6 +2622,7 @@ const make = Effect.gen(function* () {
   const overrideDecision: CoordinatorQueueService["Service"]["overrideDecision"] = Effect.fn(
     "CoordinatorQueueService.overrideDecision",
   )(function* (input) {
+    if (botReference(input.id)) return yield* readOnlyBot();
     const overrideChoice = input.overrideChoice.trim();
     if (overrideChoice.length === 0) {
       return yield* new CoordinatorQueueValidationError({
@@ -2665,6 +2688,7 @@ const make = Effect.gen(function* () {
   const retrySteer: CoordinatorQueueService["Service"]["retrySteer"] = Effect.fn(
     "CoordinatorQueueService.retrySteer",
   )(function* (input) {
+    if (botReference(input.id)) return yield* readOnlyBot();
     if (input.targetKind === "needs_you") {
       return yield* Effect.gen(function* () {
         const claim = Effect.gen(function* () {
