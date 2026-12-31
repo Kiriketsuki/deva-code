@@ -183,14 +183,17 @@ export const layerExecutor: Layer.Layer<
         switch (effect.request.type) {
           case "provider-runtime.continue": {
             const sourceRunId = effect.request.sourceRunId;
-            return continueRestartedRun({
-              threadId: effect.threadId,
-              sourceRunId,
-              ...(effect.request.processLossCount === undefined
-                ? {}
-                : { processLossCount: effect.request.processLossCount }),
-              ...(effect.request.cause === undefined ? {} : { cause: effect.request.cause }),
-            }).pipe(
+            return projectionStore.botAuthority.ordinary(effect.threadId, sourceRunId).pipe(
+              Effect.andThen(
+                continueRestartedRun({
+                  threadId: effect.threadId,
+                  sourceRunId,
+                  ...(effect.request.processLossCount === undefined
+                    ? {}
+                    : { processLossCount: effect.request.processLossCount }),
+                  ...(effect.request.cause === undefined ? {} : { cause: effect.request.cause }),
+                }),
+              ),
               Effect.provideService(ThreadManagementService.ThreadManagementService, threads),
               Effect.provideService(ServerSettings.ServerSettingsService, settings),
               Effect.tapError(() =>

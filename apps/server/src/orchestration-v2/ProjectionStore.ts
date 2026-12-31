@@ -1,3 +1,4 @@
+import * as BotRunAuthority from "../bots/BotRunAuthority.ts";
 import type { ProjectThreadAwarenessV2Input } from "@deva/shared/agentAwareness";
 import {
   isIntermediateCheckpointBaseline,
@@ -787,6 +788,7 @@ export interface OlderSettledThreadsListing {
 }
 
 export interface ProjectionStoreV2Shape {
+  readonly botAuthority: BotRunAuthority.Authority;
   readonly searchThreadStream: (
     input: OrchestrationV2SearchThreadInput,
   ) => Stream.Stream<OrchestrationV2SearchThreadResult, ProjectionStoreV2Error>;
@@ -14118,6 +14120,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         method(...args).pipe(NodeSqliteClient.readOnly);
 
     return {
+      botAuthority: yield* BotRunAuthority.make(),
       apply: (event) => apply(event),
       prepareProgress: Effect.fnUntraced(function* (event, payloadJson, ordinal) {
         const writes: Array<Statement.Statement<unknown>> = [];

@@ -1,3 +1,4 @@
+import { ordinaryThreadAuthority } from "../../testkit/OrdinaryThreadAuthority.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
@@ -51,9 +52,11 @@ const base = Layer.mergeAll(
   ServerConfig.layerTest(process.cwd(), { prefix: "deva-away-" }),
   Settings.layerTest(),
   Layer.succeed(Threads.ThreadManagementService, {
+    botAuthority: ordinaryThreadAuthority,
     getThreadShell: () => Effect.succeed(shell),
   } as unknown as Threads.ThreadManagementService["Service"]),
   Layer.succeed(Projection.ProjectionStoreV2, {
+    botAuthority: ordinaryThreadAuthority,
     getThreadShell: (id: ThreadId) => Effect.succeed(id === threadId ? shell : liveThreadShell(id)),
     getShellSnapshot: () =>
       DateTime.now.pipe(
@@ -585,6 +588,7 @@ it.effect("discards corrupt pending digests on startup, read and acknowledgement
     }).pipe(
       Effect.provide(Digest.layer),
       Effect.provideService(Projection.ProjectionStoreV2, {
+        botAuthority: ordinaryThreadAuthority,
         getShellSnapshot: () => Effect.succeed({ threads: [shell] }),
       } as unknown as Projection.ProjectionStoreV2["Service"]),
     );
@@ -753,6 +757,7 @@ it.effect("omits empty windows and limits each section across all groups", () =>
     }).pipe(
       Effect.provide(Digest.layer),
       Effect.provideService(Projection.ProjectionStoreV2, {
+        botAuthority: ordinaryThreadAuthority,
         getShellSnapshot: () => Effect.succeed({ threads: [shell] }),
       } as unknown as Projection.ProjectionStoreV2["Service"]),
     );

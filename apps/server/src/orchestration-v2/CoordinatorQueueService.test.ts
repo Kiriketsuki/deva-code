@@ -32,6 +32,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
+import { ordinaryThreadAuthority } from "../../testkit/OrdinaryThreadAuthority.ts";
 import { resolveAttachmentRelativePath } from "../attachmentPaths.ts";
 import { createAttachmentId } from "../attachmentStore.ts";
 import * as ServerConfig from "../config.ts";
@@ -125,6 +126,7 @@ const makeHarnessLayer = (options?: {
       ]);
 
       const layerThreads = Layer.succeed(ThreadManagementService.ThreadManagementService, {
+        botAuthority: ordinaryThreadAuthority,
         getThreadShell: (threadId: ThreadId) => {
           const projectId = threadMap.get(threadId);
           if (projectId === undefined) return Effect.succeed(null);
@@ -694,9 +696,11 @@ const makeWaitReactor = (
   }).pipe(
     Effect.provide(PullRequestWatchStateStore.layer),
     Effect.provideService(Orchestrator.OrchestratorV2, {
+      botAuthority: ordinaryThreadAuthority,
       dispatch: () => Effect.void,
     } as unknown as Orchestrator.OrchestratorV2["Service"]),
     Effect.provideService(ProjectionStore.ProjectionStoreV2, {
+      botAuthority: ordinaryThreadAuthority,
       getThreadsWithPullRequests: () => Effect.succeed(threads),
     } as unknown as ProjectionStore.ProjectionStoreV2["Service"]),
   );

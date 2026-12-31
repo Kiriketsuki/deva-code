@@ -14,6 +14,8 @@ import {
   type BotDecisionPrincipal,
   type BotDecideInput,
   type BotError,
+  type BotExecutionContext,
+  type ThreadId,
   type BotRef,
   type BotRpcMethod,
 } from "@deva/contracts";
@@ -243,6 +245,17 @@ export const make = Effect.fn("BotPolicy.make")(function* (source: PolicySource)
 
   return { authorize, allowedActions, commit, decideFromDm };
 });
+
+/** Admission supplies a live check of the source, role, resources and exact Owner link. */
+export class BotExecutionPolicy extends Context.Service<
+  BotExecutionPolicy,
+  {
+    readonly permits: (
+      context: BotExecutionContext,
+      threadId: ThreadId,
+    ) => Effect.Effect<boolean, BotError>;
+  }
+>()("deva/bots/BotPolicy/BotExecutionPolicy") {}
 
 export class BotPolicy extends Context.Service<
   BotPolicy,

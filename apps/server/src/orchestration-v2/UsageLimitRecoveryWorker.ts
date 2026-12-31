@@ -152,6 +152,9 @@ const makeSweep = Effect.gen(function* () {
       const current = candidate.thread;
       if (
         !current ||
+        !(yield* Effect.isSuccess(
+          projections.botAuthority.ordinary(candidate.id, candidate.latestRunId),
+        )) ||
         (!candidate.appliedRerouteId && current.modelSelection.model !== candidate.latestRunModel)
       )
         continue;

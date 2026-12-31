@@ -34,6 +34,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as Tracer from "effect/Tracer";
 import * as TestClock from "effect/testing/TestClock";
 
+import { ordinaryThreadAuthority } from "../../testkit/OrdinaryThreadAuthority.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import {
   makeMessage,
@@ -68,6 +69,7 @@ const makeRecordingOrchestrator = (pendingContinuations: ReadonlySet<string> = n
     failDispatch: false,
   };
   const service = {
+    botAuthority: ordinaryThreadAuthority,
     restartContinuationPending: (run: { readonly id: string }) =>
       Effect.suspend(() => {
         const hook = hooks.onContinuationCheck;

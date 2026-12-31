@@ -10,6 +10,7 @@ import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
 
+import { ordinaryThreadAuthority } from "../../testkit/OrdinaryThreadAuthority.ts";
 import * as NodeSqliteClient from "@deva/shared/nodeSqliteClient";
 import * as SqlClient from "effect/sql/SqlClient";
 
@@ -435,6 +436,7 @@ describe("F3 thread directory SQL", () => {
           Layer.provideMerge(NodeSqliteClient.layer({ filename: ":memory:" })),
           Layer.provide(
             Layer.succeed(ProjectionStore.ProjectionStoreV2, {
+              botAuthority: ordinaryThreadAuthority,
               getThreadShell: () => Effect.succeed(null),
             } as unknown as ProjectionStore.ProjectionStoreV2["Service"]),
           ),

@@ -22,6 +22,7 @@ import * as References from "effect/References";
 // oxlint-disable-next-line deva/no-raw-mcp-registration -- the eval calls the tool McpHttpServer registered and registers none.
 import { McpSchema, McpServer } from "effect/ai";
 
+import * as BotRunAuthority from "../../apps/server/src/bots/BotRunAuthority.ts";
 import * as McpHttpServer from "../../apps/server/src/mcp/McpHttpServer.ts";
 import * as McpInvocationContext from "../../apps/server/src/mcp/McpInvocationContext.ts";
 import { liveThreadShell } from "../../apps/server/src/mcp/McpToolAccess.testkit.ts";
@@ -69,11 +70,16 @@ export const makeBackgroundWait = Effect.fn("evaluateMcpToolUse.makeBackgroundWa
     awaitBackgroundTasks: (input: { readonly taskIds: ReadonlyArray<string> }) =>
       Effect.succeed({ matched: [...new Set(input.taskIds)].filter((id) => running.includes(id)) }),
   } as unknown as ProviderAdapter.ProviderAdapterSessionRuntime;
+  const database = yield* Layer.build(SqlitePersistence.layerMemory).pipe(
+    Effect.provideService(References.MinimumLogLevel, "Error"),
+  );
+  const botAuthority = yield* BotRunAuthority.make().pipe(Effect.provide(database));
   const real = yield* Layer.build(
     ThreadManagementService.layer.pipe(
       Layer.provide(
         Layer.mergeAll(
           Layer.mock(Orchestrator.OrchestratorV2)({
+            botAuthority,
             getThreadRecords: () =>
               Effect.succeed({
                 thread: { id: threadId, deletedAt: null, activeProviderThreadId: providerThreadId },
@@ -84,12 +90,11 @@ export const makeBackgroundWait = Effect.fn("evaluateMcpToolUse.makeBackgroundWa
             get: () => Effect.succeedSome(runtime),
           }),
           ServerSettings.layerTest(),
-          CommandReceiptStore.layer.pipe(Layer.provide(SqlitePersistence.layerMemory)),
+          CommandReceiptStore.layer.pipe(Layer.provide(Layer.succeedContext(database))),
         ),
       ),
     ),
-    // The receipt store's in-memory migrations log every step.
-  ).pipe(Effect.provideService(References.MinimumLogLevel, "Error"));
+  );
   const service = Context.get(real, ThreadManagementService.ThreadManagementService);
   // The caller's thread is live on the Claude instance, mid-turn.
   const threads = Layer.mock(ThreadManagementService.ThreadManagementService)({

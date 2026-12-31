@@ -38,7 +38,7 @@ interface Head {
 
 type Command = BotReceiptInput & { readonly principalId: BotPrincipalId };
 
-const make = Effect.fn("BotStore.make")(function* (home: EnvironmentId) {
+export const make = Effect.fn("BotStore.make")(function* (home: EnvironmentId) {
   const sql = yield* SqlClient.SqlClient;
 
   const heads = Effect.fn("BotStore.heads")(

@@ -1,3 +1,4 @@
+import { ordinaryThreadAuthority } from "../../testkit/OrdinaryThreadAuthority.ts";
 import {
   EventId,
   TurnItemId,
@@ -66,6 +67,7 @@ const fixture = <E = never>(
 ) => {
   const sends: ThreadManagementSendInput[] = [];
   const management = Layer.succeed(ThreadManagementService, {
+    botAuthority: ordinaryThreadAuthority,
     sendToThread: (input: ThreadManagementSendInput) =>
       Effect.gen(function* () {
         sends.push(input);

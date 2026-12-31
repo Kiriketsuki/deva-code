@@ -179,6 +179,7 @@ const makeGate = (threadId: ThreadId, stopAt: StopAt) =>
       Layer.succeed(
         ThreadManagementService.ThreadManagementService,
         ThreadManagementService.ThreadManagementService.of({
+          botAuthority: orchestrator.botAuthority,
           sendToThread: (input: ThreadManagementService.ThreadManagementSendInput) =>
             Effect.gen(function* () {
               yield* stopHere("before send");

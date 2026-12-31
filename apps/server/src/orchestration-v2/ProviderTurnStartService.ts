@@ -982,6 +982,16 @@ export const layer: Layer.Layer<
         return;
       }
       captureStartingRun(run);
+      // No current driver can guarantee an isolated Bot session and attempt-bound tools.
+      if (
+        yield* projectionStore.botAuthority
+          .restore(threadId, run, projection.thread)
+          .pipe(Effect.mapError((cause) => new ProviderTurnStartError({ runId, cause })))
+      )
+        return yield* new ProviderTurnStartError({
+          runId,
+          cause: "Bot runs require an isolated provider session.",
+        });
       const rootNode = projection.nodes.find((candidate) => candidate.id === run.rootNodeId);
       const attempt = projection.attempts.find((candidate) => candidate.id === run.activeAttemptId);
       const providerThread = projection.providerThreads.find(

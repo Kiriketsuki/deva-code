@@ -23,6 +23,7 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 
+import { ordinaryThreadAuthority } from "../../testkit/OrdinaryThreadAuthority.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
 import * as Layer from "effect/Layer";
 
@@ -510,6 +511,7 @@ describe("BackgroundCompactionService", () => {
       let gets = 0;
       const service = yield* BackgroundCompactionService.make.pipe(
         Effect.provideService(ProjectionStoreV2, {
+          botAuthority: ordinaryThreadAuthority,
           getThreadRecords: (appThreadId: string) =>
             Effect.sync(() => {
               reads++;

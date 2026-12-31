@@ -18,6 +18,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
 
+import { ordinaryThreadAuthority } from "../../testkit/OrdinaryThreadAuthority.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as CoordinatorQueueService from "./CoordinatorQueueService.ts";
 import { NEEDS_YOU_GATE_TEXT, needsYouGateCommandId } from "./NeedsYouGate.ts";
@@ -130,6 +131,7 @@ const setup = (world: World) =>
       Layer.succeed(
         Orchestrator.OrchestratorV2,
         Orchestrator.OrchestratorV2.of({
+          botAuthority: ordinaryThreadAuthority,
           streamDomainEvents: Stream.fromIterable(world.events ?? []).pipe(
             Stream.onEnd(
               world.delivered === undefined
@@ -147,6 +149,7 @@ const setup = (world: World) =>
       Layer.succeed(
         ProjectionStore.ProjectionStoreV2,
         ProjectionStore.ProjectionStoreV2.of({
+          botAuthority: ordinaryThreadAuthority,
           getThreadShell: () =>
             (world.hold === undefined ? Effect.void : Deferred.await(world.hold)).pipe(
               Effect.as({ projectId, latestRunId: runId, activeRunId: null }),
@@ -205,6 +208,7 @@ const setup = (world: World) =>
       Layer.succeed(
         ThreadManagementService.ThreadManagementService,
         ThreadManagementService.ThreadManagementService.of({
+          botAuthority: ordinaryThreadAuthority,
           sendToThread: (input: ThreadManagementService.ThreadManagementSendInput) =>
             Effect.sync(() => {
               sends.push(input);

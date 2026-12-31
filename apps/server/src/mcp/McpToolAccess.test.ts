@@ -13,6 +13,7 @@ import {
   ProviderInteractionMode,
   ProviderThreadId,
   RunId,
+  RunAttemptId,
   RuntimeMode,
   ThreadId,
   TurnItemId,
@@ -721,6 +722,7 @@ const GovernedLinkedToolkit = Toolkit.make(
     parameters: Schema.Struct({ threadId: ThreadId, mode: Schema.optional(Schema.String) }),
   }),
   Tool.make("deva_thread_launch", linkedProbe),
+  Tool.make("t3_thread_launch", linkedProbe),
   Tool.make("deva_thread_constitution_update", linkedProbe),
   Tool.make("deva_project_delete", linkedProbe),
 );
@@ -783,6 +785,7 @@ const makeGovernedLinkedServer = (forwarded: Array<string>) => {
         Effect.succeed({ ran: mode ?? "missing" }),
       ),
       deva_thread_launch: McpToolAccess.writes(ranHere),
+      t3_thread_launch: McpToolAccess.writes(ranHere),
       deva_thread_constitution_update: McpToolAccess.writes(ranHere),
       deva_project_delete: McpToolAccess.writes(ranHere),
     }),
@@ -800,6 +803,23 @@ it.layer(makeGovernedLinkedServer(forwardedCalls))("H1 governed linked tool acce
   const owner = supervised;
   const worker = plan;
   const reviewer = fullAccess;
+
+  it.effect.each(["deva_thread_launch", "t3_thread_launch", "deva_thread_constitution_update"])(
+    "rejects an expired Bot attempt before Owner rights or forwarding for %s",
+    (tool) =>
+      Effect.gen(function* () {
+        forwardedCalls.length = 0;
+        const late = {
+          ...owner,
+          thread: {
+            ...owner.thread!,
+            botAttempt: { runId: RunId.make("old"), attemptId: RunAttemptId.make("old"), fence: 1 },
+          },
+        };
+        expect(yield* call(tool, late, { environmentId: box })).toBe("orchestration_error");
+        expect(forwardedCalls).toEqual([]);
+      }),
+  );
 
   it.effect.each([
     ["deva_thread_launch", "worker", worker],

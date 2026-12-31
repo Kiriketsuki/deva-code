@@ -48,6 +48,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
+import { ordinaryThreadAuthority } from "../../testkit/OrdinaryThreadAuthority.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
 import { liveThreadShell } from "../mcp/McpToolAccess.testkit.ts";
@@ -150,6 +151,7 @@ const makeStack = (forge: FakeForge, sentRef?: Ref.Ref<ReadonlyArray<SentMessage
       const sent = sentRef ?? (yield* Ref.make<ReadonlyArray<SentMessage>>([]));
       const governance = makeGovernanceLayer({ forge, reviewer: makeFakeReviewer() });
       const layerThreads = Layer.succeed(ThreadManagementService.ThreadManagementService, {
+        botAuthority: ordinaryThreadAuthority,
         getThreadShell: (threadId: ThreadId) =>
           Effect.succeed({ ...liveThreadShell(threadId), projectId: PROJECT_ID }),
         sendToThread: (input: ThreadManagementService.ThreadManagementSendInput) =>
@@ -1171,10 +1173,12 @@ describe("merge approval in Needs You", () => {
         const makeReactorLayer = Layer.mergeAll(
           PullRequestWatchStateStore.layer,
           Layer.succeed(Orchestrator.OrchestratorV2, {
+            botAuthority: ordinaryThreadAuthority,
             streamDomainEvents: Stream.empty,
             dispatch: () => Effect.void,
           } as unknown as Orchestrator.OrchestratorV2["Service"]),
           Layer.succeed(ProjectionStore.ProjectionStoreV2, {
+            botAuthority: ordinaryThreadAuthority,
             getThreadsWithPullRequests: () => Effect.succeed([]),
             getThreadShell: (threadId: ThreadId) =>
               Effect.succeed({ ...liveThreadShell(threadId), projectId: PROJECT_ID }),
@@ -1319,9 +1323,11 @@ describe("merge approval in Needs You", () => {
                 Layer.succeed(CoordinatorQueueService.CoordinatorQueueService, queues),
                 Layer.succeed(ThreadConstitutionService, constitutions),
                 Layer.succeed(Orchestrator.OrchestratorV2, {
+                  botAuthority: ordinaryThreadAuthority,
                   streamDomainEvents: Stream.empty,
                 } as unknown as Orchestrator.OrchestratorV2["Service"]),
                 Layer.succeed(ProjectionStore.ProjectionStoreV2, {
+                  botAuthority: ordinaryThreadAuthority,
                   getThreadShell: () =>
                     Effect.succeed({ ...liveThreadShell(OWNER), projectId: PROJECT_ID }),
                   getThreadRecords: () =>
@@ -1393,12 +1399,14 @@ describe("merge approval in Needs You", () => {
             stream: () => Stream.empty,
           } as unknown as EventSink.EventSinkV2["Service"]),
           Layer.succeed(ProjectionStore.ProjectionStoreV2, {
+            botAuthority: ordinaryThreadAuthority,
             getThreadShell: (threadId: ThreadId) =>
               Effect.succeed({ ...liveThreadShell(threadId), projectId: PROJECT_ID }),
             getThreadsWithPullRequests: () => Effect.succeed([]),
           } as unknown as ProjectionStore.ProjectionStoreV2["Service"]),
           PullRequestWatchStateStore.layer,
           Layer.succeed(Orchestrator.OrchestratorV2, {
+            botAuthority: ordinaryThreadAuthority,
             streamDomainEvents: Stream.empty,
             dispatch: () => Effect.void,
           } as unknown as Orchestrator.OrchestratorV2["Service"]),

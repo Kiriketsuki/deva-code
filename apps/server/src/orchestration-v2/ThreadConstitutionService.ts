@@ -1,3 +1,4 @@
+import * as BotRunAuthority from "../bots/BotRunAuthority.ts";
 import {
   type CommandId,
   computePromptSourceHash,
@@ -435,6 +436,8 @@ const make = Effect.gen(function* () {
     return yield* sql
       .withTransaction(
         Effect.gen(function* () {
+          if (yield* BotRunAuthority.restricted(sql, threadId))
+            return yield* Effect.fail("Bot authority forbids Constitution changes.");
           const current = (yield* readConstitution(threadId)) ?? defaultConstitution(threadId);
           if (expectedRevision !== undefined && expectedRevision !== current.revision) {
             return yield* new ThreadConstitutionRevisionConflictError({
@@ -590,6 +593,17 @@ const make = Effect.gen(function* () {
   const forProvider: ThreadConstitutionService["Service"]["forProvider"] = Effect.fn(
     "ThreadConstitutionService.forProvider",
   )(function* (threadId, cwd, publishRefresh) {
+    if (yield* BotRunAuthority.restricted(sql, threadId).pipe(Effect.orElseSucceed(() => true))) {
+      const header = "Bot authority. Ask first. Do not write, merge or spawn agents.";
+      return {
+        threadRole: "none" as const,
+        revision: 0,
+        renderedText: header,
+        authorityHeader: header,
+        sections: [],
+        truncated: false,
+      };
+    }
     const saved = yield* readForProvider(threadId).pipe(
       Effect.catch((cause) =>
         Effect.logWarning("Failed to read thread constitution for provider turn.", {
@@ -654,6 +668,11 @@ const make = Effect.gen(function* () {
   const authorityFor: ThreadConstitutionService["Service"]["authorityFor"] = Effect.fn(
     "ThreadConstitutionService.authorityFor",
   )(function* (threadId) {
+    if (
+      yield* BotRunAuthority.restricted(sql, threadId).pipe(Effect.mapError(fail(threadId, "get")))
+    ) {
+      return { threadRole: "none" as const, ...NO_GOVERNANCE_AUTHORITY };
+    }
     const constitution = yield* get(threadId);
     const sources = yield* promptSources;
     return {

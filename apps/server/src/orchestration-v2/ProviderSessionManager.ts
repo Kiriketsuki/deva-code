@@ -75,6 +75,7 @@ import {
 } from "../mcp/mcpEnvironmentReferences.ts";
 import { readLoginShellVariables } from "../os-jank.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { sessionAttempt } from "../bots/BotRunAuthority.ts";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
@@ -895,7 +896,8 @@ export const layerWithOptions = (
               Effect.map((thread) => thread.lineage.relationshipToParent === "subagent"),
               Effect.orElseSucceed(() => false),
             );
-            const existing = yield* mcpSessions.read(threadId);
+            const botAttempt = yield* sessionAttempt;
+            const existing = botAttempt ? undefined : yield* mcpSessions.read(threadId);
             if (existing !== undefined) {
               // Reserve before async validation so release cannot revoke between validation and reservation.
               reserveMcpCredential(threadId, existing.providerSessionId);
@@ -912,6 +914,7 @@ export const layerWithOptions = (
                 );
               if (
                 resolved !== undefined &&
+                resolved.thread.botAttempt === undefined &&
                 resolved.thread.threadId === threadId &&
                 resolved.thread.providerInstanceId === providerInstanceId &&
                 // A failed capability read cannot tell that the live credential is wrong.
@@ -962,6 +965,7 @@ export const layerWithOptions = (
                 Effect.uninterruptible,
               );
             const credential = yield* mcpSessionRegistry.issue({
+              ...(botAttempt ? { botAttempt } : {}),
               threadId,
               providerInstanceId,
               browserToolsAvailable: false,
