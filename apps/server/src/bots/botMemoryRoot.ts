@@ -97,7 +97,11 @@ export function botMemoryRoot(
     const parent = identity(base, true);
     const expected = markerText();
     const entries = NodeFS.readdirSync(root);
-    requireValid(entries.every((name) => files.includes(name)));
+    for (const name of entries) {
+      if (files.includes(name)) continue;
+      requireValid(!pending && /^(?:events(?:-\d{4})?\.jsonl|kioku\.db-journal)$/.test(name));
+      identity(NodePath.join(root, name), false);
+    }
     const ids = files.map((name) => {
       if (pending && name !== markerName && !entries.includes(name)) return null;
       requireValid(entries.includes(name));

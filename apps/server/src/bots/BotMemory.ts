@@ -11,7 +11,11 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import { newKiokuId } from "../memory/kiokuIds.ts";
 import { KIOKU_DB_LOCK_NAME, withKiokuLock } from "../memory/kiokuLock.ts";
-import { bindKiokuStorage, initializeEmptyKiokuIndex } from "../memory/kiokuStorage.ts";
+import {
+  bindKiokuStorage,
+  initializeEmptyKiokuIndex,
+  reconcilePrivateEvent,
+} from "../memory/kiokuStorage.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as BotStore from "./BotStore.ts";
 import { botMemoryRoot } from "./botMemoryRoot.ts";
@@ -167,7 +171,45 @@ const make = Effect.fn("BotMemory.make")(function* (locations: Effect.Effect<Loc
   const openExisting = Effect.fn("BotMemory.openExisting")(function* (botId: BotId) {
     return yield* open(botId, false);
   });
-  return { reserve, assigned, provisionEmpty, openExisting };
+  const withWriter = Effect.fn("BotMemory.withWriter")(function* <A, E>(
+    botId: BotId,
+    storeId: BotStoreId,
+    generation: number,
+    run: (writer: {
+      verify: Effect.Effect<void, BotError>;
+      reconcile: (
+        line: string,
+        expected: ReadonlyMap<string, { digest: string; required: boolean }>,
+        append: boolean,
+      ) => Effect.Effect<boolean, BotError>;
+      rebuild: Effect.Effect<import("../memory/kiokuState.ts").FoldedKiokuState, BotError>;
+    }) => Effect.Effect<A, E>,
+  ) {
+    const row = yield* lookup((yield* store.get(botId)).definition);
+    if (!row.identity || row.storeId !== storeId || row.generation !== generation)
+      return yield* Effect.fail(unavailable);
+    const { root } = yield* resolve(botId, row);
+    const verify = Effect.gen(function* () {
+      const directory = yield* resolve(botId, row);
+      if (directory.root !== root || (yield* disk(directory.verify)) !== row.identity)
+        return yield* Effect.fail(unavailable);
+    }).pipe(Effect.mapError(() => unavailable));
+    yield* verify;
+    const native = bindKiokuStorage(root, true);
+    return yield* native.withLogLock(
+      "botFact",
+      Effect.gen(function* () {
+        yield* verify;
+        return yield* run({
+          verify,
+          reconcile: (line, expected, append) =>
+            disk(() => reconcilePrivateEvent(root, line, expected, append, platform)),
+          rebuild: native.load(true).pipe(Effect.mapError(() => unavailable)),
+        });
+      }),
+    );
+  });
+  return { reserve, assigned, provisionEmpty, openExisting, withWriter };
 });
 
 export class BotMemory extends Context.Service<
