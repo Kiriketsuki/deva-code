@@ -11,6 +11,7 @@ import {
   timelineHasEphemeralPreviewUrls,
 } from "../ChatView.logic";
 import { MessagesTimeline } from "./MessagesTimeline";
+import { ThreadCommsActivityLine } from "./ThreadCommsPopover";
 
 /**
  * The timeline with the streamed text. ChatView reads the thread through its quiet
@@ -25,6 +26,8 @@ export function ThreadTimeline({
   activeThreadKey,
   syncing,
   detailLoading,
+  onOpenComms,
+  footer,
   ...timelineProps
 }: Omit<ComponentProps<typeof MessagesTimeline>, "timelineEntries"> & {
   /** Null until the thread's detail may load; see resolveThreadDetailRef. */
@@ -35,10 +38,11 @@ export function ThreadTimeline({
   activeThreadKey: string | null;
   syncing: boolean;
   detailLoading: boolean;
+  onOpenComms?: (() => void) | undefined;
 }) {
   const visibleTurnItems = useTimelineVisibleTurnItems(threadDetailRef);
   const { hasMoreHistory } = useThreadHistory(threadDetailRef);
-  const { conversationItems } = partitionThreadCommsTurnItems(visibleTurnItems, {
+  const { conversationItems, afterConversation } = partitionThreadCommsTurnItems(visibleTurnItems, {
     hasMoreHistory,
     workflowOpeningMessageId: timelineProps.workflowOpening
       ? MessageId.make(timelineProps.workflowOpening.messageId)
@@ -68,7 +72,29 @@ export function ThreadTimeline({
     }
     rememberReadyThreadTimeline({ threadKey: activeThreadKey, entries });
   }, [activeThreadKey, detailLoading, entries]);
+  const commsActivityLine =
+    threadDetailRef !== null && afterConversation !== null && onOpenComms !== undefined ? (
+      <ThreadCommsActivityLine
+        threadDetailRef={threadDetailRef}
+        afterConversation={afterConversation}
+        onOpenComms={onOpenComms}
+      />
+    ) : null;
+  const combinedFooter =
+    commsActivityLine === null ? (
+      footer
+    ) : (
+      <>
+        {commsActivityLine}
+        {footer}
+      </>
+    );
   return (
-    <MessagesTimeline {...timelineProps} syncing={syncing} timelineEntries={displayedEntries} />
+    <MessagesTimeline
+      {...timelineProps}
+      footer={combinedFooter}
+      syncing={syncing}
+      timelineEntries={displayedEntries}
+    />
   );
 }

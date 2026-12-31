@@ -8906,6 +8906,59 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
       }).pipe(Effect.provide(layerAdapterTest)),
   );
 
+  it.effect(
+    "cancels the active turn and open subagents with shutdownInterrupted on Windows shutdown exit 1073807364",
+    () =>
+      Effect.gen(function* () {
+        const h = yield* makeClaudeHarness();
+        yield* h.startTurn("Run nightly diagnostics.");
+        yield* h.claude.emitAndWait(F.init({ session_id: "claude-win-shutdown-session" }));
+        yield* h.claude.emitAndWait(
+          F.taskStarted({
+            taskId: "shutdown-subagent",
+            toolUseId: "toolu-shutdown-subagent",
+            description: "Inspect logs",
+            taskType: "local_agent",
+            sessionId: "claude-win-shutdown-session",
+          }),
+        );
+
+        const sdkExitError = Object.assign(
+          new Error("Claude Code process exited with code 1073807364"),
+          {
+            errorClass: "process_exited_nonzero",
+            telemetryMessage: "Claude Code process exited with code 1073807364",
+          },
+        );
+        yield* h.claude.failProcess(
+          0,
+          new ClaudeAdapter.ClaudeAgentSdkQueryRunnerError({
+            method: "fromAsyncIterable",
+            cause: sdkExitError,
+          }),
+        );
+
+        const terminal = yield* h.awaitTerminal(1);
+        assert.equal(terminal.status, "cancelled");
+        assert.isNull(terminal.failure);
+        assert.equal(terminal.shutdownInterrupted, true);
+
+        yield* h.harness.awaitMatchingEvent(() =>
+          h.harness
+            .eventsOf("subagent.updated")
+            .some(
+              (e) =>
+                e.subagent.nativeTaskRef?.nativeId === "shutdown-subagent" &&
+                e.subagent.status !== "running",
+            ),
+        );
+        const settledSubagent = h.harness
+          .eventsOf("subagent.updated")
+          .findLast((e) => e.subagent.nativeTaskRef?.nativeId === "shutdown-subagent");
+        assert.equal(settledSubagent?.subagent.status, "cancelled");
+      }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
   // regression: #16897 completed-without-started fails; started-then-completed waits for result
   it.effect(
     "fails a prompt completed without starting, and keeps a started prompt running until result",

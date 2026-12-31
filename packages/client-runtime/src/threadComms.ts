@@ -50,6 +50,7 @@ interface Entry {
   messageId: MessageId;
   runId: RunId | null;
   createdAt: string;
+  latestAt: string;
   text: string;
   summary: string;
   summaryNeedsTitle: boolean;
@@ -75,6 +76,24 @@ interface Entry {
 export type ThreadCommsEntry = Readonly<Omit<Entry, "workSteps">> & {
   readonly workSteps: readonly ThreadCommsWorkStep[];
 };
+export interface ThreadCommsTrailingSummary {
+  /** Comms turns that ran after the last main-chat item (or all loaded Comms if main chat is empty). */
+  readonly count: number;
+  /** Non-running, non-errored Comms turns after the last main-chat item. */
+  readonly succeededCount: number;
+  /** Currently running Comms turns after the last main-chat item. */
+  readonly runningCount: number;
+  /** Latest ISO timestamp among Comms activity after the last main-chat item. */
+  readonly latestAt: string;
+  /** Current status of the latest Comms entry after the last main-chat item. */
+  readonly latestStatus: "running" | "failed" | "completed";
+  /** Latest Comms message id in the trailing window. */
+  readonly latestMessageId: MessageId;
+  /** Summary text of the latest Comms entry after the last main-chat item. */
+  readonly latestSummary: string;
+  /** True when the last main-chat turn ended in a failed error item and later Comms turns ran after it. */
+  readonly supersedesConversationError: boolean;
+}
 export interface ThreadCommsPartitionResult {
   readonly conversationItems: readonly ProjectedItem[];
   readonly commsEntries: readonly ThreadCommsEntry[];
@@ -84,6 +103,10 @@ export interface ThreadCommsPartitionResult {
       number
     >
   >;
+  /** True only when the latest Comms entry itself ended in an error. */
+  readonly hasLatestError: boolean;
+  /** Summary of Comms activity that occurred after the last visible main-chat item, if any. */
+  readonly afterConversation: ThreadCommsTrailingSummary | null;
 }
 
 export function formatCommsBadgeCount(count: number): string {
@@ -448,11 +471,13 @@ function makeEntry(
             readableCommsTitle(envelope.senderTitle) ?? readableCommsTitle(linkedSender?.title),
           batchSummary: null,
         };
+  const createdAt = DateTime.formatIso(item.startedAt ?? item.updatedAt);
   return {
     kind: envelope.origin === "inter_thread" ? "peer" : "system",
     messageId: item.messageId,
     runId: item.runId,
-    createdAt: DateTime.formatIso(item.startedAt ?? item.updatedAt),
+    createdAt,
+    latestAt: DateTime.formatIso(item.completedAt ?? item.updatedAt),
     text,
     summary:
       source.batchSummary ??
@@ -628,12 +653,13 @@ function absorb(entry: Entry, item: Item) {
     entry.workCount = entry.workSteps.push(workStep(item));
     if (item.type === "error") entry.errorText = item.failure.message;
   }
+  const itemAtMs = DateTime.toEpochMillis(item.completedAt ?? item.updatedAt);
+  if (itemAtMs > Date.parse(entry.latestAt)) {
+    entry.latestAt = DateTime.formatIso(item.completedAt ?? item.updatedAt);
+  }
   entry.isRunning ||= activeStatus(item.status) || entry.internalReplyStreaming;
   if (!entry.isRunning) {
-    entry.durationMs = Math.max(
-      entry.durationMs ?? 0,
-      DateTime.toEpochMillis(item.completedAt ?? item.updatedAt) - Date.parse(entry.createdAt),
-    );
+    entry.durationMs = Math.max(entry.durationMs ?? 0, itemAtMs - Date.parse(entry.createdAt));
   } else entry.durationMs = null;
 }
 
@@ -648,11 +674,15 @@ export function commsReplyText(entry: ThreadCommsEntry, live: string | null | un
 const seenCommsByThreadKey = new Map<string, MessageId | null>();
 const listeners = new Set<() => void>();
 
+export function markThreadCommsSeen(key: string, latest: MessageId | null) {
+  if (seenCommsByThreadKey.get(key) === latest) return;
+  seenCommsByThreadKey.set(key, latest);
+  for (const notify of listeners) notify();
+}
+
 export function threadCommsReadState(key: string, hydrated: boolean, latest: MessageId | null) {
   function markSeen() {
-    if (seenCommsByThreadKey.get(key) === latest) return;
-    seenCommsByThreadKey.set(key, latest);
-    for (const notify of listeners) notify();
+    markThreadCommsSeen(key, latest);
   }
   return {
     getSnapshot: () => seenCommsByThreadKey.get(key),
@@ -683,10 +713,27 @@ export function partitionThreadCommsTurnItems(
   const conversationItems: ProjectedItem[] = [];
   const commsEntries: Entry[] = [];
   const runLane = new Map<RunId, Entry | "conversation">();
+  const entryLastIndex = new Map<Entry, number>();
+  const conversationErrorRunIds = new Set<RunId>();
+  let lastConversationIndex = -1;
+  let lastConversationRunId: RunId | null = null;
+  let lastConversationItemIsFailedError = false;
   let first = options?.hasMoreHistory !== true;
-  for (const projected of visibleTurnItems) {
+  for (let index = 0; index < visibleTurnItems.length; index++) {
+    const projected = visibleTurnItems[index]!;
     const { item } = projected;
     const lane = item.runId === null ? undefined : runLane.get(item.runId);
+    const pushConversationItem = () => {
+      conversationItems.push(projected);
+      lastConversationIndex = index;
+      if (item.runId !== null) lastConversationRunId = item.runId;
+      if (item.type === "error" && item.status === "failed") {
+        if (item.runId !== null) conversationErrorRunIds.add(item.runId);
+        lastConversationItemIsFailedError = true;
+      } else if (item.type === "user_message" || item.type === "assistant_message") {
+        lastConversationItemIsFailedError = false;
+      }
+    };
     if (item.type === "user_message") {
       const envelope = resolveMessageEnvelope(item);
       const message = { ...item, role: "user", id: item.messageId };
@@ -703,18 +750,22 @@ export function partitionThreadCommsTurnItems(
       if (!lifecycleMarker) first = false;
       if (lifecycleMarker || automation || brief || envelope.origin === "human") {
         if (item.runId !== null) runLane.set(item.runId, "conversation");
-        conversationItems.push(projected);
+        pushConversationItem();
       } else {
         const steer =
           lane === "conversation" &&
           (item.inputIntent === "steer" || item.inputIntent === "promoted_queued_to_steer");
         const entry = makeEntry(item, envelope, steer, options?.currentThreadId);
         commsEntries.push(entry);
+        entryLastIndex.set(entry, index);
         if (!steer && item.runId !== null) runLane.set(item.runId, entry);
       }
     } else if (lane === undefined || lane === "conversation" || staysVisible(item)) {
-      conversationItems.push(projected);
-    } else absorb(lane, item);
+      pushConversationItem();
+    } else {
+      absorb(lane, item);
+      entryLastIndex.set(lane, index);
+    }
   }
   const counts = {
     total: commsEntries.length,
@@ -732,10 +783,53 @@ export function partitionThreadCommsTurnItems(
     if (entry.internalReplyText || entry.internalReplyStreaming) counts.internalReplies++;
     else if (!entry.isRunning && !entry.isSteer && !entry.errorText) counts.silent++;
   }
+  const latestEntry = commsEntries.at(-1);
+  const hasLatestError = latestEntry !== undefined && latestEntry.errorText !== null;
+  let afterConversation: ThreadCommsTrailingSummary | null = null;
+  const trailing = commsEntries.filter(
+    (entry) => (entryLastIndex.get(entry) ?? -1) > lastConversationIndex,
+  );
+  if (trailing.length > 0) {
+    const latestTrailing = trailing.at(-1)!;
+    let succeededCount = 0;
+    let runningCount = 0;
+    let latestAt = latestTrailing.latestAt;
+    let latestAtMs = Date.parse(latestAt);
+    for (const entry of trailing) {
+      if (entry.isRunning) runningCount++;
+      else if (entry.errorText === null) succeededCount++;
+      const entryMs = Date.parse(entry.latestAt);
+      if (entryMs > latestAtMs) {
+        latestAt = entry.latestAt;
+        latestAtMs = entryMs;
+      }
+    }
+    const latestStatus = latestTrailing.isRunning
+      ? "running"
+      : latestTrailing.errorText !== null
+        ? "failed"
+        : "completed";
+    const supersedesConversationError =
+      lastConversationIndex >= 0 &&
+      (lastConversationItemIsFailedError ||
+        (lastConversationRunId !== null && conversationErrorRunIds.has(lastConversationRunId)));
+    afterConversation = {
+      count: trailing.length,
+      succeededCount,
+      runningCount,
+      latestAt,
+      latestStatus,
+      latestMessageId: latestTrailing.messageId,
+      latestSummary: latestTrailing.summary,
+      supersedesConversationError,
+    };
+  }
   const result = {
     conversationItems: commsEntries.length ? conversationItems : visibleTurnItems,
     commsEntries,
     counts,
+    hasLatestError,
+    afterConversation,
   };
   cache.set(key, result);
   partitions.set(visibleTurnItems, cache);

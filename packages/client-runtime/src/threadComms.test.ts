@@ -774,3 +774,124 @@ it("keeps human titles starting with Run:, Thread:, or MCP: while filtering opaq
     titles.map((title) => `${title} completed.`),
   );
 });
+
+it("tracks trailing Comms activity that supersedes an older main-chat error and clears stale Comms error dots", () => {
+  const scheduledRun = RunId.make("run-scheduled-failed");
+  const commsFailedRun = RunId.make("run-comms-failed");
+  const commsOkRun = RunId.make("run-comms-ok");
+  const t1 = DateTime.makeUnsafe("2026-12-28T19:45:00Z");
+  const t2 = DateTime.makeUnsafe("2026-12-29T10:00:00Z");
+  const t3 = DateTime.makeUnsafe("2026-12-30T16:15:00Z");
+  const scheduledPrompt = {
+    ...message("Nightly status check", scheduledRun),
+    id: TurnItemId.make("ti-sched"),
+    messageId: MessageId.make("msg-sched"),
+    scheduledTaskId: "task-nightly" as never,
+    startedAt: t1,
+    completedAt: t1,
+    updatedAt: t1,
+  };
+  const scheduledError = {
+    ...base("ti-sched-err", scheduledRun),
+    type: "error" as const,
+    status: "failed" as const,
+    title: "Provider error",
+    startedAt: t1,
+    completedAt: t1,
+    updatedAt: t1,
+    failure: {
+      class: "provider_error" as const,
+      message: "The provider process exited with code 1073807364.",
+      code: null,
+      retryable: null,
+    },
+  };
+  const failedCommsPrompt = {
+    ...wake,
+    id: TurnItemId.make("ti-comms-fail"),
+    messageId: MessageId.make("msg-comms-fail"),
+    runId: commsFailedRun,
+    startedAt: t2,
+    completedAt: t2,
+    updatedAt: t2,
+  };
+  const failedCommsError = {
+    ...base("ti-comms-fail-err", commsFailedRun),
+    type: "error" as const,
+    status: "failed" as const,
+    title: "Provider error",
+    startedAt: t2,
+    completedAt: t2,
+    updatedAt: t2,
+    failure: {
+      class: "provider_error" as const,
+      message: "Transient failure",
+      code: null,
+      retryable: null,
+    },
+  };
+  const okCommsPrompt = {
+    ...wake,
+    id: TurnItemId.make("ti-comms-ok"),
+    messageId: MessageId.make("msg-comms-ok"),
+    runId: commsOkRun,
+    startedAt: t3,
+    completedAt: t3,
+    updatedAt: t3,
+  };
+  const okCommsReply = {
+    ...reply,
+    id: TurnItemId.make("ti-comms-ok-reply"),
+    runId: commsOkRun,
+    startedAt: t3,
+    completedAt: t3,
+    updatedAt: t3,
+    text: "Handled update.",
+  };
+
+  // While the failed Comms turn is latest, hasLatestError is true.
+  const whileLatestFailed = partition(
+    rows(scheduledPrompt, scheduledError, failedCommsPrompt, failedCommsError),
+  );
+  expect(whileLatestFailed.hasLatestError).toBe(true);
+  expect(whileLatestFailed.afterConversation).toMatchObject({
+    count: 1,
+    succeededCount: 0,
+    latestStatus: "failed",
+    supersedesConversationError: true,
+  });
+
+  // Once a newer Comms turn succeeds, the older error stays in history while current status is active.
+  const afterRecovery = partition(
+    rows(
+      scheduledPrompt,
+      scheduledError,
+      failedCommsPrompt,
+      failedCommsError,
+      okCommsPrompt,
+      okCommsReply,
+    ),
+  );
+  expect(afterRecovery.conversationItems).toHaveLength(2);
+  expect(afterRecovery.counts.errors).toBe(1);
+  expect(afterRecovery.hasLatestError).toBe(false);
+  expect(afterRecovery.afterConversation).toMatchObject({
+    count: 2,
+    succeededCount: 1,
+    runningCount: 0,
+    latestStatus: "completed",
+    latestAt: "2026-12-30T16:15:00.000Z",
+    supersedesConversationError: true,
+  });
+
+  // A subsequent human turn clears afterConversation.
+  const humanReply = {
+    ...message("Thanks", "run-human"),
+    createdBy: "user" as const,
+    envelope: { origin: "human" as const, channel: "mobile" as const },
+  };
+  const afterHuman = partition(
+    rows(scheduledPrompt, scheduledError, okCommsPrompt, okCommsReply, humanReply),
+  );
+  expect(afterHuman.afterConversation).toBeNull();
+});

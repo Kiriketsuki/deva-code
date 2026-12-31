@@ -484,6 +484,8 @@ export interface ThreadFeedProps {
   readonly pendingHandoff?: HandoffEndpoints | null;
   /** Thread states that close the feed: background work, then snooze or settle. */
   readonly statusLines?: ReadonlyArray<ThreadStatusLineModel>;
+  /** All loaded items are automated Comms turns, so the main feed is not empty of activity. */
+  readonly hasCommsOnlyActivity?: boolean;
   readonly footer?: ReactNode;
   readonly contentPresentation: ThreadContentPresentation;
   /** The rows are the server's, not only this device's copy of them. */
@@ -5486,8 +5488,16 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
             style={[StyleSheet.absoluteFill, { left: contentLeftInset, right: contentRightInset }]}
           >
             <ThreadFeedPlaceholder
-              title={gt`No conversation yet`}
-              detail={gt`Ask the agent to inspect the repo, run a command, or continue the active thread.`}
+              title={
+                props.hasCommsOnlyActivity
+                  ? gt`Recent activity is in Comms`
+                  : gt`No conversation yet`
+              }
+              detail={
+                props.hasCommsOnlyActivity
+                  ? gt`Open Comms to inspect automated updates, or load earlier history for main chat.`
+                  : gt`Ask the agent to inspect the repo, run a command, or continue the active thread.`
+              }
               topInset={topContentInset}
               bottomInset={bottomContentInset}
               horizontalPadding={horizontalPadding}

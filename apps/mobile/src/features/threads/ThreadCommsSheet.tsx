@@ -1,6 +1,7 @@
 import { scopeThreadRef, scopedThreadKey } from "@deva/client-runtime/environment";
 import {
   commsReplyText,
+  markThreadCommsSeen,
   threadCommsReadState,
   formatCommsBadgeCount,
   partitionThreadCommsTurnItems,
@@ -8,6 +9,7 @@ import {
   readableCommsTitle,
   type ThreadCommsChildResultSection,
   type ThreadCommsEntry,
+  type ThreadCommsTrailingSummary,
   type ThreadCommsWorkStep,
   type ThreadCommsPartitionResult,
 } from "@deva/client-runtime/thread-comms";
@@ -16,9 +18,9 @@ import { formatDuration } from "@deva/shared/orchestrationTimingCopy";
 import { parseThreadLinkHref, type ThreadLink } from "@deva/shared/threadLinks";
 import { useAtomValue } from "@effect/atom-react";
 import * as Option from "effect/Option";
-import { Plural, T, useGT, useMessages, Var } from "gt-react-native";
-import { useState, useSyncExternalStore } from "react";
-import { Pressable, View } from "react-native";
+import { part, plural, Plural, T, useGT, useMessages, Var } from "gt-react-native";
+import { type ComponentRef, useRef, useState, useSyncExternalStore } from "react";
+import { Pressable, View, type ColorValue } from "react-native";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Sheet } from "../../components/ui/Sheet";
@@ -40,6 +42,7 @@ import { useMessageTimeFormatter } from "./useMessageTimeFormatter";
 import { useWorkflowOpening } from "./thread-workflow-opening";
 import { useOpenLinkedThread, useOpenLinkedThreadRead } from "./useOpenLinkedThread";
 import { useOpenThreadLink } from "./useOpenThreadLink";
+import { ThreadStatusLine, type ThreadStatusLineModel } from "./thread-context-divider";
 
 type Filter = "all" | ThreadCommsEntry["kind"];
 const selectTitle = (shell: { title: string } | null) => readableCommsTitle(shell?.title);
@@ -49,37 +52,154 @@ export function useWorkflowOpeningMessageId(detailRef: ScopedThreadRef | null) {
   return opening ? MessageId.make(opening.messageId) : null;
 }
 
-export function ThreadCommsPill({ detailRef }: { detailRef: ScopedThreadRef }) {
+export function buildCommsActivityStatusLine(
+  detailRef: ScopedThreadRef,
+  afterConversation: ThreadCommsTrailingSummary | null,
+  formatTime: (iso: string) => string,
+  gt: ReturnType<typeof useGT>,
+  onOpenComms: () => void,
+): ThreadStatusLineModel | null {
+  if (afterConversation === null) return null;
+  const handleOpenComms = () => {
+    markThreadCommsSeen(scopedThreadKey(detailRef), afterConversation.latestMessageId);
+    onOpenComms();
+  };
+  const time = formatTime(afterConversation.latestAt);
+  const succeededCount = afterConversation.succeededCount || afterConversation.count;
+  const label =
+    afterConversation.latestStatus === "running"
+      ? gt`${plural(
+          { count: afterConversation.count },
+          {
+            one: part`Working in Comms · ${{ count: afterConversation.count }} newer update`,
+            other: part`Working in Comms · ${{ count: afterConversation.count }} newer updates`,
+          },
+        )}`
+      : afterConversation.latestStatus === "failed"
+        ? gt`Latest Comms turn failed · ${{ time }}`
+        : afterConversation.supersedesConversationError
+          ? gt`${plural(
+              { count: succeededCount },
+              {
+                one: part`Active since then · ${{ count: succeededCount }} Comms turn succeeded · ${{ time }}`,
+                other: part`Active since then · ${{ count: succeededCount }} Comms turns succeeded · ${{ time }}`,
+              },
+            )}`
+          : gt`${plural(
+              { count: afterConversation.count },
+              {
+                one: part`${{ count: afterConversation.count }} newer Comms turn · ${{ time }}`,
+                other: part`${{ count: afterConversation.count }} newer Comms turns · ${{ time }}`,
+              },
+            )}`;
+  const icon =
+    afterConversation.latestStatus === "failed"
+      ? "exclamationmark.circle"
+      : afterConversation.supersedesConversationError &&
+          afterConversation.latestStatus === "completed"
+        ? "checkmark.circle"
+        : "bubble.left.and.bubble.right";
+  const openLabel = gt`Open Comms`;
+  return {
+    key: "comms-activity",
+    icon,
+    label,
+    onOpen: handleOpenComms,
+    action: {
+      label: openLabel,
+      accessibilityLabel: openLabel,
+      disabled: false,
+      onPress: handleOpenComms,
+    },
+  };
+}
+
+export function ThreadCommsActivityStatusLine({
+  detailRef,
+  iconColor,
+  onOpenComms,
+}: {
+  readonly detailRef: ScopedThreadRef;
+  readonly iconColor: ColorValue;
+  readonly onOpenComms: () => void;
+}) {
   const gt = useGT();
+  const formatTime = useMessageTimeFormatter();
   const items = useTimelineVisibleTurnItems(detailRef);
   const { hasMoreHistory } = useThreadHistory(detailRef);
   const workflowOpeningMessageId = useWorkflowOpeningMessageId(detailRef);
-  const { counts, commsEntries } = partitionThreadCommsTurnItems(items, {
+  const { afterConversation } = partitionThreadCommsTurnItems(items, {
     hasMoreHistory,
     currentThreadId: detailRef.threadId,
     workflowOpeningMessageId,
   });
-  const [open, setOpen] = useState(false);
+  const line = buildCommsActivityStatusLine(
+    detailRef,
+    afterConversation,
+    formatTime,
+    gt,
+    onOpenComms,
+  );
+  if (line === null) return null;
+  return (
+    <View className="px-4">
+      <ThreadStatusLine line={line} iconColor={iconColor} />
+    </View>
+  );
+}
+
+export function ThreadCommsPill({
+  detailRef,
+  open: controlledOpen,
+  onOpenChange,
+}: {
+  readonly detailRef: ScopedThreadRef;
+  readonly open?: boolean;
+  readonly onOpenChange?: (open: boolean) => void;
+}) {
+  const gt = useGT();
+  const formatTime = useMessageTimeFormatter();
+  const items = useTimelineVisibleTurnItems(detailRef);
+  const { hasMoreHistory } = useThreadHistory(detailRef);
+  const workflowOpeningMessageId = useWorkflowOpeningMessageId(detailRef);
+  const { counts, commsEntries, hasLatestError, afterConversation } = partitionThreadCommsTurnItems(
+    items,
+    {
+      hasMoreHistory,
+      currentThreadId: detailRef.threadId,
+      workflowOpeningMessageId,
+    },
+  );
+  const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
+  const open = controlledOpen ?? uncontrolledOpen;
+  const setOpen = (next: boolean) => {
+    if (next) readState.markSeen();
+    if (onOpenChange) onOpenChange(next);
+    else setUncontrolledOpen(next);
+  };
   const latest = commsEntries.at(-1)?.messageId ?? null;
   const readState = threadCommsReadState(scopedThreadKey(detailRef), items.length > 0, latest);
   const seen = useSyncExternalStore(readState.subscribe, readState.getSnapshot);
   if (!counts.total) return null;
+  const recencyText =
+    afterConversation !== null && !hasLatestError
+      ? afterConversation.latestStatus === "running"
+        ? gt`Active`
+        : formatTime(afterConversation.latestAt)
+      : null;
   return (
     <>
       <Pressable
         accessibilityRole="button"
         accessibilityState={{ expanded: open }}
         accessibilityLabel={
-          counts.errors > 0
+          hasLatestError
             ? gt`Comms, total ${{ total: counts.total }}, errors ${{ errors: counts.errors }}`
             : undefined
         }
         hitSlop={6}
         className="mx-4 my-1 flex-row items-center gap-1.5 self-start rounded-full bg-subtle px-3 py-2 active:opacity-70"
-        onPress={() => {
-          readState.markSeen();
-          setOpen(true);
-        }}
+        onPress={() => setOpen(true)}
       >
         <SymbolView
           name="bubble.left.and.bubble.right"
@@ -92,7 +212,10 @@ export function ThreadCommsPill({ detailRef }: { detailRef: ScopedThreadRef }) {
         <Text className="text-xs tabular-nums text-foreground-muted">
           {formatCommsBadgeCount(counts.total)}
         </Text>
-        {counts.errors > 0 ? (
+        {recencyText ? (
+          <Text className="text-xs text-foreground-muted">· {recencyText}</Text>
+        ) : null}
+        {hasLatestError ? (
           <View className="size-1.5 rounded-full bg-danger" />
         ) : (seen !== undefined && latest !== seen) || counts.running > 0 ? (
           <View className="size-1.5 rounded-full bg-primary" />
@@ -123,6 +246,8 @@ function ThreadCommsSheet({
 }) {
   const gt = useGT();
   const [filter, setFilter] = useState<Filter>("all");
+  const scrollRef = useRef<ComponentRef<typeof SheetScrollView> | null>(null);
+  const scrolledToLatestRef = useRef(false);
   const formatTime = useMessageTimeFormatter();
   const openThread = useOpenLinkedThread();
   const openLinked = useOpenLinkedThreadRead();
@@ -156,7 +281,18 @@ function ThreadCommsSheet({
   return (
     <Sheet title={gt`Comms`} onClose={close}>
       <AgentLinkContext value={openAgentLink}>
-        <SheetScrollView className="flex-1" contentContainerClassName="px-4 pt-3">
+        <SheetScrollView
+          ref={scrollRef}
+          className="flex-1"
+          contentContainerClassName="px-4 pt-3"
+          onContentSizeChange={() => {
+            if (scrolledToLatestRef.current) return;
+            scrolledToLatestRef.current = true;
+            if (typeof scrollRef.current?.scrollToEnd === "function") {
+              scrollRef.current.scrollToEnd({ animated: false });
+            }
+          }}
+        >
           <View className="flex-row rounded-xl bg-subtle p-1">
             {(["all", "peer", "system"] as const).map((kind) => (
               <Pressable

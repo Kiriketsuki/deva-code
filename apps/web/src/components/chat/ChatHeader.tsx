@@ -69,6 +69,8 @@ import { ThreadCommsPopover } from "./ThreadCommsPopover";
 interface ChatHeaderProps {
   threadDetailRef?: ScopedThreadRef | null;
   workflowOpeningMessageId?: MessageId | null;
+  commsOpen?: boolean;
+  onCommsOpenChange?: ((open: boolean) => void) | undefined;
   activeThreadEnvironmentId: EnvironmentId;
   activeThreadId: ThreadId;
   activeThreadTitle: string;
@@ -112,6 +114,8 @@ function resolveRenameCommit(input: {
 export const ChatHeader = memo(function ChatHeader({
   threadDetailRef,
   workflowOpeningMessageId,
+  commsOpen,
+  onCommsOpenChange,
   activeThreadEnvironmentId,
   activeThreadId,
   activeThreadTitle,
@@ -556,6 +560,8 @@ export const ChatHeader = memo(function ChatHeader({
             threadDetailRef={threadDetailRef}
             workflowOpeningMessageId={workflowOpeningMessageId ?? null}
             onOpenThread={onOpenThread}
+            {...(commsOpen === undefined ? {} : { open: commsOpen })}
+            {...(onCommsOpenChange === undefined ? {} : { onOpenChange: onCommsOpenChange })}
           />
         ) : null}
         {questionsCount > 0 && onOpenQuestions && (

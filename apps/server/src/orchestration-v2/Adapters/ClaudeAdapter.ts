@@ -280,6 +280,7 @@ import * as McpProviderSession from "@deva/provider-core/server/mcpSession";
 import * as McpProviderSessions from "@deva/provider-core/server/McpProviderSessions";
 import * as IdAllocator from "@deva/provider-core/server/IdAllocator";
 import {
+  isWindowsShutdownProcessExit,
   makeProviderFailure,
   makeProviderRetryTurnItem,
   PROVIDER_RETRY_BUDGET_MS,
@@ -11392,6 +11393,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             readonly accountResetAt?: string | null | undefined;
           };
           readonly promptDropped?: boolean;
+          readonly shutdownInterrupted?: true;
         }) {
           // A turn stopped by the retry budget settles as failed with the retry's error.
           const retryBudgetFailure = requested.context.retryBudgetFailure;
@@ -11651,6 +11653,9 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                   runOrdinal: input.context.input.runOrdinal,
                   status: input.status,
                   failure: null,
+                  ...(input.status === "cancelled" && input.shutdownInterrupted === true
+                    ? { shutdownInterrupted: true as const }
+                    : {}),
                   threadDisposition,
                   ...(promptDropped ? { promptDropped: true as const } : {}),
                 };
@@ -11926,16 +11931,19 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           if (context === null) return;
           const interrupted =
             closedQuery.stopping || (yield* Ref.get(interruptedTurns)).has(context.providerTurnId);
+          const shutdownInterrupted =
+            !interrupted && cause !== undefined && isWindowsShutdownProcessExit(cause);
           // Finalization can yield to a replacement process; capture ownership and outcomes first.
           const subagents = yield* Ref.get(sessionSubagentsByTaskId);
           const buffered = (yield* Ref.get(wakeBuffers)).get(closedQuery.nativeThreadId)?.messages;
           if (current === context) {
             yield* finalizeActiveTurn({
               context,
-              status: interrupted ? "interrupted" : "failed",
+              status: interrupted ? "interrupted" : shutdownInterrupted ? "cancelled" : "failed",
               completedAt: yield* DateTime.now,
               ...(claudeQueryLeftNoSession(closedQuery) ? { promptDropped: true as const } : {}),
-              ...(interrupted
+              ...(shutdownInterrupted ? { shutdownInterrupted: true as const } : {}),
+              ...(interrupted || shutdownInterrupted
                 ? {}
                 : {
                     failure: makeProviderFailure({
@@ -11947,7 +11955,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             });
           } else {
             yield* resetBackgroundTaskStateForNativeThreadProcess(closedQuery.nativeThreadId, {
-              exitedUnexpectedly: !interrupted,
+              exitedUnexpectedly: !(interrupted || shutdownInterrupted),
             });
           }
           // Preserve buffered outcomes before Stop clears the wake buffer.
@@ -11956,7 +11964,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             context,
             subagents,
             buffered,
-            interrupted,
+            interrupted: interrupted || shutdownInterrupted,
           });
           yield* Ref.update(interruptedTurns, (current) => {
             const next = new Set(current);

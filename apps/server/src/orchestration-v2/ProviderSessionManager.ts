@@ -89,7 +89,10 @@ import * as CommandOutputHub from "./CommandOutputHub.ts";
 import * as IdAllocator from "@deva/provider-core/server/IdAllocator";
 import * as ProviderEventIngestor from "./ProviderEventIngestor.ts";
 import * as ProviderAdapter from "@deva/provider-core/server/ProviderAdapter";
-import { makeProviderFailure } from "@deva/provider-core/server/failure";
+import {
+  isWindowsShutdownProcessExit,
+  makeProviderFailure,
+} from "@deva/provider-core/server/failure";
 import {
   endOrphanedNativeSubagent,
   endRunlessRootTurns,
@@ -3598,16 +3601,22 @@ export const layerWithOptions = (
                         cause: "Provider event stream ended unexpectedly.",
                       }),
                     );
+              const shutdownExit = isWindowsShutdownProcessExit(cause);
               // lastError is the thread banner, so it gets the same bounded
               // message as a failed turn; the raw cause survives only in the log.
-              yield* Effect.logWarning("orchestration-v2.provider-session-runtime-failed", {
-                providerSessionId: entry.runtime.providerSessionId,
-                cause,
-              });
+              yield* (shutdownExit ? Effect.logInfo : Effect.logWarning)(
+                shutdownExit
+                  ? "orchestration-v2.provider-session-runtime-shutdown-interrupted"
+                  : "orchestration-v2.provider-session-runtime-failed",
+                {
+                  providerSessionId: entry.runtime.providerSessionId,
+                  cause,
+                },
+              );
               yield* releaseEntry({
                 providerSessionId: entry.runtime.providerSessionId,
-                reason: "runtime_error",
-                detail: makeProviderFailure({ cause }).message,
+                reason: shutdownExit ? "manual_shutdown" : "runtime_error",
+                ...(shutdownExit ? {} : { detail: makeProviderFailure({ cause }).message }),
                 eventStreamCause: cause,
               }).pipe(logReleaseFailure(entry.runtime.providerSessionId));
             }),

@@ -1875,6 +1875,39 @@ describe("AntigravityAdapter work after the prompt ends", () => {
     }).pipe(Effect.provide(layerSession)),
   );
 
+  it.effect(
+    "treats Windows shutdown exit 1073807364 as a clean shutdown cancellation instead of a provider error",
+    () =>
+      Effect.gen(function* () {
+        let promptCount = 0;
+        const agy = yield* openAgyHarness({
+          runtime: () => ({
+            onPrompt: () =>
+              Effect.gen(function* () {
+                promptCount += 1;
+                if (promptCount === 1) {
+                  return yield* new EffectAcpErrors.AcpProcessExitedError({ code: 1073807364 });
+                }
+                return { stopReason: "end_turn" as const };
+              }),
+          }),
+        });
+        const first = yield* agy.thread.startTurn("nightly check");
+        const terminal = yield* first.awaitTerminal();
+        assert.equal(terminal.status, "cancelled");
+        assert.isNull(terminal.failure);
+        assert.equal(
+          terminal.status === "cancelled" ? terminal.shutdownInterrupted : undefined,
+          true,
+        );
+
+        // Next turn starts on a fresh runtime after the shutdown exit.
+        const second = yield* agy.thread.startTurn("continue");
+        assert.equal((yield* second.awaitTerminal()).status, "completed");
+        assert.equal(promptCount, 2);
+      }).pipe(Effect.provide(layerSession)),
+  );
+
   it.effect("keeps the run open while a command the agent waits for still runs", () =>
     Effect.gen(function* () {
       const agy = yield* openRunningCommand({ WaitMsBeforeAsync: 10000 });

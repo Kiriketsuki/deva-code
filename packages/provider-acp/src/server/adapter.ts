@@ -162,7 +162,11 @@ import {
   type BackgroundWorkReport,
   backgroundWorkNotification,
 } from "@deva/provider-core/server/notification";
-import { makeProviderFailure, makeProviderRetryTurnItem } from "@deva/provider-core/server/failure";
+import {
+  isWindowsShutdownProcessExit,
+  makeProviderFailure,
+  makeProviderRetryTurnItem,
+} from "@deva/provider-core/server/failure";
 import { acpSelectionTransition } from "@deva/provider-core/server/selectionTransition";
 import {
   hasWavHeader,
@@ -3991,11 +3995,16 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             });
           }
         });
-        const handleRuntimeTerminationAtGeneration = (runtimeGeneration: number) =>
+        const handleRuntimeTerminationAtGeneration = (
+          runtimeGeneration: number,
+          terminationError?: EffectAcpErrors.AcpError,
+        ) =>
           runRuntimeCallbackAtGeneration(
             runtimeGeneration,
             Effect.gen(function* () {
               yield* requireRuntimeRestart;
+              const shutdownInterrupted = isWindowsShutdownProcessExit(terminationError);
+              const terminalItemStatus = shutdownInterrupted ? "interrupted" : "failed";
               if (!followsAgentWorkState) {
                 // An open prompt fails with its transport. A turn held open after the prompt
                 // settled (running tool, pending request, or open reply) has no prompt to fail it.
@@ -4017,21 +4026,20 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 for (const tool of held.tools.values()) {
                   const status = toolStatus(tool.status);
                   if (status === "pending" || status === "running" || status === "waiting") {
-                    yield* emitTool(held, tool, "failed");
+                    yield* emitTool(held, tool, terminalItemStatus);
                   }
                 }
-                yield* terminalizeOpenSubagents(held, "failed");
-                yield* finalizeTurn(
-                  held,
-                  "failed",
-                  makeProviderFailure({ class: "transport_error" }),
-                );
+                yield* terminalizeOpenSubagents(held, terminalItemStatus);
+                yield* shutdownInterrupted
+                  ? finalizeTurn(held, "cancelled", undefined, { shutdownInterrupted: true })
+                  : finalizeTurn(held, "failed", makeProviderFailure({ class: "transport_error" }));
                 return;
               }
               agentWork = { sessionUpdate: "state_update", state: "idle", stopReason: "error" };
+              const nativeChildTerminalStatus = shutdownInterrupted ? "cancelled" : "failed";
               for (const child of nativeChildren.values()) {
                 if (child.status !== "running") continue;
-                child.status = "failed";
+                child.status = nativeChildTerminalStatus;
                 child.result = null;
               }
               for (const child of nativeChildren.values()) {
@@ -4041,20 +4049,22 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 )
                   continue;
                 child.result = null;
-                yield* publishNativeChildStatus(child, "failed");
+                yield* publishNativeChildStatus(child, nativeChildTerminalStatus);
               }
               yield* clearTerminatedBackgroundWork();
               const context = yield* Ref.get(activeTurn);
               if (context !== null) {
                 if (!context.finalized && !context.interrupted) {
-                  yield* terminalizeOpenForegroundTools(context, "failed");
-                  yield* terminalizeOpenSubagents(context, "failed");
+                  yield* terminalizeOpenForegroundTools(context, terminalItemStatus);
+                  yield* terminalizeOpenSubagents(context, terminalItemStatus);
                 }
-                yield* finalizeTurn(
-                  context,
-                  "failed",
-                  makeProviderFailure({ class: "transport_error" }),
-                );
+                yield* shutdownInterrupted
+                  ? finalizeTurn(context, "cancelled", undefined, { shutdownInterrupted: true })
+                  : finalizeTurn(
+                      context,
+                      "failed",
+                      makeProviderFailure({ class: "transport_error" }),
+                    );
               }
             }),
           ).pipe(Effect.asVoid);
@@ -4078,8 +4088,8 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           agentRequests: Set<string>,
           mcpContext: AcpMcpContext,
           resumeSessionId?: string,
-          onTermination: AcpAdapterRuntimeInput["onTermination"] = () =>
-            handleRuntimeTerminationAtGeneration(runtimeGeneration),
+          onTermination: AcpAdapterRuntimeInput["onTermination"] = (error) =>
+            handleRuntimeTerminationAtGeneration(runtimeGeneration, error),
         ): AcpAdapterRuntimeInput => {
           return {
             cwd: input.runtimePolicy.cwd ?? process.cwd(),
@@ -10525,7 +10535,10 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               candidateLifecycle,
               (current): readonly [Effect.Effect<void>, CandidateLifecycle] => {
                 if (current._tag === "Committed") {
-                  return [handleRuntimeTerminationAtGeneration(replacementGeneration), current];
+                  return [
+                    handleRuntimeTerminationAtGeneration(replacementGeneration, error),
+                    current,
+                  ];
                 }
                 return [
                   Effect.void,
@@ -11326,7 +11339,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
 
         const terminalizeOpenForegroundTools = Effect.fnUntraced(function* (
           context: ActiveAcpTurn,
-          status: "completed" | "failed" = "completed",
+          status: "completed" | "failed" | "interrupted" = "completed",
           options?: { readonly unstartedOnly?: boolean },
         ) {
           for (const tool of context.tools.values()) {
@@ -11430,6 +11443,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           options?: {
             readonly childTurnsContinue?: boolean;
             readonly threadDisposition?: "reusable" | "broken";
+            readonly shutdownInterrupted?: true;
           },
         ): Effect.fn.Return<void> {
           if (context.finalized) return;
@@ -11648,6 +11662,9 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   runOrdinal: context.input.runOrdinal,
                   status: settledStatus,
                   failure: null,
+                  ...(settledStatus === "cancelled" && options?.shutdownInterrupted === true
+                    ? { shutdownInterrupted: true as const }
+                    : {}),
                   threadDisposition,
                 },
           );
@@ -12769,13 +12786,33 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                       error.success._tag === "AcpRequestError" &&
                       error.success.code === -32800);
                   const failure = Cause.squash(cause);
+                  const shutdownInterrupted = !interrupted && isWindowsShutdownProcessExit(failure);
                   // A resumed prompt stands in for an outcome failure, which always restarts.
                   if (
-                    !interrupted &&
-                    (context.outcomeResumed ||
-                      flavor.restartRuntimeAfterPromptError?.(failure) === true)
+                    shutdownInterrupted ||
+                    (!interrupted &&
+                      (context.outcomeResumed ||
+                        flavor.restartRuntimeAfterPromptError?.(failure) === true))
                   ) {
                     yield* requireRuntimeRestart;
+                  }
+                  if (shutdownInterrupted) {
+                    yield* terminalizeOpenForegroundTools(context, "interrupted");
+                    yield* terminalizeOpenSubagents(context, "interrupted");
+                    yield* clearTerminatedBackgroundWork();
+                    yield* finalizeTurn(context, "cancelled", undefined, {
+                      shutdownInterrupted: true,
+                    }).pipe(
+                      Effect.andThen(
+                        Effect.logInfo("orchestration-v2.acp-prompt-shutdown-interrupted", {
+                          driver,
+                          providerSessionId: input.providerSessionId,
+                          providerThreadId: context.input.providerThread.id,
+                          providerTurnId: context.providerTurnId,
+                        }),
+                      ),
+                    );
+                    return;
                   }
                   // An agent that answered with an error may still finish tools it started,
                   // never pending ones; any other failure means its process or pipe is gone.

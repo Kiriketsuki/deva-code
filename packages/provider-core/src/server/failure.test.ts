@@ -17,10 +17,12 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
 import {
+  isWindowsShutdownProcessExit,
   knownProviderFailureMessage,
   makeProviderFailure,
   makeProviderFailureTurnItem,
   MAX_PROVIDER_FAILURE_MESSAGE_LENGTH,
+  WINDOWS_SHUTDOWN_EXIT_CODE,
   ContextHandoffBudgetError,
   ContextHandoffBackgroundWorkError,
 } from "./failure.ts";
@@ -337,3 +339,28 @@ it.effect("keys terminal failure items by provider turn across retries and fallb
     assert.equal(firstAttempt.ordinal, 101);
   }).pipe(Effect.provide(IdAllocator.layer.pipe(Layer.provide(NodeCrypto.layerSecureRandom)))),
 );
+
+it("recognizes Windows shutdown exit code 1073807364 (0x40010004) without telling users to check logs", () => {
+  const acpShutdownExit = { _tag: "AcpProcessExitedError", code: WINDOWS_SHUTDOWN_EXIT_CODE };
+  const codexShutdownExit = { _tag: "CodexAppServerProcessExitedError", code: 0x40010004 };
+  const claudeShutdownExit = {
+    errorClass: "process_exited_nonzero",
+    telemetryMessage: "Claude Code process exited with code 1073807364",
+  };
+  assert.isTrue(isWindowsShutdownProcessExit(acpShutdownExit));
+  assert.isTrue(isWindowsShutdownProcessExit(Cause.fail({ cause: codexShutdownExit })));
+  assert.isTrue(isWindowsShutdownProcessExit(claudeShutdownExit));
+  assert.isFalse(isWindowsShutdownProcessExit({ _tag: "AcpProcessExitedError", code: 2 }));
+  assert.isFalse(
+    isWindowsShutdownProcessExit({
+      _tag: "AcpProcessExitedError",
+      code: WINDOWS_SHUTDOWN_EXIT_CODE,
+      signal: "SIGKILL",
+    }),
+  );
+
+  const fallback = makeProviderFailure({ cause: acpShutdownExit, class: "provider_error" });
+  assert.include(fallback.message, "Windows shutdown");
+  assert.include(fallback.message, "1073807364");
+  assert.notInclude(fallback.message, "Check the server logs");
+});

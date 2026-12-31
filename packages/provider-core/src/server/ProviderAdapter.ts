@@ -274,6 +274,8 @@ export const ProviderAdapterEvent = Schema.Union([
     threadDisposition: Schema.Literals(["reusable", "broken"]),
     /** The provider dropped this turn's request before persisting it to native history. */
     promptDropped: Schema.optional(Schema.Literal(true)),
+    /** The host OS shut down the provider process mid-turn (for example Windows exit 0x40010004). */
+    shutdownInterrupted: Schema.optional(Schema.Literal(true)),
     retainedRuntimeRequestIds: Schema.optional(Schema.Array(RuntimeRequestId)),
   }),
   Schema.Struct({

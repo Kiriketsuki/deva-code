@@ -4183,6 +4183,7 @@
   "62f99ca5873199c0": [["open"], " open · ", ["linked"], " linked"],
   "e24e37b097fc521a": ["Open in ", ["editor"]],
   "6852a074969dc277": "No conversation yet",
+  "7b384c2833a8e2d1": "Open Comms to inspect automated updates, or load earlier history for main chat.",
   "6b6c65f2ed1d5b86": "Ask the agent to inspect the repo, run a command, or continue the active thread.",
   "f3867dc4375508d8": "Side chats",
   "45c215da3febd92d": "Delete side chat",
@@ -8565,9 +8566,42 @@
       "v": "v"
     }
   ],
+  "0325345a208bc875": "Active",
   "cb70027936fd1810": ["Comms, total ", ["total"], ", errors ", ["errors"]],
   "a98b9e398c3438cc": "Comms",
   "e9b9744cb4396133": "Child thread",
+  "3bfff1fb82c65322": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Working in Comms · ", ["count"], " newer update"],
+        "other": ["Working in Comms · ", ["count"], " newer updates"]
+      }
+    ]
+  ],
+  "31b9c6dc9f55ef0a": ["Latest Comms turn failed · ", ["time"]],
+  "fd1470d66133478b": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Active since then · ", ["count"], " Comms turn succeeded · ", ["time"]],
+        "other": ["Active since then · ", ["count"], " Comms turns succeeded · ", ["time"]]
+      }
+    ]
+  ],
+  "773085d92d09ea3c": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " newer Comms turn · ", ["time"]],
+        "other": [["count"], " newer Comms turns · ", ["time"]]
+      }
+    ]
+  ],
+  "c7157a06900deddf": "Open Comms",
   "a962846abd7b0dbe": "Comms",
   "a65ad03dda72be9a": "All",
   "edb5d67f360eca44": "Peers",
@@ -13928,6 +13962,7 @@
   "0cd2f28e806054ac": "Copy skill",
   "173bb3a942561a0e": "New session",
   "e068ab7312d3a55a": "Context handoff pending",
+  "a237ebf51640e932": "Recent activity is in Comms",
   "0eacc25529bfcee6": "Loading skipped activity…",
   "b305d7ec9afe74c5": "Load skipped activity",
   "ded43a280aed9f20": "Open thread",

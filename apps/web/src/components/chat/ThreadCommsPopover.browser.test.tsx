@@ -15,7 +15,7 @@ import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import { render } from "../../../test/render";
-import { ThreadCommsPopover } from "./ThreadCommsPopover";
+import { ThreadCommsActivityLine, ThreadCommsPopover } from "./ThreadCommsPopover";
 
 const ENV = EnvironmentId.make("env-1");
 const PARENT = ThreadId.make("parent-1");
@@ -262,4 +262,141 @@ it("keeps a 300-bracket child title clickable and leaves Comms open when clickin
   expect(document.body.textContent).not.toContain("Open thread");
   await userEvent.click(chip);
   expect(document.querySelector('[role="dialog"]')).toBeNull();
+});
+
+it("clears the header error dot after a newer Comms turn succeeds and shows trailing Comms activity", async () => {
+  const failedRun = RunId.make("run-comms-err");
+  const okRun = RunId.make("run-comms-ok");
+  const first = makeCommsItem("m-err", "Old update failed.", {
+    origin: "system_event",
+    eventType: "thread.run_completed",
+  });
+  const second = makeCommsItem("m-ok", "Latest update succeeded.", {
+    origin: "system_event",
+    eventType: "thread.run_completed",
+  });
+  await using _screen = await mountPopover([
+    { ...first, item: { ...first.item, runId: failedRun } } as OrchestrationV2ProjectedTurnItem,
+    {
+      position: 1,
+      sourceThreadId: PARENT,
+      sourceItemId: TurnItemId.make("ti-err"),
+      visibility: "local",
+      item: {
+        id: TurnItemId.make("ti-err"),
+        type: "error",
+        threadId: PARENT,
+        runId: failedRun,
+        nodeId: null,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 1,
+        status: "failed",
+        title: "Provider error",
+        startedAt: NOW,
+        completedAt: NOW,
+        updatedAt: NOW,
+        failure: {
+          class: "provider_error",
+          message: "Old error",
+          code: null,
+          retryable: null,
+        },
+      },
+    },
+    {
+      ...second,
+      position: 2,
+      item: { ...second.item, runId: okRun },
+    } as OrchestrationV2ProjectedTurnItem,
+  ]);
+
+  const trigger = page.getByRole("button", { name: /Comms/i });
+  await expect.element(trigger).toBeVisible();
+  expect(document.body.textContent).not.toContain("1 error");
+
+  const onOpenComms = vi.fn();
+  await using _line = await render(
+    <ThreadCommsActivityLine
+      threadDetailRef={REF}
+      afterConversation={{
+        count: 2,
+        succeededCount: 1,
+        runningCount: 0,
+        latestAt: "2026-12-30T04:30:00.000Z",
+        latestStatus: "completed",
+        latestMessageId: MessageId.make("m-ok"),
+        latestSummary: "Latest update succeeded.",
+        supersedesConversationError: true,
+      }}
+      onOpenComms={onOpenComms}
+    />,
+  );
+  await expect.element(page.getByText(/Active since then · 1 Comms turn succeeded/)).toBeVisible();
+  await userEvent.click(page.getByRole("button", { name: "Open Comms" }));
+  expect(onOpenComms).toHaveBeenCalledOnce();
+});
+
+it("marks unread Comms seen when opened from the Open Comms status line", async () => {
+  const controlledRef = scopeThreadRef(ENV, ThreadId.make("parent-controlled-seen"));
+  const registry = AtomRegistry.make();
+  const first = makeCommsItem("m-c1", "First update.", {
+    origin: "system_event",
+    eventType: "thread.run_completed",
+  });
+  const second = makeCommsItem("m-c2", "Second update.", {
+    origin: "system_event",
+    eventType: "thread.run_completed",
+  });
+  const renderPair = (open: boolean, onOpenComms: () => void) => (
+    <RegistryContext.Provider value={registry}>
+      <ThreadCommsPopover
+        threadDetailRef={controlledRef}
+        workflowOpeningMessageId={null}
+        onOpenThread={vi.fn()}
+        open={open}
+      />
+      <ThreadCommsActivityLine
+        threadDetailRef={controlledRef}
+        afterConversation={{
+          count: 2,
+          succeededCount: 2,
+          runningCount: 0,
+          latestAt: "2026-12-30T04:30:00.000Z",
+          latestStatus: "completed",
+          latestMessageId: MessageId.make("m-c2"),
+          latestSummary: "Second update.",
+          supersedesConversationError: false,
+        }}
+        onOpenComms={onOpenComms}
+      />
+    </RegistryContext.Provider>
+  );
+  let opened = false;
+  state.items = [first];
+  await using screen = await render(
+    renderPair(false, () => {
+      opened = true;
+    }),
+  );
+
+  state.items = [first, { ...second, position: 1 }];
+  await screen.rerender(
+    renderPair(false, () => {
+      opened = true;
+    }),
+  );
+  expect(document.querySelector(".bg-info")).not.toBeNull();
+
+  await userEvent.click(page.getByRole("button", { name: "Open Comms" }));
+  expect(opened).toBe(true);
+  await screen.rerender(
+    renderPair(true, () => {
+      opened = true;
+    }),
+  );
+  await expect.element(page.getByText("Second update.")).toBeVisible();
+  expect(document.querySelector(".bg-info")).toBeNull();
 });

@@ -64,6 +64,7 @@ import * as Path from "effect/Path";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import type { ProjectionStoreV2Error } from "./ProjectionStore.ts";
 import {
+  isWindowsShutdownProcessExit,
   knownProviderFailureMessage,
   makeProviderFailure,
   makeProviderFailureTurnItem,
@@ -74,6 +75,16 @@ import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import * as ThreadConstitutionService from "./ThreadConstitutionService.ts";
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
 import { isRecoverableDatabaseError, userFacingDatabaseErrorMessage } from "./UserFacingErrors.ts";
+
+/**
+ * Delays automatic resume after Windows shutdown exit (`0x40010004`) so the server does not
+ * respawn a provider during the final seconds of OS shutdown. After reboot, `availableAt <= now`.
+ */
+const WINDOWS_SHUTDOWN_RECOVERY_DELAY_SECONDS = 20;
+const WINDOWS_SHUTDOWN_NOTICE = {
+  title: "Server shut down",
+  message: "Cancelled because Windows shut down before the provider work completed.",
+} as const;
 
 export interface ProviderEventRoutingState {
   readonly ownedThreadIds: ReadonlySet<ThreadId>;
@@ -1483,6 +1494,58 @@ export const layer: Layer.Layer<
             ? Effect.succeed(false)
             : input.hasWorkspaceMoved(),
         );
+        const buildRestartContinuationEffects = Effect.fn(
+          "RunExecutionService.buildRestartContinuationEffects",
+        )(function* (options: {
+          readonly commandId: CommandId;
+          readonly cause?: "database_error";
+          readonly availableAt?: DateTime.Utc;
+        }) {
+          const continueAfterRestart = yield* serverSettings.getSettings.pipe(
+            Effect.map(
+              (settings) =>
+                resolveProjectSettings(settings, input.appThread.projectId).settings
+                  .continueThreadsAfterServerUpdate,
+            ),
+            Effect.catchIf(
+              (settingsError) => !isRecoverableDatabaseError(settingsError),
+              () => Effect.succeed(false),
+            ),
+          );
+          if (!continueAfterRestart)
+            return [] as ReadonlyArray<EffectOutbox.PendingOrchestrationEffectV2>;
+          let processLossCount = 1;
+          if (input.run.restartContinuationOfRunId !== undefined && Option.isSome(effectOutbox)) {
+            const previous = yield* effectOutbox.value
+              .get(`effect:restart-continuation:${input.run.restartContinuationOfRunId}`)
+              .pipe(
+                Effect.catchIf(
+                  (outboxError) => !isRecoverableDatabaseError(outboxError),
+                  () => Effect.succeedNone,
+                ),
+              );
+            if (
+              Option.isSome(previous) &&
+              previous.value.request.type === "provider-runtime.continue"
+            ) {
+              processLossCount += previous.value.request.processLossCount ?? 0;
+            }
+          }
+          return [
+            {
+              id: `effect:restart-continuation:${input.run.id}`,
+              commandId: options.commandId,
+              threadId: input.run.threadId,
+              ...(options.availableAt === undefined ? {} : { availableAt: options.availableAt }),
+              request: {
+                type: "provider-runtime.continue" as const,
+                sourceRunId: input.run.id,
+                processLossCount,
+                ...(options.cause === undefined ? {} : { cause: options.cause }),
+              },
+            },
+          ];
+        });
         const finalizeRootRun = Effect.fn("RunExecutionService.finalizeRootRun")(function* (
           terminal: ProviderTerminalEvent,
           abandonedProviderTurn?: OrchestrationV2ProviderTurn,
@@ -1499,6 +1562,22 @@ export const layer: Layer.Layer<
                 input.loadDroppedInlineHandoffs !== undefined
                   ? yield* input.loadDroppedInlineHandoffs()
                   : undefined;
+              const shutdownInterrupted =
+                settledTerminal.status === "cancelled" &&
+                settledTerminal.shutdownInterrupted === true;
+              const completedAt = shutdownInterrupted ? yield* DateTime.now : undefined;
+              const shutdownEffects =
+                shutdownInterrupted && completedAt !== undefined
+                  ? yield* buildRestartContinuationEffects({
+                      commandId: CommandId.make(`command:shutdown-continuation:${input.run.id}`),
+                      availableAt: DateTime.add(completedAt, {
+                        seconds: WINDOWS_SHUTDOWN_RECOVERY_DELAY_SECONDS,
+                      }),
+                    })
+                  : undefined;
+              const latestItemOrdinal = shutdownInterrupted
+                ? yield* Ref.get(latestTurnItemOrdinal)
+                : 0;
               return yield* writeFinalRunEvents({
                 run: input.run,
                 rootNode: input.rootNode,
@@ -1529,6 +1608,16 @@ export const layer: Layer.Layer<
                 openRunOwnedSubagentsTerminal: terminal,
                 ...(abandonedProviderTurn === undefined ? {} : { abandonedProviderTurn }),
                 ...(restoredHandoffs === undefined ? {} : { restoredHandoffs }),
+                ...(completedAt === undefined ? {} : { completedAt }),
+                ...(shutdownInterrupted
+                  ? {
+                      notice: {
+                        ...WINDOWS_SHUTDOWN_NOTICE,
+                        ordinal: latestItemOrdinal + 1,
+                      },
+                      effects: shutdownEffects ?? [],
+                    }
+                  : {}),
                 terminal: settledTerminal,
                 failureItemPersisted: settledTerminal.status === "failed",
                 refreshAfterTurn,
@@ -2477,9 +2566,13 @@ export const layer: Layer.Layer<
                     routing.rootTurnEnded ||
                     (rootProviderTurn !== null &&
                       isTerminalProviderTurnStatus(rootProviderTurn.status));
+                  const shutdownInterrupted =
+                    !turnAlreadyFinished && isWindowsShutdownProcessExit(squashed);
                   // Stop background work too; the failed consumer cannot persist terminal events.
                   const interruptOutcome =
-                    effectiveRootProviderTurnId !== null && !turnAlreadyFinished
+                    effectiveRootProviderTurnId !== null &&
+                    !turnAlreadyFinished &&
+                    !shutdownInterrupted
                       ? yield* input.session
                           .interruptTurn({
                             providerThread,
@@ -2506,15 +2599,16 @@ export const layer: Layer.Layer<
                     isRecoverableDatabaseError(squashed);
                   const abandonedProviderTurn =
                     effectiveRootProviderTurnId !== null && !turnAlreadyFinished
-                      ? !interruptOutcome ||
+                      ? (!interruptOutcome && !shutdownInterrupted) ||
                         rootProviderTurn === null ||
                         isTerminalProviderTurnStatus(rootProviderTurn.status)
                         ? rootProviderTurn
                         : {
                             ...rootProviderTurn,
-                            status: continueAfterDatabaseError
-                              ? ("cancelled" as const)
-                              : ("interrupted" as const),
+                            status:
+                              continueAfterDatabaseError || shutdownInterrupted
+                                ? ("cancelled" as const)
+                                : ("interrupted" as const),
                             completedAt,
                           }
                       : (terminal !== null &&
@@ -2573,6 +2667,33 @@ export const layer: Layer.Layer<
                       failureItemPersisted: false,
                       refreshAfterTurn,
                     };
+                    if (shutdownInterrupted) {
+                      const effects = yield* buildRestartContinuationEffects({
+                        commandId: CommandId.make(`command:shutdown-continuation:${input.run.id}`),
+                        availableAt: DateTime.add(completedAt, {
+                          seconds: WINDOWS_SHUTDOWN_RECOVERY_DELAY_SECONDS,
+                        }),
+                      });
+                      return yield* writeFinalRunEvents({
+                        ...base,
+                        terminal: {
+                          type: "turn.terminal",
+                          driver: input.providerThread.driver,
+                          providerThreadId: input.providerThread.id,
+                          providerTurnId: effectiveRootProviderTurnId ?? failedProviderTurnId,
+                          runOrdinal: input.run.ordinal,
+                          status: "cancelled",
+                          failure: null,
+                          shutdownInterrupted: true,
+                          threadDisposition: "reusable",
+                        },
+                        notice: {
+                          ...WINDOWS_SHUTDOWN_NOTICE,
+                          ordinal: latestItemOrdinal + 1,
+                        },
+                        effects,
+                      });
+                    }
                     if (!continueAfterDatabaseError) {
                       return yield* writeFinalRunEvents({
                         ...base,
@@ -2594,33 +2715,12 @@ export const layer: Layer.Layer<
                         },
                       });
                     }
-                    const continueAfterRestart = yield* serverSettings.getSettings.pipe(
-                      Effect.map(
-                        (settings) =>
-                          resolveProjectSettings(settings, input.appThread.projectId).settings
-                            .continueThreadsAfterServerUpdate,
+                    const effects = yield* buildRestartContinuationEffects({
+                      commandId: CommandId.make(
+                        `command:database-error-continuation:${input.run.id}`,
                       ),
-                      Effect.catchIf(
-                        (settingsError) => !isRecoverableDatabaseError(settingsError),
-                        () => Effect.succeed(false),
-                      ),
-                    );
-                    let processLossCount = 1;
-                    if (
-                      continueAfterRestart &&
-                      input.run.restartContinuationOfRunId !== undefined &&
-                      Option.isSome(effectOutbox)
-                    ) {
-                      const previous = yield* effectOutbox.value.get(
-                        `effect:restart-continuation:${input.run.restartContinuationOfRunId}`,
-                      );
-                      if (
-                        Option.isSome(previous) &&
-                        previous.value.request.type === "provider-runtime.continue"
-                      ) {
-                        processLossCount += previous.value.request.processLossCount ?? 0;
-                      }
-                    }
+                      cause: "database_error",
+                    });
                     return yield* writeFinalRunEvents({
                       ...base,
                       terminal: {
@@ -2640,23 +2740,7 @@ export const layer: Layer.Layer<
                           "Cancelled because the server could not read or write its database.",
                         ordinal: latestItemOrdinal + 1,
                       },
-                      effects: continueAfterRestart
-                        ? [
-                            {
-                              id: `effect:restart-continuation:${input.run.id}`,
-                              commandId: CommandId.make(
-                                `command:database-error-continuation:${input.run.id}`,
-                              ),
-                              threadId: input.run.threadId,
-                              request: {
-                                type: "provider-runtime.continue",
-                                sourceRunId: input.run.id,
-                                processLossCount,
-                                cause: "database_error",
-                              },
-                            },
-                          ]
-                        : [],
+                      effects,
                     });
                   });
                   yield* writeFailedRun(abandonedProviderTurn).pipe(

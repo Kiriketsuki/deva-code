@@ -45,6 +45,49 @@ export class ContextHandoffBackgroundWorkError extends Schema.TaggedError<Contex
 export const MAX_PROVIDER_FAILURE_MESSAGE_LENGTH = 4_096;
 const MAX_PROVIDER_FAILURE_CODE_LENGTH = 128;
 
+/** Windows console host exit code (`DBG_TERMINATE_PROCESS`) when OS shutdown kills a child process. */
+export const WINDOWS_SHUTDOWN_EXIT_CODE = 0x40010004;
+
+const WINDOWS_SHUTDOWN_EXIT_CODE_TEXT = /\b(?:exit\s+)?code\s+1073807364\b/i;
+
+/**
+ * Whether a failure cause represents a provider child process terminated by Windows OS shutdown
+ * (`0x40010004` / `1073807364`). POSIX exit codes are 8-bit (`0..255`), so this code is unique.
+ */
+export function isWindowsShutdownProcessExit(cause: unknown): boolean {
+  const seen = new Set<unknown>();
+  let current = cause;
+  for (let depth = 0; depth < 16 && current != null && !seen.has(current); depth++) {
+    seen.add(current);
+    try {
+      if (Cause.isCause(current)) {
+        current = Cause.squash(current);
+        continue;
+      }
+      if (typeof current !== "object") break;
+      const record = current as Record<string, unknown>;
+      if (
+        record.signal == null &&
+        (record.code === WINDOWS_SHUTDOWN_EXIT_CODE ||
+          record.exitCode === WINDOWS_SHUTDOWN_EXIT_CODE)
+      ) {
+        return true;
+      }
+      if (
+        record.errorClass === "process_exited_nonzero" &&
+        typeof record.telemetryMessage === "string" &&
+        WINDOWS_SHUTDOWN_EXIT_CODE_TEXT.test(record.telemetryMessage)
+      ) {
+        return true;
+      }
+      current = record.cause;
+    } catch {
+      break;
+    }
+  }
+  return false;
+}
+
 const DEFAULT_PROVIDER_FAILURE_MESSAGE = "Provider turn failed.";
 
 // Gateways answer an oversized body with a 413 page; resending the same history fails identically.
@@ -208,6 +251,13 @@ function curatedCauseMessages(cause: unknown): {
         }
         case "AcpProcessExitedError":
         case "CodexAppServerProcessExitedError": {
+          if (isWindowsShutdownProcessExit(cause)) {
+            return {
+              known:
+                "The provider process exited during a Windows shutdown (code 1073807364). Retry the turn after the machine finishes restarting.",
+              category: categoryMessage(),
+            };
+          }
           const exit = `provider process exited${processExitStatus(cause)}`;
           const stage = category === undefined ? `The ${exit}` : `${category.summary}: the ${exit}`;
           const guidance = providerProcessExitGuidance((cause as Record<string, unknown>).stderr);
