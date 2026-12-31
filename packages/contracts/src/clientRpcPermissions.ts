@@ -17,7 +17,7 @@ import {
 } from "./auth.ts";
 import { PeerLinkLinkPairingInput } from "./peerLink.ts";
 import { ORCHESTRATION_V2_WS_METHODS } from "./orchestrationV2.ts";
-import { WS_METHODS } from "./rpc.ts";
+import { WS_METHODS, type BotRpcMethod } from "./rpc.ts";
 
 /** Incremental client enforcement; the server still authorizes every request. */
 /** Scopes for the governance RPCs. Deciding approvals and the kill switch need settings write. */
@@ -33,7 +33,45 @@ const GOVERNANCE_RPC_SCOPES = {
   [WS_METHODS.governanceEventsSubscribe]: AuthOrchestrationReadScope,
 } as const satisfies Readonly<Record<string, AuthEnvironmentScope>>;
 
-export const CLIENT_GUARDED_RPC_SCOPES = {
+const botScopes = {
+  [WS_METHODS.botsList]: AuthOrchestrationReadScope,
+  [WS_METHODS.botsSubscribe]: AuthOrchestrationReadScope,
+  [WS_METHODS.botsInbox]: AuthOrchestrationReadScope,
+  [WS_METHODS.botsListInvocations]: AuthOrchestrationReadScope,
+  [WS_METHODS.botsGet]: AuthOrchestrationReadScope,
+  [WS_METHODS.botsListOwners]: AuthOrchestrationReadScope,
+  [WS_METHODS.botsGetInvocation]: AuthOrchestrationReadScope,
+  [WS_METHODS.botsGetAction]: AuthOrchestrationReadScope,
+  [WS_METHODS.botsAudit]: AuthOrchestrationReadScope,
+  [WS_METHODS.botsReceipt]: AuthOrchestrationReadScope,
+  [WS_METHODS.botsSend]: AuthOrchestrationOperateScope,
+  [WS_METHODS.botsStop]: AuthOrchestrationOperateScope,
+  [WS_METHODS.botsResetConversation]: AuthOrchestrationOperateScope,
+  [WS_METHODS.botsRetry]: AuthOrchestrationOperateScope,
+  [WS_METHODS.botsDirectOwner]: AuthOrchestrationOperateScope,
+  [WS_METHODS.botsPreview]: AuthSettingsWriteScope,
+  [WS_METHODS.botsCreate]: AuthSettingsWriteScope,
+  [WS_METHODS.botsUpdate]: AuthSettingsWriteScope,
+  [WS_METHODS.botsSetState]: AuthSettingsWriteScope,
+  [WS_METHODS.botsPauseAll]: AuthSettingsWriteScope,
+  [WS_METHODS.botsLinkOwner]: AuthSettingsWriteScope,
+  [WS_METHODS.botsUnlinkOwner]: AuthSettingsWriteScope,
+  [WS_METHODS.botsDecide]: AuthOrchestrationOperateScope,
+  [WS_METHODS.botsMemoryList]: AuthOrchestrationReadScope,
+  [WS_METHODS.botsMemoryGet]: AuthOrchestrationReadScope,
+  [WS_METHODS.botsMemorySave]: AuthSettingsWriteScope,
+  [WS_METHODS.botsMemoryEdit]: AuthSettingsWriteScope,
+  [WS_METHODS.botsMemoryRetire]: AuthSettingsWriteScope,
+  [WS_METHODS.botsMemoryReactivate]: AuthSettingsWriteScope,
+  [WS_METHODS.botsMemorySetPolicy]: AuthSettingsWriteScope,
+  [WS_METHODS.botsMemoryClear]: AuthSettingsWriteScope,
+  [WS_METHODS.botsMemoryPurge]: AuthSettingsWriteScope,
+  [WS_METHODS.botsMemoryExport]: AuthSettingsWriteScope,
+  [WS_METHODS.botsMemoryRestore]: AuthSettingsWriteScope,
+  [WS_METHODS.botsMemoryProvisionEmpty]: AuthSettingsWriteScope,
+} as const satisfies Record<BotRpcMethod, AuthEnvironmentScope>;
+
+export const ACTIVE_CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.serverMoneySummary]: AuthDiagnosticsReadScope,
   [WS_METHODS.serverMoneyUpdate]: AuthSettingsWriteScope,
   [WS_METHODS.providerAuthRemoveMethod]: AuthProvidersManageScope,
@@ -188,6 +226,11 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.memoryGitSync]: AuthSourceControlWriteScope,
 } as const;
 
+export const CLIENT_GUARDED_RPC_SCOPES = {
+  ...ACTIVE_CLIENT_GUARDED_RPC_SCOPES,
+  ...botScopes,
+} as const;
+
 export type ClientGuardedRpcTag = keyof typeof CLIENT_GUARDED_RPC_SCOPES;
 
 const decodePrepareThread = Schema.decodeUnknownSync(GitPreparePullRequestThreadInput);
@@ -198,6 +241,24 @@ export function clientRpcRequiredScopes(
   method: string,
   input: unknown,
 ): readonly AuthEnvironmentScope[] {
+  if (Object.hasOwn(botScopes, method)) {
+    const scope = botScopes[method as BotRpcMethod];
+    if (scope === AuthSettingsWriteScope) return [AuthOrchestrationOperateScope, scope];
+    switch (method) {
+      case WS_METHODS.botsGet:
+      case WS_METHODS.botsListOwners:
+      case WS_METHODS.botsGetInvocation:
+      case WS_METHODS.botsGetAction:
+      case WS_METHODS.botsAudit:
+      case WS_METHODS.botsReceipt:
+      case WS_METHODS.botsMemoryList:
+      case WS_METHODS.botsMemoryGet:
+        return [AuthOrchestrationReadScope, AuthOrchestrationOperateScope];
+      // The service resolves the decision target and checks its additional rights at commit.
+      default:
+        return [scope];
+    }
+  }
   if (method === WS_METHODS.gitPreparePullRequestThread && input !== undefined) {
     const payload = decodePrepareThread(input);
     if (payload.mode === "worktree" && payload.threadId !== undefined)

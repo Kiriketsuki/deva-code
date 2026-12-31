@@ -88,7 +88,21 @@ export const ServerSelfUpdateCapability = Schema.Literals([
 ]);
 export type ServerSelfUpdateCapability = typeof ServerSelfUpdateCapability.Type;
 
+export const BotCapabilities = Schema.Struct({
+  version: Schema.Literal(1),
+  core: Schema.optionalKey(Schema.Boolean),
+  ownerLinks: Schema.optionalKey(Schema.Boolean),
+  privateMemory: Schema.optionalKey(Schema.Boolean),
+  nativeDecisions: Schema.optionalKey(Schema.Boolean),
+  dmDecisions: Schema.optionalKey(Schema.Boolean),
+  personalComputers: Schema.optionalKey(Schema.Boolean),
+  triggers: Schema.optionalKey(Schema.Boolean),
+  delivery: Schema.optionalKey(Schema.Boolean),
+});
+export type BotCapabilities = typeof BotCapabilities.Type;
+
 export const ExecutionEnvironmentCapabilities = Schema.Struct({
+  bots: ForwardCompatibleOptional(BotCapabilities),
   repositoryIdentity: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   connectionProbe: Schema.optionalKey(Schema.Boolean),
   /** A DPoP session from a pairing link renews at /oauth/token; pair with a bearer where absent. */

@@ -1,3 +1,5 @@
+import * as Bot from "./bot.ts";
+import type { BotCapabilities } from "./environment.ts";
 import * as Hierarchy from "./hierarchyBroadcast.ts";
 import { MoneySummary, MoneyMutation } from "./money.ts";
 import {
@@ -664,7 +666,68 @@ import {
   GovernanceMergeRevertResult,
 } from "./governance.ts";
 
+export const BOT_WS_METHODS = {
+  botsList: "bots.list",
+  botsSubscribe: "bots.subscribe",
+  botsInbox: "bots.inbox",
+  botsListInvocations: "bots.listInvocations",
+  botsGet: "bots.get",
+  botsListOwners: "bots.listOwners",
+  botsGetInvocation: "bots.getInvocation",
+  botsGetAction: "bots.getAction",
+  botsAudit: "bots.audit",
+  botsReceipt: "bots.receipt",
+  botsSend: "bots.send",
+  botsStop: "bots.stop",
+  botsResetConversation: "bots.resetConversation",
+  botsRetry: "bots.retry",
+  botsDirectOwner: "bots.directOwner",
+  botsPreview: "bots.preview",
+  botsCreate: "bots.create",
+  botsUpdate: "bots.update",
+  botsSetState: "bots.setState",
+  botsPauseAll: "bots.pauseAll",
+  botsLinkOwner: "bots.linkOwner",
+  botsUnlinkOwner: "bots.unlinkOwner",
+  botsDecide: "bots.decide",
+  botsMemoryList: "bots.memory.list",
+  botsMemoryGet: "bots.memory.get",
+  botsMemorySave: "bots.memory.save",
+  botsMemoryEdit: "bots.memory.edit",
+  botsMemoryRetire: "bots.memory.retire",
+  botsMemoryReactivate: "bots.memory.reactivate",
+  botsMemorySetPolicy: "bots.memory.setPolicy",
+  botsMemoryClear: "bots.memory.clear",
+  botsMemoryPurge: "bots.memory.purge",
+  botsMemoryExport: "bots.memory.export",
+  botsMemoryRestore: "bots.memory.restore",
+  botsMemoryProvisionEmpty: "bots.memory.provisionEmpty",
+} as const;
+export type BotRpcMethod = (typeof BOT_WS_METHODS)[keyof typeof BOT_WS_METHODS];
+
+export function supportsBotMethod(
+  bots: BotCapabilities | undefined,
+  method: BotRpcMethod,
+): boolean {
+  if (bots?.version !== 1) return false;
+  if (method.startsWith("bots.memory.")) return bots.privateMemory === true;
+  switch (method) {
+    case BOT_WS_METHODS.botsListOwners:
+    case BOT_WS_METHODS.botsDirectOwner:
+    case BOT_WS_METHODS.botsLinkOwner:
+    case BOT_WS_METHODS.botsUnlinkOwner:
+      return bots.ownerLinks === true;
+    case BOT_WS_METHODS.botsInbox:
+    case BOT_WS_METHODS.botsGetAction:
+    case BOT_WS_METHODS.botsDecide:
+      return bots.nativeDecisions === true;
+    default:
+      return bots.core === true;
+  }
+}
+
 export const WS_METHODS = {
+  ...BOT_WS_METHODS,
   projectsListEntries: "projects.listEntries",
   projectsListIgnoredFiles: "projects.listIgnoredFiles",
   projectsReadFile: "projects.readFile",
@@ -3405,6 +3468,186 @@ export class RpcScopeAuthorization extends RpcMiddleware.Service<RpcScopeAuthori
   "t3/contracts/RpcScopeAuthorization",
   { error: EnvironmentAuthorizationError },
 ) {}
+
+// Keep reserved methods off the live server until their handlers and authority checks ship.
+export const BotRpcGroup = RpcGroup.make(
+  Rpc.make(WS_METHODS.botsList, {
+    payload: Bot.BotListInput,
+    success: Bot.BotDirectory,
+    error: Bot.BotError,
+  }),
+  Rpc.make(WS_METHODS.botsSubscribe, {
+    payload: Bot.BotSubscribeInput,
+    success: Bot.BotChange,
+    error: Bot.BotError,
+    stream: true,
+  }),
+  Rpc.make(WS_METHODS.botsInbox, {
+    payload: Bot.BotListInput,
+    success: Bot.BotInbox,
+    error: Bot.BotError,
+  }),
+  Rpc.make(WS_METHODS.botsListInvocations, {
+    payload: Bot.BotPageInput,
+    success: Bot.BotInvocations,
+    error: Bot.BotError,
+  }),
+  Rpc.make(WS_METHODS.botsGet, {
+    payload: Bot.BotGetInput,
+    success: Bot.BotDefinition,
+    error: Bot.BotError,
+  }),
+  Rpc.make(WS_METHODS.botsListOwners, {
+    payload: Bot.BotPageInput,
+    success: Bot.BotOwners,
+    error: Bot.BotError,
+  }),
+  Rpc.make(WS_METHODS.botsGetInvocation, {
+    payload: Bot.BotGetInvocationInput,
+    success: Bot.BotInvocationDetail,
+    error: Bot.BotError,
+  }),
+  Rpc.make(WS_METHODS.botsGetAction, {
+    payload: Bot.BotGetActionInput,
+    success: Bot.BotDecisionCard,
+    error: Bot.BotError,
+  }),
+  Rpc.make(WS_METHODS.botsAudit, {
+    payload: Bot.BotPageInput,
+    success: Bot.BotAudit,
+    error: Bot.BotError,
+  }),
+  Rpc.make(WS_METHODS.botsReceipt, {
+    payload: Bot.BotReceiptInput,
+    success: Bot.BotReceipt,
+    error: Bot.BotError,
+  }),
+  Rpc.make(WS_METHODS.botsSend, {
+    payload: Bot.BotSendInput,
+    success: Bot.BotReceipt,
+    error: Bot.BotError,
+  }),
+  Rpc.make(WS_METHODS.botsStop, {
+    payload: Bot.BotStopInput,
+    success: Bot.BotReceipt,
+    error: Bot.BotError,
+  }),
+  Rpc.make(WS_METHODS.botsResetConversation, {
+    payload: Bot.BotResetConversationInput,
+    success: Bot.BotReceipt,
+    error: Bot.BotError,
+  }),
+  Rpc.make(WS_METHODS.botsRetry, {
+    payload: Bot.BotRetryInput,
+    success: Bot.BotReceipt,
+    error: Bot.BotError,
+  }),
+  Rpc.make(WS_METHODS.botsDirectOwner, {
+    payload: Bot.BotDirectOwnerInput,
+    success: Bot.BotReceipt,
+    error: Bot.BotError,
+  }),
+  Rpc.make(WS_METHODS.botsPreview, {
+    payload: Bot.BotPreviewInput,
+    success: Bot.BotPreview,
+    error: Bot.BotError,
+  }),
+  Rpc.make(WS_METHODS.botsCreate, {
+    payload: Bot.BotCreateInput,
+    success: Bot.BotReceipt,
+    error: Bot.BotError,
+  }),
+  Rpc.make(WS_METHODS.botsUpdate, {
+    payload: Bot.BotUpdateInput,
+    success: Bot.BotReceipt,
+    error: Bot.BotError,
+  }),
+  Rpc.make(WS_METHODS.botsSetState, {
+    payload: Bot.BotSetStateInput,
+    success: Bot.BotReceipt,
+    error: Bot.BotError,
+  }),
+  Rpc.make(WS_METHODS.botsPauseAll, {
+    payload: Bot.BotPauseAllInput,
+    success: Bot.BotReceipt,
+    error: Bot.BotError,
+  }),
+  Rpc.make(WS_METHODS.botsLinkOwner, {
+    payload: Bot.BotLinkOwnerInput,
+    success: Bot.BotReceipt,
+    error: Bot.BotError,
+  }),
+  Rpc.make(WS_METHODS.botsUnlinkOwner, {
+    payload: Bot.BotUnlinkOwnerInput,
+    success: Bot.BotReceipt,
+    error: Bot.BotError,
+  }),
+  Rpc.make(WS_METHODS.botsDecide, {
+    payload: Bot.BotDecideInput,
+    success: Bot.BotReceipt,
+    error: Bot.BotError,
+  }),
+  Rpc.make(WS_METHODS.botsMemoryList, {
+    payload: Bot.BotMemoryListInput,
+    success: Bot.BotFacts,
+    error: Bot.BotError,
+  }),
+  Rpc.make(WS_METHODS.botsMemoryGet, {
+    payload: Bot.BotMemoryGetInput,
+    success: Bot.BotFactDetail,
+    error: Bot.BotError,
+  }),
+  Rpc.make(WS_METHODS.botsMemorySave, {
+    payload: Bot.BotMemorySaveInput,
+    success: Bot.BotReceipt,
+    error: Bot.BotError,
+  }),
+  Rpc.make(WS_METHODS.botsMemoryEdit, {
+    payload: Bot.BotMemoryEditInput,
+    success: Bot.BotReceipt,
+    error: Bot.BotError,
+  }),
+  Rpc.make(WS_METHODS.botsMemoryRetire, {
+    payload: Bot.BotMemoryFactInput,
+    success: Bot.BotReceipt,
+    error: Bot.BotError,
+  }),
+  Rpc.make(WS_METHODS.botsMemoryReactivate, {
+    payload: Bot.BotMemoryFactInput,
+    success: Bot.BotReceipt,
+    error: Bot.BotError,
+  }),
+  Rpc.make(WS_METHODS.botsMemorySetPolicy, {
+    payload: Bot.BotMemorySetPolicyInput,
+    success: Bot.BotReceipt,
+    error: Bot.BotError,
+  }),
+  Rpc.make(WS_METHODS.botsMemoryClear, {
+    payload: Bot.BotMemoryClearInput,
+    success: Bot.BotReceipt,
+    error: Bot.BotError,
+  }),
+  Rpc.make(WS_METHODS.botsMemoryPurge, {
+    payload: Bot.BotMemoryPurgeInput,
+    success: Bot.BotReceipt,
+    error: Bot.BotError,
+  }),
+  Rpc.make(WS_METHODS.botsMemoryExport, {
+    payload: Bot.BotMemoryOperationInput,
+    success: Bot.BotReceipt,
+    error: Bot.BotError,
+  }),
+  Rpc.make(WS_METHODS.botsMemoryRestore, {
+    payload: Bot.BotMemoryRestoreInput,
+    success: Bot.BotReceipt,
+    error: Bot.BotError,
+  }),
+  Rpc.make(WS_METHODS.botsMemoryProvisionEmpty, {
+    payload: Bot.BotMemoryOperationInput,
+    success: Bot.BotReceipt,
+    error: Bot.BotError,
+  }),
+).middleware(RpcScopeAuthorization);
 
 export const WsRpcGroup = RpcGroup.make(
   WsIssuesListRpc,
