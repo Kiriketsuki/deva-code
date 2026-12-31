@@ -14,6 +14,9 @@ import {
   BotAudienceId,
   MessageId,
   ProjectId,
+  ProviderInstanceId,
+  ProviderTurnId,
+  ProviderDriverKind,
   RunId,
   BotId,
   BotLinkId,
@@ -33,10 +36,24 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as TestClock from "effect/testing/TestClock";
 import * as FileSystem from "effect/FileSystem";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as Stream from "effect/Stream";
+import * as Queue from "effect/Queue";
+import type * as ProviderAdapter from "@deva/provider-core/server/ProviderAdapter";
+import { OrchestrationEffectWorkerV2 } from "../orchestration-v2/EffectWorker.ts";
+import { layerWithRegistry } from "../../testkit/ProviderReplayHarness.ts";
+import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAdapterSupport.ts";
+import { OrchestratorV2 } from "../orchestration-v2/Orchestrator.ts";
+import { layerFromAdapters } from "../orchestration-v2/ProviderAdapterRegistry.ts";
+import { ProviderSessionManagerV2 } from "../orchestration-v2/ProviderSessionManager.ts";
+import { BotExecutionPolicy } from "./BotPolicy.ts";
+import * as BotComputer from "./BotComputer.ts";
+import * as BotProviderSessions from "./BotProviderSessions.ts";
+import * as BotRunAuthority from "./BotRunAuthority.ts";
 
 import { botMemoryBase, kiokuRepoDirRefusal } from "../memory/kiokuRepoDir.ts";
 import { bindKiokuStorage } from "../memory/kiokuStorage.ts";
@@ -580,7 +597,7 @@ it.effect("never repairs a missing published store, index or lock on open or cre
   ),
 );
 
-function learningFixture(directory?: string) {
+function learningFixture(directory?: string, profile = create) {
   const evidence = {
     runId: RunId.make("run"),
     runRevision: 1,
@@ -681,7 +698,7 @@ function learningFixture(directory?: string) {
     if (directory) yield* runMigrations();
     const session = yield* seed();
     const service = yield* BotService.BotService;
-    const botId = BotId.make(String((yield* service.create(session, create)).operationId));
+    const botId = BotId.make(String((yield* service.create(session, profile)).operationId));
     turn.send.botId = botId;
     yield* activate(session, botId);
     const base = botMemoryBase(yield* HostProcess.HomeDirectory);
@@ -2068,4 +2085,309 @@ it.effect("excludes a pending append and blocks archives of a purged ancestor", 
     yield* controls.purge(session, { ...remove, confirmationDigest: confirm.confirmationDigest });
     expect(control.archives.has(archiveId)).toBe(false);
   }).pipe(Effect.provide(open()));
+});
+
+it.effect.each([
+  ["acpRegistry", "launch"],
+  ["acpRegistry", "epoch"],
+  ["codex", "computer"],
+  ["claudeAgent", "model"],
+  ["codex", "audience"],
+  ["codex", "generation"],
+  ["codex", "instance"],
+  ["codex", "root"],
+] as const)("binds private recall and the live provider attempt for %s (%s)", ([kind, change]) => {
+  const driver = ProviderDriverKind.make(kind);
+  const instanceId = ProviderInstanceId.make(kind === "acpRegistry" ? "devReplay" : "sample");
+  const modelSelection = { instanceId, model: "sample" };
+  const threadId = ThreadId.make("private");
+  const { open, start, admit, control, turn } = learningFixture(undefined, {
+    ...create,
+    settings: {
+      ...create.settings,
+      route: { ...create.settings.route, primary: modelSelection },
+    },
+  });
+  const adapter = {
+    instanceId,
+    driver,
+    getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
+    planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
+    openSession: () => Effect.die("The ordinary provider received a private session."),
+  } as ProviderAdapter.ProviderAdapter["Service"];
+  let target: BotComputer.Target | undefined;
+  let operator: Effect.Success<ReturnType<typeof seed>> | undefined;
+  const bindings = BotProviderSessions.layer(() => Effect.succeed(operator)).pipe(
+    Layer.provide(BotComputer.layer(() => Effect.succeed(target))),
+    Layer.provideMerge(open()),
+  );
+  const layer = layerWithRegistry({ name: "private" }, layerFromAdapters([adapter]), {
+    runEffectWorker: false,
+  }).pipe(
+    Layer.provideMerge(bindings),
+    Layer.provide(Layer.succeed(BotExecutionPolicy, { permits: () => Effect.succeed(true) })),
+  );
+  return Effect.gen(function* () {
+    const { session, controls, resource, sql, root } = yield* start;
+    operator = session;
+    expect(
+      (yield* (yield* ServerSettings.ServerSettingsService).getSettings).kiokuMemoryEnabled,
+    ).toBe(false);
+    yield* controls.save(session, { ...resource, commandId: command("tea"), text: "Green tea." });
+    yield* controls.save(session, {
+      ...resource,
+      commandId: command("hidden"),
+      text: "Tea hidden.",
+      projectId: ProjectId.make("two"),
+    });
+    const invocationId = yield* admit("private");
+    const context = { ...control.lease!.context, computerGeneration: 2 };
+    control.lease = { ...control.lease!, context };
+    const limit = { runtimeMode: "approval-required", interactionMode: "plan" } as const;
+    const messageId = MessageId.make("first");
+    const grant = { context, threadId, messageId, limit, commandId: command("chat") };
+    const engine = yield* OrchestratorV2;
+    const manager = yield* ProviderSessionManagerV2;
+    yield* BotRunAuthority.withAdmission(
+      grant,
+      engine.dispatch({
+        type: "thread.create",
+        threadId,
+        projectId: turn.projectId,
+        commandId: grant.commandId,
+        modelSelection,
+        title: "Office",
+        ...limit,
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "web",
+        initialMessage: { messageId, text: "Tea", attachments: [] },
+      }),
+    );
+    const projection = yield* engine.getThreadRecords(threadId, ["runs", "providerThreads"]);
+    const run = projection.runs[0]!;
+    const existingProviderThread = projection.providerThreads[0]!;
+    const providerSessionId = existingProviderThread.providerSessionId!;
+    const attempt = { runId: run.id, attemptId: run.activeAttemptId!, fence: context.fence };
+    const profile = {
+      driver,
+      selection: modelSelection,
+      revision: 1,
+      isolated: true,
+      nativeMemoryDisabled: true,
+      restrictedTools: true,
+      approvals: true,
+      stop: true,
+      replay: kind === "acpRegistry",
+    };
+    const now = yield* DateTime.now;
+    const calls: string[] = [];
+    target = {
+      ref: context.ref,
+      computer: { kind: "host", environmentId: home },
+      generation: 2,
+      online: true,
+      lease: { ...attempt, invocationId },
+      trustedPrivateHost: true,
+      profile,
+      openSession: (input) =>
+        Effect.gen(function* () {
+          expect(yield* BotRunAuthority.sessionAttempt).toEqual({ ...attempt, threadId });
+          expect(input.contextIndex).toContain("Green tea.");
+          expect(input.contextIndex).not.toContain("hidden");
+          expect(Buffer.byteLength(input.contextIndex)).toBeLessThanOrEqual(1600);
+          expect(input.standingAuthority).toBe("ask-first");
+          expect(input.runtimePolicy.environment).toBeUndefined();
+          expect(input.suppression).toEqual(
+            kind === "codex"
+              ? {
+                  "features.memories": false,
+                  "memories.use_memories": false,
+                  "memories.generate_memories": false,
+                }
+              : kind === "claudeAgent"
+                ? { CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" }
+                : {},
+          );
+          const unsupported = () => Effect.die("Unsupported operation");
+          const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterEvent>();
+          return {
+            instanceId,
+            driver,
+            providerSessionId,
+            providerSession: {
+              id: providerSessionId,
+              driver,
+              providerInstanceId: instanceId,
+              model: "sample",
+              status: "ready",
+              cwd: "app",
+              capabilities: CodexProviderCapabilities,
+              createdAt: now,
+              updatedAt: now,
+              lastError: null,
+            },
+            events: Stream.fromQueue(events),
+            ensureThread: () =>
+              Effect.succeed({
+                ...existingProviderThread,
+                nativeThreadRef: { driver, nativeId: "private", strength: "strong" as const },
+              }),
+            resumeThread: ({ providerThread }) =>
+              Effect.sync(() => {
+                calls.push("resume");
+                return providerThread;
+              }),
+            compactThread: () =>
+              Effect.sync(() => {
+                calls.push("compact");
+              }),
+            startTurn: (value) =>
+              Effect.gen(function* () {
+                calls.push("start");
+                if (change !== "launch") return;
+                const providerTurnId = ProviderTurnId.make("turn");
+                const providerThreadId = existingProviderThread.id;
+                yield* Queue.offer(events, {
+                  type: "provider_turn.updated",
+                  driver,
+                  threadId,
+                  providerTurn: {
+                    id: providerTurnId,
+                    providerThreadId,
+                    nodeId: value.rootNodeId,
+                    runAttemptId: value.attemptId,
+                    nativeTurnRef: null,
+                    ordinal: 1,
+                    status: "running",
+                    startedAt: now,
+                    completedAt: null,
+                  },
+                });
+                yield* Queue.offer(events, {
+                  type: "turn.terminal",
+                  driver,
+                  providerThreadId,
+                  providerTurnId,
+                  runOrdinal: value.runOrdinal,
+                  status: "completed",
+                  failure: null,
+                  threadDisposition: "reusable",
+                });
+              }),
+            steerTurn: unsupported,
+            interruptTurn: unsupported,
+            respondToRuntimeRequest: unsupported,
+            readThreadSnapshot: unsupported,
+            rollbackThread: unsupported,
+            forkThread: unsupported,
+          } satisfies ProviderAdapter.ProviderAdapterSessionRuntime;
+        }),
+    };
+    if (change === "launch") {
+      const terminal = yield* engine.streamDomainEvents.pipe(
+        Stream.filter(
+          (event) =>
+            event.type === "run.updated" &&
+            event.payload.id === run.id &&
+            ["completed", "failed", "interrupted", "cancelled"].includes(event.payload.status),
+        ),
+        Stream.runHead,
+        Effect.forkScoped({ startImmediately: true }),
+      );
+      yield* (yield* OrchestrationEffectWorkerV2).drain();
+      expect(calls).toEqual(["start"]);
+      yield* Fiber.join(terminal);
+      expect((yield* engine.getThreadRecords(threadId, ["runs"])).runs[0]?.status).toBe(
+        "completed",
+      );
+      return;
+    }
+    const sessions = yield* BotProviderSessions.BotProviderSessions;
+    const bind = sessions.bind(threadId, attempt, modelSelection);
+    expect(
+      yield* Effect.isFailure(sessions.bind(threadId, { ...attempt, fence: 3 }, modelSelection)),
+    ).toBe(true);
+    const input = {
+      threadId,
+      providerSessionId,
+      modelSelection,
+      runtimePolicy: { ...limit, cwd: null },
+    };
+    expect(yield* Effect.isFailure(manager.open(input))).toBe(true);
+    const bot = yield* bind;
+    const runtime = yield* manager.open({ ...input, bot });
+    const providerThread = yield* runtime.ensureThread({ ...input, existingProviderThread });
+    const { mcp } = bot.host;
+    const lookup = mcp.tools[0];
+    for (const extra of [
+      { allScopes: true },
+      { repo: "app" },
+      { account: "personal" },
+      { root: "other" },
+      { query: "*" },
+    ])
+      expect(yield* Effect.isFailure(mcp.callTool(lookup, { query: "tea", ...extra }))).toBe(true);
+    for (const name of ["deva_sirke_open", "deva_fact_search", "deva_fact_list", "deva_sim_search"])
+      expect(yield* Effect.isFailure(mcp.callTool(name, { query: "tea" }))).toBe(true);
+    const hits = yield* mcp.callTool(lookup, { query: "tea" });
+    expect(JSON.parse(hits)).toHaveLength(1);
+    expect(Buffer.byteLength(hits)).toBeLessThanOrEqual(4096);
+    expect(hits).not.toContain("hidden");
+    expect(yield* bot.memoryUsed()).toMatchObject([{ revision: 1 }]);
+    yield* sql.withTransaction(bot.validateFence());
+    const value = {
+      ...input,
+      ...attempt,
+      providerThread,
+      appThread: projection.thread,
+      runOrdinal: 1,
+      providerTurnOrdinal: 1,
+      rootNodeId: run.rootNodeId!,
+      message: {
+        messageId,
+        text: "Tea",
+        attachments: [],
+        createdBy: "user",
+        creationSource: "web",
+      },
+    } as const;
+    yield* runtime.resumeThread(value);
+    yield* runtime.startTurn(value);
+    yield* runtime.compactThread!(value);
+    expect(calls).toEqual(["resume", "start", "compact"]);
+    if (change === "computer") target = { ...target, generation: 3 };
+    else if (change === "audience")
+      control.lease = {
+        ...control.lease!,
+        context: { ...context, audienceId: BotAudienceId.make("outside") },
+      };
+    else if (change === "generation")
+      control.lease = { ...control.lease!, context: { ...context, memoryGeneration: 3 } };
+    else if (change === "instance")
+      target = {
+        ...target,
+        profile: {
+          ...profile,
+          selection: { ...modelSelection, instanceId: ProviderInstanceId.make("other") },
+        },
+      };
+    else if (change === "root") {
+      NodeFS.renameSync(root, root + "-missing");
+      expect((yield* Effect.flip(bot.validate())).reason).toBe("memory_unavailable");
+    } else if (change === "model")
+      target = {
+        ...target,
+        profile: { ...profile, selection: { ...modelSelection, model: "changed" } },
+      };
+    else yield* sql`UPDATE bots SET epoch=epoch+1`;
+    expect(yield* Effect.isFailure(runtime.resumeThread(value))).toBe(true);
+    expect(yield* Effect.isFailure(runtime.compactThread!(value))).toBe(true);
+    expect(yield* Effect.isFailure(bot.host.getKiokuMemoryContext())).toBe(true);
+    expect(yield* Effect.isFailure(bot.memoryUsed())).toBe(true);
+    expect(yield* Effect.isFailure(mcp.callTool(lookup, { query: "tea" }))).toBe(true);
+    expect(yield* Effect.isFailure(bind)).toBe(true);
+    expect(calls).toEqual(["resume", "start", "compact"]);
+  }).pipe(Effect.provide(layer));
 });

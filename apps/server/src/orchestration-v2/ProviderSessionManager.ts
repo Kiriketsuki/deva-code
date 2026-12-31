@@ -76,6 +76,7 @@ import {
 import { readLoginShellVariables } from "../os-jank.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { sessionAttempt } from "../bots/BotRunAuthority.ts";
+import type * as BotProviderSessions from "../bots/BotProviderSessions.ts";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
@@ -270,6 +271,7 @@ export type ProviderSessionManagerV2Error = typeof ProviderSessionManagerV2Error
 export interface ProviderSessionManagerV2Shape {
   readonly shutdown: Effect.Effect<void>;
   readonly open: (input: {
+    readonly bot?: BotProviderSessions.Binding;
     readonly threadId: ThreadId;
     readonly providerSessionId: ProviderSessionId;
     readonly modelSelection: ModelSelection;
@@ -371,6 +373,7 @@ export class ProviderSessionManagerV2 extends Context.Service<
 >()("deva/orchestration-v2/ProviderSessionManager/ProviderSessionManagerV2") {}
 
 interface LiveSessionEntry {
+  readonly privateThread?: ThreadId;
   readonly attachedThreadIds: ReadonlySet<ThreadId>;
   readonly loadedProviderThreadKeyByThread: ReadonlyMap<ThreadId, string>;
   /** Scope revocation to recorded credential ids so superseded sessions cannot revoke replacements opened before detach. */
@@ -2189,7 +2192,11 @@ export const layerWithOptions = (
           input.providerSessionId,
           Ref.modify(sessions, (current) => {
             const entry = current.get(sessionKey(input.providerSessionId));
-            if (entry === undefined || entry.attachedThreadIds.has(input.threadId)) {
+            if (
+              entry === undefined ||
+              entry.privateThread ||
+              entry.attachedThreadIds.has(input.threadId)
+            ) {
               return [undefined, current] as const;
             }
             const updated = new Map(current);
@@ -3757,6 +3764,22 @@ export const layerWithOptions = (
           sessionOpen.withLock(
             input.providerSessionId,
             Effect.gen(function* () {
+              const { bot } = input;
+              const denied = (cause: unknown) =>
+                new ProviderSessionOpenError({
+                  instanceId: input.modelSelection.instanceId,
+                  providerSessionId: input.providerSessionId,
+                  cause,
+                });
+              if (bot) {
+                if (bot.threadId !== input.threadId) return yield* denied("Wrong private thread.");
+                yield* bot.validate().pipe(Effect.mapError(denied));
+              } else {
+                if (yield* sessionAttempt) return yield* denied("Missing private session.");
+                yield* projectionStore.botAuthority
+                  .ordinary(input.threadId)
+                  .pipe(Effect.mapError(denied));
+              }
               const cwd = input.runtimePolicy.cwd;
               if (cwd !== null) {
                 const workspaceIsDirectory = yield* fileSystem.stat(cwd).pipe(
@@ -3772,6 +3795,17 @@ export const layerWithOptions = (
               }
               const key = sessionKey(input.providerSessionId);
               let existing = (yield* Ref.get(sessions)).get(key);
+              if (existing && (bot || existing.privateThread)) {
+                if (!bot || existing.privateThread !== input.threadId)
+                  return yield* denied("Private sessions cannot share a provider process.");
+                yield* releaseEntry({
+                  providerSessionId: input.providerSessionId,
+                  reason: "manual_shutdown",
+                  keepIfBusyOtherThan: { providerThreadIds: [], throughRunOrdinal: 0 },
+                });
+                existing = (yield* Ref.get(sessions)).get(key);
+                if (existing) return yield* denied("The prior private session is still busy.");
+              }
               if (existing?.superseded && (yield* Deferred.isDone(existing.superseded))) {
                 // Pins such as a listening dev server must not keep a new turn on a stale catalog.
                 yield* releaseEntry({
@@ -3874,14 +3908,24 @@ export const layerWithOptions = (
                 }
               }
 
-              const adapter = yield* lookupAdapter(target);
+              const adapter: Pick<
+                ProviderAdapter.ProviderAdapter["Service"],
+                | "driver"
+                | "openSession"
+                | "viewedIdlePolicy"
+                | "requiresInstallationWhileRunning"
+                | "superseded"
+                | "retired"
+              > = bot ?? (yield* lookupAdapter(target));
               yield* checkDriver(target, adapter.driver);
-              yield* refuseWithheldLogin(input);
-              const prepared = yield* prepareMcpSession(
-                input.threadId,
-                input.modelSelection.instanceId,
-                input.jitUnlockedSkills,
-              );
+              if (!bot) yield* refuseWithheldLogin(input);
+              const prepared: PreparedMcpCredential = bot
+                ? { issued: false, mcpCredentialId: undefined, toolsFingerprint: "private" }
+                : yield* prepareMcpSession(
+                    input.threadId,
+                    input.modelSelection.instanceId,
+                    input.jitUnlockedSkills,
+                  );
               const mcpCredentialId = prepared.mcpCredentialId;
               let reservationDropped = mcpCredentialId === undefined;
               const dropReservation = Effect.sync(() => {
@@ -3979,16 +4023,26 @@ export const layerWithOptions = (
               );
               const preparingCompactions = yield* Ref.make(0);
               const readyCompactions = yield* Ref.make<ReadonlySet<string>>(new Set());
-              const exposedRuntime = decorateRuntime(
+              const decorated = decorateRuntime(
                 runtime,
                 eventSubscribers,
                 preparingCompactions,
                 readyCompactions,
               );
+              // A loaded-thread cache hit must still check the private view and attempt.
+              const exposedRuntime = bot
+                ? {
+                    ...decorated,
+                    resumeThread: runtime.resumeThread,
+                    forkThread: runtime.forkThread,
+                  }
+                : decorated;
               const shared =
+                !bot &&
                 runtime.providerSession.capabilities.sessions
                   .supportsMultipleProviderThreadsPerSession;
               const entry: LiveSessionEntry = {
+                ...(bot ? { privateThread: input.threadId } : {}),
                 attachedThreadIds: new Set([input.threadId]),
                 loadedProviderThreadKeyByThread: new Map(),
                 mcpCredentialIdByThread:

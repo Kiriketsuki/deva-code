@@ -220,8 +220,11 @@ export const makeViews = Effect.fn("BotMemoryViews.make")(function* (source: Vie
   const openView = Effect.fn("BotMemoryViews.openView")(function* (
     session: Session,
     id: BotInvocationId,
+    expected?: BotExecutionContext,
   ) {
     const initial = yield* sql.withTransaction(bind(session, id));
+    if (expected && digest([initial.stamp, expected]) !== initial.binding)
+      return yield* failure("source_denied");
     const { storeId } = initial.resource;
     // Admission, resume and release can check this fence in their own SQL transaction.
     const validateFence = Effect.fn("BotMemoryViews.validateFence")(function* () {

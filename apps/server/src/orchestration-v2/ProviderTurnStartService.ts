@@ -53,6 +53,7 @@ import * as Struct from "effect/Struct";
 import * as EffectAcpErrors from "effect-acp/errors";
 
 import * as ServerConfig from "../config.ts";
+import * as BotProviderSessions from "../bots/BotProviderSessions.ts";
 import { refusedBeforePrompt } from "./PromptRefusal.ts";
 import { isUnreadableLogin } from "../sourceControl/AgentSourceControlEnvironment.ts";
 import { withTurnStartLease, withTurnStartReservation } from "../workspace/workspaceLease.ts";
@@ -511,6 +512,7 @@ export const layer: Layer.Layer<
     const providerAuth = yield* ProviderAuthService.ProviderAuthService;
     const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
     const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
+    const privateSessions = yield* Effect.serviceOption(BotProviderSessions.BotProviderSessions);
     const runExecution = yield* RunExecutionService.RunExecutionServiceV2;
     const runtimePolicy = yield* RuntimePolicy.RuntimePolicyV2;
     const constitutions = yield* Effect.serviceOption(
@@ -982,22 +984,65 @@ export const layer: Layer.Layer<
         return;
       }
       captureStartingRun(run);
-      // No current driver can guarantee an isolated Bot session and attempt-bound tools.
+      const grant = yield* projectionStore.botAuthority
+        .restore(threadId, run, projection.thread)
+        .pipe(Effect.mapError((cause) => new ProviderTurnStartError({ runId, cause })));
+      let bot: BotProviderSessions.Binding | undefined;
+      if (grant) {
+        if (
+          Option.isNone(privateSessions) ||
+          !run.activeAttemptId ||
+          run.providerInstanceId !== run.modelSelection.instanceId
+        )
+          return yield* new ProviderTurnStartError({
+            runId,
+            cause: "Bot runs require an isolated provider session.",
+          });
+        bot = yield* privateSessions.value
+          .bind(
+            threadId,
+            {
+              runId,
+              attemptId: run.activeAttemptId,
+              fence: grant.context.fence,
+            },
+            run.modelSelection,
+          )
+          .pipe(Effect.mapError((cause) => new ProviderTurnStartError({ runId, cause })));
+      }
+      const rootNode = projection.nodes.find((candidate) => candidate.id === run.rootNodeId);
+      const attempt = projection.attempts.find((candidate) => candidate.id === run.activeAttemptId);
+      const storedThread = projection.providerThreads.find(
+        (candidate) => candidate.id === run.providerThreadId,
+      );
+      const providerThread =
+        bot && storedThread
+          ? {
+              ...storedThread,
+              nativeThreadRef: null,
+              nativeConversationHeadRef: null,
+              nativeMetadata: null,
+              contextUsage: null,
+              goal: null,
+              forkedFrom: null,
+              handoffIds: [],
+              pendingBackgroundTasks: [],
+            }
+          : storedThread;
+      const message = projection.messages.find((candidate) => candidate.id === run.userMessageId);
       if (
-        yield* projectionStore.botAuthority
-          .restore(threadId, run, projection.thread)
-          .pipe(Effect.mapError((cause) => new ProviderTurnStartError({ runId, cause })))
+        bot &&
+        (!message ||
+          message.text.trimStart().startsWith("/") ||
+          message.attachments.length ||
+          projection.contextHandoffs.length ||
+          projection.contextTransfers.length ||
+          storedThread?.driver !== bot.driver)
       )
         return yield* new ProviderTurnStartError({
           runId,
-          cause: "Bot runs require an isolated provider session.",
+          cause: "Private sessions require a direct text turn.",
         });
-      const rootNode = projection.nodes.find((candidate) => candidate.id === run.rootNodeId);
-      const attempt = projection.attempts.find((candidate) => candidate.id === run.activeAttemptId);
-      const providerThread = projection.providerThreads.find(
-        (candidate) => candidate.id === run.providerThreadId,
-      );
-      const message = projection.messages.find((candidate) => candidate.id === run.userMessageId);
       const checkpointScope = projection.checkpointScopes.find(
         (candidate) => candidate.id === rootNode?.checkpointScopeId,
       );
@@ -1610,13 +1655,14 @@ export const layer: Layer.Layer<
       const jitUnlockedSkills = extractHumanJitSkillMentions(providerMessage);
       const sessionResult = yield* Effect.result(
         providerSessions.open({
+          ...(bot ? { bot } : {}),
           threadId: projection.thread.id,
           providerSessionId,
           modelSelection: run.modelSelection,
           runtimePolicy: resolvedRuntimePolicy,
           expectedDriver: providerThread.nativeThreadRef?.driver ?? providerThread.driver,
           ...(jitUnlockedSkills.length === 0 ? {} : { jitUnlockedSkills }),
-          ...(existingSessionProjection === undefined
+          ...(bot || existingSessionProjection === undefined
             ? {}
             : { resumeFromSession: existingSessionProjection }),
           ...(providerThread.nativeThreadRef?.nativeId == null || brokenNativeThread

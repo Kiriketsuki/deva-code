@@ -1,5 +1,6 @@
 import type {
   BackgroundScope,
+  BotError,
   ChatAttachment,
   ProviderInstanceId,
   ServerSettings,
@@ -66,7 +67,7 @@ export class ProviderHost extends Context.Service<
       readonly configDir?: string | null | undefined;
       /** The `KIOKU_ACCOUNT`, else `SIM_ACCOUNT`, of the agent process. */
       readonly envAccount?: string | null | undefined;
-    }) => Effect.Effect<string | undefined>;
+    }) => Effect.Effect<string | undefined, BotError>;
     /**
      * Counts a running agent for local server discovery, so listeners carrying its
      * DEVA_THREAD_ID show under its thread. Call the returned function when it stops.

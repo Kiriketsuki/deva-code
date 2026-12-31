@@ -10,6 +10,8 @@ import * as Option from "effect/Option";
 import { resolveAttachmentPath } from "../attachmentStore.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
+import * as BotProviderHost from "../bots/BotProviderHost.ts";
+import * as BotRunAuthority from "../bots/BotRunAuthority.ts";
 import * as ServerConfig from "../config.ts";
 import * as KiokuMemoryService from "../memory/KiokuMemoryService.ts";
 import { kiokuInstanceSignals } from "../memory/kiokuInstanceSignals.ts";
@@ -72,38 +74,55 @@ export const layer = Layer.effect(
         onNone: () => ({}),
         onSome: (discovery) => ({ trackAgent: discovery.trackAgent }),
       }),
-      ...Option.match(kiokuMemory, {
-        onNone: () => ({}),
-        onSome: (memory) => ({
-          getKiokuMemoryContext: ({
-            cwd,
-            providerInstanceId,
-            configDir,
-            envAccount,
-          }: Parameters<
-            NonNullable<ProviderHost.ProviderHost["Service"]["getKiokuMemoryContext"]>
-          >[0]) =>
-            serverSettings.getSettings.pipe(
-              Effect.flatMap((settings) => {
-                if (!settings.kiokuMemoryEnabled) return Effect.undefined;
-                const fromInstance = kiokuInstanceSignals(
-                  providerInstanceId,
-                  providerInstanceId === undefined
-                    ? undefined
-                    : settings.providerInstances?.[providerInstanceId],
-                  hostEnvironment,
-                );
-                return memory
-                  .buildContextIndex({
-                    cwd,
-                    configDir: configDir ?? fromInstance.configDir,
-                    envAccount: envAccount ?? fromInstance.envAccount,
-                  })
-                  .pipe(Effect.map((text) => (text.trim().length > 0 ? text : undefined)));
-              }),
-              Effect.orElseSucceed(() => undefined),
-            ),
-        }),
+      getKiokuMemoryContext: Effect.fn("ProviderHost.memory")(function* ({
+        cwd,
+        providerInstanceId,
+        configDir,
+        envAccount,
+        ...extra
+      }: Parameters<
+        NonNullable<ProviderHost.ProviderHost["Service"]["getKiokuMemoryContext"]>
+      >[0]) {
+        const bot = yield* BotProviderHost.current;
+        const attempt = yield* BotRunAuthority.sessionAttempt;
+        if (bot) {
+          if (
+            !attempt ||
+            bot.threadId !== attempt.threadId ||
+            bot.runId !== attempt.runId ||
+            bot.attemptId !== attempt.attemptId ||
+            bot.fence !== attempt.fence ||
+            configDir != null ||
+            envAccount != null ||
+            Object.keys(extra).length
+          )
+            return yield* Effect.fail({ _tag: "BotError", reason: "source_denied" } as const);
+          return yield* bot.host.getKiokuMemoryContext(providerInstanceId);
+        }
+        if (attempt || (yield* BotRunAuthority.admission))
+          return yield* Effect.fail({ _tag: "BotError", reason: "memory_unavailable" } as const);
+        if (Option.isNone(kiokuMemory)) return undefined;
+        const memory = kiokuMemory.value;
+        return yield* serverSettings.getSettings.pipe(
+          Effect.flatMap((settings) => {
+            if (!settings.kiokuMemoryEnabled) return Effect.undefined;
+            const fromInstance = kiokuInstanceSignals(
+              providerInstanceId,
+              providerInstanceId === undefined
+                ? undefined
+                : settings.providerInstances?.[providerInstanceId],
+              hostEnvironment,
+            );
+            return memory
+              .buildContextIndex({
+                cwd,
+                configDir: configDir ?? fromInstance.configDir,
+                envAccount: envAccount ?? fromInstance.envAccount,
+              })
+              .pipe(Effect.map((text) => (text.trim().length > 0 ? text : undefined)));
+          }),
+          Effect.orElseSucceed(() => undefined),
+        );
       }),
       resolveAttachmentPath: (attachment) =>
         resolveAttachmentPath({ attachmentsDir: config.attachmentsDir, attachment }),
