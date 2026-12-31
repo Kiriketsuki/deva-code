@@ -63,6 +63,7 @@ import { resolveKiokuAccount, resolveKiokuRepo, type KiokuAccountSignals } from 
 import { factLinkKey, resolveProblemAlias, type FoldedKiokuState } from "./kiokuState.ts";
 import {
   appendEventsLocked,
+  bindKiokuStorage,
   inspectGitSyncStatus,
   queryFactsFts,
   queryProblemsFts,
@@ -317,23 +318,17 @@ const make = Effect.gen(function* () {
     run: (transaction: KiokuTransaction) => Effect.Effect<A, KiokuMemoryError>,
   ) {
     const repoDir = yield* requireConfiguredRepoDir(operation);
-    return yield* withKiokuLock(
-      repoDir,
-      KIOKU_LOG_LOCK_NAME,
+    const storage = bindKiokuStorage(repoDir);
+    return yield* storage.withLogLock(
       operation,
       Effect.gen(function* () {
-        const state = yield* syncIndexAndLoadState(repoDir);
+        const state = yield* storage.load();
         return yield* run({
           repoDir,
           state,
           append: (events, options = {}) =>
             appendEventsLocked(repoDir, events, options.meta ?? []).pipe(
-              Effect.andThen(
-                syncIndexAndLoadState(
-                  repoDir,
-                  options.forceRebuild === true ? { forceRebuild: true } : {},
-                ),
-              ),
+              Effect.andThen(storage.load(options.forceRebuild)),
             ),
         });
       }),

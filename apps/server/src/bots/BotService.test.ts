@@ -1,3 +1,8 @@
+// oxlint-disable effecttsgo/node-builtin-import -- Inspect temporary native stores, junctions and hard links.
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
+import * as NodeSqlite from "node:sqlite";
+
 import {
   AuthSessionId,
   BotCreateInput,
@@ -7,6 +12,7 @@ import {
   WS_METHODS,
   type BotReason,
 } from "@deva/contracts";
+import * as HostProcess from "@deva/shared/HostProcess";
 import * as NodeSqliteClient from "@deva/shared/nodeSqliteClient";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
@@ -18,9 +24,13 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import { botMemoryBase, kiokuRepoDirRefusal } from "../memory/kiokuRepoDir.ts";
+import { bindKiokuStorage } from "../memory/kiokuStorage.ts";
 import * as AuthSessions from "../persistence/AuthSessions.ts";
 import { runMigrations } from "../persistence/Migrations.ts";
 import * as Sqlite from "../persistence/Sqlite.ts";
+import * as ServerSettings from "../serverSettings.ts";
+import * as BotMemory from "./BotMemory.ts";
 import * as BotService from "./BotService.ts";
 import * as BotStore from "./BotStore.ts";
 
@@ -75,7 +85,7 @@ const seed = Effect.fn("seed")(function* (name = "manager") {
   return session;
 });
 
-function fixture() {
+function fixture(directory?: string, enabled = false) {
   const facts = {
     manager: true,
     hidden: "",
@@ -87,6 +97,27 @@ function fixture() {
     pendingDecisions: 0,
     queued: 0,
   };
+  const locations = { runtime: "runtime", workspaces: [] as string[], guestDisks: [] as string[] };
+  const resources = Layer.unwrap(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = directory ?? (yield* fs.realPath(yield* fs.makeTempDirectoryScoped()));
+      locations.runtime = path.join(root, "runtime");
+      return BotMemory.layer(Effect.succeed(locations)).pipe(
+        Layer.provideMerge(
+          Layer.mergeAll(
+            BotStore.layer(home),
+            ServerSettings.layerTest({
+              kiokuMemoryEnabled: enabled,
+              kiokuRepoDir: path.join(root, "personal"),
+            }),
+            Layer.succeed(HostProcess.HomeDirectory, root),
+          ),
+        ),
+      );
+    }),
+  ).pipe(Layer.provide(NodeServices.layer));
   const layer = BotService.layer({
     resolve: (_principal, method, _input, target) =>
       Effect.succeed({
@@ -111,8 +142,8 @@ function fixture() {
         pendingDecisions: facts.pendingDecisions,
         queued: facts.queued,
       }),
-  }).pipe(Layer.provideMerge(Layer.merge(AuthSessions.layer, BotStore.layer(home))));
-  return { facts, layer };
+  }).pipe(Layer.provideMerge(Layer.merge(AuthSessions.layer, resources)));
+  return { facts, layer, locations };
 }
 
 const activate = Effect.fn("activate")(function* (
@@ -137,9 +168,14 @@ it.effect(
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
-      const filename = path.join(yield* fs.makeTempDirectoryScoped(), "home.sqlite");
+      const filename = path.join(
+        yield* fs.realPath(yield* fs.makeTempDirectoryScoped()),
+        "home.sqlite",
+      );
       const open = () =>
-        fixture().layer.pipe(Layer.provideMerge(NodeSqliteClient.layer({ filename })));
+        fixture(path.dirname(filename)).layer.pipe(
+          Layer.provideMerge(NodeSqliteClient.layer({ filename })),
+        );
       const { session, original, paused, botId } = yield* Effect.gen(function* () {
         yield* runMigrations();
         const session = yield* seed();
@@ -356,4 +392,163 @@ it.effect(
       ).toBe("source_denied");
     }).pipe(Effect.provide(layer.pipe(Layer.provideMerge(Sqlite.layerMemory))));
   },
+);
+
+const memoryFixture = Effect.fn("memoryFixture")(function* () {
+  const session = yield* seed();
+  const service = yield* BotService.BotService;
+  const memory = yield* BotMemory.BotMemory;
+  const directory = yield* HostProcess.HomeDirectory;
+  const base = botMemoryBase(directory);
+  const roots = () => NodeFS.readdirSync(base).map((name) => NodePath.join(base, name));
+  const draft = Effect.fn("draft")(function* (key: string) {
+    const result = yield* service.create(session, { ...create, commandId: command(key) });
+    return BotId.make(String(result.operationId));
+  });
+  return { memory, directory, base, roots, draft };
+});
+
+it.effect.each([true, false])(
+  "creates separate empty stores with personal memory enabled = %s",
+  (enabled) =>
+    Effect.gen(function* () {
+      const settings = yield* ServerSettings.ServerSettingsService;
+      const before = yield* settings.getSettings;
+      const { memory, roots, draft, directory } = yield* memoryFixture();
+      const first = yield* memory.openExisting(yield* draft("one"));
+      const second = yield* memory.openExisting(yield* draft("two"));
+      expect(first.storeId).not.toBe(second.storeId);
+      expect(first.generation).toBe(1);
+      expect(roots()).toHaveLength(2);
+      for (const root of roots()) {
+        const state = yield* bindKiokuStorage(root, true).load();
+        expect(state.facts.size + state.attempts.size + state.problems.size).toBe(0);
+        expect(kiokuRepoDirRefusal(root, directory, yield* HostProcess.Platform)).toBeTruthy();
+      }
+      const event = first.nextEvent();
+      expect(event.host).not.toBe(second.nextEvent().host);
+      expect(event.actor).toBe("bot@" + event.host);
+      expect(event.eid.startsWith(event.host + ".E-")).toBe(true);
+      expect(Object.keys(first).sort()).toEqual(["generation", "nextEvent", "storeId"]);
+      expect(yield* settings.getSettings).toEqual(before);
+      expect(NodeFS.existsSync(NodePath.join(directory, "personal"))).toBe(false);
+    }).pipe(
+      Effect.provide(
+        fixture(undefined, enabled).layer.pipe(Layer.provideMerge(Sqlite.layerMemory)),
+      ),
+    ),
+);
+
+it.effect(
+  "recovers the original reservation once after a failed publication and refuses foreign content",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const { memory, roots, draft } = yield* memoryFixture();
+      yield* sql`CREATE TRIGGER stop_publish BEFORE INSERT ON bot_memory_assignments
+      BEGIN SELECT RAISE(ABORT, 'interrupted'); END`;
+      expect((yield* Effect.flip(draft("one"))).reason).toBe("memory_unavailable");
+      const operation = yield* sql`SELECT * FROM bot_memory_provisions`;
+      expect(operation).toHaveLength(1);
+      expect(yield* sql`SELECT * FROM bot_memory_assignments`).toEqual([]);
+      yield* sql`DROP TRIGGER stop_publish`;
+      const root = roots()[0]!;
+      const marker = NodePath.join(root, ".bot-store");
+      const original = NodeFS.readFileSync(marker);
+      NodeFS.writeFileSync(marker, "foreign");
+      expect((yield* Effect.flip(draft("one"))).reason).toBe("memory_unavailable");
+      NodeFS.writeFileSync(marker, original);
+      const extra = NodePath.join(root, "events.jsonl");
+      NodeFS.writeFileSync(extra, "unexpected");
+      expect((yield* Effect.flip(draft("one"))).reason).toBe("memory_unavailable");
+      NodeFS.unlinkSync(extra);
+      const db = new NodeSqlite.DatabaseSync(NodePath.join(root, "kioku.db"));
+      try {
+        db.exec("INSERT INTO st_seen VALUES ('foreign')");
+        expect((yield* Effect.flip(draft("one"))).reason).toBe("memory_unavailable");
+        db.exec("DELETE FROM st_seen");
+      } finally {
+        db.close();
+      }
+      expect(yield* sql`SELECT * FROM bot_memory_assignments`).toEqual([]);
+      const id = yield* draft("one");
+      expect(yield* draft("one")).toBe(id);
+      yield* memory.openExisting(id);
+      expect(yield* sql`SELECT * FROM bot_memory_provisions`).toEqual(operation);
+      expect(yield* sql`SELECT * FROM bot_memory_assignments`).toHaveLength(1);
+      expect(roots()).toEqual([root]);
+    }).pipe(Effect.provide(fixture().layer.pipe(Layer.provideMerge(Sqlite.layerMemory)))),
+);
+
+it.effect("blocks overlap in either direction, aliases, linked data and replacement roots", () => {
+  const { layer, locations } = fixture();
+  return Effect.gen(function* () {
+    const { memory, directory, base, roots, draft } = yield* memoryFixture();
+    locations.workspaces.push(directory);
+    expect((yield* Effect.flip(draft("one"))).reason).toBe("memory_unavailable");
+    locations.workspaces.pop();
+    locations.guestDisks.push(NodePath.join(base, "disk"));
+    expect((yield* Effect.flip(draft("one"))).reason).toBe("memory_unavailable");
+    expect(NodeFS.existsSync(base)).toBe(false);
+    locations.guestDisks.pop();
+    const id = yield* draft("one");
+    const root = roots()[0]!;
+    const refused = Effect.fn("refused")(function* () {
+      expect((yield* Effect.flip(memory.openExisting(id))).reason).toBe("memory_unavailable");
+    });
+    const settings = yield* ServerSettings.ServerSettingsService;
+    const before = yield* settings.getSettings;
+    for (const path of [directory, NodePath.join(root, "personal"), root.toUpperCase()]) {
+      yield* settings.updateSettings({ kiokuRepoDir: path });
+      yield* refused();
+    }
+    yield* settings.updateSettings({ kiokuRepoDir: before.kiokuRepoDir });
+    const alias = NodePath.join(directory, "alias");
+    NodeFS.linkSync(NodePath.join(root, ".bot-store"), alias);
+    yield* refused();
+    NodeFS.unlinkSync(alias);
+    NodeFS.renameSync(root, alias);
+    NodeFS.symlinkSync(alias, root, "junction");
+    yield* refused();
+    NodeFS.unlinkSync(root);
+    NodeFS.renameSync(alias, root);
+    yield* memory.openExisting(id);
+    if ((yield* HostProcess.Platform) !== "win32") {
+      NodeFS.chmodSync(root, 0o755);
+      yield* refused();
+      NodeFS.chmodSync(root, 0o700);
+    }
+    NodeFS.renameSync(root, alias);
+    NodeFS.cpSync(alias, root, { recursive: true });
+    yield* refused();
+  }).pipe(Effect.provide(layer.pipe(Layer.provideMerge(Sqlite.layerMemory))));
+});
+
+it.effect("never repairs a missing published store, index or lock on open or create replay", () =>
+  Effect.gen(function* () {
+    const { memory, roots, draft, directory } = yield* memoryFixture();
+    const id = yield* draft("one");
+    const root = roots()[0]!;
+    const native = bindKiokuStorage(root, true);
+    for (const name of ["kioku.db", "kioku.db-lock", ".kioku.lock", ".bot-store"]) {
+      const file = NodePath.join(root, name);
+      const saved = NodePath.join(directory, name);
+      NodeFS.renameSync(file, saved);
+      expect((yield* Effect.flip(memory.openExisting(id))).reason).toBe("memory_unavailable");
+      if (name === ".kioku.lock")
+        expect(yield* Effect.isFailure(native.withLogLock("open", Effect.void))).toBe(true);
+      if (name === "kioku.db") expect(yield* Effect.isFailure(native.load())).toBe(true);
+      expect(NodeFS.existsSync(file)).toBe(false);
+      NodeFS.renameSync(saved, file);
+    }
+    NodeFS.renameSync(root, NodePath.join(directory, "removed"));
+    expect((yield* Effect.flip(memory.openExisting(id))).reason).toBe("memory_unavailable");
+    expect((yield* Effect.flip(draft("one"))).reason).toBe("memory_unavailable");
+    expect(yield* Effect.isFailure(native.load())).toBe(true);
+    expect(yield* Effect.isFailure(native.withLogLock("open", Effect.void))).toBe(true);
+    expect(NodeFS.existsSync(root)).toBe(false);
+    expect(NodeFS.existsSync(NodePath.join(directory, "personal"))).toBe(false);
+  }).pipe(
+    Effect.provide(fixture(undefined, true).layer.pipe(Layer.provideMerge(Sqlite.layerMemory))),
+  ),
 );

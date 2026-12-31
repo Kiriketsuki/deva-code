@@ -25,7 +25,12 @@ import {
   writeIndexDatabase,
   type IndexSegmentRow,
 } from "./kiokuIndexDb.ts";
-import { KIOKU_DB_LOCK_NAME, withKiokuLock, type KiokuLockOptions } from "./kiokuLock.ts";
+import {
+  KIOKU_DB_LOCK_NAME,
+  KIOKU_LOG_LOCK_NAME,
+  withKiokuLock,
+  type KiokuLockOptions,
+} from "./kiokuLock.ts";
 import {
   appendMetaLines,
   KIOKU_META_NAME,
@@ -304,7 +309,8 @@ export const syncIndexAndLoadState = Effect.fn("KiokuStorage.syncIndexAndLoadSta
   const dbPath = NodePath.join(repoDir, KIOKU_DB_NAME);
   const signature = yield* Effect.try({
     try: () => {
-      NodeFS.mkdirSync(repoDir, { recursive: true });
+      if (!options.lockOptions?.existingOnly) NodeFS.mkdirSync(repoDir, { recursive: true });
+      else NodeFS.accessSync(repoDir);
       return computeSegmentSignature(repoDir);
     },
     catch: (cause) =>
@@ -314,9 +320,12 @@ export const syncIndexAndLoadState = Effect.fn("KiokuStorage.syncIndexAndLoadSta
   const finish = (view: RawKiokuView): Effect.Effect<FoldedKiokuState, KiokuMemoryError> =>
     loadOverlay(repoDir, "loadState").pipe(Effect.map((overlay) => toFoldedState(view, overlay)));
 
-  if (!options.forceRebuild) {
+  if (!options.forceRebuild || options.lockOptions?.existingOnly) {
     const saved = readIndexState(dbPath, signature);
     if (saved !== null) return yield* finish(saved);
+    if (options.lockOptions?.existingOnly) {
+      return yield* storageError("syncIndex", "Missing or stale Kioku index.", undefined);
+    }
   }
 
   const rebuilt = yield* withKiokuLock(
@@ -346,6 +355,52 @@ export const syncIndexAndLoadState = Effect.fn("KiokuStorage.syncIndexAndLoadSta
   );
   return yield* finish(rebuilt);
 });
+
+/** Only a verified provisioning operation may initialize a private index. */
+export function initializeEmptyKiokuIndex(repoDir: string) {
+  const path = NodePath.join(repoDir, KIOKU_DB_NAME);
+  if (!NodeFS.lstatSync(path, { throwIfNoEntry: false })) {
+    NodeFS.closeSync(NodeFS.openSync(path, "wx", 0o600));
+    const db = new NodeSqlite.DatabaseSync(path);
+    try {
+      writeIndexDatabase(db, foldRawEvents([], []), [], "");
+    } finally {
+      db.close();
+    }
+  }
+  const db = new NodeSqlite.DatabaseSync(path, { readOnly: true });
+  try {
+    // The folded view omits event IDs, pending references and search rows.
+    for (const table of [
+      "records",
+      "attempts",
+      "attempt_files",
+      "records_fts",
+      "attempts_fts",
+      "fact_links",
+      "sirke_loops",
+      "sirke_records",
+      "st_seen",
+      "st_orphans",
+      "st_segments",
+    ]) {
+      if (db.prepare("SELECT 1 FROM " + table + " LIMIT 1").get())
+        throw new Error("Expected an empty Kioku index.");
+    }
+  } finally {
+    db.close();
+  }
+}
+
+/** Bind the native index and log lock to one root. Only personal stores may create on open. */
+export function bindKiokuStorage(repoDir: string, existingOnly = false) {
+  const lockOptions = { existingOnly };
+  return {
+    load: (forceRebuild = false) => syncIndexAndLoadState(repoDir, { forceRebuild, lockOptions }),
+    withLogLock: <A, E, R>(operation: string, task: Effect.Effect<A, E, R>) =>
+      withKiokuLock(repoDir, KIOKU_LOG_LOCK_NAME, operation, task, lockOptions),
+  };
+}
 
 function buildFtsMatchQuery(query: string): string | null {
   const rawTokens = query
