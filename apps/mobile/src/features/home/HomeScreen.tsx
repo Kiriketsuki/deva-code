@@ -164,6 +164,7 @@ import { ParkedThreadsLine } from "./ParkedThreadsLine";
 import { ThreadGroupTiles } from "./ThreadGroupTiles";
 import { useHomeView } from "./useHomeView";
 import { useThreadGroupRollup } from "./useThreadGroupRollup";
+import { BotRow } from "../bots/BotEntry";
 import { HomeUpdatesLine, SidebarWorkspaceOverview, WorkspaceOverview } from "./WorkspaceOverview";
 import {
   useThreadListSelection,
@@ -1192,12 +1193,23 @@ export function HomeScreen(props: HomeScreenProps) {
 
   // The launch splash covers this. The list mounts once, in the view that the user left.
   if (awaitsView) return <View className={containerClassName} />;
+  const botRows =
+    props.visible && !group && !props.searchActive && !hasSearchQuery && !selectionMode
+      ? props.environments
+          .filter(
+            (e) => !props.selectedEnvironmentId || e.environmentId === props.selectedEnvironmentId,
+          )
+          .map((e) => (
+            <BotRow key={e.environmentId} environmentId={e.environmentId} label={e.label} />
+          ))
+      : null;
   if (!hasAnyThreads && !group) {
     return (
       <View className={containerClassName}>
         <ScreenContent surface={sidebarSurface ? "drawer" : "screen"}>
           <View className="flex-1">
             <HomeEmpty
+              entries={botRows}
               state={emptyState}
               hasConnections={props.catalogState.hasConnections}
               showsQueueControls={workspace !== null}
@@ -1228,6 +1240,7 @@ export function HomeScreen(props: HomeScreenProps) {
   const listHeader = (
     <>
       {topSpacer}
+      {botRows}
       {sidebarSurface ? <QuotaNotices placement="sidebar" /> : null}
       {Platform.OS === "ios" && workspace ? (
         <ThreadListFilters
@@ -1344,6 +1357,7 @@ export function HomeScreen(props: HomeScreenProps) {
               className="flex-1 items-center justify-center px-4"
               style={{ paddingBottom: insets.bottom }}
             >
+              {botRows}
               {listEmpty}
               {lastLine}
             </View>

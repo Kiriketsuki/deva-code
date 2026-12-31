@@ -26,6 +26,7 @@ import { DEFAULT_HOSTED_APP_URL } from "@deva/shared/connectAuth";
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { ProjectChipIconRasterizer } from "./native/ProjectChipIconImages";
 import { ThreadArrangementHost } from "./features/threads/ThreadArrangementSheet";
+import { BotHost } from "./features/bots/BotEntry";
 import {
   AwayNotificationsHost,
   openAwayCard,
@@ -413,6 +414,7 @@ function AppContent() {
               />
               <Dialog.Host />
               <ThreadArrangementHost />
+              <BotHost />
               <AwayNotificationsHost navigate={linkToAppPath} />
               <AccountSheetHost />
               <ProjectChipIconRasterizer />

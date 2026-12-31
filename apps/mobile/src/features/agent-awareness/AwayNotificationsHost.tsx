@@ -22,7 +22,7 @@ import { NavigationContainerRefContext } from "@react-navigation/native";
 import * as Schema from "effect/Schema";
 import * as Notifications from "expo-notifications";
 import { useGT, useMessages, part, plural } from "gt-react-native";
-import { createContext, useContext, useEffect, useState } from "react";
+import { lazy, Suspense, createContext, useContext, useEffect, useState } from "react";
 import { AppState, Linking, Platform, Pressable, View } from "react-native";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text, AppTextInput } from "../../components/ui/AppText";
@@ -58,6 +58,7 @@ import { encodeThreadDeepLink } from "./notificationPayload";
 import { isAgentThreadOnScreen } from "./notificationNavigation";
 import { ensureAgentAlertChannel } from "./notificationPermissions";
 
+const BotRequest = lazy(() => import("../bots/BotRequest"));
 const isCardTarget = Schema.is(AwayCardTarget);
 export function openAwayCard(data: Record<string, unknown>) {
   if (isCardTarget(data)) appAtomRegistry.set(awayCardAtom, data);
@@ -428,6 +429,12 @@ type RequestCardProps = {
 
 function RequestCard(props: RequestCardProps) {
   const gt = useGT();
+  if (props.item.id.startsWith("bot-decision:"))
+    return (
+      <Suspense fallback={null}>
+        <BotRequest environmentId={props.environmentId} id={props.item.id} />
+      </Suspense>
+    );
   if (hasConstitutionProposal(props.item)) {
     return (
       <View className="gap-1">

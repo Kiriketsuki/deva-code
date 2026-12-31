@@ -408,9 +408,14 @@ it("excludes complete merge approvals from the question form so Send answers nev
     },
   };
   commands.send.mockReturnValue(Effect.succeed({ items: [], decisions: [] }));
-  screen.publish([merge as typeof legacy, legacy]);
+  screen.publish([
+    merge as typeof legacy,
+    { ...legacy, id: CoordinatorNeedsYouId.make("bot-decision:offer"), title: "Private request" },
+    legacy,
+  ]);
   await screen.render();
   expect(screen.container.textContent).not.toContain("Merge #9");
+  expect(screen.container.textContent).not.toContain("Private request");
   await screen.press("Red");
   await screen.press("Send answers");
   expect(commands.send.mock.calls[0]?.[1]).toEqual({

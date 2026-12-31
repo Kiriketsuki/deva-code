@@ -12,7 +12,7 @@ import {
 import { needsYouQuestions, type ThreadId } from "@deva/contracts";
 import { agentPlainText } from "@deva/shared/agentMarkdown";
 import { useGT, useMessages } from "gt-react-native";
-import { use } from "react";
+import { use, lazy, Suspense } from "react";
 import { View } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
@@ -33,6 +33,8 @@ import { QueueNoticeContext } from "./queueNotice";
 import { useDeliveryNotice, useQueueCommand } from "./useQueueCommand";
 import { VisualArtifactPreview } from "./VisualArtifactPreview";
 
+const BotRequest = lazy(() => import("../bots/BotRequest"));
+
 type NeedsYouCardProps = {
   readonly offline: boolean;
   readonly entry: ScopedCoordinatorNeedsYouItem;
@@ -45,6 +47,12 @@ type NeedsYouCardProps = {
 
 export function NeedsYouCard(props: NeedsYouCardProps) {
   const { environmentId, item } = props.entry;
+  if (item.id.startsWith("bot-decision:"))
+    return (
+      <Suspense fallback={null}>
+        <BotRequest environmentId={environmentId} id={item.id} />
+      </Suspense>
+    );
   const threadHeader = props.onOpenThread ? (
     <QueueThreadLink
       thread={scopeThreadRef(environmentId, item.threadId)}
