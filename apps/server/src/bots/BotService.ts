@@ -306,13 +306,15 @@ const make = Effect.fn("BotService.make")(function* (checks: HomeChecks) {
 
   const activity = Effect.fn("BotService.activity")(function* (target: BotRef) {
     const external = yield* checks.activity(target);
-    const [work] = yield* sql<{ queued: number; live: number }>`
+    const [work] = yield* sql<{ queued: number; live: number; stopping: number }>`
       SELECT COUNT(*) FILTER (WHERE status IN ('queued','held')) AS queued,
+        COUNT(*) FILTER (WHERE status='stopping') AS stopping,
         COUNT(lease_owner) AS live FROM bot_invocations
       WHERE home_id=${homeEnvironmentId} AND bot_id=${target.botId}
         AND (status IN ('queued','held') OR lease_owner IS NOT NULL)`;
     return {
       openWork: external.openWork || Boolean(work?.live),
+      stopping: Boolean(work?.stopping),
       queued: external.queued + (work?.queued ?? 0),
       pendingDecisions: external.pendingDecisions,
     };
@@ -531,8 +533,9 @@ const make = Effect.fn("BotService.make")(function* (checks: HomeChecks) {
         const work = yield* activity(definition.ref);
         const check = yield* inspect(actor.principalId, definition);
         const stopping =
-          head.state === "paused" &&
-          (work.openWork || work.queued > 0 || work.pendingDecisions > 0);
+          work.stopping ||
+          (head.state === "paused" &&
+            (work.openWork || work.queued > 0 || work.pendingDecisions > 0));
         items.push({
           ref: definition.ref,
           name: definition.name,

@@ -1556,7 +1556,7 @@ export const layer: Layer.Layer<
         });
         return;
       }
-      const resolvedRuntimePolicy = Option.isSome(constitutions)
+      const turnPolicy = Option.isSome(constitutions)
         ? yield* ThreadConstitutionService.runtimePolicyForTurn(
             constitutions.value,
             projection.thread.id,
@@ -1564,6 +1564,7 @@ export const layer: Layer.Layer<
             projection.thread,
           )
         : resolvedPolicy.success;
+      const resolvedRuntimePolicy = bot?.guest ? { ...turnPolicy, cwd: null } : turnPolicy;
       if (!(yield* isCurrentAttemptInStatus("starting"))) return;
       const existingSessionProjection = projection.providerSessions.find(
         (candidate) => candidate.id === providerSessionId,
@@ -1652,7 +1653,7 @@ export const layer: Layer.Layer<
         brokenNativeThread &&
         providerThread.nativeThreadRef !== null &&
         !(yield* providerSessions.isLive(providerSessionId));
-      const jitUnlockedSkills = extractHumanJitSkillMentions(providerMessage);
+      const jitUnlockedSkills = bot ? [] : extractHumanJitSkillMentions(providerMessage);
       const sessionResult = yield* Effect.result(
         providerSessions.open({
           ...(bot ? { bot } : {}),
@@ -1933,11 +1934,22 @@ export const layer: Layer.Layer<
         promptAttachments,
         carriedSteerMessageIds,
         policyAccepted,
-      } = yield* Option.isSome(humanPresenceOption)
-        ? restartPromptEffect.pipe(
-            Effect.provideService(HumanPresenceService.HumanPresence, humanPresenceOption.value),
-          )
-        : restartPromptEffect;
+      } = bot
+        ? {
+            promptText: providerMessage.text,
+            envelopePrefixLength: 0,
+            promptAttachments: [],
+            carriedSteerMessageIds: [],
+            policyAccepted: undefined,
+          }
+        : yield* Option.isSome(humanPresenceOption)
+            ? restartPromptEffect.pipe(
+                Effect.provideService(
+                  HumanPresenceService.HumanPresence,
+                  humanPresenceOption.value,
+                ),
+              )
+            : restartPromptEffect;
       let commandMessageIdSet: ReadonlySet<MessageId> | undefined;
       const commandMessageIds = () =>
         (commandMessageIdSet ??= new Set(
@@ -1947,34 +1959,36 @@ export const layer: Layer.Layer<
         ));
       // The JIT skill scan above reads the raw message, and routing starter text via turnContext
       // also places it inside inlineContextLength so adapters never dispatch skills from it.
-      const starterPrompt = isStarterPromptTurn({
-        commandTurn: slashCommand || goalCommand || isProviderCommand(providerMessage),
-        providerThreadId: providerThread.id,
-        run,
-        followUp,
-        runs: projection.runs,
-        commandMessageIds,
-        deliveredRunIds,
-      })
-        ? yield* serverSettings.getSettings.pipe(
-            Effect.map(
-              (settings) =>
-                resolveEffectiveEnvironmentTemplate(
-                  settings,
-                  projection.thread.projectId,
-                  projection.thread.toolOverrides,
-                ).starterPrompt,
-            ),
-            Effect.tapError((error) =>
-              Effect.logWarning("Failed to read server settings for template starter prompt", {
-                runId: run.id,
-                threadId,
-                error: String(error),
-              }),
-            ),
-            Effect.orElseSucceed(() => undefined),
-          )
-        : undefined;
+      const starterPrompt =
+        !bot &&
+        isStarterPromptTurn({
+          commandTurn: slashCommand || goalCommand || isProviderCommand(providerMessage),
+          providerThreadId: providerThread.id,
+          run,
+          followUp,
+          runs: projection.runs,
+          commandMessageIds,
+          deliveredRunIds,
+        })
+          ? yield* serverSettings.getSettings.pipe(
+              Effect.map(
+                (settings) =>
+                  resolveEffectiveEnvironmentTemplate(
+                    settings,
+                    projection.thread.projectId,
+                    projection.thread.toolOverrides,
+                  ).starterPrompt,
+              ),
+              Effect.tapError((error) =>
+                Effect.logWarning("Failed to read server settings for template starter prompt", {
+                  runId: run.id,
+                  threadId,
+                  error: String(error),
+                }),
+              ),
+              Effect.orElseSucceed(() => undefined),
+            )
+          : undefined;
       const starterPromptContext = composeTemplateStarterPrompt(starterPrompt, "");
       // Part of the user text, so every way a turn starts carries it, after the user's own words.
       const userText =
@@ -2091,7 +2105,7 @@ export const layer: Layer.Layer<
             compactionMessageIds: compactionMessageIds(),
           });
       const availability =
-        quotaHealth && !isProviderCommand(providerMessage)
+        !bot && quotaHealth && !isProviderCommand(providerMessage)
           ? yield* quotaHealth.coordinatorHeaderForThread(projection.thread)
           : undefined;
       const isOrdinaryTurn = (candidate: typeof run) =>
@@ -2104,33 +2118,36 @@ export const layer: Layer.Layer<
           deliveredRunIds().has(candidate.id) &&
           isOrdinaryTurn(candidate),
       );
-      const childrenNote = isOrdinaryTurn(run)
-        ? yield* quietChildren.note({
-            parentId: threadId,
-            runId: run.id,
-            previousTurnAt: previousTurn?.requestedAt ?? null,
-            deliveredRunIds: deliveredRunIds(),
-          })
-        : "";
-      const turnContext = [
-        starterPromptContext,
-        availability ?? "",
-        !compactionMessageIds().has(run.userMessageId) &&
-        previousTurnInterruptedOnFailure({ run, runs: projection.runs, providerTurns })
-          ? SERVER_FAILURE_INTERRUPT_NOTE
-          : "",
-        restartCancelledWork.length === 0
-          ? ""
-          : restartCancelledBackgroundWorkNote(restartCancelledWork),
-        stoppedTasks.length === 0 ? "" : stoppedDelegatedTasksNote(stoppedTasks),
-        stoppedPullRequestWatches.length === 0
-          ? ""
-          : stoppedPullRequestWatchesNote(stoppedPullRequestWatches),
-        scheduledContext,
-        childrenNote,
-      ]
-        .filter((part) => part !== "")
-        .join("\n\n");
+      const childrenNote =
+        !bot && isOrdinaryTurn(run)
+          ? yield* quietChildren.note({
+              parentId: threadId,
+              runId: run.id,
+              previousTurnAt: previousTurn?.requestedAt ?? null,
+              deliveredRunIds: deliveredRunIds(),
+            })
+          : "";
+      const turnContext = bot
+        ? ""
+        : [
+            starterPromptContext,
+            availability ?? "",
+            !compactionMessageIds().has(run.userMessageId) &&
+            previousTurnInterruptedOnFailure({ run, runs: projection.runs, providerTurns })
+              ? SERVER_FAILURE_INTERRUPT_NOTE
+              : "",
+            restartCancelledWork.length === 0
+              ? ""
+              : restartCancelledBackgroundWorkNote(restartCancelledWork),
+            stoppedTasks.length === 0 ? "" : stoppedDelegatedTasksNote(stoppedTasks),
+            stoppedPullRequestWatches.length === 0
+              ? ""
+              : stoppedPullRequestWatchesNote(stoppedPullRequestWatches),
+            scheduledContext,
+            childrenNote,
+          ]
+            .filter((part) => part !== "")
+            .join("\n\n");
       const tokenCap = yield* handoffTokenCapConfig.pipe(
         Effect.orElseSucceed(() => DEFAULT_HANDOFF_TOKEN_CAP),
       );

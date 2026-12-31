@@ -1672,9 +1672,9 @@ const make = Effect.gen(function* () {
               },
             )
           : input.workspaceStrategy;
-      const initialBranch = yield* Effect.interruptible(
-        launchBranch(workspaceStrategy, project.workspaceRoot),
-      );
+      const initialBranch = admitted
+        ? null
+        : yield* Effect.interruptible(launchBranch(workspaceStrategy, project.workspaceRoot));
       const initialWorktreePath =
         workspaceStrategy.type === "existing_worktree" ? workspaceStrategy.worktreePath : null;
       const initialMessage =
@@ -1750,7 +1750,11 @@ const make = Effect.gen(function* () {
               creationSource: input.creationSource,
               ...(initialMessage === undefined
                 ? {}
-                : { initialMessage: { ...initialMessage, workspaceStrategy } }),
+                : {
+                    initialMessage: admitted
+                      ? initialMessage
+                      : { ...initialMessage, workspaceStrategy },
+                  }),
             });
       const claimed = yield* claimDispatch.pipe(
         Effect.mapError(
@@ -1831,7 +1835,8 @@ const make = Effect.gen(function* () {
         workspaceStrategy.type === "worktree" &&
         committedThread.worktreePath === null;
       const shouldSchedule = runId !== null || Option.isNone(launchReceipt) || resumesEmptyWorktree;
-      if (shouldSchedule && (yield* reservePreparation(input.commandId))) {
+      // The approved computer owns private workspaces. Never prepare them on the home host.
+      if (!admitted && shouldSchedule && (yield* reservePreparation(input.commandId))) {
         yield* Effect.gen(function* () {
           // An overlapping retry may have bound a worktree and released the reservation
           // since `committedThread` was read; only a read under the reservation is current.
