@@ -15,6 +15,7 @@ import * as McpProviderSession from "@deva/provider-core/server/mcpSession";
 import { routineSpan } from "@deva/shared/observability";
 
 export interface McpCredentialRequest {
+  readonly botAttempt?: import("../bots/BotRunAuthority.ts").Attempt;
   readonly threadId: ThreadId;
   readonly providerInstanceId: ProviderInstanceId;
   /** False omits the preview capability wherever the token is honored. Defaults to full access. */
@@ -130,6 +131,7 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
         environmentId,
         requestNamespace: providerSessionId,
         thread: {
+          ...(request.botAttempt ? { botAttempt: { ...request.botAttempt } } : {}),
           threadId: ThreadId.make(request.threadId),
           providerSessionId,
           providerInstanceId: ProviderInstanceId.make(request.providerInstanceId),

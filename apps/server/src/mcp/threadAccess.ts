@@ -215,6 +215,7 @@ export const loadCaller = Effect.fn("mcp.loadCaller")(function* () {
       limits: McpInvocationContext.clientModeCeiling(scope.client),
     } satisfies Caller;
   }
+  yield* threads.botAuthority.genericTools(scope.thread).pipe(Effect.mapError(unavailable));
   const caller = yield* threads
     .getThreadShell(scope.thread.threadId)
     .pipe(Effect.mapError(unavailable));

@@ -1,3 +1,4 @@
+import * as BotRunAuthority from "../bots/BotRunAuthority.ts";
 import { MoneyManager, SpendStart } from "../usage/MoneyManager.ts";
 import { BudgetExhausted } from "@deva/contracts";
 import type {
@@ -154,6 +155,7 @@ import * as Path from "effect/Path";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
+import * as Result from "effect/Result";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
@@ -529,6 +531,7 @@ export const HumanSpendRequest = Context.Reference<boolean>("deva/HumanSpendRequ
 });
 
 export interface OrchestratorV2Shape {
+  readonly botAuthority: BotRunAuthority.Authority;
   readonly resumeQueuedRuns: Effect.Effect<number, OrchestratorV2Error>;
   readonly recoverDelegatedTasks: Effect.Effect<void>;
   readonly recoverDelegatedTask: (
@@ -3020,12 +3023,32 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       if (yield* cancelStaleQuestionWakes(projection)) {
         projection = yield* readCommandProjection(threadId, recentRuns);
       }
+      const protectedQueue = yield* projectionStore.botAuthority.queued(threadId);
+      // Keep held directives out of both selection and prompt coalescing on their Owner.
+      const nextOrdinary = () =>
+        nextQueuedRun(
+          protectedQueue.size === 0
+            ? projection
+            : {
+                ...projection,
+                runs: projection.runs.filter((run) => !protectedQueue.has(run.id)),
+              },
+        );
       let storedQueuedRun =
         options?.queuedRunId === undefined
           ? nextQueuedRun(projection)
           : projection.runs.find(
               (run) => run.id === options.queuedRunId && run.status === "queued",
             );
+      // Revalidate a held directive independently. A revoked grant cannot abort an Owner send.
+      if (storedQueuedRun && protectedQueue.has(storedQueuedRun.id)) {
+        yield* projectionStore.botAuthority
+          .restore(threadId, storedQueuedRun, projection.thread)
+          .pipe(Effect.result);
+        // No driver currently isolates a protected attempt, even with a valid grant.
+        if (options?.queuedRunId) return;
+        storedQueuedRun = nextOrdinary();
+      }
       while (
         storedQueuedRun !== undefined &&
         isStalePullRequestWatchWake(projection, storedQueuedRun)
@@ -3034,7 +3057,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           queuedRunCancellationEvents(projection, storedQueuedRun, yield* DateTime.now),
         );
         projection = yield* readCommandProjection(threadId, recentRuns);
-        storedQueuedRun = nextQueuedRun(projection);
+        storedQueuedRun = nextOrdinary();
       }
       // A wake that outlived some of its pull requests tells only the current ones.
       const currentWake =
@@ -3061,6 +3084,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       if (storedQueuedRun === undefined) {
         return;
       }
+      const restored = yield* projectionStore.botAuthority
+        .restore(threadId, storedQueuedRun, projection.thread)
+        .pipe(Effect.result);
+      if (Result.isFailure(restored) || restored.success) return;
       const queuedMessage = projection.messages.find(
         (candidate) => candidate.id === storedQueuedRun.userMessageId,
       );
@@ -3755,6 +3782,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               queuedRunsInDeliveryOrder(projection),
               projection.messages,
               (run) =>
+                !protectedQueue.has(run.id) &&
                 modelSelectionsEqual(queuedRunModelSelection(projection, run), modelSelection),
             );
       const joinedEvents = joined.flatMap(({ run, message }, index) => {
@@ -7799,6 +7827,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
 
     const sourceRun = runForSourcePoint(sourceProjection, command.sourcePoint);
+    yield* projectionStore.botAuthority
+      .ordinary(command.sourceThreadId, sourceRun?.id)
+      .pipe(mapDispatchError(command));
 
     // A side chat may open during the parent's first turn; it starts from a digest instead.
     if (
@@ -7919,7 +7950,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             }),
         ),
       );
-    // The source is unlocked; validate the modes copied here, not an earlier read.
     yield* refuseAboveDispatchModeLimit(command, command.sourceThreadId, sourceProjection.thread);
     const targetProjection = yield* projectionStore
       .getThreadRecords(command.targetThreadId, ["runs", "contextTransfers"])
@@ -7983,6 +8013,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
 
     const sourceRun = runForSourcePoint(sourceProjection, command.sourcePoint);
+    yield* projectionStore.botAuthority
+      .ordinary(command.sourceThreadId, sourceRun?.id)
+      .pipe(mapDispatchError(command));
     if (sourceRun === null) {
       return yield* new OrchestratorDispatchError({
         commandId: command.commandId,
@@ -20034,6 +20067,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     cancelledTask?: OrchestrationV2Subagent,
     pendingRestartStop?: PendingRestartStop,
   ): Effect.fn.Return<OrchestratorV2DispatchResult, OrchestratorV2Error> {
+    const botGrant = yield* BotRunAuthority.admission;
+    const botTarget = commandThreadId(command);
+    yield* mapDispatchError(command)(
+      projectionStore.botAuthority.guard(
+        botTarget,
+        command,
+        botGrant
+          ? yield* projectionStore.getThreadShell(botTarget).pipe(mapDispatchError(command))
+          : null,
+      ),
+    );
     // Invalidate before planning: a turn may start while this command holds the lock.
     if (
       command.type === "message.dispatch" ||
@@ -20521,6 +20565,26 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           : [command.threadId, command.parentThreadId];
       return yield* threadDispatch.withTopologyLock(
         withSortedThreadLocks(lockIds, dispatchWithReceiptEffect(command)),
+      );
+    }
+    if (command.type === "thread.merge_back" && command.sourceThreadId !== command.targetThreadId) {
+      const source = yield* findThread(command.sourceThreadId);
+      if (
+        source?.lineage.relationshipToParent !== "fork" ||
+        source.lineage.parentThreadId !== command.targetThreadId
+      ) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: "The source must be a fork of the target.",
+        });
+      }
+      // Only a child can merge into its parent. Match deletion and fork lock order.
+      return yield* threadDispatch.withTopologyLock(
+        threadDispatch.withLock(
+          command.targetThreadId,
+          threadDispatch.withLock(command.sourceThreadId, dispatchWithReceiptEffect(command)),
+        ),
       );
     }
     // A fork holds its source's lock, so a source deletion and its fork never interleave. A
@@ -21352,6 +21416,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     );
 
   return OrchestratorV2.of({
+    botAuthority: projectionStore.botAuthority,
     resumeQueuedRuns,
     recoverDelegatedTasks,
     recoverDelegatedTask,

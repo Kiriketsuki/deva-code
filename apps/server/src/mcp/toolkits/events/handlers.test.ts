@@ -25,6 +25,7 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { McpSchema } from "effect/ai";
 
+import { ordinaryThreadAuthority } from "../../../../testkit/OrdinaryThreadAuthority.ts";
 import * as McpToolkitSupport from "../../../../testkit/McpToolkitSupport.ts";
 import {
   makeRun,
@@ -66,6 +67,7 @@ type DispatchedMessageCommand = Extract<
 const makeRecordingOrchestrator = () => {
   const dispatched: Array<DispatchedMessageCommand> = [];
   const service = {
+    botAuthority: ordinaryThreadAuthority,
     dispatch: (command: OrchestrationV2Command) =>
       Effect.sync(() => {
         if (command.type === "message.dispatch") {
@@ -176,6 +178,7 @@ describe("EventToolkit handlers", () => {
         Layer.provideMerge(recorder.layer),
       );
       const layerThreads = Layer.succeed(ThreadManagement.ThreadManagementService, {
+        botAuthority: ordinaryThreadAuthority,
         getThreadShell: (id: ThreadId) => Effect.succeed(liveThreadShell(id)),
       } as unknown as ThreadManagement.ThreadManagementService["Service"]);
 

@@ -12,6 +12,7 @@ import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
+import { ordinaryThreadAuthority } from "../../../../testkit/OrdinaryThreadAuthority.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import { advertisedJsonSchema } from "../../advertisedJsonSchema.ts";
 import * as HandheldCompactionMcpService from "../../HandheldCompactionMcpService.ts";
@@ -66,6 +67,7 @@ const makeTestLayer = (calls: Array<{ readonly method: string; readonly input: u
     cancel: record("cancel", { threadId, cancelled: true, resumedQueuedRuns: true }),
   } as unknown as HandheldCompactionMcpService.HandheldCompactionMcpService["Service"]);
   const layerThreads = Layer.succeed(ThreadManagementService.ThreadManagementService, {
+    botAuthority: ordinaryThreadAuthority,
     getThreadShell: (id: ThreadId) =>
       Effect.succeed(liveThreadShell(id, { runtimeMode: "full-access" })),
   } as unknown as ThreadManagementService.ThreadManagementService["Service"]);

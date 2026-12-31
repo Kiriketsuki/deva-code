@@ -21,6 +21,7 @@ import * as Path from "effect/Path";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 
+import { ordinaryThreadAuthority } from "../../../../testkit/OrdinaryThreadAuthority.ts";
 import { resolveAttachmentPathById } from "../../../attachmentStore.ts";
 import * as ServerConfig from "../../../config.ts";
 import * as HtmlRender from "../../../htmlRender/HtmlRender.ts";
@@ -101,6 +102,7 @@ const makeTestLayer = (sent: ThreadManagementService.ThreadManagementSendInput[]
   ]);
 
   const layerThreads = Layer.succeed(ThreadManagementService.ThreadManagementService, {
+    botAuthority: ordinaryThreadAuthority,
     getThreadShell: (threadId: ThreadId) => {
       const runtimeMode = threadModes.get(threadId);
       if (runtimeMode === undefined) return Effect.succeed(null);

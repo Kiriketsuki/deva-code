@@ -14,6 +14,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
 
+import { ordinaryThreadAuthority } from "../../../../testkit/OrdinaryThreadAuthority.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import * as CoordinatorQueueService from "../../../orchestration-v2/CoordinatorQueueService.ts";
 import * as ThreadConstitutionService from "../../../orchestration-v2/ThreadConstitutionService.ts";
@@ -78,6 +79,7 @@ it.effect(
       const database = NodeSqliteClient.layer({ filename: ":memory:" });
       const constitutionsLayer = ThreadConstitutionService.layer.pipe(Layer.provide(database));
       const threadManagementLayer = Layer.succeed(ThreadManagement.ThreadManagementService, {
+        botAuthority: ordinaryThreadAuthority,
         getThreadShell: () => Effect.succeed(shell),
         getThreadRecords: () => Effect.succeed(projection),
         getProjectThreadRecords: () => Effect.succeed(projection),
@@ -251,6 +253,7 @@ it.effect("thread callers edit only descendant constitutions and read-only roles
       Layer.provide(Layer.merge(database, settings)),
     );
     const threadManagementLayer = Layer.succeed(ThreadManagement.ThreadManagementService, {
+      botAuthority: ordinaryThreadAuthority,
       getThreadShell: (id: ThreadId) => Effect.succeed(shells.get(id) ?? null),
       // No thread has a stored hierarchy change, so every parent edge counts as launched.
       getThreadRecords: (id: ThreadId) =>

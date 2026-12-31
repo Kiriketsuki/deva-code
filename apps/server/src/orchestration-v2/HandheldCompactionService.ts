@@ -530,6 +530,14 @@ const make = Effect.gen(function* () {
     };
   });
 
+  const requireOrdinary = (threadId: ThreadId) =>
+    projections.botAuthority
+      .ordinary(threadId)
+      .pipe(
+        Effect.mapError(
+          (cause) => new HandheldCompactionError({ code: "invalid_state", threadId, cause }),
+        ),
+      );
   const loadProjection = (threadId: ThreadId) =>
     projections
       .getThreadProjection(threadId)
@@ -676,6 +684,7 @@ const make = Effect.gen(function* () {
       preserveManualItems: ReadonlyArray<HandheldCompactionChecklistItem>,
       preserveUserNotes: string,
     ): Effect.fn.Return<HandheldCompactionSession, HandheldCompactionError> {
+      yield* requireOrdinary(extractingSession.threadId);
       const bounded = turnItemsSinceContextBoundary({
         runs: projection.runs,
         turnItems: projection.turnItems,
@@ -785,6 +794,7 @@ const make = Effect.gen(function* () {
     readonly usageOverride?: HandheldCompactionUsageSnapshot | undefined;
     readonly providerThreadIdOverride?: ProviderThreadId | null | undefined;
   }): Effect.fn.Return<HandheldCompactionSession, HandheldCompactionError> {
+    yield* requireOrdinary(input.threadId);
     const prepared = yield* threadLocks.withLock(
       input.threadId,
       Effect.gen(function* () {
@@ -900,6 +910,7 @@ const make = Effect.gen(function* () {
   const retryExtract = Effect.fn("HandheldCompactionService.retryExtract")(function* (
     input: HandheldCompactionRetryExtractInput,
   ) {
+    yield* requireOrdinary(input.threadId);
     const prepared = yield* threadLocks.withLock(
       input.threadId,
       Effect.gen(function* () {
@@ -1094,6 +1105,7 @@ const make = Effect.gen(function* () {
   const confirmReseed = Effect.fn("HandheldCompactionService.confirmReseed")(function* (
     input: ReseedInput,
   ) {
+    yield* requireOrdinary(input.threadId);
     return yield* threadLocks.withLock(
       input.threadId,
       Effect.gen(function* () {

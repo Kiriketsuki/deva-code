@@ -428,7 +428,8 @@ const make = Effect.gen(function* () {
     thread: Pick<OrchestrationV2ThreadProjection["thread"], "createdBy">,
     message: OrchestrationV2ThreadProjection["messages"][number] | undefined,
   ): Pick<PreparationInput, "askedByAgent"> =>
-    (message?.createdBy ?? thread.createdBy) === "agent"
+    message?.envelope?.origin === "system_event" ||
+    (message?.createdBy ?? thread.createdBy) !== "user"
       ? { askedByAgent: { threadId: message?.senderThreadId } }
       : {};
 
@@ -1516,6 +1517,9 @@ const make = Effect.gen(function* () {
       ? yield* setupTracker.holdWorkspace(threadId)
       : Effect.void;
     const preparation = Effect.gen(function* () {
+      yield* threads.botAuthority
+        .ordinary(threadId, runId)
+        .pipe(Effect.mapError(mapError(input, "provision-worktree", threadId)));
       const prepare = prepareInBackground(input, threadId, runId, releaseWorkspace);
       if (
         runId === null ||
@@ -1612,6 +1616,26 @@ const make = Effect.gen(function* () {
           .thread({ projectId: input.projectId })
           .pipe(Effect.mapError(mapError(input, "create-thread"))));
 
+      const refuseLaunch = mapError(input, "create-thread", candidateThreadId);
+      if (input.launchedByThreadId)
+        yield* threads.botAuthority
+          .ordinary(input.launchedByThreadId)
+          .pipe(Effect.mapError(refuseLaunch));
+      if (input.initialMessage?.senderThreadId)
+        yield* threads.botAuthority
+          .ordinary(input.initialMessage.senderThreadId)
+          .pipe(Effect.mapError(refuseLaunch));
+      const admitted = yield* threads.botAuthority
+        .preflight(candidateThreadId, input.commandId, input.initialMessage?.messageId, input, true)
+        .pipe(Effect.mapError(refuseLaunch));
+      if (
+        admitted &&
+        (input.workspaceStrategy.type !== "root" ||
+          input.reuseExistingThread ||
+          input.generateTitle)
+      ) {
+        return yield* refuseLaunch("Bot workspace preparation needs an isolated session.");
+      }
       if (reusableLaunchReceipt !== undefined) {
         const shell = yield* threads
           .getThreadShell(candidateThreadId)
@@ -1633,7 +1657,7 @@ const make = Effect.gen(function* () {
       }
 
       const workspaceStrategy: ThreadLaunchWorkspaceStrategy =
-        input.workspaceStrategy.type === "root" && Option.isNone(launchReceipt)
+        !admitted && input.workspaceStrategy.type === "root" && Option.isNone(launchReceipt)
           ? Option.match(
               yield* managedFolders
                 .folderForThread({
@@ -1868,7 +1892,8 @@ const make = Effect.gen(function* () {
                   .pipe(Effect.mapError(mapError(input, "update-thread", threadId)))).messages;
           const askedBy =
             current === null || acceptedRun === undefined || acceptedMessages === null
-              ? input.createdBy === "agent"
+              ? input.initialMessage?.envelope?.origin === "system_event" ||
+                input.createdBy !== "user"
                 ? { askedByAgent: { threadId: input.initialMessage?.senderThreadId } }
                 : {}
               : askedByAgent(

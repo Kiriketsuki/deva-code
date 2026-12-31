@@ -1,5 +1,6 @@
 import {
   CommandId,
+  RunId,
   CoordinatorNeedsYouId,
   PriorityQuotaError,
   resolveProjectProviderInstanceEnabled,
@@ -104,6 +105,10 @@ const make = Effect.gen(function* () {
   ) {
     if (event.status !== "suggested" || !event.toModel)
       return yield* new PriorityQuotaError({ operation: "invalidSuggestion" });
+    yield* projections.botAuthority.ordinary(
+      event.threadId,
+      event.runId ? RunId.make(event.runId) : undefined,
+    );
     const thread = yield* projections.getThreadShell(event.threadId);
     const switched =
       actor === "user" &&
@@ -189,7 +194,8 @@ const make = Effect.gen(function* () {
       now: DateTime.Utc,
     ) {
       const runId = candidate.latestRunId;
-      if (!runId) return false;
+      if (!runId || !(yield* Effect.isSuccess(projections.botAuthority.ordinary(thread.id, runId))))
+        return false;
       const id = `quota:${thread.id}:${runId}`;
       const credits = candidate.lastErrorQuotaKind === "credits_exhausted";
       const waitMs = candidate.usageLimitResetAt

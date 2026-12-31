@@ -11,6 +11,8 @@ import {
   ProviderInstanceId,
   ProviderInteractionMode,
   RuntimeMode,
+  RunId,
+  RunAttemptId,
   ThreadConstitution,
   ThreadId,
   type GovernanceRoleId,
@@ -47,6 +49,7 @@ import * as ThreadViewers from "../orchestration-v2/ThreadViewers.ts";
 import { descriptorOf } from "../peer/PeerLinks.testkit.ts";
 import * as PullRequestFilesViewed from "../persistence/PullRequestFilesViewed.ts";
 import * as PullRequestReviewGuides from "../persistence/PullRequestReviewGuides.ts";
+import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as Sqlite from "../persistence/Sqlite.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as PreviewBrowser from "../preview/PreviewBrowser.ts";
@@ -77,7 +80,11 @@ const layerEnvironment = Layer.succeed(ServerEnvironment.ServerEnvironment, {
 });
 const decodeThreadConstitution = Schema.decodeSync(ThreadConstitution);
 
-const layerSessionRegistry = McpSessionRegistry.layer.pipe(
+const layerProjections = ProjectionStore.layer.pipe(
+  Layer.provide(Sqlite.layerMemory),
+  Layer.provide(NodeCrypto.layer),
+);
+const layerSessionRegistry = Layer.merge(layerProjections, McpSessionRegistry.layer).pipe(
   Layer.provide(layerEnvironment),
   Layer.provide(NodeCrypto.layer),
 );
@@ -560,6 +567,34 @@ it.effect("answers 2026-07-28 discovery and keeps 2025-06-18 as the initialize f
         HttpClient.mapRequest(HttpClientRequest.bearerToken(token)),
       );
 
+      const expired = yield* registry.issue({
+        threadId: ThreadId.make("thread-provider"),
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        capabilities: new Set(["orchestration"]),
+        botAttempt: {
+          runId: RunId.make("previous"),
+          attemptId: RunAttemptId.make("old"),
+          fence: 1,
+        },
+      });
+      for (const method of ["tools/list", "tools/call"]) {
+        const denied = yield* (yield* HttpClient.HttpClient).post("/mcp", {
+          headers: {
+            authorization: expired.config.authorizationHeader,
+            accept: "application/json, text/event-stream",
+          },
+          body: HttpBody.text(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: 1,
+              method,
+              params: { name: "probe", arguments: {} },
+            }),
+            "application/json",
+          ),
+        });
+        expect(denied.status).toBe(401);
+      }
       const discoverResponse = yield* httpClient.post("/mcp", {
         headers: {
           accept: "application/json, text/event-stream",
@@ -831,7 +866,11 @@ it.effect("admits provider and OAuth client credentials and points only clients 
 it.effect("accepts case-insensitive MCP bearer schemes and diagnoses rejected credentials", () => {
   const messages: Array<unknown> = [];
   const logger = Logger.make(({ message }) => messages.push(message));
-  const layerAuth = Layer.mergeAll(EnvironmentAuth.layer, McpSessionRegistry.layer).pipe(
+  const layerAuth = Layer.mergeAll(
+    EnvironmentAuth.layer,
+    McpSessionRegistry.layer,
+    ProjectionStore.layer,
+  ).pipe(
     Layer.provideMerge(layerEnvironment),
     Layer.provideMerge(Sqlite.layerMemory),
     Layer.provide(ServerSecretStore.layer),

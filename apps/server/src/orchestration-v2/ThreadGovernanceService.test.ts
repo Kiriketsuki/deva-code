@@ -498,6 +498,25 @@ describe("merge cascade", () => {
     }),
   );
 
+  it.effect("checks the Bot ceiling before an Owner merge grant", () =>
+    provide(
+      Effect.gen(function* () {
+        const governance = yield* ThreadGovernanceService;
+        const sql = yield* SqlClient.SqlClient;
+        yield* ownerWithGrant(OWNER);
+        const input = { threadId: OWNER, prUrl: PR_URL, headSha: HEAD_SHA, baseRef: "main" };
+        yield* sql`INSERT INTO bot_run_origins VALUES ('prior',${OWNER},'old','first','attempt',1)`;
+        assert.strictEqual(
+          (yield* governance.authorizeMerge(agent(OWNER), input)).decision,
+          "allowed",
+        );
+        yield* sql`INSERT INTO bot_thread_origins VALUES (${OWNER},'{}')`;
+        assert.isTrue(yield* Effect.isFailure(governance.authorizeMerge(agent(OWNER), input)));
+        assert.isTrue(yield* Effect.isFailure(governance.executeMerge(agent(OWNER), input)));
+      }),
+    ),
+  );
+
   it.effect("denies workers, reviewers, and agents acting for another thread", () =>
     provide(
       Effect.gen(function* () {

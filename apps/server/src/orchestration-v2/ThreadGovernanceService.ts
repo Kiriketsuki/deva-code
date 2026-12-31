@@ -75,6 +75,7 @@ import {
   type RenderedMergeBlockCause,
 } from "./mergeBlockCauses.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import * as BotRunAuthority from "../bots/BotRunAuthority.ts";
 import { ThreadConstitutionService } from "./ThreadConstitutionService.ts";
 
 /** The thread facts governance needs: the models that wrote the work and its linked PR URLs. */
@@ -424,7 +425,22 @@ const make = Effect.gen(function* () {
 
   /** An agent acts only for its own thread. The user can act for any thread. */
   const checkActorThread = (actor: GovernanceActor, threadId: ThreadId) => {
-    if (actor.kind === "user" || actor.threadId === threadId) return Effect.void;
+    if (actor.kind === "user") return Effect.void;
+    if (actor.threadId === threadId)
+      return BotRunAuthority.restricted(sql, threadId).pipe(
+        Effect.mapError(opError("governance.readConstitution")),
+        Effect.flatMap((blocked) =>
+          blocked
+            ? Effect.fail(
+                new GovernanceMergeDeniedError({
+                  threadId,
+                  prUrl: "",
+                  reasons: ["Bot runs cannot merge."],
+                }),
+              )
+            : Effect.void,
+        ),
+      );
     const rendered = renderMergeBlockCause("wrong_actor_thread");
     return Effect.fail(
       new GovernanceMergeDeniedError({

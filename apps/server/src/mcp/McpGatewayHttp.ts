@@ -129,7 +129,10 @@ const makeHandler = Effect.gen(function* () {
     // authenticate to /mcp, never to a user's upstreams.
     const bearer = parseBearerToken(request) ?? "";
     const scope = yield* registry.resolve(bearer);
-    if (scope === undefined) {
+    if (
+      scope === undefined ||
+      !(yield* Effect.isSuccess(projections.botAuthority.genericTools(scope.thread)))
+    ) {
       yield* Effect.logWarning("mcp-gateway.refused", { server: name, reason: "credential" });
       return HttpServerResponse.jsonUnsafe(
         {
@@ -227,6 +230,7 @@ const makeHandler = Effect.gen(function* () {
       const current = yield* registry.resolve(bearer);
       return (
         current?.thread.providerSessionId === scope.thread.providerSessionId &&
+        (yield* Effect.isSuccess(projections.botAuthority.genericTools(current.thread))) &&
         current.thread.threadId === scope.thread.threadId &&
         (yield* route.active) &&
         (yield* stillAllowed(scope.thread.threadId, upstream))

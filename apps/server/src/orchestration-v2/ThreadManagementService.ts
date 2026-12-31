@@ -1,3 +1,4 @@
+import * as BotRunAuthority from "../bots/BotRunAuthority.ts";
 import type {
   OrchestrationV2SearchThreadInput,
   OrchestrationV2SearchThreadResult,
@@ -107,6 +108,19 @@ export function withCreationProvenance(
   command: OrchestrationV2Command,
   provenance: ThreadManagementProvenance,
 ): OrchestrationV2Command {
+  for (const field of [
+    "botOrigin",
+    "botExecution",
+    "botExecutionContext",
+    "botGrant",
+    "botDirective",
+    "botAttempt",
+  ]) {
+    if (Object.hasOwn(command, field)) {
+      command = { ...command };
+      Reflect.deleteProperty(command, field);
+    }
+  }
   const actorProvenance = {
     createdBy: provenance.createdBy,
     creationSource: provenance.creationSource,
@@ -489,6 +503,7 @@ export type ThreadManagementError = typeof ThreadManagementError.Type;
 type ThreadManagementFailure = ThreadManagementError | Orchestrator.OrchestratorV2Error;
 
 export interface ThreadManagementServiceShape {
+  readonly botAuthority: BotRunAuthority.Authority;
   readonly searchThreadStream: (
     input: OrchestrationV2SearchThreadInput,
   ) => Stream.Stream<OrchestrationV2SearchThreadResult, Orchestrator.OrchestratorV2Error>;
@@ -1090,9 +1105,27 @@ const make = Effect.gen(function* () {
       };
     }
 
+    if (input.senderThreadId && !(yield* BotRunAuthority.admission)) {
+      yield* orchestrator.botAuthority
+        .ordinary(input.senderThreadId)
+        .pipe(
+          Effect.mapError(
+            (cause) =>
+              new ThreadManagementWorktreeRestoreError({ threadId: input.threadId, cause }),
+          ),
+        );
+    }
+    const admitted = yield* orchestrator.botAuthority
+      .preflight(input.threadId, input.commandId, input.messageId, target.thread, false)
+      .pipe(
+        Effect.mapError(
+          (cause) => new ThreadManagementWorktreeRestoreError({ threadId: input.threadId, cause }),
+        ),
+      );
     // Turn start would fail on its own after the send reported success; a replay keeps its answer.
     // A live steer, a receipt replay without a target turn and a compaction need no workspace.
     if (
+      !admitted &&
       !missingSteeringTarget &&
       dispatchMode.type !== "steer_active" &&
       !isCompactionCommandMessage({
@@ -2339,6 +2372,7 @@ const make = Effect.gen(function* () {
   });
 
   return ThreadManagementService.of({
+    botAuthority: orchestrator.botAuthority,
     ensureLegacyTranscript,
     searchThreadStream: (input) =>
       Stream.unwrap(

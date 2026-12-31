@@ -26,6 +26,8 @@ import {
   DispatchModeLimit,
   type DispatchModeRefusal,
 } from "../orchestration-v2/DispatchModeLimit.ts";
+import { ThreadManagementService } from "../orchestration-v2/ThreadManagementService.ts";
+import { ProjectionStoreV2 } from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadConstitutionService from "../orchestration-v2/ThreadConstitutionService.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -647,6 +649,7 @@ const governedHandlers = Effect.fn("McpToolAccess.governedHandlers")(function* <
   Tools extends Record<string, Tool.Any>,
   Handlers,
 >(toolkit: Toolkit.Toolkit<Tools>, checked: Handlers) {
+  const projections = yield* Effect.serviceOption(ProjectionStoreV2);
   const govern = yield* roleGate(toolkit);
   const gate = Effect.fn("McpToolAccess.gate")(function* (
     toolName: string,
@@ -655,6 +658,18 @@ const governedHandlers = Effect.fn("McpToolAccess.governedHandlers")(function* <
   ) {
     const refused = credentialRefusal(toolName, params);
     if (refused !== undefined) return yield* refused;
+    const { thread } = yield* McpInvocationContext.McpInvocationContext;
+    if (thread) {
+      if (Option.isSome(projections))
+        yield* projections.value.botAuthority
+          .genericTools(thread)
+          .pipe(Effect.mapError(unavailable));
+      else {
+        const threads = yield* Effect.serviceOption(ThreadManagementService);
+        if (Option.isNone(threads)) return yield* unavailable();
+        yield* threads.value.botAuthority.genericTools(thread).pipe(Effect.mapError(unavailable));
+      }
+    }
     return yield* govern(toolName, params, remote);
   });
   const wrapped: Record<string, unknown> = {};

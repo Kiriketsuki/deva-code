@@ -1,3 +1,4 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import { EnvironmentId, ProviderInstanceId, ThreadId } from "@deva/contracts";
@@ -12,6 +13,8 @@ import * as TestClock from "effect/testing/TestClock";
 import { McpSchema, McpServer } from "effect/ai";
 
 import * as ServerConfig from "../../../config.ts";
+import * as ProjectionStore from "../../../orchestration-v2/ProjectionStore.ts";
+import * as Sqlite from "../../../persistence/Sqlite.ts";
 import * as ServerSettings from "../../../serverSettings.ts";
 import * as SkillFilter from "../../../skills/SkillFilter.ts";
 import * as SkillsRegistryService from "../../../skills/SkillsRegistryService.ts";
@@ -126,6 +129,10 @@ it.effect(
       const layerCore = Layer.mergeAll(
         ServerConfig.layerTest(temp, baseDir),
         ServerSettings.layerTest(),
+        ProjectionStore.layer.pipe(
+          Layer.provide(Sqlite.layerMemory),
+          Layer.provide(NodeCrypto.layer),
+        ),
         Layer.succeed(
           SkillFilter.SkillSessionFilter,
           SkillFilter.SkillSessionFilter.of({

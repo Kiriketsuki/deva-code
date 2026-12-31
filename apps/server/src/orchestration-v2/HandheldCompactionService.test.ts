@@ -45,9 +45,11 @@ import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
 
+import { ordinaryThreadAuthority } from "../../testkit/OrdinaryThreadAuthority.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import * as HandheldCompactionMcpService from "../mcp/HandheldCompactionMcpService.ts";
 import type { McpInvocationScope } from "../mcp/McpInvocationContext.ts";
+import * as BotRunAuthority from "../bots/BotRunAuthority.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ModelManifest from "../provider/ModelManifest.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -381,9 +383,9 @@ const makeHarness = Effect.fn("HandheldCompactionServiceTest.makeHarness")(funct
 
   const unsupported = () => Effect.die("Unexpected service call in HandheldCompactionService test");
 
-  const projectionLayer = Layer.succeed(
-    ProjectionStore.ProjectionStoreV2,
+  const projectionService = (botAuthority: BotRunAuthority.Authority) =>
     ProjectionStore.ProjectionStoreV2.of({
+      botAuthority,
       getThreadProjection: (threadId: ThreadId) =>
         Ref.get(projectionRef).pipe(
           Effect.filterOrFail(
@@ -440,12 +442,16 @@ const makeHarness = Effect.fn("HandheldCompactionServiceTest.makeHarness")(funct
               : undefined,
           ),
         ),
-    } as unknown as ProjectionStore.ProjectionStoreV2["Service"]),
-  );
+    } as unknown as ProjectionStore.ProjectionStoreV2["Service"]);
+  const projectionLayer = Layer.effect(
+    ProjectionStore.ProjectionStoreV2,
+    Effect.map(BotRunAuthority.make(), projectionService),
+  ).pipe(Layer.provide(SqlitePersistence.layerMemory));
 
   const orchestratorLayer = Layer.succeed(
     Orchestrator.OrchestratorV2,
     Orchestrator.OrchestratorV2.of({
+      botAuthority: ordinaryThreadAuthority,
       streamDomainEvents: Stream.unwrap(
         PubSub.subscribe(domainPubSub).pipe(
           Effect.tap(() => Deferred.succeed(watcherReady, undefined)),

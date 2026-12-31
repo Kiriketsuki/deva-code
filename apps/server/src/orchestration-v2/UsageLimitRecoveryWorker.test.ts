@@ -16,6 +16,7 @@ import { checkpointWorkspace } from "@deva/provider-testing/replayWorkspace";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
@@ -584,6 +585,35 @@ it.effect.each(["credits", "long"] as const)(
     }).pipe(Effect.provide(layer), (test) => Effect.andThen(TestClock.setTime(nowMs), test));
   },
 );
+
+it.effect("keeps protected failures out of recovery and rechecks a pending reroute", () => {
+  const { layer, sweep } = quotaTest("suggest");
+  return Effect.gen(function* () {
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const sql = yield* SqlClient.SqlClient;
+    const protect = (id: ThreadId) =>
+      sql`INSERT INTO bot_run_origins SELECT run_id,thread_id,thread_id,thread_id,thread_id,1 FROM orchestration_v2_projection_runs WHERE thread_id=${id}`;
+    const protectedId = yield* seedFailure("protected", "P0", "credits");
+    const offered = yield* seedFailure("offered", "P0", "credits");
+    yield* protect(protectedId);
+    yield* sweep;
+    yield* sweep;
+    const state = yield* (yield* PriorityQuotaService.PriorityQuotaService).getState();
+    assert.deepEqual(
+      state.recentReroutes.map((event) => event.threadId),
+      [offered],
+    );
+    yield* protect(offered);
+    const reroute = yield* QuotaRerouteService.QuotaRerouteService;
+    assert.isTrue(yield* Effect.isFailure(reroute.applyReroute(state.recentReroutes[0]!.id)));
+    yield* sweep;
+    for (const id of [protectedId, offered]) {
+      const projection = yield* store.getThreadProjection(id);
+      assert.equal(projection.thread.providerInstanceId, source);
+      assert.lengthOf(projection.runs, 1);
+    }
+  }).pipe(Effect.provide(layer), (test) => Effect.andThen(TestClock.setTime(nowMs), test));
+});
 
 it.effect("suggestions require one explicit apply even without a reset", () => {
   const { layer, sweep } = quotaTest("suggest");

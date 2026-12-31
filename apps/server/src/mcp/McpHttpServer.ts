@@ -457,6 +457,13 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
       (Option.isSome(clients) && token.length > 0
         ? yield* clients.value.authenticate(request)
         : undefined);
+    if (
+      invocation?.thread &&
+      (Option.isNone(projections) ||
+        !(yield* Effect.isSuccess(projections.value.botAuthority.genericTools(invocation.thread))))
+    ) {
+      return unauthorized({ request, presentedToken: true, offerOAuth: false });
+    }
     if (!invocation) {
       yield* Effect.logWarning("rejected MCP request with an unusable credential", {
         reason:

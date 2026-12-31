@@ -1,3 +1,4 @@
+import * as BotRunAuthority from "../bots/BotRunAuthority.ts";
 import {
   CommandId,
   type OrchestrationV2Run,
@@ -1166,6 +1167,17 @@ const layerBase: Layer.Layer<
             }
           }
 
+          const grant = yield* BotRunAuthority.admission;
+          if (grant?.commandId === input.commandId) {
+            yield* projectionStore.botAuthority.record(
+              input.commandId,
+              input.threadId,
+              input.events,
+              input.commandType === "thread.create"
+                ? null
+                : yield* projectionStore.getThreadShell(input.threadId),
+            );
+          }
           const runId = input.updateDelegatedCompletionOnlyRunId;
           const normalized = yield* normalizeEvents(
             runId === undefined
