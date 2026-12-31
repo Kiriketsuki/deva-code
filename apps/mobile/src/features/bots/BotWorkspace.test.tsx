@@ -362,6 +362,7 @@ const setup = Effect.fn("BotTest.setup")(function* (enabled = true) {
                 bots: {
                   version: 1,
                   core: true,
+                  providers: [{ instanceId: "devReplay", model: "sample" }],
                   ownerLinks: true,
                   nativeDecisions: true,
                   privateMemory: true,

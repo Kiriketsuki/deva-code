@@ -1,4 +1,4 @@
-import { EnvironmentId } from "@deva/contracts";
+import { EnvironmentId, PRIVATE_BOTS_CAPABILITY } from "@deva/contracts";
 import { describe, expect, it } from "@effect/vitest";
 import * as Option from "effect/Option";
 import { mSource } from "gt-i18n";
@@ -9,6 +9,7 @@ import {
   type ConnectionCatalogEntry,
   type ConnectionRoute,
 } from "./catalog.ts";
+import { appendOrchestrationProtocol } from "./compatibility.ts";
 import { pullRequestRoutingConnectionKey } from "./pullRequestRoutingPermissions.ts";
 import { BearerConnectionTarget, RelayConnectionTarget } from "./model.ts";
 import {
@@ -66,6 +67,27 @@ function learned(id: string, httpBaseUrl: string): ConnectionRoute {
 }
 
 describe("connection routes", () => {
+  it("reconnects to one Bot home with identical client capabilities on each route", () => {
+    const routes = [direct("local", "http://localhost/"), TAILNET, PUBLIC, RELAY];
+    expect(routes.map(connectionRouteKind)).toEqual(["loopback", "tailnet", "public", "relay"]);
+    const capabilities = new Set<string | null>();
+    for (const route of routes) {
+      expect(route.target.environmentId).toBe(ENVIRONMENT_ID);
+      const profile = Option.getOrNull(route.profile);
+      const base =
+        profile?._tag === "BearerConnectionProfile" ? profile.wsBaseUrl : "wss://relay.test";
+      const url = new URL("/ws", base);
+      url.searchParams.set("connectionMethod", route === RELAY ? "relay" : "direct");
+      const socket = new URL(appendOrchestrationProtocol(url.href));
+      expect(socket.searchParams.get("clientCapabilities")?.split(",")).toContain(
+        PRIVATE_BOTS_CAPABILITY,
+      );
+      capabilities.add(socket.searchParams.get("clientCapabilities"));
+      expect(socket.searchParams.has("scopes")).toBe(false);
+    }
+    expect(capabilities.size).toBe(1);
+  });
+
   it("knows which addresses reach the same machine on every network", () => {
     const tailnetIp = direct("ts-ip", "http://100.101.102.103:3773/");
     const profile = Option.getOrThrow(tailnetIp.profile) as BearerConnectionProfile;

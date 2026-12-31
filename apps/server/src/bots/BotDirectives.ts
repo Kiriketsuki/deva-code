@@ -65,87 +65,93 @@ const make = Effect.fn("BotDirectives.make")(function* () {
     if (!d) return yield* failure("source_denied");
     return d;
   });
-  const directOwner = Effect.fn("BotDirectives.directOwner")(
-    function* (session: AuthenticatedSession, input: BotDirectOwnerInput) {
-      if (!validBrief(input) || !validReview(input.brief)) return yield* failure("invalid_input");
-      const { botId, linkId, linkRevision, brief } = input;
-      const owner = yield* service.resolveOwner(session, input);
-      yield* guard.modes(owner);
-      const attempt = yield* BotRunAuthority.sessionAttempt;
-      const inherited = yield* BotRunAuthority.admission;
-      if (!!attempt !== !!inherited) return yield* failure("source_denied");
-      const source = attempt ? yield* authority.checkAttempt(attempt.threadId, attempt) : undefined;
-      if (
-        source &&
-        (source.context.ref.botId !== botId ||
-          source.context.ref.homeEnvironmentId !== home ||
-          source.context.source === "directive" ||
-          source.threadId === owner.ownerThreadId ||
-          source.context.invocationId !== inherited?.context.invocationId)
-      )
-        return yield* failure("source_denied");
-      const receipt = yield* admission.admit(session, { source: "directive", input });
-      if (!receipt.invocationId) return yield* failure("execution_uncertain");
-      const id = receipt.invocationId;
-      const row = yield* admission.read(id);
-      // A native request has a command origin but no conversation or synthetic thread.
-      const origin =
-        source?.context.invocationId ??
-        BotInvocationId.make(digest([home, botId, row.principalId, input.commandId]));
-      if (source) {
-        const prior = yield* admission.read(origin);
-        const { data } = yield* admission.validate(row);
+  const directOwner = Effect.fn("BotDirectives.directOwner")(function* (
+    session: AuthenticatedSession,
+    input: BotDirectOwnerInput,
+  ) {
+    if (!validBrief(input) || !validReview(input.brief)) return yield* failure("invalid_input");
+    yield* admission.checkIntake();
+    return yield* sql.withTransaction(
+      Effect.gen(function* () {
+        const { botId, linkId, linkRevision, brief } = input;
+        const owner = yield* service.resolveOwner(session, input);
+        yield* guard.modes(owner);
+        const attempt = yield* BotRunAuthority.sessionAttempt;
+        const inherited = yield* BotRunAuthority.admission;
+        if (!!attempt !== !!inherited) return yield* failure("source_denied");
+        const source = attempt
+          ? yield* authority.checkAttempt(attempt.threadId, attempt)
+          : undefined;
         if (
-          prior.kind !== "private" ||
-          prior.principalId !== row.principalId ||
-          prior.threadId !== source.threadId ||
-          data.audienceId !== source.context.audienceId ||
-          prior.revision !== row.revision ||
-          prior.epoch !== row.epoch
+          source &&
+          (source.context.ref.botId !== botId ||
+            source.context.ref.homeEnvironmentId !== home ||
+            source.context.source === "directive" ||
+            source.threadId === owner.ownerThreadId ||
+            source.context.invocationId !== inherited?.context.invocationId)
         )
           return yield* failure("source_denied");
-      }
-      const [previous] = yield* sql<{
-        id: BotInvocationId;
-      }>`SELECT invocation_id AS id FROM bot_directives
+        const receipt = yield* admission.admit(session, { source: "directive", input });
+        if (!receipt.invocationId) return yield* failure("execution_uncertain");
+        const id = receipt.invocationId;
+        const row = yield* admission.read(id);
+        // A native request has a command origin but no conversation or synthetic thread.
+        const origin =
+          source?.context.invocationId ??
+          BotInvocationId.make(digest([home, botId, row.principalId, input.commandId]));
+        if (source) {
+          const prior = yield* admission.read(origin);
+          const { data } = yield* admission.validate(row);
+          if (
+            prior.kind !== "private" ||
+            prior.principalId !== row.principalId ||
+            prior.threadId !== source.threadId ||
+            data.audienceId !== source.context.audienceId ||
+            prior.revision !== row.revision ||
+            prior.epoch !== row.epoch
+          )
+            return yield* failure("source_denied");
+        }
+        const [previous] = yield* sql<{
+          id: BotInvocationId;
+        }>`SELECT invocation_id AS id FROM bot_directives
      WHERE home_id=${home} AND bot_id=${botId} AND link_id=${linkId} AND source_invocation_id=${origin}`;
-      if (previous) {
-        if (previous.id !== id) return yield* failure("command_conflict");
-        const d = yield* read(id);
-        return {
-          ...receipt,
-          invocationId: id,
-          directiveId: d.directiveId,
-          decisionId: d.decisionId,
-        };
-      }
-      if ((yield* sql`SELECT 1 FROM bot_directives WHERE invocation_id=${id}`).length)
-        return yield* failure("command_conflict");
-      const directiveId = BotDirectiveId.make("directive:" + (yield* randomUuidV4));
-      const deadline = Math.min(
-        row.expiresAt,
-        owner.expiresAt ? DateTime.toEpochMillis(owner.expiresAt) : row.expiresAt,
-      );
-      yield* sql`INSERT INTO bot_directives(directive_id,invocation_id,source_invocation_id,source_thread_id,causal_chain,
+        if (previous) {
+          if (previous.id !== id) return yield* failure("command_conflict");
+          const d = yield* read(id);
+          return {
+            ...receipt,
+            invocationId: id,
+            directiveId: d.directiveId,
+            decisionId: d.decisionId,
+          };
+        }
+        if ((yield* sql`SELECT 1 FROM bot_directives WHERE invocation_id=${id}`).length)
+          return yield* failure("command_conflict");
+        const directiveId = BotDirectiveId.make("directive:" + (yield* randomUuidV4));
+        const deadline = Math.min(
+          row.expiresAt,
+          owner.expiresAt ? DateTime.toEpochMillis(owner.expiresAt) : row.expiresAt,
+        );
+        yield* sql`INSERT INTO bot_directives(directive_id,invocation_id,source_invocation_id,source_thread_id,causal_chain,
        home_id,bot_id,link_id,link_revision,incarnation,brief_digest,deadline,result_rights)
        VALUES(${directiveId},${id},${origin},${source?.threadId ?? null},json_array(${origin}),
          ${home},${botId},${linkId},${linkRevision},${owner.incarnation},${digest(brief)},${deadline},${yield* encode(owner.rights)})`;
-      yield* sql`UPDATE bot_invocations SET expires_at=${deadline} WHERE invocation_id=${id}`;
-      let decisionId: BotDecisionId | null = null;
-      if (brief !== "status") {
-        const card = yield* decisions.open(
-          { homeEnvironmentId: home, botId },
-          BotActionId.make(directiveId),
-        );
-        decisionId = card.decisionId;
-        yield* sql`UPDATE bot_directives SET decision_id=${decisionId} WHERE invocation_id=${id}`;
-        yield* sql`UPDATE bot_invocations SET status='held',reason='approval_stale',due_at=${deadline} WHERE invocation_id=${id}`;
-      }
-      return { ...receipt, invocationId: id, directiveId, decisionId };
-    },
-    sql.withTransaction,
-    Effect.mapError(bounded),
-  );
+        yield* sql`UPDATE bot_invocations SET expires_at=${deadline} WHERE invocation_id=${id}`;
+        let decisionId: BotDecisionId | null = null;
+        if (brief !== "status") {
+          const card = yield* decisions.open(
+            { homeEnvironmentId: home, botId },
+            BotActionId.make(directiveId),
+          );
+          decisionId = card.decisionId;
+          yield* sql`UPDATE bot_directives SET decision_id=${decisionId} WHERE invocation_id=${id}`;
+          yield* sql`UPDATE bot_invocations SET status='held',reason='approval_stale',due_at=${deadline} WHERE invocation_id=${id}`;
+        }
+        return { ...receipt, invocationId: id, directiveId, decisionId };
+      }),
+    );
+  }, Effect.mapError(bounded));
 
   const correlate = Effect.fn("BotDirectives.correlate")(function* (row: Invocation) {
     const d = yield* read(row.invocationId);

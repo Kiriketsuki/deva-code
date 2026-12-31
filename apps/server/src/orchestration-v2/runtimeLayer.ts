@@ -1,3 +1,6 @@
+import * as Context from "effect/Context";
+import { ServerEnvironment } from "../environment/ServerEnvironment.ts";
+import { ServerConfig } from "../config.ts";
 import * as BotChatHome from "../bots/BotChatHome.ts";
 import * as BotViews from "../bots/BotViews.ts";
 import * as BotChatRuntime from "../bots/BotChatRuntime.ts";
@@ -557,20 +560,44 @@ const production = Layer.mergeAll(
   Layer.provideMerge(layerEventInfrastructure),
 );
 
-// Install the policy before v2 captures its optional execution services.
+const privateResources = (home: BotChatHome.Home) =>
+  BotChatHome.layer(home).pipe(Layer.provide(AuthSessions.layer));
+
+class PrivateHome extends Context.Service<
+  PrivateHome,
+  {
+    readonly home: BotChatHome.Home;
+    readonly resources: ReturnType<typeof privateResources>;
+  }
+>()("deva/orchestration-v2/runtimeLayer/PrivateHome") {}
+
+// Install the same policy before any consumer memoizes the shared projection store.
+export const layerPrivateHome = Layer.unwrap(
+  Effect.gen(function* () {
+    const config = yield* ServerConfig;
+    const installation = config.privateBots ?? (yield* BotChatHome.configuration);
+    if (!installation) return Layer.empty;
+    const environment = yield* ServerEnvironment;
+    const home = yield* BotChatHome.preview(installation, yield* environment.getEnvironmentId);
+    if (!home) return Layer.empty;
+    const intakeDisabled = yield* BotChatHome.intakeSwitch(config.stateDir, home.intakeDisabled);
+    const resources = privateResources({ ...home, intakeDisabled });
+    return Layer.succeed(PrivateHome, { home, resources }).pipe(Layer.provideMerge(resources));
+  }),
+);
+
 export const layerProduction = Layer.unwrap(
   Effect.gen(function* () {
-    const home = yield* BotChatHome.configuration;
-    if (!home) return production;
+    const verified = yield* Effect.serviceOption(PrivateHome);
     const money = yield* Effect.serviceOption(MoneyManager);
-    if (Option.isNone(money))
-      return yield* Effect.die("Private chats require the home budget service.");
+    if (Option.isNone(verified) || Option.isNone(money)) return production;
+    const { home, resources } = verified.value;
     return BotViews.layer(home).pipe(
       Layer.provideMerge(BotChatRuntime.layerStarted),
       Layer.provideMerge(production),
       Layer.provide(Layer.succeed(MoneyManager, money.value)),
       Layer.provide(Scheduler.layer),
-      Layer.provideMerge(BotChatHome.layer(home).pipe(Layer.provide(AuthSessions.layer))),
+      Layer.provideMerge(resources),
     );
   }),
 );

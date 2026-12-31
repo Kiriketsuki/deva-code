@@ -1,3 +1,5 @@
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- The archive service uses a native key object.
+import * as NodeCrypto from "node:crypto";
 import {
   ThreadId,
   BotLinkId,
@@ -26,13 +28,14 @@ import {
 import { ProviderAdapterRuntimeRequestResponseError } from "@deva/provider-core/server/ProviderAdapter";
 import * as HostProcess from "@deva/shared/HostProcess";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as CryptoPlatform from "@effect/platform-node/NodeCrypto";
 import { expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
@@ -120,7 +123,20 @@ const readOptions = [
   { decision: "cancel", label: "Cancel" },
   { decision: "decline", label: "Decline" },
 ] as const;
-const fixture = Effect.fn("fixture")(function* (disk = false, ordinary = false) {
+const profile = {
+  driver,
+  selection,
+  revision: 1,
+  replay: true,
+  isolated: true,
+  nativeMemoryDisabled: true,
+  restrictedTools: true,
+  approvals: true,
+  stop: true,
+};
+const fixture = Effect.fn("fixture")(function* (disk = false, ordinary = false, preview = false) {
+  const archives = new Map<string, Buffer>();
+  const key = NodeCrypto.createSecretKey(NodeCrypto.randomBytes(32));
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const directory = yield* fs.realPath(yield* fs.makeTempDirectoryScoped());
@@ -138,6 +154,7 @@ const fixture = Effect.fn("fixture")(function* (disk = false, ordinary = false) 
     action: false,
   };
   const interrupts: string[] = [];
+  const interrupted = yield* Queue.unbounded<void>();
   const adapter = Replay.makeScriptedProviderAdapter({
     ...selection,
     driver,
@@ -147,6 +164,7 @@ const fixture = Effect.fn("fixture")(function* (disk = false, ordinary = false) 
     onInterrupt: (input) =>
       Effect.gen(function* () {
         interrupts.push(input.providerThread.id);
+        yield* Queue.offer(interrupted, undefined);
         if (approval.fail) {
           const { events, turn } = turns[0]!;
           yield* Queue.offer(events, {
@@ -193,7 +211,11 @@ const fixture = Effect.fn("fixture")(function* (disk = false, ordinary = false) 
   const databaseLayer = (
     disk ? Sqlite.layerFromPath(path.join(directory, "chats.sqlite")) : Sqlite.layerMemory
   ).pipe(Layer.provide(NodeServices.layer));
-  const options: BotChatHome.Home = {
+  const marker = path.join(directory, "bots.disabled");
+  const controller: BotChatHome.Home = {
+    intakeDisabled: yield* BotChatHome.intakeSwitch(directory).pipe(
+      Effect.provideService(HostProcess.Environment, {}),
+    ),
     capabilities: {
       version: 1,
       core: true,
@@ -240,7 +262,7 @@ const fixture = Effect.fn("fixture")(function* (disk = false, ordinary = false) 
           consequences: "Read the report once",
           deadline: 3_600_000,
           dmPreviewAllowed: true,
-          bindingId: binding.bindingId,
+          ...(preview ? {} : { bindingId: binding.bindingId }),
           policyRevision: approval.policyRevision,
         }),
       dm: {
@@ -260,10 +282,16 @@ const fixture = Effect.fn("fixture")(function* (disk = false, ordinary = false) 
     scope: () =>
       Effect.succeed({ audienceId, grantRevision: 1, projects: [projectId, secondProject] }),
     canReadRun: () => Effect.succeed(true),
-    recoveryKey: () => Effect.die("Unexpected archive key request."),
-    writeBackup: () => Effect.die("Unexpected archive write."),
-    readBackup: () => Effect.die("Unexpected archive read."),
-    removeBackup: () => Effect.void,
+    recoveryKey: () => Effect.succeed(key),
+    writeBackup: (_, id, bytes) =>
+      Effect.sync(() => {
+        archives.set(id, bytes);
+      }),
+    readBackup: (_, id) => Effect.sync(() => archives.get(id) ?? Buffer.alloc(0)),
+    removeBackup: (_, id) =>
+      Effect.sync(() => {
+        archives.delete(id);
+      }),
     binding: ({ link }) =>
       Effect.succeed({
         audienceId,
@@ -286,17 +314,7 @@ const fixture = Effect.fn("fixture")(function* (disk = false, ordinary = false) 
           trustedPrivateHost: true,
           online: true,
           lease: { ...attempt, invocationId: grant.context.invocationId },
-          profile: {
-            driver,
-            selection,
-            revision: 1,
-            replay: true,
-            isolated: true,
-            nativeMemoryDisabled: true,
-            restrictedTools: true,
-            approvals: true,
-            stop: true,
-          },
+          profile,
           openSession: (input) =>
             Effect.gen(function* () {
               hosts.push(input.host);
@@ -323,6 +341,16 @@ const fixture = Effect.fn("fixture")(function* (disk = false, ordinary = false) 
         };
       }),
   };
+  const installation = {
+    home: controller,
+    protocol: 2,
+    generation: 1,
+    trustedPrivateHost: true,
+    pins: [profile],
+    installed: () => Effect.succeed(profile),
+  };
+  const options = preview ? yield* BotChatHome.preview(installation, home) : controller;
+  if (!options) return yield* Effect.die("Missing preview.");
   const resources = BotChatHome.layer(options).pipe(
     Layer.provideMerge(
       Layer.mergeAll(
@@ -382,18 +410,30 @@ const fixture = Effect.fn("fixture")(function* (disk = false, ordinary = false) 
       ),
     ),
     Layer.provideMerge(projects),
-    Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+    Layer.provideMerge(Layer.mergeAll(NodeServices.layer, CryptoPlatform.layer)),
   );
-  return { layer, turns, indexes, interrupts, approval, hosts, destinations };
+  return {
+    layer,
+    turns,
+    indexes,
+    interrupts,
+    interrupted,
+    approval,
+    hosts,
+    destinations,
+    installation,
+    archives,
+    marker,
+  };
 });
 
-const setup = Effect.fn("setup")(function* () {
+const operator = Effect.fn("operator")(function* (id: string) {
   const session = {
     issuance: "interactive",
     scopes: ["orchestration:read", "orchestration:operate", "settings:write"],
     subject: "sample",
     method: "bearer-access-token",
-    sessionId: AuthSessionId.make("interactive:operator"),
+    sessionId: AuthSessionId.make("interactive:" + id),
   } as const;
   const issuedAt = yield* DateTime.now;
   yield* (yield* AuthSessions.AuthSessionRepository).create({
@@ -409,6 +449,26 @@ const setup = Effect.fn("setup")(function* () {
       browser: null,
     },
   });
+  return session;
+});
+
+const connect = Effect.fn("connect")(function* (
+  session: Effect.Success<ReturnType<typeof operator>>,
+  source: "web" | "mobile",
+) {
+  const views = yield* BotViews.BotViews;
+  return yield* RpcTest.makeClient(BotRpcGroup).pipe(
+    Effect.provide(
+      Layer.merge(
+        BotRpcGroup.toLayer(BotRpc.handlers(session, source, views)),
+        RpcAuthorization.layer(session.scopes, undefined, { session, policy: views.policy }),
+      ),
+    ),
+  );
+});
+
+const setup = Effect.fn("setup")(function* () {
+  const session = yield* operator("operator");
   const service = yield* BotService;
   const botId = BotId.make(String((yield* service.create(session, create)).operationId));
   const edit = { botId, expectedRevision: 1 };
@@ -438,18 +498,20 @@ const setup = Effect.fn("setup")(function* () {
 
 const requestApproval = Effect.fn("requestApproval")(function* (
   turns: Replay.ScriptedStartedTurn[],
+  native = false,
 ) {
   const { session, botId, chat, send, worker } = yield* setup();
   const ref = { homeEnvironmentId: home, botId };
   const decisions = yield* BotDecisions;
   const now = yield* DateTime.now;
-  yield* decisions.grant(session, ref, {
-    bindingId: binding.bindingId,
-    grantRevision: 1,
-    actions: ["runtime"],
-    destinations: ["report", "other"],
-    expiresAt: DateTime.add(now, { minutes: 30 }),
-  });
+  if (!native)
+    yield* decisions.grant(session, ref, {
+      bindingId: binding.bindingId,
+      grantRevision: 1,
+      actions: ["runtime"],
+      destinations: ["report", "other"],
+      expiresAt: DateTime.add(now, { minutes: 30 }),
+    });
   const row = yield* send("ask");
   yield* chat.process(row.invocationId);
   yield* worker.drain();
@@ -523,6 +585,10 @@ const requestApproval = Effect.fn("requestApproval")(function* (
   });
   yield* Fiber.join(pending);
   const open = () => decisions.openRuntime(ref, threadId, requestId);
+  if (native) {
+    yield* decisions.discoverRuntime();
+    expect((yield* decisions.inbox(session, {})).items).toHaveLength(1);
+  }
   const card = yield* open();
   const decide = (view: BotDecisionCard = card, key = "tap") =>
     decisions.decide(session, {
@@ -534,6 +600,8 @@ const requestApproval = Effect.fn("requestApproval")(function* (
     });
   const get = () => decisions.getAction(session, { botId, decisionId: card.decisionId });
   return {
+    session,
+    botId,
     decisions,
     engine,
     threadId,
@@ -808,7 +876,16 @@ it.effect(
   "recovers each private turn once and carries only verified memory into a new generation",
   () =>
     Effect.gen(function* () {
-      const { layer, turns, indexes } = yield* fixture();
+      const { layer, turns, indexes, archives } = yield* fixture(true, false, true);
+      const logs: string[] = [];
+      const capture = Logger.layer(
+        [
+          Logger.make(({ message, cause }) => {
+            logs.push(JSON.stringify(message), String(cause));
+          }),
+        ],
+        { mergeWithExisting: false },
+      );
       yield* Effect.gen(function* () {
         const { session, botId, chat, send, ledger, worker } = yield* setup();
         const first = yield* send("first", "new", "I prefer short answers.");
@@ -864,21 +941,8 @@ it.effect(
         expect(indexes[2]).not.toContain("List changes.");
         yield* finish(turns[2]!);
         yield* chat.recover(third.invocationId);
-        const views = yield* BotViews.BotViews;
-        const connect = (source: "mobile" | "web") =>
-          RpcTest.makeClient(BotRpcGroup).pipe(
-            Effect.provide(
-              Layer.merge(
-                BotRpcGroup.toLayer(BotRpc.handlers(session, source, views)),
-                RpcAuthorization.layer(session.scopes, undefined, {
-                  session,
-                  policy: views.policy,
-                }),
-              ),
-            ),
-          );
-        const web = yield* connect("web");
-        const phone = yield* connect("mobile");
+        const web = yield* connect(session, "web");
+        const phone = yield* connect(session, "mobile");
         const profile = yield* web["bots.get"]({ botId });
         expect(profile.allowedActions).toEqual(
           expect.arrayContaining([
@@ -940,7 +1004,46 @@ it.effect(
         expect(
           (yield* web["bots.memory.list"]({ ...resource, includeRetired: true })).items,
         ).toMatchObject([{ status: "retired", revision: 3 }]);
-      }).pipe(Effect.provide(layer));
+        yield* finish(turns[3]!);
+        yield* chat.recover(fresh.invocationId);
+        yield* web["bots.memory.save"]({
+          ...resource,
+          commandId: command("save"),
+          text: "Weekly summaries.",
+        });
+        const archiveId = (yield* phone["bots.memory.export"]({
+          ...resource,
+          commandId: command("export"),
+        })).operationId!;
+        expect(archives.get(archiveId)?.includes("Weekly summaries.")).toBe(false);
+        const clear = { ...resource, commandId: command("clear") };
+        yield* web["bots.memory.clear"]({
+          ...clear,
+          confirmationDigest: (yield* web["bots.memory.confirm"](clear)).confirmationDigest,
+        });
+        const cleared = { ...resource, generation: 2, expectedRevision: 2 };
+        expect((yield* phone["bots.memory.list"](cleared)).items).toEqual([]);
+        const restore = { ...cleared, commandId: command("restore"), archiveId };
+        yield* phone["bots.memory.restore"]({
+          ...restore,
+          confirmationDigest: (yield* phone["bots.memory.confirm"](restore)).confirmationDigest,
+        });
+        const restored = { ...resource, generation: 3, expectedRevision: 3 };
+        expect((yield* web["bots.memory.list"](restored)).items).toHaveLength(1);
+        const purge = {
+          ...restored,
+          commandId: command("purge"),
+          generations: [1, 2, 3],
+          managedBackups: true,
+        };
+        yield* web["bots.memory.purge"]({
+          ...purge,
+          confirmationDigest: (yield* web["bots.memory.confirm"](purge)).confirmationDigest,
+        });
+        expect(archives.size).toBe(0);
+        yield* Effect.flip(phone["bots.memory.list"](restored));
+      }).pipe(Effect.provide(layer.pipe(Layer.provideMerge(capture))));
+      expect(logs.join(" ")).not.toMatch(/Office|I prefer|Weekly summaries|List changes/);
     }).pipe(Effect.provide(NodeServices.layer)),
 );
 it.effect(
@@ -1192,13 +1295,14 @@ const ownerFixture = Effect.fn("ownerFixture")(function* (destinations: Map<BotL
     project: ProjectId,
     expectedRevision: number,
     read = true,
+    suffix = "",
   ) {
-    const threadId = ThreadId.make("owner-" + project);
+    const threadId = ThreadId.make("owner-" + project + suffix);
     yield* sql`INSERT OR IGNORE INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at)
      VALUES(${project},'Office',${project},'[]','2026-01-01','2026-01-01')`;
     yield* engine.dispatch({
       type: "thread.create",
-      commandId: command("create-" + project),
+      commandId: command("create-" + project + suffix),
       threadId,
       projectId: project,
       modelSelection: selection,
@@ -1215,7 +1319,7 @@ const ownerFixture = Effect.fn("ownerFixture")(function* (destinations: Map<BotL
       revision: number;
     }>`SELECT revision FROM thread_constitutions WHERE thread_id=${threadId}`;
     const receipt = yield* service.linkOwner(session, {
-      commandId: command("link-" + project),
+      commandId: command("link-" + project + suffix),
       botId,
       expectedRevision,
       environmentId: home,
@@ -1417,9 +1521,17 @@ it.effect(
   "returns only the exact reply for each Owner and hides results on a status-only link",
   () =>
     Effect.gen(function* () {
-      const { layer, turns, destinations } = yield* fixture();
+      const { layer, turns, destinations } = yield* fixture(false, false, true);
       yield* Effect.gen(function* () {
         const { session, link, chat, worker, sql, get } = yield* ownerFixture(destinations);
+        const client = yield* connect(session, "mobile");
+        const second = yield* client["bots.create"]({
+          ...create,
+          commandId: command("other"),
+          settings: { ...create.settings, name: "Reports" },
+        });
+        const other = { botId: BotId.make(String(second.operationId)) };
+        const untouched = yield* client["bots.get"](other);
         const one = yield* link(projectId, 2);
         const two = yield* link(secondProject, 3);
         yield* sql`UPDATE orchestration_v2_projection_threads SET runtime_mode='full-access' WHERE thread_id=${one.threadId}`;
@@ -1464,6 +1576,8 @@ it.effect(
         expect(view.directive.status).toBe("succeeded");
         expect(view.directive.execution).toBeUndefined();
         expect(view.canReadResult).toBe(false);
+        expect(yield* client["bots.get"](other)).toEqual(untouched);
+        expect((yield* client["bots.listOwners"](other)).items).toEqual([]);
         expect(view.result).toBeUndefined();
       }).pipe(Effect.provide(layer));
     }).pipe(Effect.provide(NodeServices.layer)),
@@ -1634,4 +1748,430 @@ it.effect(
         expect(paused.allowedActions).not.toContain("bots.send");
       }).pipe(Effect.provide(layer));
     }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect("advertises only verified installations and holds a changed profile", () =>
+  Effect.gen(function* () {
+    const { installation } = yield* fixture();
+    const verify = (changes: Partial<typeof installation>) =>
+      BotChatHome.preview({ ...installation, ...changes }, home);
+    const disabled = yield* BotChatHome.intakeSwitch("app").pipe(
+      Effect.provideService(HostProcess.Environment, { DEVA_BOT_INTAKE: "off" }),
+    );
+    expect(yield* disabled).toBe(true);
+    expect(yield* BotChatHome.preview(undefined, home)).toBeUndefined();
+    expect(yield* BotChatHome.preview(installation, EnvironmentId.make("other"))).toBeUndefined();
+    expect(yield* verify({ protocol: 1 })).toBeUndefined();
+    expect(yield* verify({ trustedPrivateHost: false })).toBeUndefined();
+    expect(
+      yield* verify({
+        home: { ...installation.home, decisions: { inspect: () => Effect.undefined } },
+      }),
+    ).toBeUndefined();
+    for (const driverName of [
+      "antigravity",
+      "opencode",
+      "pi",
+      "acpRegistry",
+      "claudeAgent",
+      "codex",
+    ]) {
+      const pin = {
+        ...profile,
+        replay: false,
+        driver: ProviderDriverKind.make(driverName),
+        selection: { ...selection, instanceId: ProviderInstanceId.make("native") },
+      };
+      const result = yield* verify({ pins: [pin], installed: () => Effect.succeed(pin) });
+      expect(!!result).toBe(["claudeAgent", "codex"].includes(driverName));
+    }
+    for (const field of [
+      "isolated",
+      "restrictedTools",
+      "approvals",
+      "stop",
+      "nativeMemoryDisabled",
+    ] as const) {
+      const pin = { ...profile, [field]: false };
+      expect(yield* verify({ pins: [pin], installed: () => Effect.succeed(pin) })).toBeUndefined();
+    }
+    let revision = 1;
+    const installed = () => Effect.sync(() => ({ ...profile, revision }));
+    const verified = yield* verify({ installed });
+    expect(verified?.capabilities).toEqual({
+      version: 1,
+      core: true,
+      privateMemory: true,
+      ownerLinks: true,
+      nativeDecisions: true,
+      providers: [selection],
+    });
+    revision++;
+    expect(yield* verified!.currentProviders!).toEqual([]);
+    expect(yield* verify({ installed })).toBeUndefined();
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "negotiates the same home on each reconnect without granting peer or route authority",
+  () =>
+    Effect.gen(function* () {
+      const { layer } = yield* fixture(false, false, true);
+      yield* Effect.gen(function* () {
+        const { session, botId } = yield* setup();
+        const legacy = new URL("wss://app.test/ws?orchestrationProtocol=2");
+        expect(yield* BotViews.negotiate(session, legacy)).toBeUndefined();
+        const peer = { ...session, issuance: "peer" as const };
+        const read = { ...session, scopes: ["orchestration:read"] as const };
+        const input = {
+          botId,
+          commandId: command("blocked"),
+          conversation: "new" as const,
+          text: "Private question",
+        };
+        for (const route of [
+          "ws://localhost",
+          "wss://tailnet.test",
+          "wss://tunnel.test",
+          "wss://relay.test",
+        ]) {
+          const socket = new URL("/ws", route);
+          socket.searchParams.set("clientCapabilities", "privateBotsV1");
+          socket.searchParams.set("connectionMethod", route.includes("relay") ? "relay" : "direct");
+          const views = yield* BotViews.negotiate(session, socket);
+          if (!views) return yield* Effect.die("Missing compatible preview");
+          expect((yield* views.profile(session, { botId })).ref).toEqual({
+            botId,
+            homeEnvironmentId: home,
+          });
+          expect(yield* BotViews.negotiate(peer, socket)).toBeUndefined();
+          for (const actor of [read, peer]) {
+            yield* Effect.flip(views.policy.authorize(actor, { method: "bots.send", input }));
+          }
+        }
+        expect(yield* (yield* SqlClient.SqlClient)`SELECT 1 FROM bot_invocations`).toEqual([]);
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect("commits one native choice across two sessions and never redelivers after restart", () =>
+  Effect.gen(function* () {
+    const { layer, turns, approval } = yield* fixture(true, false, true);
+    const saved = yield* Effect.gen(function* () {
+      const { session, botId, card, worker, sql } = yield* requestApproval(turns, true);
+      const second = yield* operator("phone");
+      const phone = yield* connect(second, "mobile");
+      const web = yield* connect(session, "web");
+      const input = {
+        decisionId: card.decisionId,
+        expectedRevision: card.revision,
+        digest: card.digest,
+      };
+      const choices = yield* Effect.all(
+        [
+          Effect.isSuccess(
+            web["bots.decide"]({
+              ...input,
+              commandId: command("approve"),
+              optionId: card.options[0]!.optionId,
+            }),
+          ),
+          Effect.isSuccess(
+            phone["bots.decide"]({
+              ...input,
+              commandId: command("deny"),
+              optionId: card.options[2]!.optionId,
+            }),
+          ),
+        ],
+        { concurrency: 2 },
+      );
+      expect(choices.filter(Boolean)).toHaveLength(1);
+      yield* worker.drain();
+      expect(approval.answers).toEqual([choices[0] ? "accept" : "decline"]);
+      expect(yield* sql`SELECT source,delivery,operator_id FROM bot_decision_offers`).toEqual([
+        {
+          source: "nativeHuman",
+          delivery: "sent",
+          operator_id: choices[0] ? session.sessionId : second.sessionId,
+        },
+      ]);
+      return { session: second, botId, decisionId: card.decisionId };
+    }).pipe(Effect.provide(layer));
+    yield* Effect.gen(function* () {
+      const phone = yield* connect(saved.session, "mobile");
+      yield* (yield* OrchestrationEffectWorkerV2).drain();
+      expect(
+        (yield* phone["bots.getAction"]({ botId: saved.botId, decisionId: saved.decisionId }))
+          .deliveryStatus,
+      ).toBe("sent");
+      const sql = yield* SqlClient.SqlClient;
+      expect(yield* sql`SELECT 1 FROM bot_audit WHERE method='bots.decide'`).toHaveLength(1);
+      expect(approval.answers).toHaveLength(1);
+      expect(turns).toHaveLength(1);
+    }).pipe(Effect.provide(layer));
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "disables intake during Replay, keeps inspection and Stop, and retires queued work across restart",
+  () =>
+    Effect.gen(function* () {
+      const { layer, turns, destinations, interrupts, interrupted, hosts, marker } = yield* fixture(
+        true,
+        true,
+        true,
+      );
+      const saved = yield* Effect.gen(function* () {
+        const { session, botId, worker, chat, ledger, send, link, engine, sql } =
+          yield* ownerFixture(destinations);
+        const web = yield* connect(session, "web");
+        const phone = yield* connect(session, "mobile");
+        const owner = yield* link(projectId, 2);
+        const active = yield* send("private", "new", "Private question");
+        yield* chat.process(active.invocationId);
+        yield* worker.drain();
+        const queued = yield* send("queued");
+        const held = yield* chat.directOwner(session, {
+          ...owner.input,
+          commandId: command("review"),
+          brief: "Private instruction",
+        });
+        const receipt = { method: "bots.send", commandId: command("private") } as const;
+        const before = yield* phone["bots.receipt"](receipt);
+        const audit = yield* web["bots.audit"]({ botId });
+        const detail = { botId, invocationId: active.invocationId };
+        const shell = yield* engine.getThreadShell(active.threadId);
+        expect(JSON.stringify(shell)).not.toMatch(/Private question|Office/);
+        const fs = yield* FileSystem.FileSystem;
+        yield* fs.writeFileString(marker, "");
+        yield* Effect.flip(
+          phone["bots.send"]({
+            botId,
+            commandId: command("blocked"),
+            conversation: "new",
+            text: "Blocked",
+          }),
+        );
+        yield* fs.remove(marker);
+        yield* ledger.checkIntake();
+        expect(yield* web["bots.receipt"](receipt)).toEqual(before);
+        expect(yield* phone["bots.audit"]({ botId })).toEqual(audit);
+        expect((yield* web["bots.getInvocation"](detail)).text).toBe("Private question");
+        expect((yield* web["bots.get"]({ botId })).allowedActions).not.toContain("bots.send");
+        yield* Effect.flip(send("denied"));
+        yield* Effect.flip(owner.send());
+        yield* Effect.flip(
+          hosts[0]!.mcp.callTool("deva_bot", {
+            action: "directOwner",
+            ...owner.handle,
+            brief: "status",
+            commandId: command("late"),
+          }),
+        );
+        expect(
+          yield* sql`SELECT status FROM bot_decision_offers WHERE decision_id=${held.decisionId}`,
+        ).toEqual([{ status: "cancelled" }]);
+        expect(yield* sql`SELECT 1 FROM bot_deliveries`).toHaveLength(0);
+        expect((yield* ledger.read(queued.invocationId)).status).toBe("cancelled");
+        yield* phone["bots.stop"]({ ...detail, commandId: command("stop") });
+        const draining = yield* worker.drain().pipe(Effect.forkScoped({ startImmediately: true }));
+        yield* Queue.take(interrupted);
+        expect(interrupts).toEqual([turns[0]!.turn.providerThread.id]);
+        expect((yield* ledger.read(active.invocationId)).status).toBe("stopping");
+        yield* finish(turns[0]!, "interrupted");
+        yield* TestClock.adjust("1 second");
+        yield* Fiber.join(draining);
+        yield* chat.recover(active.invocationId);
+        expect((yield* web["bots.getInvocation"](detail)).status).toBe("interrupted");
+        yield* owner.unlink(3);
+        expect((yield* web["bots.listOwners"]({ botId })).items).toEqual([]);
+        yield* engine.dispatch({
+          type: "message.dispatch",
+          commandId: command("ordinary"),
+          threadId: owner.threadId,
+          messageId: MessageId.make("ordinary"),
+          text: "Continue work",
+          attachments: [],
+          createdBy: "user",
+          creationSource: "web",
+          dispatchMode: { type: "start_immediately" },
+        });
+        yield* worker.drain();
+        expect(turns.map((t) => t.turn.threadId)).toEqual([active.threadId, owner.threadId]);
+        return { session, queued, held, active, before, receipt };
+      }).pipe(Effect.provide(layer));
+      yield* Effect.gen(function* () {
+        const client = yield* connect(saved.session, "web");
+        const chat = yield* Chat.BotChatRuntime;
+        for (const ticket of [saved.active, saved.queued, saved.held])
+          yield* chat.process(ticket.invocationId);
+        expect(yield* client["bots.receipt"](saved.receipt)).toEqual(saved.before);
+        expect(turns).toHaveLength(2);
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "refuses queued runtime approval delivery and latches intake when bots.disabled appears before sweep",
+  () =>
+    Effect.gen(function* () {
+      const { layer, turns, approval, marker } = yield* fixture(true, false, true);
+      yield* Effect.gen(function* () {
+        const { session, botId, decide, get, worker } = yield* requestApproval(turns, true);
+        const ledger = yield* BotAdmission;
+        yield* decide();
+        expect(yield* get()).toMatchObject({ status: "approved", deliveryStatus: "ready" });
+        expect(approval.answers).toEqual([]);
+        const fs = yield* FileSystem.FileSystem;
+        yield* fs.writeFileString(marker, "");
+        yield* worker.drain(1);
+        expect(approval.answers).toEqual([]);
+        expect(yield* get()).toMatchObject({ status: "approved", deliveryStatus: "failed" });
+        yield* fs.remove(marker);
+        expect(yield* Effect.isFailure(ledger.requireIntake)).toBe(true);
+        yield* Effect.flip(
+          ledger.admit(session, {
+            source: "web",
+            input: {
+              botId,
+              commandId: command("after-claim-latch"),
+              conversation: "new",
+              text: "Blocked after latch",
+            },
+          }),
+        );
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect.each(["directOwner", "admit"] as const)(
+  "rejects in-process %s and latches intake when bots.disabled appears before sweep",
+  (entry) =>
+    Effect.gen(function* () {
+      const { layer, destinations, hosts, marker } = yield* fixture(true, true, true);
+      yield* Effect.gen(function* () {
+        const { session, botId, worker, chat, ledger, send, link } =
+          yield* ownerFixture(destinations);
+        const owner = yield* link(projectId, 2);
+        const active = yield* send("live", "new", "Private question");
+        yield* chat.process(active.invocationId);
+        yield* worker.drain();
+        const queued = yield* send("queued-before-marker");
+        const fs = yield* FileSystem.FileSystem;
+        yield* fs.writeFileString(marker, "");
+        if (entry === "directOwner") {
+          yield* Effect.flip(
+            hosts[0]!.mcp.callTool("deva_bot", {
+              action: "directOwner",
+              ...owner.handle,
+              brief: "status",
+              commandId: command("in-process-directive"),
+            }),
+          );
+        } else {
+          yield* Effect.flip(
+            ledger.admit(session, {
+              source: "web",
+              input: {
+                botId,
+                commandId: command("in-process-admit"),
+                conversation: "new",
+                text: "Blocked in-process",
+              },
+            }),
+          );
+        }
+        yield* fs.remove(marker);
+        expect(yield* Effect.isFailure(ledger.requireIntake)).toBe(true);
+        expect((yield* ledger.read(queued.invocationId)).status).toBe("cancelled");
+        expect((yield* ledger.read(active.invocationId)).status).toBe("stopping");
+        const web = yield* connect(session, "web");
+        expect((yield* web["bots.get"]({ botId })).allowedActions).not.toContain("bots.send");
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect("bounds preview pages and count frames with multiple Bots and both clients", () =>
+  Effect.gen(function* () {
+    const { layer, destinations } = yield* fixture(true, false, true);
+    yield* Effect.gen(function* () {
+      const { session, botId, link, chat } = yield* ownerFixture(destinations);
+      const web = yield* connect(session, "web");
+      const phone = yield* connect(session, "mobile");
+      const owners = yield* Effect.forEach([0, 1, 2, 3], (index) =>
+        link(index % 2 ? secondProject : projectId, 2 + index, true, String(index)),
+      );
+      const resource = { botId, expectedRevision: 1, generation: 1 };
+      for (let i = 0; i < 26; i++) {
+        if (i && i % 3 === 0) yield* TestClock.adjust("31 seconds");
+        if (i)
+          yield* web["bots.create"]({
+            ...create,
+            commandId: command("create-" + i),
+            settings: { ...create.settings, name: "Office " + i },
+          });
+        yield* chat.directOwner(session, {
+          ...owners[i % 4]!.input,
+          commandId: command("review-" + i),
+          brief: "Check report " + i,
+        });
+        if (i < 21)
+          yield* phone["bots.memory.save"]({
+            ...resource,
+            commandId: command("save-" + i),
+            text: "I prefer report number " + i + ".",
+          });
+      }
+      const directory = yield* web["bots.list"]({});
+      const inbox = yield* phone["bots.inbox"]({});
+      const activity = yield* web["bots.listInvocations"]({ botId });
+      const memory = yield* phone["bots.memory.list"](resource);
+      const first = yield* phone["bots.subscribe"]({ view: "counts", afterSequence: 0 }).pipe(
+        Stream.runHead,
+      );
+      if (first._tag === "None") return yield* Effect.die("Missing badge.");
+      const bytes = (item: unknown) => Buffer.byteLength(JSON.stringify(item));
+      expect(first.value).toMatchObject({ pendingDecisions: 26, queued: 26 });
+      expect(bytes(first.value)).toBeLessThanOrEqual(256);
+      for (const page of [directory, inbox, activity, memory]) {
+        expect(page.nextCursor).toBeTruthy();
+        expect(page.items.length).toBe(page === memory ? 20 : 25);
+        expect(bytes(page)).toBeLessThanOrEqual((page === memory ? 12 : 16) * 1024);
+      }
+      const frames: number[] = [];
+      const watch = yield* (yield* BotViews.BotViews)
+        .subscribe(session, { view: "counts", afterSequence: first.value.sequence })
+        .pipe(
+          Stream.runForEach((frame) =>
+            Effect.sync(() => {
+              frames.push(frame.sequence);
+            }),
+          ),
+          Effect.forkScoped({ startImmediately: true }),
+        );
+      yield* TestClock.adjust("6 seconds");
+      expect(frames).toEqual([]);
+      yield* Fiber.interrupt(watch);
+      yield* phone["bots.setState"]({
+        botId,
+        expectedRevision: 6,
+        state: "paused",
+        commandId: command("pause"),
+      });
+      const paused = yield* web["bots.get"]({ botId });
+      expect(paused.state).toBe("paused");
+      const edit = { botId, expectedRevision: paused.revision };
+      const preview = yield* phone["bots.preview"](edit);
+      yield* phone["bots.setState"]({
+        ...edit,
+        state: "active",
+        previewDigest: preview.previewDigest,
+        commandId: command("resume"),
+      });
+      expect((yield* web["bots.get"]({ botId })).state).toBe("active");
+      expect((yield* web["bots.counts"]({})).queued).toBe(0);
+      expect(frames).toEqual([]);
+    }).pipe(Effect.provide(layer));
+  }).pipe(Effect.provide(NodeServices.layer)),
 );

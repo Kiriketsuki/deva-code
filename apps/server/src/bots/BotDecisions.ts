@@ -38,6 +38,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import type { AuthenticatedSession } from "../auth/EnvironmentAuth.ts";
 import { OrchestratorV2 } from "../orchestration-v2/Orchestrator.ts";
+import { makeIntakeGate, type IntakeGate } from "./BotAdmission.ts";
 import * as BotOwnerLinks from "./BotOwnerLinks.ts";
 import * as BotRunAuthority from "./BotRunAuthority.ts";
 import * as Runtime from "./BotRuntimeApprovals.ts";
@@ -61,6 +62,8 @@ const material = Schema.Struct({
   dmPreviewAllowed: Schema.Boolean,
 });
 type Source = Pick<Parameters<typeof BotLearning.layer>[0], "scope" | "resolve"> & {
+  readonly intake?: IntakeGate;
+  readonly intakeDisabled?: Effect.Effect<boolean>;
   readonly decisions?: {
     // A home snapshot classifies the operation and supplies display-safe fields only.
     // The deadline includes every request, lease and resource grant.
@@ -134,6 +137,7 @@ const make = Effect.fn("BotDecisions.make")(function* (source: Source) {
   const { home } = store;
   const sql = yield* SqlClient.SqlClient;
   const owners = yield* BotOwnerLinks.make();
+  const intake = source.intake ?? (yield* makeIntakeGate(source.intakeDisabled));
   const adapter = source.decisions?.dm;
   const runtime = yield* Runtime.make(source.decisions?.inspectRuntime);
   const dm = yield* Dm.make(source.resolve, adapter, !!source.decisions?.inspectRuntime);
@@ -389,60 +393,67 @@ const make = Effect.fn("BotDecisions.make")(function* (source: Source) {
       ]),
     };
   });
-  const openRuntime = Effect.fn("BotDecisions.openRuntime")(
-    function* (ref: BotRef, threadId: ThreadId, requestId: RuntimeRequestId) {
-      const { context, target, data, deadline, choices, evidence, link } = yield* inspectRuntime(
-        ref,
-        threadId,
-        requestId,
-      );
-      const now = yield* Clock.currentTimeMillis;
-      const expires = Math.min(deadline, now + 15 * 60_000);
-      if (expires <= now) return yield* stale;
-      const [latest] = yield* sql<{
-        revision: number;
-        status: string;
-        decisionId: BotDecisionId;
-      }>`SELECT revision,status,decision_id AS decisionId
+  const openRuntime = Effect.fn("BotDecisions.openRuntime")(function* (
+    ref: BotRef,
+    threadId: ThreadId,
+    requestId: RuntimeRequestId,
+  ) {
+    yield* intake.check();
+    yield* intake.require;
+    return yield* sql.withTransaction(
+      Effect.gen(function* () {
+        yield* intake.require;
+        const { context, target, data, deadline, choices, evidence, link } = yield* inspectRuntime(
+          ref,
+          threadId,
+          requestId,
+        );
+        const now = yield* Clock.currentTimeMillis;
+        const expires = Math.min(deadline, now + 15 * 60_000);
+        if (expires <= now) return yield* stale;
+        const [latest] = yield* sql<{
+          revision: number;
+          status: string;
+          decisionId: BotDecisionId;
+        }>`SELECT revision,status,decision_id AS decisionId
       FROM bot_decision_offers WHERE request_id=${requestId} ORDER BY revision DESC LIMIT 1`;
-      if (latest?.status === "pending") {
-        const { offer, row } = yield* load(latest.decisionId);
-        if (offer.evidence === evidence && row.expires > now && row.expires <= deadline)
-          return makeCard(offer, "pending", undefined, undefined);
-        yield* sql`UPDATE bot_decision_offers SET status='superseded' WHERE decision_id=${latest.decisionId} AND status='pending'`;
-      }
-      if (latest?.status === "approved" || latest?.status === "declined") return yield* stale;
-      const body: Omit<Frozen, "digest"> = {
-        ref,
-        target,
-        evidence,
-        revision: (latest?.revision ?? 0) + 1,
-        status: "pending",
-        decisionId: BotDecisionId.make("bot-decision:" + NodeCrypto.randomUUID()),
-        options: Runtime.options(choices),
-        expiresAt: DateTime.makeUnsafe(expires),
-        grantDigest: link?.stamp ?? null,
-        requester: data.requester,
-        scope: data.scope,
-        consequences: data.consequences,
-        runtimeDestination: data.destination,
-        policyRevision: data.policyRevision,
-        dmPreviewAllowed: data.dmPreviewAllowed,
-        botRevision: context.revision,
-        epoch: context.epoch,
-        audienceId: context.audienceId,
-        memoryGeneration: context.memoryGeneration,
-        ...(context.computerGeneration ? { computerGeneration: context.computerGeneration } : {}),
-      };
-      const offer = { ...body, digest: fingerprint(body) };
-      yield* sql`INSERT INTO bot_decision_offers(decision_id,home_id,bot_id,request_id,revision,digest,offer_json,expires_at,binding_id,grant_revision,status)
+        if (latest?.status === "pending") {
+          const { offer, row } = yield* load(latest.decisionId);
+          if (offer.evidence === evidence && row.expires > now && row.expires <= deadline)
+            return makeCard(offer, "pending", undefined, undefined);
+          yield* sql`UPDATE bot_decision_offers SET status='superseded' WHERE decision_id=${latest.decisionId} AND status='pending'`;
+        }
+        if (latest?.status === "approved" || latest?.status === "declined") return yield* stale;
+        const body: Omit<Frozen, "digest"> = {
+          ref,
+          target,
+          evidence,
+          revision: (latest?.revision ?? 0) + 1,
+          status: "pending",
+          decisionId: BotDecisionId.make("bot-decision:" + NodeCrypto.randomUUID()),
+          options: Runtime.options(choices),
+          expiresAt: DateTime.makeUnsafe(expires),
+          grantDigest: link?.stamp ?? null,
+          requester: data.requester,
+          scope: data.scope,
+          consequences: data.consequences,
+          runtimeDestination: data.destination,
+          policyRevision: data.policyRevision,
+          dmPreviewAllowed: data.dmPreviewAllowed,
+          botRevision: context.revision,
+          epoch: context.epoch,
+          audienceId: context.audienceId,
+          memoryGeneration: context.memoryGeneration,
+          ...(context.computerGeneration ? { computerGeneration: context.computerGeneration } : {}),
+        };
+        const offer = { ...body, digest: fingerprint(body) };
+        yield* sql`INSERT INTO bot_decision_offers(decision_id,home_id,bot_id,request_id,revision,digest,offer_json,expires_at,binding_id,grant_revision,status)
        VALUES(${offer.decisionId},${home},${ref.botId},${requestId},${offer.revision},${offer.digest},${yield* encode(offer)},${expires},
         ${data.bindingId ?? null},${link?.delegation.grantRevision ?? null},'pending')`;
-      return makeCard(offer, "pending", undefined, undefined);
-    },
-    sql.withTransaction,
-    Effect.mapError(bounded),
-  );
+        return makeCard(offer, "pending", undefined, undefined);
+      }),
+    );
+  }, Effect.mapError(bounded));
 
   const live = Effect.fn("BotDecisions.live")(function* (
     { offer, row }: Record,
@@ -469,73 +480,76 @@ const make = Effect.fn("BotDecisions.make")(function* (source: Source) {
       return yield* stale;
     return current.link;
   });
-  const open = Effect.fn("BotDecisions.open")(
-    function* (ref: BotRef, id: BotActionId) {
-      const { data, head, link, evidence, deadline } = yield* inspect(ref, id);
-      const {
-        action,
-        requester,
-        scope,
-        consequences,
-        policyRevision,
-        computerGeneration,
-        dmPreviewAllowed,
-      } = data;
-      const now = yield* Clock.currentTimeMillis;
-      const expires = Math.min(deadline, now + 15 * 60_000);
-      if (expires <= now) return yield* stale;
-      const [latest] = yield* sql<{
-        version: number;
-      }>`SELECT MAX(version) AS version FROM bot_actions
+  const open = Effect.fn("BotDecisions.open")(function* (ref: BotRef, id: BotActionId) {
+    yield* intake.check();
+    yield* intake.require;
+    return yield* sql.withTransaction(
+      Effect.gen(function* () {
+        yield* intake.require;
+        const { data, head, link, evidence, deadline } = yield* inspect(ref, id);
+        const {
+          action,
+          requester,
+          scope,
+          consequences,
+          policyRevision,
+          computerGeneration,
+          dmPreviewAllowed,
+        } = data;
+        const now = yield* Clock.currentTimeMillis;
+        const expires = Math.min(deadline, now + 15 * 60_000);
+        if (expires <= now) return yield* stale;
+        const [latest] = yield* sql<{
+          version: number;
+        }>`SELECT MAX(version) AS version FROM bot_actions
       WHERE home_id=${home} AND bot_id=${ref.botId} AND action_id=${id}`;
-      if ((latest?.version ?? 0) >= action.version) return yield* stale;
-      const body: Omit<Frozen, "digest"> = {
-        decisionId: BotDecisionId.make("bot-decision:" + NodeCrypto.randomUUID()),
-        ref,
-        revision: action.version,
-        target: action,
-        requester,
-        scope,
-        consequences,
-        policyRevision,
-        dmPreviewAllowed,
-        evidence,
-        grantDigest: link?.stamp ?? null,
-        botRevision: head.definition.revision,
-        epoch: head.epoch,
-        audienceId: action.audienceId,
-        memoryGeneration: head.definition.resources.memory.generation,
-        ...(computerGeneration ? { computerGeneration } : {}),
-        expiresAt: DateTime.makeUnsafe(expires),
-        status: "pending",
-        options: [
-          {
-            optionId: BotOptionId.make(NodeCrypto.randomUUID()),
-            decision: "accept",
-            label: "Allow once",
-          },
-          {
-            optionId: BotOptionId.make(NodeCrypto.randomUUID()),
-            decision: "decline",
-            label: "Decline",
-          },
-        ],
-      };
-      const offer = { ...body, digest: fingerprint(body) };
-      const json = yield* encode(offer);
-      yield* sql`UPDATE bot_decision_offers SET status='superseded' WHERE home_id=${home} AND bot_id=${ref.botId}
+        if ((latest?.version ?? 0) >= action.version) return yield* stale;
+        const body: Omit<Frozen, "digest"> = {
+          decisionId: BotDecisionId.make("bot-decision:" + NodeCrypto.randomUUID()),
+          ref,
+          revision: action.version,
+          target: action,
+          requester,
+          scope,
+          consequences,
+          policyRevision,
+          dmPreviewAllowed,
+          evidence,
+          grantDigest: link?.stamp ?? null,
+          botRevision: head.definition.revision,
+          epoch: head.epoch,
+          audienceId: action.audienceId,
+          memoryGeneration: head.definition.resources.memory.generation,
+          ...(computerGeneration ? { computerGeneration } : {}),
+          expiresAt: DateTime.makeUnsafe(expires),
+          status: "pending",
+          options: [
+            {
+              optionId: BotOptionId.make(NodeCrypto.randomUUID()),
+              decision: "accept",
+              label: "Allow once",
+            },
+            {
+              optionId: BotOptionId.make(NodeCrypto.randomUUID()),
+              decision: "decline",
+              label: "Decline",
+            },
+          ],
+        };
+        const offer = { ...body, digest: fingerprint(body) };
+        const json = yield* encode(offer);
+        yield* sql`UPDATE bot_decision_offers SET status='superseded' WHERE home_id=${home} AND bot_id=${ref.botId}
       AND action_id=${id} AND status='pending'`;
-      yield* sql`UPDATE bot_deliveries SET status='cancelled' WHERE status='ready' AND decision_id IN
+        yield* sql`UPDATE bot_deliveries SET status='cancelled' WHERE status='ready' AND decision_id IN
       (SELECT decision_id FROM bot_decision_offers WHERE home_id=${home} AND bot_id=${ref.botId} AND action_id=${id})`;
-      yield* sql`INSERT INTO bot_actions VALUES(${home},${ref.botId},${id},${action.version},${yield* encodeAction(action)})`;
-      yield* sql`INSERT INTO bot_decision_offers(decision_id,home_id,bot_id,action_id,revision,digest,offer_json,expires_at,binding_id,grant_revision,status)
+        yield* sql`INSERT INTO bot_actions VALUES(${home},${ref.botId},${id},${action.version},${yield* encodeAction(action)})`;
+        yield* sql`INSERT INTO bot_decision_offers(decision_id,home_id,bot_id,action_id,revision,digest,offer_json,expires_at,binding_id,grant_revision,status)
       VALUES(${offer.decisionId},${home},${ref.botId},${id},${action.version},${offer.digest},${json},${expires},
         ${data.bindingId ?? null},${link?.delegation.grantRevision ?? null},'pending')`;
-      return makeCard(offer, "pending", undefined, undefined);
-    },
-    sql.withTransaction,
-    Effect.mapError(bounded),
-  );
+        return makeCard(offer, "pending", undefined, undefined);
+      }),
+    );
+  }, Effect.mapError(bounded));
 
   const consume = Effect.fn("BotDecisions.consume")(function* (
     principal: BotDecisionPrincipal,
@@ -556,6 +570,7 @@ const make = Effect.fn("BotDecisions.make")(function* (source: Source) {
       if (prior.inputDigest !== inputDigest) return yield* failure("command_conflict");
       return { result: prior.result, replay: true, id: offer.decisionId };
     }
+    yield* intake.require;
     const option = offer.options.find((o) => o.optionId === input.optionId);
     if (
       !option ||
@@ -707,11 +722,13 @@ const make = Effect.fn("BotDecisions.make")(function* (source: Source) {
     session: AuthenticatedSession,
     input: BotDecideInput,
   ) {
+    yield* intake.check();
     return yield* finish("nativeHuman", (guard) =>
       policy.commit(session, { method, input }, (principal) => consume(principal, input, guard)),
     );
   });
   const decideFromDm = Effect.fn("BotDecisions.decideFromDm")(function* (callback: unknown) {
+    yield* intake.check();
     return yield* finish("verifiedDm", (guard) =>
       policy.decideFromDm(callback, (principal, input) => consume(principal, input, guard)),
     );
@@ -745,52 +762,56 @@ const make = Effect.fn("BotDecisions.make")(function* (source: Source) {
     yield* refresh(id);
   }, Effect.mapError(bounded));
 
-  const claimRuntime = Effect.fn("BotDecisions.claimRuntime")(
-    function* (
-      dispatch: Runtime.Dispatch,
-      threadId: ThreadId,
-      requestId: RuntimeRequestId,
-      decision: ProviderApprovalDecision,
-      nonce: string,
-    ) {
-      const { decisionId: id, effectId, worker, attempt, runId } = dispatch;
-      const record = yield* load(id);
-      const { offer, row } = record;
-      if (
-        !worker ||
-        offer.target.kind !== "runtime" ||
-        offer.target.runId !== runId ||
-        offer.target.threadId !== threadId ||
-        offer.target.requestId !== requestId ||
-        row.status !== outcomeFor(decision) ||
-        row.effectId !== effectId ||
-        row.delivery !== "ready" ||
-        !row.operator ||
-        !row.commandId ||
-        !row.optionId ||
-        !offer.options.some(
-          (option) => option.optionId === row.optionId && option.decision === decision,
+  const claimRuntime = Effect.fn("BotDecisions.claimRuntime")(function* (
+    dispatch: Runtime.Dispatch,
+    threadId: ThreadId,
+    requestId: RuntimeRequestId,
+    decision: ProviderApprovalDecision,
+    nonce: string,
+  ) {
+    yield* intake.check();
+    yield* intake.require;
+    return yield* sql.withTransaction(
+      Effect.gen(function* () {
+        yield* intake.require;
+        const { decisionId: id, effectId, worker, attempt, runId } = dispatch;
+        const record = yield* load(id);
+        const { offer, row } = record;
+        if (
+          !worker ||
+          offer.target.kind !== "runtime" ||
+          offer.target.runId !== runId ||
+          offer.target.threadId !== threadId ||
+          offer.target.requestId !== requestId ||
+          row.status !== outcomeFor(decision) ||
+          row.effectId !== effectId ||
+          row.delivery !== "ready" ||
+          !row.operator ||
+          !row.commandId ||
+          !row.optionId ||
+          !offer.options.some(
+            (option) => option.optionId === row.optionId && option.decision === decision,
+          )
         )
-      )
-        return yield* stale;
-      const user = yield* dm.operator(row.operator);
-      const input = {
-        commandId: row.commandId,
-        decisionId: id,
-        digest: offer.digest,
-        expectedRevision: offer.revision,
-        optionId: row.optionId,
-      };
-      yield* policy.checkGrant(row.operator, user.scopes, method, input, offer.ref);
-      if (
-        row.source === "verifiedDm" &&
-        !(yield* resolve(row.operator, method, input, offer.ref))?.decision?.dm
-      )
-        return yield* denied;
-      yield* live(record, decision, nonce);
-      // The process can disappear after this commit. No later worker may send this answer.
-      const changed =
-        yield* sql`UPDATE bot_decision_offers SET delivery='uncertain' WHERE decision_id=${id}
+          return yield* stale;
+        const user = yield* dm.operator(row.operator);
+        const input = {
+          commandId: row.commandId,
+          decisionId: id,
+          digest: offer.digest,
+          expectedRevision: offer.revision,
+          optionId: row.optionId,
+        };
+        yield* policy.checkGrant(row.operator, user.scopes, method, input, offer.ref);
+        if (
+          row.source === "verifiedDm" &&
+          !(yield* resolve(row.operator, method, input, offer.ref))?.decision?.dm
+        )
+          return yield* denied;
+        yield* live(record, decision, nonce);
+        // The process can disappear after this commit. No later worker may send this answer.
+        const changed =
+          yield* sql`UPDATE bot_decision_offers SET delivery='uncertain' WHERE decision_id=${id}
       AND delivery='ready' AND expires_at>${yield* Clock.currentTimeMillis} AND EXISTS(
         SELECT 1 FROM orchestration_v2_effect_outbox WHERE effect_id=${effectId} AND thread_id=${threadId} AND status='running'
         AND lease_owner=${worker} AND attempt_count=${attempt} AND effect_type='runtime-request.respond'
@@ -798,11 +819,10 @@ const make = Effect.fn("BotDecisions.make")(function* (source: Source) {
         AND json_extract(payload_json,'$.decision')=${decision} AND json_extract(payload_json,'$.requestId')=${requestId}
         AND json_extract(payload_json,'$.providerSessionId')=${offer.target.providerSessionId}
       ) RETURNING decision_id`;
-      if (!changed.length) return yield* stale;
-    },
-    sql.withTransaction,
-    Effect.mapError(bounded),
-  );
+        if (!changed.length) return yield* stale;
+      }),
+    );
+  }, Effect.mapError(bounded));
   const settleRuntime = Effect.fn("BotDecisions.settleRuntime")(function* (
     id: BotDecisionId,
     effectId: string,
@@ -816,6 +836,8 @@ const make = Effect.fn("BotDecisions.make")(function* (source: Source) {
   const authorizeDelivery = Effect.fn("BotDecisions.authorizeDelivery")(function* (
     id: BotDecisionId,
   ) {
+    yield* intake.check();
+    yield* intake.require;
     const record = yield* load(id);
     const { offer, row } = record;
     if (
@@ -949,7 +971,33 @@ const make = Effect.fn("BotDecisions.make")(function* (source: Source) {
     Effect.mapError(bounded),
   );
 
+  // A provider can publish the request before the chat worker records its run ID.
+  // Use the committed association and never reopen a request that already has an outcome.
+  const discoverRuntime = Effect.fn("BotDecisions.discoverRuntime")(function* () {
+    if (!source.decisions?.inspectRuntime) return;
+    yield* intake.check();
+    if (!(yield* Effect.isSuccess(intake.require))) return;
+    const pending = yield* sql<{
+      botId: BotRef["botId"];
+      threadId: ThreadId;
+      requestId: RuntimeRequestId;
+    }>`
+      SELECT i.bot_id AS botId,q.thread_id AS threadId,q.runtime_request_id AS requestId
+      FROM bot_invocations i JOIN bot_run_origins r ON r.run_id=i.run_id AND r.directive=0
+      JOIN orchestration_v2_projection_runtime_requests q ON q.thread_id=r.thread_id
+      JOIN orchestration_v2_projection_nodes n ON n.node_id=q.node_id AND n.run_id=i.run_id
+      WHERE i.home_id=${home} AND i.lease_owner IS NOT NULL AND i.status IN ('running','submitted','waiting_for_human')
+        AND q.status='pending' AND q.kind='file-read'
+        AND NOT EXISTS (SELECT 1 FROM bot_decision_offers o WHERE o.request_id=q.runtime_request_id)`;
+    for (const row of pending)
+      yield* openRuntime(
+        { homeEnvironmentId: home, botId: row.botId },
+        row.threadId,
+        row.requestId,
+      ).pipe(Effect.ignore);
+  }, Effect.mapError(bounded));
   const sweep = Effect.fn("BotDecisions.sweep")(function* () {
+    yield* discoverRuntime();
     const rows = yield* sql<{
       id: BotDecisionId;
     }>`SELECT decision_id AS id FROM bot_decision_offers o WHERE home_id=${home}
@@ -966,6 +1014,7 @@ const make = Effect.fn("BotDecisions.make")(function* (source: Source) {
   return {
     open,
     openRuntime,
+    discoverRuntime,
     attach: runtime.attach,
     claimRuntime,
     settleRuntime,

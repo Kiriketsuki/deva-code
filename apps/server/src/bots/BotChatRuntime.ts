@@ -28,6 +28,7 @@ import type { AuthenticatedSession } from "../auth/EnvironmentAuth.ts";
 import { ThreadManagementService } from "../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadMessageIntake from "../orchestration-v2/ThreadMessageIntake.ts";
 import { forkParked } from "../serverActivation.ts";
+import { BotExecutionPolicy } from "./BotPolicy.ts";
 import { BotAdmission } from "./BotAdmission.ts";
 import { ChatWakes } from "./BotChatHome.ts";
 import { BotDecisions } from "./BotDecisions.ts";
@@ -151,7 +152,7 @@ const make = Effect.fn("BotChatRuntime.make")(function* () {
     const launched = yield* ThreadMessageIntake.launchThread({
       ...common,
       ...limit,
-      title: definition.name,
+      title: "Bot",
       generateTitle: false,
       workspaceStrategy: { type: "root" },
       constitution: { standingAuthority: "ask-first", threadRole: "none" },
@@ -281,6 +282,7 @@ const make = Effect.fn("BotChatRuntime.make")(function* () {
     yield* recover(id, result._tag === "Success" ? result.success : undefined);
   });
   const start = Effect.fn("BotChatRuntime.start")(function* () {
+    if (!threads.botAuthority.enforces(yield* BotExecutionPolicy)) return;
     yield* admission.register();
     yield* decisions.register();
     yield* forkParked(
