@@ -28,6 +28,15 @@ export default Effect.gen(function* () {
     FOREIGN KEY(home_id,bot_id,action_id,revision) REFERENCES bot_actions(home_id,bot_id,action_id,version),
     FOREIGN KEY(home_id,bot_id,binding_id,grant_revision) REFERENCES dm_approval_grants(home_id,bot_id,binding_id,revision)
   )`;
+  yield* decisionDependents;
+  yield* sql`ALTER TABLE bot_audit ADD COLUMN decision_json TEXT`;
+  yield* sql`CREATE TABLE bot_decision_attempts (
+    home_id TEXT NOT NULL, source TEXT NOT NULL, outcome TEXT NOT NULL, at INTEGER NOT NULL
+  )`;
+});
+
+export const decisionDependents = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
   yield* sql`CREATE UNIQUE INDEX bot_pending_action ON bot_decision_offers(home_id,bot_id,action_id) WHERE status='pending'`;
   yield* sql`CREATE UNIQUE INDEX bot_dm_event ON bot_decision_offers(home_id,command_id) WHERE source='verifiedDm'`;
   yield* sql`CREATE INDEX bot_pending_expiry ON bot_decision_offers(home_id,expires_at) WHERE status='pending'`;
@@ -47,10 +56,6 @@ export default Effect.gen(function* () {
     BEGIN
       UPDATE bot_dm_handles SET last_status=NULL, edit_attempts=0 WHERE decision_id=NEW.decision_id;
     END`;
-  yield* sql`ALTER TABLE bot_audit ADD COLUMN decision_json TEXT`;
-  yield* sql`CREATE TABLE bot_decision_attempts (
-    home_id TEXT NOT NULL, source TEXT NOT NULL, outcome TEXT NOT NULL, at INTEGER NOT NULL
-  )`;
   // Revoke unsent work with the profile change, even if the scheduler has not run.
   yield* sql`CREATE TRIGGER bot_decision_profile AFTER UPDATE OF revision,epoch,state,active_revision ON bots
     WHEN NEW.revision<>OLD.revision OR NEW.epoch<>OLD.epoch OR NEW.state<>OLD.state

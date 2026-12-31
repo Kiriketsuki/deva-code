@@ -1,6 +1,11 @@
 import {
   AuthSessionId,
   BotAudienceId,
+  BotBindingId,
+  RuntimeRequestId,
+  NodeId,
+  type BotDecisionCard,
+  type ProviderApprovalOption,
   BotCreateInput,
   BotId,
   BotInvocationId,
@@ -15,6 +20,7 @@ import {
   ProviderTurnId,
   type BotConversation,
 } from "@deva/contracts";
+import { ProviderAdapterRuntimeRequestResponseError } from "@deva/provider-core/server/ProviderAdapter";
 import * as HostProcess from "@deva/shared/HostProcess";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -48,6 +54,9 @@ import { DocumentText } from "../provider/DocumentText.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as QuotaHealthService from "../usage/QuotaHealthService.ts";
+import { BotDecisions } from "./BotDecisions.ts";
+import * as RuntimeRequests from "../orchestration-v2/RuntimeRequestService.ts";
+import { ProviderSessionManagerV2 } from "../orchestration-v2/ProviderSessionManager.ts";
 import { BotAdmission } from "./BotAdmission.ts";
 import * as BotChatHome from "./BotChatHome.ts";
 import * as Chat from "./BotChatRuntime.ts";
@@ -85,12 +94,37 @@ const create = Schema.decodeSync(BotCreateInput)({
   },
 });
 
+const binding = {
+  platform: "app",
+  installation: "sample",
+  tenant: "sample-org",
+  bindingId: BotBindingId.make("link"),
+  incarnation: "first",
+  sender: "operator",
+  chat: "private",
+  topic: null,
+  credentialRevision: 1,
+};
+const requestId = RuntimeRequestId.make("read");
+const readOptions = [
+  { decision: "accept", label: "Read" },
+  { decision: "cancel", label: "Cancel" },
+  { decision: "decline", label: "Decline" },
+] as const;
 const fixture = Effect.fn("fixture")(function* (disk = false) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const directory = yield* fs.realPath(yield* fs.makeTempDirectoryScoped());
   const turns: Replay.ScriptedStartedTurn[] = [];
   const indexes: string[] = [];
+  const approval = {
+    policyRevision: 1,
+    options: readOptions as readonly ProviderApprovalOption[],
+    destination: "report",
+    handles: [] as readonly string[],
+    answers: [] as string[],
+    fail: false,
+  };
   const interrupts: string[] = [];
   const adapter = Replay.makeScriptedProviderAdapter({
     ...selection,
@@ -99,8 +133,21 @@ const fixture = Effect.fn("fixture")(function* (disk = false) {
     turns,
     capabilities: CodexProviderCapabilities,
     onInterrupt: (input) =>
-      Effect.sync(() => {
+      Effect.gen(function* () {
         interrupts.push(input.providerThread.id);
+        if (approval.fail) {
+          const { events, turn } = turns[0]!;
+          yield* Queue.offer(events, {
+            type: "turn.terminal",
+            driver,
+            providerThreadId: input.providerThread.id,
+            providerTurnId: ProviderTurnId.make("provider-turn:" + turn.attemptId),
+            runOrdinal: turn.runOrdinal,
+            status: "interrupted",
+            failure: null,
+            threadDisposition: "reusable",
+          });
+        }
       }),
   });
   const checkedAt = "2026-01-01T00:00:00.000Z";
@@ -151,7 +198,41 @@ const fixture = Effect.fn("fixture")(function* (disk = false) {
         audienceAllowed: true,
         resourcesAllowed: true,
         requiredScopes: [],
+        decision: {
+          kind: "runtime" as const,
+          originalRights: true,
+          dm: { action: "runtime" as const, destination: approval.destination },
+        },
       }),
+    decisions: {
+      inspect: () => Effect.undefined,
+      inspectRuntime: () =>
+        Effect.succeed({
+          kind: "file-read" as const,
+          permission: "once" as const,
+          options: approval.options,
+          sensitivity: "non-sensitive" as const,
+          parametersDigest: approval.destination,
+          destination: approval.destination,
+          requester: "Office",
+          scope: "Project report",
+          consequences: "Read the report once",
+          deadline: 3_600_000,
+          dmPreviewAllowed: true,
+          bindingId: binding.bindingId,
+          policyRevision: approval.policyRevision,
+        }),
+      dm: {
+        confirmed: () => Effect.succeed(binding),
+        verify: (callback) => Effect.succeed(callback),
+        post: (_binding, _card, handles) =>
+          Effect.sync(() => {
+            approval.handles = handles;
+            return "message";
+          }),
+        edit: () => Effect.void,
+      },
+    },
     readiness: () =>
       Effect.succeed({ policyDigest: "initial", resourceDigest: "initial", reasons: [] }),
     activity: () => Effect.succeed({ openWork: false, pendingDecisions: 0, queued: 0 }),
@@ -196,6 +277,15 @@ const fixture = Effect.fn("fixture")(function* (disk = false) {
               const opened = yield* adapter.openSession(input);
               return {
                 ...opened,
+                respondToRuntimeRequest: ({ requestId, decision }) =>
+                  Effect.gen(function* () {
+                    approval.answers.push(String(decision));
+                    if (approval.fail)
+                      return yield* new ProviderAdapterRuntimeRequestResponseError({
+                        driver,
+                        requestId,
+                      });
+                  }),
                 ensureThread: (value) =>
                   Effect.map(opened.ensureThread(value), (provider) => ({
                     ...provider,
@@ -263,7 +353,7 @@ const fixture = Effect.fn("fixture")(function* (disk = false) {
     Layer.provideMerge(projects),
     Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
   );
-  return { layer, turns, indexes, interrupts };
+  return { layer, turns, indexes, interrupts, approval };
 });
 
 const setup = Effect.fn("setup")(function* () {
@@ -314,6 +404,308 @@ const setup = Effect.fn("setup")(function* () {
   });
   return { session, botId, chat, send, ledger, worker: yield* OrchestrationEffectWorkerV2 };
 });
+
+const requestApproval = Effect.fn("requestApproval")(function* (
+  turns: Replay.ScriptedStartedTurn[],
+) {
+  const { session, botId, chat, send, worker } = yield* setup();
+  const ref = { homeEnvironmentId: home, botId };
+  const decisions = yield* BotDecisions;
+  const now = yield* DateTime.now;
+  yield* decisions.grant(session, ref, {
+    bindingId: binding.bindingId,
+    grantRevision: 1,
+    actions: ["runtime"],
+    destinations: ["report", "other"],
+    expiresAt: DateTime.add(now, { minutes: 30 }),
+  });
+  const row = yield* send("ask");
+  yield* chat.process(row.invocationId);
+  yield* worker.drain();
+  const { turn, events } = turns[0]!;
+  const { threadId, runId } = turn;
+  const providerSessionId = turn.providerThread.providerSessionId!;
+  const nodeId = NodeId.make("read");
+  const providerTurnId = ProviderTurnId.make("provider-turn:" + turn.attemptId);
+  const engine = yield* OrchestratorV2;
+  const pending = yield* engine.streamDomainEvents.pipe(
+    Stream.filter((e) => e.type === "runtime-request.updated" && e.payload.id === requestId),
+    Stream.runHead,
+    Effect.forkScoped({ startImmediately: true }),
+  );
+  const shared = {
+    threadId,
+    runId,
+    providerThreadId: turn.providerThread.id,
+    providerTurnId,
+    status: "waiting" as const,
+    startedAt: now,
+    completedAt: null,
+    nativeItemRef: null,
+  };
+  yield* Queue.offer(events, {
+    type: "node.updated",
+    driver,
+    node: {
+      ...shared,
+      id: nodeId,
+      kind: "approval_request",
+      parentNodeId: turn.rootNodeId,
+      rootNodeId: turn.rootNodeId,
+      countsForRun: true,
+      runtimeRequestId: requestId,
+      checkpointScopeId: null,
+    },
+  });
+  yield* Queue.offer(events, {
+    type: "turn_item.updated",
+    driver,
+    turnItem: {
+      ...shared,
+      id: TurnItemId.make("approval"),
+      nodeId,
+      ordinal: 5,
+      parentItemId: null,
+      title: null,
+      updatedAt: now,
+      type: "approval_request",
+      requestId,
+      requestKind: "file-read",
+      options: readOptions,
+    },
+  });
+  yield* Queue.offer(events, {
+    type: "runtime_request.updated",
+    driver,
+    threadId,
+    runtimeRequest: {
+      id: requestId,
+      nodeId,
+      providerTurnId,
+      nativeRequestRef: null,
+      kind: "file-read",
+      status: "pending",
+      responseCapability: { type: "live", providerSessionId },
+      createdAt: now,
+      resolvedAt: null,
+    },
+  });
+  yield* Fiber.join(pending);
+  const open = () => decisions.openRuntime(ref, threadId, requestId);
+  const card = yield* open();
+  const decide = (view: BotDecisionCard = card, key = "tap") =>
+    decisions.decide(session, {
+      commandId: command(key),
+      decisionId: view.decisionId,
+      expectedRevision: view.revision,
+      digest: view.digest,
+      optionId: view.options[0]!.optionId,
+    });
+  const get = () => decisions.getAction(session, { botId, decisionId: card.decisionId });
+  return {
+    decisions,
+    engine,
+    threadId,
+    providerSessionId,
+    card,
+    open,
+    decide,
+    get,
+    worker,
+    sql: yield* SqlClient.SqlClient,
+  };
+});
+
+it.effect("commits one live answer across a card and a DM before Replay receives it", () =>
+  Effect.gen(function* () {
+    const { layer, turns, approval } = yield* fixture(true);
+    yield* Effect.gen(function* () {
+      const { decisions, card, decide, get, worker, sql, engine, threadId } =
+        yield* requestApproval(turns);
+      expect(card.options.map((o) => o.decision)).toEqual(["accept", "cancel", "decline"]);
+      expect(DateTime.toEpochMillis(card.expiresAt)).toBe(600000);
+      expect(
+        yield* Effect.isFailure(
+          engine.dispatch({
+            type: "runtime-request.respond",
+            commandId: command("generic"),
+            threadId,
+            requestId,
+            decision: "accept",
+          }),
+        ),
+      ).toBe(true);
+      yield* decisions.publish(card.decisionId);
+      const tap = () =>
+        decisions.decideFromDm({
+          ...binding,
+          eventId: "event",
+          messageId: "message",
+          kind: "button",
+          conversation: "private",
+          forwarded: false,
+          verified: true,
+          handle: approval.handles[0],
+        });
+      const winners = yield* Effect.all([Effect.isSuccess(tap()), Effect.isSuccess(decide())], {
+        concurrency: 2,
+      });
+      expect(winners.filter(Boolean)).toHaveLength(1);
+      expect(yield* get()).toMatchObject({ status: "approved", deliveryStatus: "ready" });
+      expect(
+        yield* sql`SELECT status FROM orchestration_v2_projection_runtime_requests WHERE runtime_request_id=${requestId}`,
+      ).toEqual([{ status: "resolved" }]);
+      expect(yield* sql`SELECT 1 FROM bot_deliveries`).toHaveLength(0);
+      expect(approval.answers).toEqual([]);
+      yield* worker.drain();
+      expect(approval.answers).toEqual(["accept"]);
+      expect(yield* get()).toMatchObject({ status: "approved", deliveryStatus: "sent" });
+      if (winners[0]) yield* tap();
+      else yield* decide();
+    }).pipe(Effect.provide(layer));
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect("preserves an explicit DM cancel and refuses a generic provider response", () =>
+  Effect.gen(function* () {
+    const { layer, turns, approval } = yield* fixture();
+    yield* Effect.gen(function* () {
+      const { decisions, card, decide, get, worker, providerSessionId, threadId } =
+        yield* requestApproval(turns);
+      yield* decisions.publish(card.decisionId);
+      yield* decisions.decideFromDm({
+        ...binding,
+        eventId: "cancel",
+        messageId: "message",
+        kind: "button",
+        conversation: "private",
+        forwarded: false,
+        verified: true,
+        handle: approval.handles[1],
+      });
+      yield* Effect.flip(decide());
+      yield* Effect.flip(
+        RuntimeRequests.RuntimeRequestServiceV2.use((service) =>
+          service.respond({
+            providerSessionId,
+            threadId,
+            requestId,
+            decision: "cancel",
+          }),
+        ).pipe(Effect.provide(RuntimeRequests.layer)),
+      );
+      expect(approval.answers).toEqual([]);
+      yield* worker.drain();
+      expect(approval.answers).toEqual(["cancel"]);
+      expect(yield* get()).toMatchObject({
+        source: "verifiedDm",
+        status: "cancelled",
+        deliveryStatus: "sent",
+      });
+    }).pipe(Effect.provide(layer));
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect("rejects stale live offers and rolls back the whole command if the outbox fails", () =>
+  Effect.gen(function* () {
+    const { layer, turns, approval } = yield* fixture();
+    yield* Effect.gen(function* () {
+      const { decide, open, sql, card, get } = yield* requestApproval(turns);
+      const [original] = yield* sql<{
+        item: string;
+      }>`SELECT payload_json AS item FROM orchestration_v2_projection_turn_items WHERE type='approval_request'`;
+      const [request] = yield* sql<{
+        body: string;
+      }>`SELECT payload_json AS body FROM orchestration_v2_projection_runtime_requests`;
+      for (const options of [
+        [],
+        ["accept", "accept", "decline"],
+        ["accept", "decline", "acceptAlways"],
+        ["accept", "decline", "acceptForSession"],
+        ["accept", "decline"],
+      ] as const) {
+        approval.options = options.map((decision) => ({ decision, label: "Allow once" }));
+        const changed = JSON.stringify(approval.options);
+        yield* sql`UPDATE orchestration_v2_projection_turn_items SET payload_json=json_set(payload_json,'$.options',json(${changed})) WHERE type='approval_request'`;
+        if (options.length !== 2) yield* Effect.flip(open());
+        yield* Effect.flip(decide());
+      }
+      approval.options = readOptions;
+      yield* sql`UPDATE orchestration_v2_projection_turn_items SET payload_json=${original!.item} WHERE type='approval_request'`;
+      for (const capability of [
+        { type: "message" },
+        { type: "not_resumable", reason: "closed" },
+        { type: "live", providerSessionId: "replacement" },
+      ]) {
+        yield* sql`UPDATE orchestration_v2_projection_runtime_requests SET payload_json=json_set(payload_json,'$.responseCapability',json(${JSON.stringify(capability)}))`;
+        yield* Effect.flip(open());
+        yield* Effect.flip(decide(card, capability.type));
+      }
+      yield* sql`UPDATE orchestration_v2_projection_runtime_requests SET payload_json=${request!.body}`;
+      yield* sql`UPDATE orchestration_v2_projection_runtime_requests SET kind='command',payload_json=json_set(payload_json,'$.kind','command')`;
+      yield* Effect.flip(open());
+      yield* sql`UPDATE orchestration_v2_projection_runtime_requests SET kind='file-read',payload_json=${request!.body}`;
+      approval.options = [...readOptions, { decision: "accept", label: "Read", scope: "project" }];
+      yield* Effect.flip(decide(card, "adapter"));
+      approval.options = readOptions;
+      approval.destination = "other";
+      yield* Effect.flip(decide(card, "target"));
+      approval.destination = "report";
+      approval.policyRevision++;
+      yield* Effect.flip(decide(card, "policy"));
+      const newer = yield* open();
+      expect(newer.revision).toBe(card.revision + 1);
+      expect((yield* get()).status).toBe("superseded");
+      yield* sql`CREATE TRIGGER refuse_response BEFORE INSERT ON orchestration_v2_effect_outbox
+        WHEN NEW.effect_type='runtime-request.respond' BEGIN SELECT RAISE(ABORT,'offline'); END`;
+      yield* Effect.flip(decide(newer));
+      expect(
+        yield* sql`SELECT status FROM bot_decision_offers WHERE decision_id=${newer.decisionId}`,
+      ).toEqual([{ status: "pending" }]);
+      expect(yield* sql`SELECT status FROM orchestration_v2_projection_runtime_requests`).toEqual([
+        { status: "pending" },
+      ]);
+      expect(yield* sql`SELECT 1 FROM bot_receipts WHERE command_id='tap'`).toHaveLength(0);
+      expect(
+        yield* sql`SELECT 1 FROM orchestration_command_receipts WHERE command_type='runtime-request.respond' AND status='accepted'`,
+      ).toHaveLength(0);
+      yield* sql`DROP TRIGGER refuse_response`;
+      yield* sql`UPDATE bots SET epoch=epoch+1`;
+      yield* Effect.flip(decide(newer));
+      expect(approval.answers).toEqual([]);
+    }).pipe(Effect.provide(layer));
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect.each(["lost", "revoked", "unclear"] as const)(
+  "preserves the choice after %s approval delivery",
+  (reason) =>
+    Effect.gen(function* () {
+      const { layer, turns, approval, interrupts } = yield* fixture();
+      yield* Effect.gen(function* () {
+        const { decide, get, worker, sql, providerSessionId } = yield* requestApproval(turns);
+        yield* decide();
+        if (reason === "lost") yield* (yield* ProviderSessionManagerV2).close(providerSessionId);
+        if (reason === "revoked") yield* sql`UPDATE dm_approval_grants SET revoked=1`;
+        approval.fail = true;
+        yield* worker.drain(1);
+        const deliveryStatus = reason === "unclear" ? "uncertain" : "failed";
+        expect(yield* get()).toMatchObject({ status: "approved", deliveryStatus });
+        expect(approval.answers).toEqual(reason === "unclear" ? ["accept"] : []);
+        const effects =
+          yield* sql`SELECT status,attempt_count FROM orchestration_v2_effect_outbox WHERE effect_type='runtime-request.respond'`;
+        expect(effects).toEqual([{ status: "failed", attempt_count: 1 }]);
+        if (reason === "unclear") {
+          yield* sql`UPDATE orchestration_v2_effect_outbox SET status='pending',attempt_count=0 WHERE effect_type='runtime-request.respond'`;
+          yield* worker.drain(1);
+          expect(approval.answers).toEqual(["accept"]);
+          expect(yield* get()).toMatchObject({ status: "approved", deliveryStatus });
+        }
+        yield* worker.drain();
+        if (reason !== "lost") expect(interrupts).toHaveLength(1);
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provide(NodeServices.layer)),
+);
 
 const finish = Effect.fn("finish")(function* (
   { turn, events }: Replay.ScriptedStartedTurn,

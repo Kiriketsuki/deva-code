@@ -1167,6 +1167,70 @@ const layerBase: Layer.Layer<
             }
           }
 
+          const approval = yield* BotRunAuthority.approval;
+          if (
+            !approval &&
+            input.commandType === "runtime-request.respond" &&
+            !input.effects.some((e) => e.request.type === "runtime-request.respond")
+          ) {
+            for (const event of input.events) {
+              if (event.type === "runtime-request.updated" && event.payload.status === "resolved")
+                yield* projectionStore.botAuthority.answer(event.threadId, event.payload.id);
+            }
+          }
+          for (const effect of input.effects) {
+            const request = effect.request;
+            if (request.type !== "runtime-request.respond") continue;
+            if (!approval) {
+              if (request.bot)
+                return yield* new EventSinkWriteError({
+                  eventCount: input.events.length,
+                  commandId: input.commandId,
+                });
+              yield* projectionStore.botAuthority.answer(effect.threadId, request.requestId);
+              continue;
+            }
+            const resolutions = input.events.filter(
+              (event) => event.type === "runtime-request.updated",
+            );
+            const event = resolutions[0];
+            if (
+              input.commandType !== "runtime-request.respond" ||
+              input.effects.length !== 1 ||
+              input.commandId !== approval.commandId ||
+              effect.commandId !== input.commandId ||
+              input.threadId !== approval.threadId ||
+              effect.threadId !== input.threadId ||
+              request.bot?.decisionId !== approval.decisionId ||
+              request.bot.runId !== approval.runId ||
+              request.requestId !== approval.requestId ||
+              request.providerSessionId !== approval.providerSessionId ||
+              request.decision !== approval.decision ||
+              request.feedback !== undefined ||
+              request.answers ||
+              resolutions.length !== 1 ||
+              !event ||
+              event.threadId !== approval.threadId ||
+              event.runId !== approval.runId ||
+              event.payload.status !== "resolved" ||
+              event.payload.id !== approval.requestId ||
+              event.payload.decision !== approval.decision ||
+              event.payload.answers ||
+              event.payload.feedback !== undefined ||
+              event.payload.responseCapability.type !== "live" ||
+              event.payload.responseCapability.providerSessionId !== approval.providerSessionId
+            )
+              return yield* new EventSinkWriteError({
+                eventCount: input.events.length,
+                commandId: input.commandId,
+              });
+            yield* approval.consume(effect.id);
+          }
+          if (approval && input.effects[0]?.request.type !== "runtime-request.respond")
+            return yield* new EventSinkWriteError({
+              eventCount: input.events.length,
+              commandId: input.commandId,
+            });
           const grant = yield* BotRunAuthority.admission;
           if (grant?.commandId === input.commandId) {
             yield* projectionStore.botAuthority.record(

@@ -1,6 +1,9 @@
 import {
   BotExecutionContext,
   BotOwnerLink,
+  type BotDecisionId,
+  type BotError,
+  type ProviderSessionId,
   isCompactionCommandMessage,
   ModelSelection,
   type MessageEnvelope,
@@ -66,6 +69,21 @@ const decodeSelection = Schema.decodeEffect(Schema.fromJsonString(ModelSelection
 const originJson = Schema.fromJsonString(BotOrigin);
 const denied = { _tag: "BotError", reason: "source_denied" } as const;
 const refuse = Effect.fail(denied);
+
+export interface Approval {
+  readonly commandId: CommandId;
+  readonly decisionId: BotDecisionId;
+  readonly threadId: ThreadId;
+  readonly requestId: RuntimeRequestId;
+  readonly providerSessionId: ProviderSessionId;
+  readonly decision: "accept" | "decline" | "cancel";
+  readonly runId: RunId;
+  readonly consume: (effectId: string) => Effect.Effect<void, BotError>;
+}
+
+export const approval = Context.Reference<Approval | undefined>("deva/bots/approval", {
+  defaultValue: () => undefined,
+});
 
 export const admission = Context.Reference<Grant | undefined>("deva/bots/admission", {
   defaultValue: () => undefined,
@@ -383,9 +401,27 @@ export const make = Effect.fn("BotRunAuthority.make")(function* () {
         if (command.initialMessage?.senderThreadId)
           yield* ordinary(command.initialMessage.senderThreadId);
         break;
-      case "runtime-request.respond":
-        yield* answer(id, command.requestId);
-        break;
+      case "runtime-request.respond": {
+        const offer = yield* approval;
+        if (!offer) {
+          yield* answer(id, command.requestId);
+          return false;
+        }
+        if (
+          offer.threadId !== id ||
+          offer.commandId !== command.commandId ||
+          offer.requestId !== command.requestId ||
+          offer.decision !== command.decision ||
+          command.answers ||
+          command.feedback !== undefined ||
+          command.attachmentsByQuestionId ||
+          command.modelSelection ||
+          command.createdBy ||
+          command.creationSource
+        )
+          return yield* refuse;
+        return false;
+      }
       case "message.dispatch":
         if (command.senderThreadId) yield* ordinary(command.senderThreadId);
         for (const run of [

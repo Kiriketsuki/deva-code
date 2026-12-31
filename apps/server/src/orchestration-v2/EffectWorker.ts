@@ -21,6 +21,7 @@ import {
   orchestrationEffectClaimsTotal,
   orchestrationEffectQueueWait,
 } from "../observability/Metrics.ts";
+import * as Approvals from "../bots/BotRuntimeApprovals.ts";
 import * as RunFinalizationService from "./RunFinalizationService.ts";
 import * as ResourceCleanupService from "./ResourceCleanupService.ts";
 import { DelegateLaunches, type LaunchSlot } from "./DelegateLaunches.ts";
@@ -549,12 +550,13 @@ export const layerExecutor: Layer.Layer<
                 ),
               );
           case "runtime-request.respond": {
-            const requestId = effect.request.requestId;
+            const { requestId, bot } = effect.request;
             return runtimeRequests
               .respond({
                 threadId: effect.threadId,
                 providerSessionId: effect.request.providerSessionId,
-                requestId: effect.request.requestId,
+                requestId,
+
                 ...(effect.request.decision === undefined
                   ? {}
                   : { decision: effect.request.decision }),
@@ -566,24 +568,44 @@ export const layerExecutor: Layer.Layer<
                   : { answers: effect.request.answers }),
               })
               .pipe(
+                Effect.provideService(
+                  Approvals.dispatch,
+                  bot
+                    ? {
+                        ...bot,
+                        effectId: effect.id,
+                        worker: effect.leaseOwner,
+                        attempt: effect.attemptCount,
+                      }
+                    : undefined,
+                ),
                 Effect.tapCause((cause) =>
-                  willRetry || Cause.hasInterruptsOnly(cause)
-                    ? Effect.void
-                    : threads
+                  bot
+                    ? threads
                         .dispatch({
-                          type: "runtime-request.delivery.fail",
-                          commandId: CommandId.make(`${effect.commandId}:delivery-failed`),
+                          type: "run.interrupt",
+                          commandId: CommandId.make(effect.commandId + ":interrupt"),
                           threadId: effect.threadId,
-                          requestId,
+                          runId: bot.runId,
                         })
-                        .pipe(
-                          Effect.catchCause((recordCause) =>
-                            Effect.logWarning("Failed to record answer delivery failure", {
-                              effectId: effect.id,
-                              cause: recordCause,
-                            }),
+                        .pipe(Effect.ignore)
+                    : willRetry || Cause.hasInterruptsOnly(cause)
+                      ? Effect.void
+                      : threads
+                          .dispatch({
+                            type: "runtime-request.delivery.fail",
+                            commandId: CommandId.make(`${effect.commandId}:delivery-failed`),
+                            threadId: effect.threadId,
+                            requestId,
+                          })
+                          .pipe(
+                            Effect.catchCause((recordCause) =>
+                              Effect.logWarning("Failed to record answer delivery failure", {
+                                effectId: effect.id,
+                                cause: recordCause,
+                              }),
+                            ),
                           ),
-                        ),
                 ),
                 Effect.mapError(
                   (cause) =>
@@ -1062,8 +1084,9 @@ export const layerWithOptions = (
             ? yield* outbox
                 .succeed({ effectId: effect.id, workerId })
                 .pipe(Effect.onError((cause) => terminalizeClaim(effect, cause)))
-            : effect.attemptCount >= maxAttempts &&
-                (!ownsStartingRun(effect.request) || cannotSettleRun(exit.cause))
+            : (effect.request.type === "runtime-request.respond" && effect.request.bot) ||
+                (effect.attemptCount >= maxAttempts &&
+                  (!ownsStartingRun(effect.request) || cannotSettleRun(exit.cause)))
               ? yield* outbox
                   .fail({ effectId: effect.id, workerId, error })
                   .pipe(Effect.onError((cause) => terminalizeClaim(effect, cause)))

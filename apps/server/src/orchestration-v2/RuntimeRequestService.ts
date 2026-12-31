@@ -11,6 +11,8 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
+import { BotDecisions } from "../bots/BotDecisions.ts";
+import * as Approvals from "../bots/BotRuntimeApprovals.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 
@@ -71,13 +73,15 @@ export const layer: Layer.Layer<
 > = Layer.effect(
   RuntimeRequestServiceV2,
   Effect.gen(function* () {
+    const decisions = Option.getOrUndefined(yield* Effect.serviceOption(BotDecisions));
     const projections = yield* ProjectionStore.ProjectionStoreV2;
     const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
 
     return RuntimeRequestServiceV2.of({
       respond: Effect.fn("RuntimeRequestService.respond")(
         function* (input) {
-          yield* projections.botAuthority.answer(input.threadId, input.requestId);
+          const bot = yield* Approvals.dispatch;
+          if (!bot) yield* projections.botAuthority.answer(input.threadId, input.requestId);
           const request = yield* projections.getRuntimeRequest(input.threadId, input.requestId);
           if (request === undefined) {
             return yield* new RuntimeRequestResponseExecutionError({
@@ -116,6 +120,36 @@ export const layer: Layer.Layer<
               requestId: input.requestId,
             });
           }
+          if (bot) {
+            const { decisionId, effectId } = bot;
+            const { threadId, requestId, decision } = input;
+            const runtime = session.value;
+            const nonce =
+              Approvals.processKey in runtime ? runtime[Approvals.processKey] : undefined;
+            if (
+              !decisions ||
+              typeof nonce !== "string" ||
+              !decision ||
+              decision !== request.decision ||
+              input.answers ||
+              input.feedback !== undefined
+            )
+              return yield* new RuntimeRequestResponseExecutionError({
+                reason: "request-not-ready",
+                threadId,
+                requestId,
+                providerSessionId: input.providerSessionId,
+              });
+            yield* runtime.respondToRuntimeRequest({ requestId, decision }).pipe(
+              Effect.provideService(Approvals.delivery, {
+                nonce,
+                requestId,
+                decision,
+                claim: decisions.claimRuntime(bot, threadId, requestId, decision, nonce),
+              }),
+            );
+            return yield* decisions.settleRuntime(decisionId, effectId, true);
+          }
           yield* session.value.respondToRuntimeRequest({
             requestId: input.requestId,
             ...(input.decision === undefined ? {} : { decision: input.decision }),
@@ -125,6 +159,15 @@ export const layer: Layer.Layer<
         },
         (effect, input) =>
           effect.pipe(
+            Effect.onError(() =>
+              Effect.gen(function* () {
+                const bot = yield* Approvals.dispatch;
+                if (bot && decisions)
+                  yield* decisions
+                    .settleRuntime(bot.decisionId, bot.effectId, false)
+                    .pipe(Effect.ignore);
+              }),
+            ),
             Effect.mapError((cause) =>
               isRuntimeRequestResponseExecutionError(cause)
                 ? cause

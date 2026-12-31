@@ -324,8 +324,8 @@ describe("runMigrations", () => {
   it.effect("keeps old PR waits due and quiet until the first open result", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
-      assert.strictEqual(BUILD_MIGRATION_HEAD, 190);
-      assert.deepStrictEqual(migrationManifest.at(-1), [190, "BotDecisionsAndDelivery"]);
+      assert.strictEqual(BUILD_MIGRATION_HEAD, 191);
+      assert.deepStrictEqual(migrationManifest.at(-1), [191, "BotRuntimeApprovals"]);
       yield* runMigrations({ toMigrationInclusive: 178 });
       yield* sql`
         INSERT INTO coordinator_wait_items (
@@ -345,12 +345,40 @@ describe("runMigrations", () => {
         [188, "BotMemoryArchives"],
         [189, "BotPrivateChats"],
         [190, "BotDecisionsAndDelivery"],
+        [191, "BotRuntimeApprovals"],
       ]);
       assert.deepStrictEqual(
         yield* sql`SELECT status, wake_on_resolve, pr_armed, pr_check_after FROM coordinator_wait_items`,
         [{ status: "open", wake_on_resolve: 1, pr_armed: 0, pr_check_after: null }],
       );
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect(
+    "keeps existing action handles, pending deliveries and revocation triggers at 191",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* runMigrations({ toMigrationInclusive: 190 });
+        yield* sql`INSERT INTO bots VALUES('home','office',1,1,0,'active','2026-12-30')`;
+        yield* sql`INSERT INTO bot_actions VALUES('home','office','brief',1,'{}')`;
+        yield* sql`INSERT INTO bot_decision_offers(decision_id,home_id,bot_id,action_id,revision,digest,offer_json,expires_at,status)
+        VALUES('card','home','office','brief',1,'digest','{}',1,'approved')`;
+        yield* sql`INSERT INTO bot_dm_handles VALUES('handle','card',1,'option','grant','message','ready',1)`;
+        yield* sql`INSERT INTO bot_deliveries VALUES('card','owner',0,NULL,'ready')`;
+        yield* runMigrations();
+        assert.deepStrictEqual(yield* sql`PRAGMA foreign_key_check`, []);
+        assert.deepStrictEqual(yield* sql`SELECT status FROM bot_deliveries`, [
+          { status: "ready" },
+        ]);
+        yield* sql`UPDATE bots SET epoch=1`;
+        assert.deepStrictEqual(yield* sql`SELECT status FROM bot_deliveries`, [
+          { status: "cancelled" },
+        ]);
+        assert.deepStrictEqual(yield* sql`SELECT message_id,last_status FROM bot_dm_handles`, [
+          { message_id: "message", last_status: null },
+        ]);
+      }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 
   it.effect("adds the column of a compressed turn item at 177 and keeps each stored text", () =>
